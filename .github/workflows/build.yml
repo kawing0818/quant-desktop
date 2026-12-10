@@ -1,0 +1,73 @@
+name: Build Windows
+
+# 每次 push 到 master 自动编译 Windows 安装包与单文件 exe，上传为 Actions Artifact
+# 供快速下载尝鲜；不创建 GitHub Release、不改 latest.json，不影响其他设备的自动更新。
+# 正式发布仍通过推送 v* tag 触发 release.yml。
+on:
+  push:
+    branches: [master]
+    paths-ignore:
+      - 'website/**'
+      - 'docs/**'
+      - 'screenshots/**'
+      - 'README.md'
+      - 'README_TECH.md'
+      - 'CLAUDE.md'
+  workflow_dispatch:
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          cache-targets: true
+          cache-on-failure: true
+
+      - name: Cache Tauri tools (NSIS, WiX)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/AppData/Local/Temp/.tauri
+          key: tauri-tools-windows-latest
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build Windows NSIS installer
+        shell: bash
+        run: npx tauri build --target x86_64-pc-windows-msvc --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Upload NSIS installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: quant-desktop-windows-setup
+          path: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload standalone exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: quant-desktop-windows-exe
+          path: src-tauri/target/x86_64-pc-windows-msvc/release/quant-desktop.exe
+          retention-days: 14
+          if-no-files-found: error
