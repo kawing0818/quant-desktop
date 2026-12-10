@@ -23,6 +23,8 @@ pub mod keys {
     pub const ACTIVE_DATASOURCE: &str = "active_datasource";
     pub const THEME: &str = "theme";
     pub const AUTO_LAUNCH: &str = "auto_launch";
+    /// 静默启动：启动程序时不打开主界面，仅在系统托盘（及已开启的行情条）后台运行。默认 "1"。
+    pub const SILENT_START: &str = "silent_start";
     pub const INDEX_CODES: &str = "index_codes";
     pub const MARKET_OVERVIEW_VISIBLE: &str = "market_overview_visible";
     pub const SECTOR_TOP_N: &str = "sector_top_n";
@@ -373,6 +375,9 @@ impl Database {
         (keys::THEME, "system"),
         (keys::TICKER_VISIBLE, "1"),
         (keys::AUTO_LAUNCH, "false"),
+        // 静默启动：默认开 —— 启动程序时不弹出主界面，只进系统托盘与已开启的行情条，
+        // 需要看盘时从托盘图标或点击行情条唤出。
+        (keys::SILENT_START, "1"),
         // 指数区:默认显示原有的 7 个,顺序即此处的顺序
         (keys::INDEX_CODES, DEFAULT_INDEX_CODES_JSON),
         // 市场概览
@@ -1925,6 +1930,7 @@ mod tests {
                 "theme",
                 "ticker_visible",
                 "auto_launch",
+                "silent_start",
                 "index_codes",
                 "market_overview_visible",
                 "sector_top_n",
@@ -1977,6 +1983,7 @@ mod tests {
     #[test]
     fn boolean_defaults_use_the_0_1_wire_format() {
         for key in [
+            keys::SILENT_START,
             keys::MARKET_OVERVIEW_VISIBLE,
             keys::TICKER_VISIBLE,
             keys::TICKER_TRANSPARENT,
@@ -2050,6 +2057,17 @@ mod tests {
             .map(|(_, v)| *v)
             .expect("ticker_chart_style 应在默认值表里");
         assert_eq!(v, "axis", "分时线默认带刻度");
+    }
+
+    /// 静默启动默认开启：启动程序时不自动打开主界面，只在托盘与行情条后台运行。
+    #[test]
+    fn silent_start_defaults_to_enabled() {
+        let v = Database::DEFAULT_SETTINGS
+            .iter()
+            .find(|(k, _)| *k == keys::SILENT_START)
+            .map(|(_, v)| *v)
+            .expect("silent_start 应在默认值表里");
+        assert_eq!(v, "1", "静默启动默认开启");
     }
 
     #[test]

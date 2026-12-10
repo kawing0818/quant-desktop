@@ -13,7 +13,8 @@
     "site:images": "node scripts/optimize-images.mjs",
     "msix:icons": "node scripts/msix-icons.mjs",
     "tauri": "tauri",
-    "tauri:build": "node scripts/build.mjs"
+    "tauri:build": "node scripts/build.mjs",
+    "rebuild": "node scripts/local-rebuild.mjs"
   },
   "dependencies": {
     "@lucide/vue": "^1.69.0",

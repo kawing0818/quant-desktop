@@ -81,6 +81,10 @@ export const useSettingsStore = defineStore('settings', () => {
   // 全部做成 computed 而不是各自维护一份 ref：设置的唯一真源是 `settings` 这个
   // 字符串表，写回后派生值自动更新，不存在「本地 state 与库里不一致」的窗口。
 
+  /** 静默启动：启动程序时不自动打开主界面，仅在托盘与行情条后台运行。默认开。 */
+  const silentStart = computed(() =>
+    parseBool(settings.value['silent_start'], true));
+
   /** 顶栏展示哪些指数、以及从左到右的顺序。 */
   const indexCodes = computed<string[]>(() => {
     const parsed = parseJsonArray<string>(settings.value['index_codes'], []);
@@ -205,6 +209,10 @@ export const useSettingsStore = defineStore('settings', () => {
 
   // ── 各配置项的写入入口 ──
   // 统一在这里做序列化与夹取，调用方（设置页各分区）只管传语义上的值。
+
+  async function setSilentStart(v: boolean) {
+    await setSetting('silent_start', v ? '1' : '0');
+  }
 
   async function setIndexCodes(codes: string[]) {
     await setSetting('index_codes', JSON.stringify(codes));
@@ -430,7 +438,7 @@ export const useSettingsStore = defineStore('settings', () => {
     settings, datasources, indexPool, activeDatasource, theme, themeMode, autoLaunch,
     isPortable, isStoreBuild, loaded, updaterAvailable, error, bossKeyError, tickerHotkeyError,
     // 派生配置
-    indexCodes, marketOverviewVisible, sectorTopN, tickerVisible, tickerTransparent,
+    silentStart, indexCodes, marketOverviewVisible, sectorTopN, tickerVisible, tickerTransparent,
     tickerClickWakes,
     tickerItemsPerPage, tickerChartEnabled, tickerChartStyle, watchlistColumns, watchlistDefaultSort,
     tickerKeepInScreen, tickerRotateSeconds, tickerHotkey,
@@ -439,7 +447,7 @@ export const useSettingsStore = defineStore('settings', () => {
     // 动作
     fetchSettings, setSetting, switchDatasource, setThemeMode, toggleAutoLaunch,
     applyColorScheme, applyRemoteSetting,
-    setIndexCodes, setMarketOverviewVisible, setSectorTopN, setTickerVisible,
+    setSilentStart, setIndexCodes, setMarketOverviewVisible, setSectorTopN, setTickerVisible,
     setTickerTransparent, setTickerClickWakes, setTickerItemsPerPage, setTickerChartEnabled,
     setTickerRotateSeconds,
     setTickerChartStyle, setTickerKeepInScreen, setTickerHotkey,

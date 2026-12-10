@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 通用：主题、开机自启、数据源、快捷键。
+// 通用：主题、开机自启、静默启动、数据源、快捷键。
 import { computed } from 'vue';
 import { NSwitch, NSelect } from 'naive-ui';
 import { CircleAlert, Monitor, Moon, Sun } from '@lucide/vue';
@@ -27,7 +27,7 @@ const dsOptions = computed(() =>
 
 <template>
   <section class="panel">
-    <p class="panel-hint">界面主题、全局快捷键、开机自启与行情数据来源。</p>
+    <p class="panel-hint">界面主题、启动方式、全局快捷键与行情数据来源。</p>
 
     <div class="card">
       <div class="card-body">
@@ -55,6 +55,18 @@ const dsOptions = computed(() =>
             :value="settings.autoLaunch"
             aria-label="开机自启"
             @update:value="settings.toggleAutoLaunch()"
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          title="静默启动"
+          description="启动程序时不自动打开主界面，仅在系统托盘（及已开启的行情条）后台运行；点击托盘图标或行情条可随时唤出"
+        >
+          <NSwitch
+            size="small"
+            :value="settings.silentStart"
+            aria-label="静默启动"
+            @update:value="settings.setSilentStart"
           />
         </SettingsRow>
 

@@ -223,6 +223,39 @@ describe('派生配置的解析与兜底', () => {
     });
   });
 
+  it('silent_start 默认开，只有 "0" 关闭，坏值按默认', async () => {
+    expect((await load({})).silentStart).toBe(true);
+    expect((await load({ silent_start: '1' })).silentStart).toBe(true);
+    expect((await load({ silent_start: '0' })).silentStart).toBe(false);
+    expect((await load({ silent_start: 'bogus' })).silentStart).toBe(true);
+  });
+
+  it('setSilentStart 写 0/1 并广播 settings-changed', async () => {
+    const store = await load({});
+    invokeMock.mockResolvedValueOnce(undefined);
+    emitMock.mockClear();
+
+    await store.setSilentStart(false);
+
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', {
+      key: 'silent_start',
+      value: '0',
+    });
+    expect(store.silentStart).toBe(false);
+    expect(emitMock).toHaveBeenCalledWith('settings-changed', {
+      key: 'silent_start',
+      value: '0',
+    });
+
+    invokeMock.mockResolvedValueOnce(undefined);
+    await store.setSilentStart(true);
+    expect(invokeMock).toHaveBeenLastCalledWith('set_setting', {
+      key: 'silent_start',
+      value: '1',
+    });
+    expect(store.silentStart).toBe(true);
+  });
+
   it('ticker_keep_in_screen 默认开，只有 "0" 关闭，坏值按默认', async () => {
     expect((await load({})).tickerKeepInScreen).toBe(true);
     expect((await load({ ticker_keep_in_screen: '1' })).tickerKeepInScreen).toBe(true);

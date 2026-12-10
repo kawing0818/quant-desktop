@@ -269,6 +269,34 @@ static THEME_PINNED: std::sync::atomic::AtomicBool =
 #[derive(Debug, Clone, Copy)]
 pub struct PortableMode(pub bool);
 
+/// 主窗口首次显示前的几何恢复状态。
+///
+/// 静默启动时主窗口保持隐藏，不能在 `setup` 里恢复位置/大小/最大化状态
+/// （Windows 下 `maximize()` 走 `SW_SHOWMAXIMIZED` 会把隐藏窗口直接显出来；
+/// macOS 也要求先 `show()` 再设几何）。推迟到 `show_main_window` 首次真正
+/// 显示时执行一次，后续显示直接沿用当前窗口几何。
+pub struct MainWindowState {
+    geometry_restored: std::sync::atomic::AtomicBool,
+}
+
+impl MainWindowState {
+    pub fn new() -> Self {
+        Self {
+            geometry_restored: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+/// 解析静默启动配置：只有 `"0"` 表示关闭（启动时打开主界面），缺键或坏值均按默认开启。
+fn parse_silent_start(raw: Option<&str>) -> bool {
+    raw.map(|v| v != "0").unwrap_or(true)
+}
+
+fn should_silent_start(db: &Database) -> bool {
+    let raw = db.get_setting(keys::SILENT_START).ok().flatten();
+    parse_silent_start(raw.as_deref())
+}
+
 /// 行情条悬停详情浮窗的目标标的。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TickerDetailTarget {
@@ -347,7 +375,7 @@ pub async fn show_ticker_detail(
             .focused(false)
             .visible(false)
             .transparent(true)
-            .drag_and_drop(false)
+            .disable_drag_drop_handler()
             .build()
             .map_err(|e| format!("Failed to create ticker-detail window: {}", e))
         })
@@ -430,22 +458,116 @@ pub fn hide_ticker_detail_now(app: &tauri::AppHandle) {
     }
 }
 
-/// 把主窗口显示出来并聚焦 —— 托盘(菜单项与左键)和行情条的
+/// 恢复主窗口上次保存的位置、大小与最大化状态（仅在首次真正显示时调用一次）。
+fn restore_main_window_geometry(
+    app: &tauri::AppHandle,
+    main: &tauri::WebviewWindow,
+    db: &Database,
+) {
+    // Validate against actual monitor geometry — skip saved values
+    // that would place the window off-screen.
+    let (mon_w, mon_h) = main
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| {
+            let s = m.size();
+            (s.width as i32, s.height as i32)
+        })
+        .unwrap_or((1920, 1080));
+
+    // Read default window size from tauri.conf.json
+    let (default_w, default_h) = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "main")
+        .map(|w| (w.width as u32, w.height as u32))
+        .unwrap_or((1388, 1009));
+
+    // Restore saved geometry if valid
+    let (mut saved_w, mut saved_h) = (0u32, 0u32);
+    let (mut saved_x, mut saved_y) = (0i32, 0i32);
+    let mut has_size = false;
+    let mut has_pos = false;
+
+    if let Ok(Some(w)) = db.get_setting(keys::WINDOW_WIDTH) {
+        if let Ok(Some(h)) = db.get_setting(keys::WINDOW_HEIGHT) {
+            if let (Ok(w_val), Ok(h_val)) = (w.parse::<u32>(), h.parse::<u32>()) {
+                if w_val >= 400
+                    && w_val <= mon_w as u32
+                    && h_val >= 300
+                    && h_val <= mon_h as u32
+                {
+                    saved_w = w_val;
+                    saved_h = h_val;
+                    has_size = true;
+                }
+            }
+        }
+    }
+    if let Ok(Some(x)) = db.get_setting(keys::WINDOW_X) {
+        if let Ok(Some(y)) = db.get_setting(keys::WINDOW_Y) {
+            if let (Ok(x_val), Ok(y_val)) = (x.parse::<i32>(), y.parse::<i32>()) {
+                if x_val + 200 < mon_w && x_val > -50 && y_val + 100 < mon_h && y_val > -50 {
+                    saved_x = x_val.max(0);
+                    saved_y = y_val.max(0);
+                    has_pos = true;
+                }
+            }
+        }
+    }
+
+    let was_max = db
+        .get_setting(keys::WINDOW_MAXIMIZED)
+        .ok()
+        .flatten()
+        .map(|v| v == "1")
+        .unwrap_or(false);
+
+    if was_max {
+        let w = if has_size { saved_w } else { default_w };
+        let h = if has_size { saved_h } else { default_h };
+        let _ = main.set_size(tauri::PhysicalSize::new(w, h));
+        let _ = main.maximize();
+    } else if has_pos {
+        let w = if has_size { saved_w } else { default_w };
+        let h = if has_size { saved_h } else { default_h };
+        let _ = main.set_size(tauri::PhysicalSize::new(w, h));
+        let _ = main.set_position(tauri::PhysicalPosition::new(saved_x, saved_y));
+    } else {
+        // No saved geometry: use config defaults and center
+        let _ = main.set_size(tauri::PhysicalSize::new(default_w, default_h));
+        let _ = main.center();
+    }
+}
+
+/// 把主窗口显示出来并聚焦 —— 启动（非静默时）、托盘(菜单项与左键)和行情条的
 /// `show_main_window` 命令共用这一份实现。
 ///
 /// **`show()` 不会退出最小化**：Windows 上它走 `SW_SHOW`，对最小化的窗口
 /// 只是「在当前大小和位置显示」，窗口照旧缩在任务栏里，后面的 `set_focus()`
 /// 于是聚焦了一个最小化的窗口 —— 用户看到的是任务栏图标闪一下，界面不出来。
 /// 恢复最小化要显式 `unminimize()`(走 `SW_RESTORE`)。行情条点一下打不开主
-/// 窗口、托盘「显示主界面」没反应，都是漏了这一步的症状，所以这三处必须共用。
+/// 窗口、托盘「显示主界面」没反应，都是漏了这一步的症状，所以这几处必须共用。
 ///
-/// 顺序也有依赖：先 `show()`(窗口可能是隐藏的)再 `unminimize()`，两者都经
-/// tao 的 `execute_in_thread` 排到窗口线程，FIFO 保证了这个顺序。
+/// 顺序也有依赖：先 `show()`（窗口可能是隐藏的，且 macOS 要求先 show 再设几何）
+/// → 首次显示时恢复几何 → `unminimize()` → `set_focus()`，均经 tao 的
+/// `execute_in_thread` 排到窗口线程，FIFO 保证了这个顺序。
 pub fn show_main_window(app: &tauri::AppHandle) -> Result<(), String> {
     let window = app
         .get_webview_window("main")
         .ok_or_else(|| "Main window not found".to_string())?;
     window.show().map_err(|e| e.to_string())?;
+    let first_show = !app
+        .state::<MainWindowState>()
+        .geometry_restored
+        .swap(true, Ordering::SeqCst);
+    if first_show {
+        let db = app.state::<Arc<Database>>();
+        restore_main_window_geometry(app, &window, &db);
+    }
     // is_minimized() 读的是真实的 IsIconic(hwnd) 而非缓存的标志位，
     // 所以紧跟在异步的 show() 后面判断也不会读到过期状态。
     if window.is_minimized().map_err(|e| e.to_string())? {
@@ -700,6 +822,7 @@ pub fn run() {
                 crate::datasource::market::MarketOverviewClient::new(),
             ));
             app.manage(Arc::new(TickerDetailState::new()));
+            app.manage(MainWindowState::new());
             app.manage(PortableMode(is_portable));
 
             // 启动顺序：托盘 → 主窗口 show → 代理探测 → 调度器 → 行情条 → 老板键。
@@ -915,66 +1038,6 @@ pub fn run() {
                     }
                 });
 
-                // Restore saved window position and size.
-                // Validate against actual monitor geometry — skip saved values
-                // that would place the window off-screen.
-                let (mon_w, mon_h) = main.primary_monitor()
-                    .ok()
-                    .flatten()
-                    .map(|m| {
-                        let s = m.size();
-                        (s.width as i32, s.height as i32)
-                    })
-                    .unwrap_or((1920, 1080));
-
-                // Read default window size from tauri.conf.json
-                let (default_w, default_h) = app.config()
-                    .app
-                    .windows
-                    .iter()
-                    .find(|w| w.label == "main")
-                    .map(|w| (w.width as u32, w.height as u32))
-                    .unwrap_or((1388, 1009));
-
-                // Restore saved geometry if valid
-                let (mut saved_w, mut saved_h) = (0u32, 0u32);
-                let (mut saved_x, mut saved_y) = (0i32, 0i32);
-                let mut has_size = false;
-                let mut has_pos = false;
-
-                if let Ok(Some(w)) = db.get_setting(keys::WINDOW_WIDTH) {
-                    if let Ok(Some(h)) = db.get_setting(keys::WINDOW_HEIGHT) {
-                        if let (Ok(w_val), Ok(h_val)) = (w.parse::<u32>(), h.parse::<u32>()) {
-                            if w_val >= 400 && w_val <= mon_w as u32
-                                && h_val >= 300 && h_val <= mon_h as u32
-                            {
-                                saved_w = w_val;
-                                saved_h = h_val;
-                                has_size = true;
-                            }
-                        }
-                    }
-                }
-                if let Ok(Some(x)) = db.get_setting(keys::WINDOW_X) {
-                    if let Ok(Some(y)) = db.get_setting(keys::WINDOW_Y) {
-                        if let (Ok(x_val), Ok(y_val)) = (x.parse::<i32>(), y.parse::<i32>()) {
-                            if x_val + 200 < mon_w && x_val > -50
-                                && y_val + 100 < mon_h && y_val > -50
-                            {
-                                saved_x = x_val.max(0);
-                                saved_y = y_val.max(0);
-                                has_pos = true;
-                            }
-                        }
-                    }
-                }
-
-                let was_max = db.get_setting(keys::WINDOW_MAXIMIZED)
-                    .ok()
-                    .flatten()
-                    .map(|v| v == "1")
-                    .unwrap_or(false);
-
                 // 标题栏要先于 show 上色：窗口是先 show 出来、webview 才加载完的，
                 // 等前端跑起来再变色会先闪一帧白条（见 set_app_theme）。
                 // 读不到键时按「跟随系统」——与 DEFAULT_SETTINGS 的默认值一致，
@@ -988,25 +1051,13 @@ pub fn run() {
                     log::warn!("Failed to apply window theme at startup: {e}");
                 }
 
-                // Show first so the native NSWindow is realized before applying
-                // geometry (required for correct sizing on macOS).
-                let _ = main.show();
-                if was_max {
-                    let w = if has_size { saved_w } else { default_w };
-                    let h = if has_size { saved_h } else { default_h };
-                    let _ = main.set_size(tauri::PhysicalSize::new(w, h));
-                    let _ = main.maximize();
-                } else if has_pos {
-                    let w = if has_size { saved_w } else { default_w };
-                    let h = if has_size { saved_h } else { default_h };
-                    let _ = main.set_size(tauri::PhysicalSize::new(w, h));
-                    let _ = main.set_position(tauri::PhysicalPosition::new(saved_x, saved_y));
-                } else {
-                    // No saved geometry: use config defaults and center
-                    let _ = main.set_size(tauri::PhysicalSize::new(default_w, default_h));
-                    let _ = main.center();
+                // 静默启动时保持主窗口隐藏（tauri.conf.json 中 visible: false），
+                // 几何恢复推迟到首次 show_main_window 时执行（见 MainWindowState）。
+                if should_silent_start(&db) {
+                    log::info!("Silent start enabled — main window remains hidden");
+                } else if let Err(e) = show_main_window(app.handle()) {
+                    log::warn!("Failed to show main window at startup: {e}");
                 }
-                let _ = main.set_focus();
             }
 
             // Detect local proxy (Clash/V2Ray) for updater downloads.
@@ -1312,6 +1363,31 @@ mod tests {
 
         db.set_setting(keys::TICKER_HEIGHT, "99").unwrap();
         assert_eq!(saved_ticker_height(&db), 99);
+
+        drop(db);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn parse_silent_start_defaults_on_for_missing_and_bad_values() {
+        assert!(parse_silent_start(None), "缺键按默认开启");
+        assert!(parse_silent_start(Some("1")));
+        assert!(!parse_silent_start(Some("0")));
+        assert!(parse_silent_start(Some("bogus")), "坏值退回默认开启");
+    }
+
+    #[test]
+    fn should_silent_start_reads_setting_from_db() {
+        let dir = temp_path("silent-start");
+        let db = Database::open(dir.clone()).unwrap();
+
+        assert!(should_silent_start(&db), "新库默认开启静默启动");
+
+        db.set_setting(keys::SILENT_START, "0").unwrap();
+        assert!(!should_silent_start(&db));
+
+        db.set_setting(keys::SILENT_START, "1").unwrap();
+        assert!(should_silent_start(&db));
 
         drop(db);
         std::fs::remove_dir_all(&dir).ok();
