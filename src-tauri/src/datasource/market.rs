@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use chrono::{FixedOffset, Timelike, Utc};
 use encoding_rs::GBK;
-use crate::domain::{SectorItem, AppError};
+use crate::domain::{MarketSummary, SectorItem, AppError};
 use super::headers;
 
 /// 市场概览聚合客户端 —— 专门负责「全市场聚合数据」,与报价数据源(腾讯/新浪)解耦。
@@ -26,6 +27,10 @@ pub struct MarketOverviewClient {
     /// 前一交易日的分时曲线。它是**静态**的(昨天不会变),每天只值得拉一次;
     /// 当日那条每次轮询都要新值,走 `MINUTE_QUERY` 的小响应。
     prev_day: Mutex<Option<Arc<PrevDayCurves>>>,
+    /// 轻量汇总缓存(两市成交额 + 较昨同期 + 涨跌平家数)。主窗口拉完
+    /// `get_market_overview` 后写入，行情条短时间内读 `get_market_summary`
+    /// 直接命中，避免两个窗口重复打同一组 HTTP 接口。
+    summary_cache: Mutex<Option<(Instant, MarketSummary)>>,
 }
 
 /// 新浪指数接口(GBK) —— 成交额用
@@ -80,7 +85,19 @@ impl MarketOverviewClient {
     pub fn new() -> Self {
         Self {
             prev_day: Mutex::new(None),
+            summary_cache: Mutex::new(None),
         }
+    }
+
+    pub fn cached_summary(&self, max_age: Duration) -> Option<MarketSummary> {
+        let guard = self.summary_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let (ts, summary) = guard.as_ref()?;
+        (ts.elapsed() < max_age).then(|| summary.clone())
+    }
+
+    pub fn store_summary(&self, summary: MarketSummary) {
+        let mut guard = self.summary_cache.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some((Instant::now(), summary));
     }
 
     /// 沪深两市总成交额(元)。

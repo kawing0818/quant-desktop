@@ -69,6 +69,8 @@ export const useSettingsStore = defineStore('settings', () => {
   const error = ref<string | null>(null);
   /** 老板键注册失败的原因（组合键被占用等）。只作用于设置页那一行。 */
   const bossKeyError = ref<string | null>(null);
+  /** 行情条快捷键注册失败的原因。只作用于设置页行情条分区。 */
+  const tickerHotkeyError = ref<string | null>(null);
 
   // 自更新 UI 可见性的单一判定点（状态栏按钮等）。行为层面的拦截在
   // updater store 的 checkForUpdate 内统一处理，此处只管"要不要显示"。
@@ -118,6 +120,21 @@ export const useSettingsStore = defineStore('settings', () => {
   /** 行情条是否限制在显示器工作区内。默认开 —— 与后端 `keep_in_screen` 的缺键口径一致。 */
   const tickerKeepInScreen = computed(() =>
     parseBool(settings.value['ticker_keep_in_screen'], true));
+
+  /** 行情条显隐快捷键；空串表示未设置。 */
+  const tickerHotkey = computed(() => parseAccelerator(settings.value['ticker_hotkey']));
+
+  /** 行情条是否合并显示主界面勾选的指数。默认关。 */
+  const tickerShowIndices = computed(() =>
+    parseBool(settings.value['ticker_show_indices'], false));
+
+  /** 行情条顶部是否固定展示市场概览条。默认关。 */
+  const tickerShowOverview = computed(() =>
+    parseBool(settings.value['ticker_show_overview'], false));
+
+  /** 悬停行情条股票/指数是否弹出详情图表浮窗。默认开。 */
+  const tickerHoverDetail = computed(() =>
+    parseBool(settings.value['ticker_hover_detail'], true));
 
   /** 行情条迷你分时线：开 / 关。 */
   const tickerChartEnabled = computed(() =>
@@ -236,6 +253,29 @@ export const useSettingsStore = defineStore('settings', () => {
 
   async function setTickerKeepInScreen(v: boolean) {
     await setSetting('ticker_keep_in_screen', v ? '1' : '0');
+  }
+
+  async function setTickerShowIndices(v: boolean) {
+    await setSetting('ticker_show_indices', v ? '1' : '0');
+  }
+
+  async function setTickerShowOverview(v: boolean) {
+    await setSetting('ticker_show_overview', v ? '1' : '0');
+  }
+
+  async function setTickerHoverDetail(v: boolean) {
+    await setSetting('ticker_hover_detail', v ? '1' : '0');
+  }
+
+  async function setTickerHotkey(accelerator: string) {
+    try {
+      await invoke('set_ticker_hotkey', { accelerator });
+      settings.value['ticker_hotkey'] = accelerator;
+      tickerHotkeyError.value = null;
+    } catch (e) {
+      console.error('[settings] setTickerHotkey failed:', e);
+      tickerHotkeyError.value = String(e);
+    }
   }
 
   async function setTickerChartEnabled(enabled: boolean) {
@@ -388,12 +428,13 @@ export const useSettingsStore = defineStore('settings', () => {
 
   return {
     settings, datasources, indexPool, activeDatasource, theme, themeMode, autoLaunch,
-    isPortable, isStoreBuild, loaded, updaterAvailable, error, bossKeyError,
+    isPortable, isStoreBuild, loaded, updaterAvailable, error, bossKeyError, tickerHotkeyError,
     // 派生配置
     indexCodes, marketOverviewVisible, sectorTopN, tickerVisible, tickerTransparent,
     tickerClickWakes,
     tickerItemsPerPage, tickerChartEnabled, tickerChartStyle, watchlistColumns, watchlistDefaultSort,
-    tickerKeepInScreen, tickerRotateSeconds,
+    tickerKeepInScreen, tickerRotateSeconds, tickerHotkey,
+    tickerShowIndices, tickerShowOverview, tickerHoverDetail,
     colorScheme, bossKey,
     // 动作
     fetchSettings, setSetting, switchDatasource, setThemeMode, toggleAutoLaunch,
@@ -401,7 +442,8 @@ export const useSettingsStore = defineStore('settings', () => {
     setIndexCodes, setMarketOverviewVisible, setSectorTopN, setTickerVisible,
     setTickerTransparent, setTickerClickWakes, setTickerItemsPerPage, setTickerChartEnabled,
     setTickerRotateSeconds,
-    setTickerChartStyle, setTickerKeepInScreen,
+    setTickerChartStyle, setTickerKeepInScreen, setTickerHotkey,
+    setTickerShowIndices, setTickerShowOverview, setTickerHoverDetail,
     setWatchlistColumns,
     setWatchlistDefaultSort, setColorScheme, setBossKey,
   };

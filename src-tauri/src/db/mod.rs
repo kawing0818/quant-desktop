@@ -42,6 +42,14 @@ pub mod keys {
     /// 关闭后允许拖到屏幕外（例如只露出一半），位置照常落库；启动/显示时
     /// 也不再钳制存档。见 `crate::window_bounds`。
     pub const TICKER_KEEP_IN_SCREEN: &str = "ticker_keep_in_screen";
+    /// 行情条全局显隐快捷键（按下切换显示/隐藏）。空串表示不设 —— 见 `crate::hotkey`。
+    pub const TICKER_HOTKEY: &str = "ticker_hotkey";
+    /// 行情条是否合并显示主界面勾选的指数（默认 "0"）。
+    pub const TICKER_SHOW_INDICES: &str = "ticker_show_indices";
+    /// 行情条顶部是否固定展示精简市场概览条（默认 "0"）。
+    pub const TICKER_SHOW_OVERVIEW: &str = "ticker_show_overview";
+    /// 悬停行情条标的时是否弹出分时/K 线浮窗（默认 "1"）。
+    pub const TICKER_HOVER_DETAIL: &str = "ticker_hover_detail";
     pub const WATCHLIST_COLUMNS: &str = "watchlist_columns";
     pub const WATCHLIST_DEFAULT_SORT: &str = "watchlist_default_sort";
     pub const COLOR_SCHEME: &str = "color_scheme";
@@ -387,6 +395,13 @@ impl Database {
         // 默认限制在屏幕内：这是 1.7.2 起的行为，也是「不会拖丢」的兜底。
         // 关闭后允许把行情条拖出工作区（半隐藏/完全移出），位置照常记住。
         (keys::TICKER_KEEP_IN_SCREEN, "1"),
+        // 行情条全局显隐快捷键：默认不设，避免未经确认抢占系统组合键。
+        (keys::TICKER_HOTKEY, ""),
+        // 行情条默认只播自选股，指数与市场概览按需开启。
+        (keys::TICKER_SHOW_INDICES, "0"),
+        (keys::TICKER_SHOW_OVERVIEW, "0"),
+        // 悬停股票/指数默认弹出紧凑图表浮窗。
+        (keys::TICKER_HOVER_DETAIL, "1"),
         // 自选列表
         (keys::WATCHLIST_COLUMNS, DEFAULT_WATCHLIST_COLUMNS_JSON),
         (keys::WATCHLIST_DEFAULT_SORT, ""),
@@ -1920,6 +1935,10 @@ mod tests {
                 "ticker_chart_mode",
                 "ticker_chart_style",
                 "ticker_keep_in_screen",
+                "ticker_hotkey",
+                "ticker_show_indices",
+                "ticker_show_overview",
+                "ticker_hover_detail",
                 "watchlist_columns",
                 "watchlist_default_sort",
                 "color_scheme",
@@ -1963,6 +1982,9 @@ mod tests {
             keys::TICKER_TRANSPARENT,
             keys::TICKER_CLICK_WAKES,
             keys::TICKER_KEEP_IN_SCREEN,
+            keys::TICKER_SHOW_INDICES,
+            keys::TICKER_SHOW_OVERVIEW,
+            keys::TICKER_HOVER_DETAIL,
         ] {
             let v = Database::DEFAULT_SETTINGS
                 .iter()

@@ -63,16 +63,26 @@ pub fn set_boss_key(
         .ok()
         .flatten()
         .unwrap_or_default();
+    let ticker_hotkey = db
+        .get_setting(crate::db::keys::TICKER_HOTKEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
 
-    if let Err(e) = crate::hotkey::apply(&app, &accelerator) {
-        log::warn!("[hotkey] failed to apply '{}': {}", accelerator, e);
-        rollback_boss_key(&app, &previous);
+    if let Err(e) = crate::hotkey::sync(
+        &app,
+        &accelerator,
+        &ticker_hotkey,
+        "该快捷键已被行情条快捷键占用",
+    ) {
+        log::warn!("[hotkey] failed to apply boss key '{}': {}", accelerator, e);
+        rollback_hotkeys(&app, &previous, &ticker_hotkey);
         return Err(e);
     }
 
     if let Err(e) = db.set_setting(crate::db::keys::BOSS_KEY, &accelerator) {
         log::warn!("[hotkey] failed to persist boss key: {}", e);
-        rollback_boss_key(&app, &previous);
+        rollback_hotkeys(&app, &previous, &ticker_hotkey);
         return Err(e.to_string());
     }
     if accelerator.trim().is_empty() {
@@ -83,12 +93,60 @@ pub fn set_boss_key(
     Ok(())
 }
 
-/// 把 OS 侧的热键还原成库里记的那个（两条失败路径共用，见 `set_boss_key`）。
+/// 设置行情条显隐快捷键（设置页 → 行情条）。空串表示取消。
+///
+/// 与 `set_boss_key` 同样的「冲突校验 → 注册 → 落库 → 失败双键回滚」语义。
+#[tauri::command]
+pub fn set_ticker_hotkey(
+    app: tauri::AppHandle,
+    db: State<'_, Arc<Database>>,
+    accelerator: String,
+) -> Result<(), String> {
+    let boss_key = db
+        .get_setting(crate::db::keys::BOSS_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let previous = db
+        .get_setting(crate::db::keys::TICKER_HOTKEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+
+    if let Err(e) = crate::hotkey::sync(
+        &app,
+        &boss_key,
+        &accelerator,
+        "该快捷键已被老板键占用",
+    ) {
+        log::warn!(
+            "[hotkey] failed to apply ticker hotkey '{}': {}",
+            accelerator,
+            e
+        );
+        rollback_hotkeys(&app, &boss_key, &previous);
+        return Err(e);
+    }
+
+    if let Err(e) = db.set_setting(crate::db::keys::TICKER_HOTKEY, &accelerator) {
+        log::warn!("[hotkey] failed to persist ticker hotkey: {}", e);
+        rollback_hotkeys(&app, &boss_key, &previous);
+        return Err(e.to_string());
+    }
+    if accelerator.trim().is_empty() {
+        log::info!("[hotkey] ticker hotkey cleared");
+    } else {
+        log::info!("[hotkey] ticker hotkey set: {}", accelerator);
+    }
+    Ok(())
+}
+
+/// 把 OS 侧的全部热键还原成库里记的那一组（失败路径共用）。
 /// 回滚本身失败只能记日志 —— 此时 OS 与库已经分家，但命令会带着原始错误
 /// 返回，设置页会显示失败，用户改一次键就会重试。
-fn rollback_boss_key(app: &tauri::AppHandle, previous: &str) {
-    if let Err(rollback) = crate::hotkey::apply(app, previous) {
-        log::warn!("[hotkey] Failed to restore previous boss key: {}", rollback);
+fn rollback_hotkeys(app: &tauri::AppHandle, boss_key: &str, ticker_hotkey: &str) {
+    if let Err(rollback) = crate::hotkey::sync(app, boss_key, ticker_hotkey, "快捷键冲突") {
+        log::warn!("[hotkey] Failed to restore previous hotkeys: {}", rollback);
     }
 }
 

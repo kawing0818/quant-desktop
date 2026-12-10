@@ -41,6 +41,7 @@ export default defineConfig(async () => ({
       input: {
         main: fileURLToPath(new URL("./index.html", import.meta.url)),
         ticker: fileURLToPath(new URL("./ticker.html", import.meta.url)),
+        "ticker-detail": fileURLToPath(new URL("./ticker-detail.html", import.meta.url)),
       },
     },
   },

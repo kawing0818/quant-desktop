@@ -60,3 +60,47 @@ pub fn set_window_theme(app: tauri::AppHandle, theme: String) -> Result<(), Stri
         e
     })
 }
+
+/// 显示/更新行情条悬停详情浮窗。
+///
+/// **必须是 `async` 命令**：Windows 上在同步 `#[tauri::command]` 里调
+/// `WebviewWindowBuilder::build()` 会与主线程消息循环自锁（主线程等建窗
+/// 完成、建窗又派发回主线程执行），不仅浮窗出不来，整条同步 IPC 都会卡死。
+#[tauri::command]
+pub async fn show_ticker_detail(
+    app: tauri::AppHandle,
+    target: crate::TickerDetailTarget,
+) -> Result<(), String> {
+    crate::show_ticker_detail(&app, target).await.map_err(|e| {
+        log::warn!("[window] show_ticker_detail failed: {}", e);
+        e
+    })
+}
+
+/// 延时隐藏悬浮详情窗（供指针跨出行情条/浮窗时留出移入间隙）。
+#[tauri::command]
+pub fn schedule_hide_ticker_detail(app: tauri::AppHandle, delay_ms: u64) {
+    crate::schedule_hide_ticker_detail(&app, delay_ms);
+}
+
+/// 取消尚未触发的延时隐藏（指针进入浮窗时调用）。
+#[tauri::command]
+pub fn cancel_hide_ticker_detail(app: tauri::AppHandle) {
+    crate::cancel_hide_ticker_detail(&app);
+}
+
+/// 立即隐藏悬浮详情窗。
+#[tauri::command]
+pub fn hide_ticker_detail_now(app: tauri::AppHandle) {
+    crate::hide_ticker_detail_now(&app);
+}
+
+/// 浮窗首次挂载后主动拉取当前目标与可见状态，消除懒创建时的事件竞态。
+#[tauri::command]
+pub fn get_ticker_detail_target(
+    state: State<'_, Arc<crate::TickerDetailState>>,
+) -> (Option<crate::TickerDetailTarget>, bool) {
+    let target = state.target.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let visible = state.visible.load(std::sync::atomic::Ordering::SeqCst);
+    (target, visible)
+}

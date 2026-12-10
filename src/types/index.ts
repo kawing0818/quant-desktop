@@ -55,6 +55,14 @@ export interface MarketOverview {
   concept: SectorItem[];
 }
 
+export interface MarketSummary {
+  turnover: number;
+  turnover_delta: number | null;
+  up: number;
+  down: number;
+  flat: number;
+}
+
 export interface WatchItem {
   id: number;
   code: string;

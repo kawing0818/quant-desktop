@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ticker Detail</title>
+  <style>
+    html, body {
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: transparent;
+    }
+    #app,
+    #app > .n-config-provider {
+      height: 100%;
+      box-sizing: border-box;
+    }
+    #app {
+      overflow: hidden;
+      background: var(--color-surface-1, #161b22);
+      border-radius: 8px;
+      border: 1px solid var(--color-border-0, #1e293b);
+    }
+    [data-theme="light"] #app {
+      background: var(--color-surface-1, #f6f8fa);
+      border: 1px solid var(--color-border-0, #d0d7de);
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module" src="/src/tickerDetail.ts"></script>
+</body>
+</html>

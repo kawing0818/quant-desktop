@@ -96,8 +96,9 @@ describe('createLogGate', () => {
 });
 
 describe('windowSource', () => {
-  it('按页面路径区分主窗口与行情条', () => {
+  it('按页面路径区分主窗口、行情条与悬浮详情窗', () => {
     expect(windowSource('/ticker.html')).toBe('ticker');
+    expect(windowSource('/ticker-detail.html')).toBe('ticker-detail');
     expect(windowSource('/index.html')).toBe('main');
     expect(windowSource('/')).toBe('main');
     // 只是名字里带 ticker 的其它页面不能误判

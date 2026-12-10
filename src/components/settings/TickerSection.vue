@@ -9,8 +9,10 @@ import SparklinePreview from './SparklinePreview.vue';
 import { moveByStep } from '@/utils/dragSort';
 import SettingsRow from './SettingsRow.vue';
 import SegmentedControl from './SegmentedControl.vue';
+import HotkeyInput from './HotkeyInput.vue';
 import DragSortList from '@/components/common/DragSortList.vue';
 import { NSwitch } from 'naive-ui';
+import { CircleAlert } from '@lucide/vue';
 
 const settings = useSettingsStore();
 const watchlist = useWatchlistStore();
@@ -200,7 +202,17 @@ const PREVIEW_ROWS = [
   { name: '紫金矿业', price: '19.84', pct: '+1.95%' },
 ];
 
-const previewRows = computed(() => PREVIEW_ROWS.slice(0, settings.tickerItemsPerPage));
+const PREVIEW_INDEX_ROWS = [
+  { name: '上证指数', price: '3382.15', pct: '+0.68%' },
+  { name: '深证成指', price: '10845.60', pct: '+1.12%' },
+];
+
+const previewRows = computed(() => {
+  const pool = settings.tickerShowIndices
+    ? [...PREVIEW_INDEX_ROWS, ...PREVIEW_ROWS]
+    : PREVIEW_ROWS;
+  return pool.slice(0, settings.tickerItemsPerPage);
+});
 
 /** 预览行的方向。以前价与涨跌都写死 up，跌的行会显示成红色，与实物不符。 */
 function rowTone(pct: string): 'up' | 'down' {
@@ -220,6 +232,53 @@ function rowTone(pct: string): 'up' | 'down' {
             :value="settings.tickerVisible"
             aria-label="显示行情条"
             @update:value="settings.setTickerVisible($event)"
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          title="显示/隐藏快捷键"
+          description="全局快捷键，按下即可切换行情条显示或隐藏；退格/Delete 可清除"
+        >
+          <HotkeyInput
+            :model-value="settings.tickerHotkey"
+            label="行情条显示/隐藏快捷键"
+            @update:model-value="settings.setTickerHotkey($event)"
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          title="显示指数"
+          description="将主界面顶部勾选的指数排在自选股前面一起轮播（顺序同步主界面指数设置）"
+        >
+          <NSwitch
+            size="small"
+            :value="settings.tickerShowIndices"
+            aria-label="行情条显示指数"
+            @update:value="settings.setTickerShowIndices($event)"
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          title="显示市场概览"
+          description="在行情条顶部固定显示两市成交额、较昨同期及涨跌平家数"
+        >
+          <NSwitch
+            size="small"
+            :value="settings.tickerShowOverview"
+            aria-label="行情条显示市场概览"
+            @update:value="settings.setTickerShowOverview($event)"
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          title="悬停显示行情图表"
+          description="鼠标悬停在行情条的股票或指数上时，弹出分时/K 线详情浮窗"
+        >
+          <NSwitch
+            size="small"
+            :value="settings.tickerHoverDetail"
+            aria-label="悬停行情条显示行情图表"
+            @update:value="settings.setTickerHoverDetail($event)"
           />
         </SettingsRow>
 
@@ -338,6 +397,17 @@ function rowTone(pct: string): 'up' | 'down' {
       <div class="preview-wrap">
         <div class="preview" :class="{ transparent: settings.tickerTransparent }">
           <div class="preview-pill" :class="{ bare: settings.tickerTransparent }">
+            <div v-if="settings.tickerShowOverview" class="preview-overview" :class="{ bare: settings.tickerTransparent }">
+              <div class="preview-ov-line">
+                <span><span class="ov-muted">两市</span> 1.67万亿</span>
+                <span><span class="ov-muted">较昨</span> <span class="up">+2455亿</span></span>
+              </div>
+              <div class="preview-ov-line">
+                <span class="up">涨 4558</span>
+                <span class="ov-muted">平 106</span>
+                <span class="down">跌 722</span>
+              </div>
+            </div>
             <div
               v-for="row in previewRows"
               :key="row.name"
@@ -362,6 +432,11 @@ function rowTone(pct: string): 'up' | 'down' {
           </div>
         </div>
       </div>
+    </div>
+
+    <div v-if="settings.tickerHotkeyError" class="note">
+      <CircleAlert :size="12" aria-hidden="true" />
+      <span>{{ settings.tickerHotkeyError }}，原快捷键保持不变。</span>
     </div>
 
     <div class="card">
@@ -542,6 +617,32 @@ function rowTone(pct: string): 'up' | 'down' {
 }
 .up { color: var(--color-up); }
 .down { color: var(--color-down); }
+.preview-overview {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-bottom: 4px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--color-border-0);
+  font-size: 10px;
+  line-height: 1.35;
+  font-family: var(--font-mono);
+  min-width: 196px;
+}
+.preview-overview.bare {
+  border-bottom-color: rgba(128, 128, 128, 0.28);
+}
+.preview-ov-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  white-space: nowrap;
+  color: var(--color-text-primary);
+}
+.ov-muted {
+  color: var(--color-text-tertiary);
+  font-family: var(--font-sans);
+}
 
 .range-toolbar {
   display: flex;

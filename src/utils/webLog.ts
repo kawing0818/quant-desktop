@@ -17,11 +17,13 @@ export const MAX_MESSAGE_CHARS = 4000;
 const GATE_CAPACITY = 200;
 
 export type WebLogLevel = 'error' | 'warn' | 'info' | 'debug';
-export type WebLogSource = 'main' | 'ticker';
+export type WebLogSource = 'main' | 'ticker' | 'ticker-detail';
 
-/** 两个窗口共用一份日志文件；从页面路径判断当前是哪一个。 */
+/** 三个窗口共用一份日志文件；从页面路径判断当前是哪一个。 */
 export function windowSource(pathname: string): WebLogSource {
-  return /(^|\/)ticker\.html$/.test(pathname) ? 'ticker' : 'main';
+  if (/(^|\/)ticker-detail\.html$/.test(pathname)) return 'ticker-detail';
+  if (/(^|\/)ticker\.html$/.test(pathname)) return 'ticker';
+  return 'main';
 }
 
 /** 按字符截断，避免把 emoji / 代理对切一半。 */

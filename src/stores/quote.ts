@@ -9,6 +9,8 @@ export const useQuoteStore = defineStore('quote', () => {
   const quotes = ref<Map<string, Quote>>(new Map());
   const indices = ref<IndexQuote[]>([]);
   const lastUpdate = ref<number>(0);
+  /** 最近一次实时收到 `indices-updated` 推送的 Unix 秒（供指数迷你分时线实时尾点使用）。 */
+  const lastIndicesUpdate = ref<number>(0);
   const error = ref<string | null>(null);
 
   let unlistenQuotes: UnlistenFn | null = null;
@@ -27,6 +29,7 @@ export const useQuoteStore = defineStore('quote', () => {
 
       unlistenIndices = await listen<IndexQuote[]>('indices-updated', (event) => {
         const next = event.payload;
+        lastIndicesUpdate.value = Math.floor(Date.now() / 1000);
         const prev = indices.value;
         // Skip update if data is identical (avoids unnecessary Vue re-renders)
         if (prev.length === next.length && next.every((v, i) =>
@@ -82,5 +85,5 @@ export const useQuoteStore = defineStore('quote', () => {
     return quotes.value.get(`${market}:${code}`);
   }
 
-  return { quotes, indices, lastUpdate, error, startListening, stopListening, getQuote };
+  return { quotes, indices, lastUpdate, lastIndicesUpdate, error, startListening, stopListening, getQuote };
 });

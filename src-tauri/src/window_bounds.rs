@@ -448,6 +448,102 @@ fn bottom_right_in(area: &WorkArea, size: (u32, u32), margin: i32) -> (i32, i32)
     )
 }
 
+/// 悬浮详情窗相对锚点窗口（行情条）的智能定位（物理像素）。
+///
+/// 优先级：上方（默认贴在右下角时最自然） → 下方 → 左侧 → 右侧 → 工作区并集兜底钳制。
+/// 每个方向都先按锚点对齐并沿垂直轴夹入所在工作区，只要整块浮窗被工作区并集
+/// 完整覆盖即采用 —— 保证不遮挡行情条、也不超出屏幕或钻进任务栏。
+pub(crate) fn resolve_popover_position(
+    anchor_pos: (i32, i32),
+    anchor_size: (u32, u32),
+    popup_size: (u32, u32),
+    areas: &[WorkArea],
+    gap: i32,
+) -> Option<(i32, i32)> {
+    if areas.is_empty() {
+        return None;
+    }
+    let ax = anchor_pos.0 as i64;
+    let ay = anchor_pos.1 as i64;
+    let aw = anchor_size.0 as i64;
+    let ah = anchor_size.1 as i64;
+    let pw = popup_size.0 as i64;
+    let ph = popup_size.1 as i64;
+    let g = gap as i64;
+
+    // 找包含锚点中心（或离它最近）的工作区，用作水平/垂直对齐的参考边界。
+    let cx = ax + aw / 2;
+    let cy = ay + ah / 2;
+    let host = areas
+        .iter()
+        .min_by_key(|a| {
+            let dx = axis_distance(cx, a.x as i64, a.x as i64 + a.w as i64);
+            let dy = axis_distance(cy, a.y as i64, a.y as i64 + a.h as i64);
+            dx * dx + dy * dy
+        })
+        .copied()?;
+
+    let host_right = host.x as i64 + host.w as i64;
+    let host_bottom = host.y as i64 + host.h as i64;
+
+    // 上/下摆放时优先与锚点右缘对齐（默认右下角时视觉最稳），再夹进工作区水平范围。
+    let align_x = (ax + aw - pw).clamp(host.x as i64, (host_right - pw).max(host.x as i64));
+    // 左/右摆放时优先与锚点底缘对齐，再夹进工作区垂直范围。
+    let align_y = (ay + ah - ph).clamp(host.y as i64, (host_bottom - ph).max(host.y as i64));
+
+    let candidates = [
+        (align_x, ay - ph - g), // 上方
+        (align_x, ay + ah + g), // 下方
+        (ax - pw - g, align_y), // 左侧
+        (ax + aw + g, align_y), // 右侧
+    ];
+
+    for (x, y) in candidates {
+        let rect = Rect { x, y, w: pw, h: ph };
+        if covered(rect, areas) {
+            return Some((x as i32, y as i32));
+        }
+    }
+
+    // 四个方向都放不下（极小屏幕等）：退回最小位移钳制。
+    clamp_rect((align_x as i32, (ay - ph - g) as i32), popup_size, areas)
+}
+
+/// 把悬浮详情窗摆放到行情条旁边（按锚点所在显示器的缩放换算物理尺寸）。
+pub(crate) fn position_popover_near(
+    anchor: &tauri::WebviewWindow,
+    popup: &tauri::WebviewWindow,
+    logical_size: (u32, u32),
+) {
+    let Ok(pos) = anchor.outer_position() else {
+        return;
+    };
+    let Ok(size) = anchor.outer_size() else {
+        return;
+    };
+    let areas = work_areas(anchor);
+    if areas.is_empty() {
+        return;
+    }
+    let center = (pos.x + size.width as i32 / 2, pos.y + size.height as i32 / 2);
+    let scale = nearest_monitor_scale(anchor, center)
+        .unwrap_or_else(|| anchor.scale_factor().unwrap_or(1.0));
+    let popup_phys = (
+        (logical_size.0 as f64 * scale).round().max(1.0) as u32,
+        (logical_size.1 as f64 * scale).round().max(1.0) as u32,
+    );
+    let gap = (6.0 * scale).round() as i32;
+    if let Some((x, y)) = resolve_popover_position(
+        (pos.x, pos.y),
+        (size.width, size.height),
+        popup_phys,
+        &areas,
+        gap,
+    ) {
+        let _ = popup.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+}
+
 /// 停止移动多久后才认为手势结束（毫秒）。
 ///
 /// X11/macOS 拿不到可靠的「拖拽结束」信号，只能靠静默判定。阈值太短会在
@@ -911,5 +1007,48 @@ mod tests {
 
         drop(db);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn popover_prefers_above_anchor_aligned_right() {
+        let areas = [area(0, 0, 1920, 1040)];
+        // 行情条在默认右下角 (1690, 990) 大小 220×40，浮窗 560×380，间距 6
+        let pos = resolve_popover_position((1690, 990), (220, 40), (560, 380), &areas, 6);
+        assert_eq!(pos, Some((1350, 604)));
+    }
+
+    #[test]
+    fn popover_falls_back_below_when_anchor_near_top() {
+        let areas = [area(0, 0, 1920, 1040)];
+        // 行情条贴近顶边 (1690, 10)，上方空间不够 380，应落到下方
+        let pos = resolve_popover_position((1690, 10), (220, 40), (560, 380), &areas, 6);
+        assert_eq!(pos, Some((1350, 56)));
+    }
+
+    #[test]
+    fn popover_falls_back_left_or_right_when_vertical_space_tight() {
+        // 矮屏 1920×420：行情条在中间 y=200，上下都装不下 380px，左右放得下
+        let areas = [area(0, 0, 1920, 420)];
+        let left = resolve_popover_position((1600, 200), (220, 40), (560, 380), &areas, 6);
+        assert_eq!(left, Some((1034, 0)));
+
+        let right = resolve_popover_position((20, 200), (220, 40), (560, 380), &areas, 6);
+        assert_eq!(right, Some((246, 0)));
+    }
+
+    #[test]
+    fn popover_clamps_horizontally_when_anchor_at_left_edge() {
+        let areas = [area(0, 0, 1920, 1040)];
+        // 行情条在左下角 (10, 990)，右对齐会出左边界，应夹回 x=0
+        let pos = resolve_popover_position((10, 990), (220, 40), (560, 380), &areas, 6);
+        assert_eq!(pos, Some((0, 604)));
+    }
+
+    #[test]
+    fn popover_returns_none_without_monitors() {
+        assert_eq!(
+            resolve_popover_position((100, 100), (220, 40), (560, 380), &[], 6),
+            None
+        );
     }
 }

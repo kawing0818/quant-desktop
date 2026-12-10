@@ -117,6 +117,16 @@ pub struct MarketOverview {
     pub concept: Vec<SectorItem>,
 }
 
+/// 市场概览轻量汇总(供行情条展示，不含行业/概念板块榜单)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketSummary {
+    pub turnover: f64,
+    pub turnover_delta: Option<f64>,
+    pub up: u32,
+    pub down: u32,
+    pub flat: u32,
+}
+
 // ── Structured Error Type ──
 
 /// Unified application error type replacing ad-hoc String errors.

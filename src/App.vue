@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, computed, onErrorCaptured } from 'vue';
-import { NConfigProvider, darkTheme, lightTheme, NMessageProvider, type GlobalThemeOverrides } from 'naive-ui';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { NConfigProvider, darkTheme, lightTheme, NMessageProvider } from 'naive-ui';
+import { buildNaiveThemeOverrides } from '@/utils/naiveTheme';
 import { useSettingsStore } from '@/stores/settings';
 import { useWatchlistStore } from '@/stores/watchlist';
 import { useQuoteStore } from '@/stores/quote';
@@ -55,60 +57,9 @@ onErrorCaptured((err, instance, info) => {
  * （derive 出 hover/pressed），CSS 变量在它那里只是不透明字符串，塞进去算不出来。
  * 现有代码里的 primaryColor 已经是这个写法，保持一致。
  */
-const themeOverrides = computed<GlobalThemeOverrides>(() => {
-  const isDark = settings.theme === 'dark';
-  const c = isDark
-    ? {
-        border0: '#1e293b',
-        textPrimary: '#e6edf3',
-        textTertiary: '#6e7681',
-        primary: '#58a6ff',
-        primaryHover: '#79b8ff',
-        primaryPressed: '#388bfd',
-        error: '#f85149',
-        errorHover: '#ff7b72',
-        errorPressed: '#d13a33',
-        accentDim: 'rgba(88, 166, 255, 0.12)',
-      }
-    : {
-        border0: '#d0d7de',
-        textPrimary: '#1f2328',
-        textTertiary: '#8b949e',
-        primary: '#0969da',
-        primaryHover: '#2180e0',
-        primaryPressed: '#085bb8',
-        error: '#d1242f',
-        errorHover: '#e5484d',
-        errorPressed: '#a40e26',
-        accentDim: 'rgba(9, 105, 218, 0.08)',
-      };
+const themeOverrides = computed(() => buildNaiveThemeOverrides(settings.theme === 'dark'));
 
-  return {
-    common: {
-      primaryColor: c.primary,
-      primaryColorHover: c.primaryHover,
-      primaryColorPressed: c.primaryPressed,
-      primaryColorSuppl: c.primary,
-      infoColor: c.primary,
-      infoColorHover: c.primaryHover,
-      infoColorPressed: c.primaryPressed,
-      infoColorSuppl: c.primary,
-      errorColor: c.error,
-      errorColorHover: c.errorHover,
-      errorColorPressed: c.errorPressed,
-      errorColorSuppl: c.error,
-      borderColor: c.border0,
-      dividerColor: c.border0,
-      // 正文与标题用主文字色；弱化文字用 tertiary 而不是 naive-ui 默认的
-      // 「主色叠透明度」—— 那套算法在深色底上会压到 3:1 以下
-      textColorBase: c.textPrimary,
-      textColor1: c.textPrimary,
-      textColor2: c.textPrimary,
-      textColor3: c.textTertiary,
-      hoverColor: c.accentDim,
-    },
-  };
-});
+let unlistenTickerVis: UnlistenFn | null = null;
 
 onMounted(async () => {
   try {
@@ -120,6 +71,9 @@ onMounted(async () => {
     settings.applyColorScheme(settings.colorScheme);
     await watchlist.fetchWatchlist();
     await quote.startListening();
+    unlistenTickerVis = await listen<boolean>('ticker-visibility-changed', (event) => {
+      settings.applyRemoteSetting('ticker_visible', event.payload ? '1' : '0');
+    });
     initReady.value = true;
 
     // Startup update check (non-blocking, gated by trading session)
@@ -131,6 +85,8 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  unlistenTickerVis?.();
+  unlistenTickerVis = null;
   quote.stopListening();
 });
 

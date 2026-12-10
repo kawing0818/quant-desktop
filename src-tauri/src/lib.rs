@@ -269,6 +269,167 @@ static THEME_PINNED: std::sync::atomic::AtomicBool =
 #[derive(Debug, Clone, Copy)]
 pub struct PortableMode(pub bool);
 
+/// 行情条悬停详情浮窗的目标标的。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct TickerDetailTarget {
+    pub kind: String,
+    pub code: String,
+    pub market: String,
+    pub name: String,
+}
+
+/// 悬浮详情窗（`ticker-detail`）的跨窗口协调状态。
+///
+/// 两个独立 webview（`ticker` 与 `ticker-detail`）之间用 Rust 侧的原子代次号
+/// 协调延时关闭，避免移过两窗之间 6px 间隙时闪烁或竞态。
+pub struct TickerDetailState {
+    pub target: std::sync::Mutex<Option<TickerDetailTarget>>,
+    pub visible: std::sync::atomic::AtomicBool,
+    pub hide_generation: AtomicU64,
+    /// 串行化窗口懒创建与显示，避免首次建窗期间连续悬停触发重复建窗。
+    pub op_lock: tokio::sync::Mutex<()>,
+}
+
+impl TickerDetailState {
+    pub fn new() -> Self {
+        Self {
+            target: std::sync::Mutex::new(None),
+            visible: std::sync::atomic::AtomicBool::new(false),
+            hide_generation: AtomicU64::new(0),
+            op_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+}
+
+/// 悬浮详情窗默认逻辑尺寸（宽 × 高）。
+pub const TICKER_DETAIL_WIDTH: u32 = 560;
+pub const TICKER_DETAIL_HEIGHT: u32 = 380;
+
+/// 懒创建（首次悬停）并显示/更新 `ticker-detail` 悬浮窗。
+///
+/// 必须经由 `async` 命令在后台线程调用：Windows 上若在同步命令（主线程）里
+/// 调用 `WebviewWindowBuilder::build()`，会与主线程消息循环自锁并卡死全部 IPC。
+pub async fn show_ticker_detail(
+    app: &tauri::AppHandle,
+    target: TickerDetailTarget,
+) -> Result<(), String> {
+    let state = app.state::<Arc<TickerDetailState>>().inner().clone();
+    // 取消任何在途的延时隐藏，并记下本次展示代次；若建窗期间指针已移出或开始拖拽，
+    // hide/schedule_hide 会递增代次号，建完后直接放弃弹出。
+    let my_gen = state.hide_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    {
+        let mut guard = state.target.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(target.clone());
+    }
+
+    let _op_guard = state.op_lock.lock().await;
+    if state.hide_generation.load(Ordering::SeqCst) != my_gen {
+        return Ok(());
+    }
+
+    let popup = if let Some(existing) = app.get_webview_window("ticker-detail") {
+        existing
+    } else {
+        let app_handle = app.clone();
+        // WebviewWindowBuilder::build 会阻塞等待主线程建好 WebView2，丢进 blocking 池。
+        let win = tauri::async_runtime::spawn_blocking(move || {
+            tauri::WebviewWindowBuilder::new(
+                &app_handle,
+                "ticker-detail",
+                tauri::WebviewUrl::App("ticker-detail.html".into()),
+            )
+            .title("QuantDesktop Detail")
+            .inner_size(TICKER_DETAIL_WIDTH as f64, TICKER_DETAIL_HEIGHT as f64)
+            .decorations(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .focused(false)
+            .visible(false)
+            .transparent(true)
+            .drag_and_drop(false)
+            .build()
+            .map_err(|e| format!("Failed to create ticker-detail window: {}", e))
+        })
+        .await
+        .map_err(|e| format!("Failed to join ticker-detail builder task: {}", e))??;
+
+        #[cfg(target_os = "windows")]
+        {
+            let _ = win.set_shadow(false);
+        }
+        set_ticker_size(&win, TICKER_DETAIL_WIDTH, TICKER_DETAIL_HEIGHT);
+        win
+    };
+
+    if state.hide_generation.load(Ordering::SeqCst) != my_gen {
+        return Ok(());
+    }
+
+    if let Some(ticker) = app.get_webview_window("ticker") {
+        window_bounds::position_popover_near(
+            &ticker,
+            &popup,
+            (TICKER_DETAIL_WIDTH, TICKER_DETAIL_HEIGHT),
+        );
+    }
+
+    let was_visible = state.visible.swap(true, Ordering::SeqCst);
+    events::emit_or_warn(app, "ticker-detail-target", &target);
+    if !was_visible {
+        // 必须走 `popup.show()` 而非裸调 Win32 `ShowWindow`：tao 内部用
+        // `WindowFlags::VISIBLE` 跟踪显隐，绕过它后下一次改窗口标志（如置顶）
+        // 会按旧标志把窗口重新藏掉。先临时 `set_focusable(false)`（Windows 下
+        // 加 `WS_EX_NOACTIVATE`）让 `show()` 不抢占其他软件焦点，显完再恢复，
+        // 最后在主线程队列尾部补 `WS_EX_TOOLWINDOW`。
+        let _ = popup.set_focusable(false);
+        popup.show().map_err(|e| e.to_string())?;
+        let _ = popup.set_always_on_top(true);
+        let _ = popup.set_skip_taskbar(true);
+        let _ = popup.set_focusable(true);
+        let popup_for_style = popup.clone();
+        let _ = app.run_on_main_thread(move || {
+            apply_tool_window_style(&popup_for_style);
+        });
+        events::emit_or_warn(app, "ticker-detail-visibility", true);
+    }
+    Ok(())
+}
+
+/// 取消尚未触发的延时隐藏（指针移入浮窗时调用）。
+pub fn cancel_hide_ticker_detail(app: &tauri::AppHandle) {
+    let state = app.state::<Arc<TickerDetailState>>();
+    state.hide_generation.fetch_add(1, Ordering::SeqCst);
+}
+
+/// 延时隐藏悬浮详情窗：若 `delay_ms` 内没有新的 show / cancel，则真正隐藏。
+pub fn schedule_hide_ticker_detail(app: &tauri::AppHandle, delay_ms: u64) {
+    let state = app.state::<Arc<TickerDetailState>>().inner().clone();
+    let gen = state.hide_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let handle = app.clone();
+    let delay = delay_ms.clamp(50, 2000);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        if state.hide_generation.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        hide_ticker_detail_now(&handle);
+    });
+}
+
+/// 立即隐藏悬浮详情窗（拖拽开始、行情条隐藏、按 Esc 或点击关闭时调用）。
+pub fn hide_ticker_detail_now(app: &tauri::AppHandle) {
+    let state = app.state::<Arc<TickerDetailState>>();
+    state.hide_generation.fetch_add(1, Ordering::SeqCst);
+    let was_visible = state.visible.swap(false, Ordering::SeqCst);
+    if let Some(popup) = app.get_webview_window("ticker-detail") {
+        let _ = popup.hide();
+    }
+    if was_visible {
+        events::emit_or_warn(app, "ticker-detail-visibility", false);
+    }
+}
+
 /// 把主窗口显示出来并聚焦 —— 托盘(菜单项与左键)和行情条的
 /// `show_main_window` 命令共用这一份实现。
 ///
@@ -357,8 +518,10 @@ pub fn set_ticker_visible(
         .ok_or_else(|| "Ticker window not found".to_string())?;
 
     if !visible {
+        hide_ticker_detail_now(app);
         window.hide().map_err(|e| e.to_string())?;
         let _ = db.set_setting(keys::TICKER_VISIBLE, "0");
+        events::emit_or_warn(app, "ticker-visibility-changed", false);
         return Ok(());
     }
 
@@ -378,6 +541,7 @@ pub fn set_ticker_visible(
     window_bounds::restore_ticker_position(&window, db, height);
 
     let _ = db.set_setting(keys::TICKER_VISIBLE, "1");
+    events::emit_or_warn(app, "ticker-visibility-changed", true);
     Ok(())
 }
 
@@ -535,6 +699,7 @@ pub fn run() {
             app.manage(Arc::new(
                 crate::datasource::market::MarketOverviewClient::new(),
             ));
+            app.manage(Arc::new(TickerDetailState::new()));
             app.manage(PortableMode(is_portable));
 
             // 启动顺序：托盘 → 主窗口 show → 代理探测 → 调度器 → 行情条 → 老板键。
@@ -586,7 +751,6 @@ pub fn run() {
                 // 把窗口拉到前台顺带把菜单顶掉了。Linux(gtk) 忽略这个开关，不受影响。
                 .show_menu_on_left_click(false)
                 .on_menu_event({
-                    let db = db.clone();
                     move |app, event| {
                     match event.id().as_ref() {
                         "show" => {
@@ -605,16 +769,7 @@ pub fn run() {
                             events::emit_or_warn(app, "open-settings", ());
                         }
                         "toggle_ticker" => {
-                            let was_visible = app
-                                .get_webview_window("ticker")
-                                .and_then(|w| w.is_visible().ok())
-                                .unwrap_or(false);
-                            // 显示/隐藏的全部细节(置顶、隐藏任务栏、位置还原、
-                            // 可见性落盘)都在 set_ticker_visible 里，与设置页
-                            // 的开关共用同一份实现。
-                            if let Err(e) = set_ticker_visible(app, &db, !was_visible) {
-                                log::warn!("Failed to toggle ticker window: {}", e);
-                            }
+                            hotkey::toggle_ticker_window(app);
                         }
                         #[cfg(not(feature = "store"))]
                         "check_update" => {
@@ -653,6 +808,7 @@ pub fn run() {
                         "quit" => {
                             if let Some(w) = app.get_webview_window("main") { let _ = w.close(); }
                             if let Some(w) = app.get_webview_window("ticker") { let _ = w.close(); }
+                            if let Some(w) = app.get_webview_window("ticker-detail") { let _ = w.close(); }
                             let handle = app.clone();
                             tauri::async_runtime::spawn(async move {
                                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -992,6 +1148,7 @@ pub fn run() {
             commands::settings::get_settings,
             commands::settings::set_setting,
             commands::settings::set_boss_key,
+            commands::settings::set_ticker_hotkey,
             commands::settings::switch_datasource,
             commands::settings::list_datasources,
             commands::settings::list_index_pool,
@@ -1000,11 +1157,17 @@ pub fn run() {
             commands::autostart::get_autostart,
             commands::autostart::set_autostart,
             commands::market::get_market_overview,
+            commands::market::get_market_summary,
             commands::market::get_overview_interval,
             commands::window::show_main_window,
             commands::window::set_ticker_visible,
             commands::window::set_ticker_size,
             commands::window::set_window_theme,
+            commands::window::show_ticker_detail,
+            commands::window::schedule_hide_ticker_detail,
+            commands::window::cancel_hide_ticker_detail,
+            commands::window::hide_ticker_detail_now,
+            commands::window::get_ticker_detail_target,
             commands::updater::check_update,
             commands::updater::install_update,
             commands::updater::is_trading_session,

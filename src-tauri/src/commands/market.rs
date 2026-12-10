@@ -1,8 +1,13 @@
-use tauri::State;
 use std::sync::Arc;
+use std::time::Duration;
+use tauri::{AppHandle, State};
 use crate::datasource::market::MarketOverviewClient;
 use crate::datasource::market_clock::MarketSession;
-use crate::domain::MarketOverview;
+use crate::domain::{MarketOverview, MarketSummary};
+
+/// 轻量汇总缓存有效期：主窗口拉完完整概览后，行情条在这段时间内复用结果，
+/// 不重复打同一批 HTTP 接口。
+const SUMMARY_CACHE_TTL: Duration = Duration::from_secs(15);
 
 /// 市场概览的建议轮询间隔(秒),按时段由 `market_clock` 给出。
 ///
@@ -22,6 +27,7 @@ pub fn get_overview_interval() -> u64 {
 /// IPC 参数来自前端,不能假设它已经被界面校验过。
 #[tauri::command]
 pub async fn get_market_overview(
+    app: AppHandle,
     direction: String,
     top_n: Option<usize>,
     client: State<'_, Arc<MarketOverviewClient>>,
@@ -69,6 +75,16 @@ pub async fn get_market_overview(
         Vec::new()
     });
 
+    let summary = MarketSummary {
+        turnover,
+        turnover_delta,
+        up,
+        down,
+        flat,
+    };
+    client.store_summary(summary.clone());
+    crate::events::emit_or_warn(&app, "market-summary-updated", &summary);
+
     Ok(MarketOverview {
         turnover,
         turnover_delta,
@@ -78,4 +94,45 @@ pub async fn get_market_overview(
         industry,
         concept,
     })
+}
+
+/// 市场概览轻量汇总：仅拉取两市成交额、较昨同期增量与涨跌平家数（跳过行业/概念榜单），
+/// 供行情条顶部展示。若主窗口刚拉过完整概览，直接命中缓存。
+#[tauri::command]
+pub async fn get_market_summary(
+    client: State<'_, Arc<MarketOverviewClient>>,
+) -> Result<MarketSummary, String> {
+    if let Some(cached) = client.cached_summary(SUMMARY_CACHE_TTL) {
+        return Ok(cached);
+    }
+
+    let (turnover, breadth, turnover_delta) = tokio::join!(
+        client.fetch_total_turnover(),
+        client.fetch_market_breadth(),
+        client.fetch_turnover_delta(),
+    );
+
+    let turnover = turnover.unwrap_or_else(|e| {
+        crate::logging::warn_throttled("market.turnover", || {
+            format!("[market] 成交额获取失败,降级为 0: {}", e)
+        });
+        0.0
+    });
+
+    let (up, down, flat) = breadth.unwrap_or_else(|e| {
+        crate::logging::warn_throttled("market.breadth", || {
+            format!("[market] 涨跌家数获取失败,降级为 0: {}", e)
+        });
+        (0, 0, 0)
+    });
+
+    let summary = MarketSummary {
+        turnover,
+        turnover_delta,
+        up,
+        down,
+        flat,
+    };
+    client.store_summary(summary.clone());
+    Ok(summary)
 }

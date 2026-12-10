@@ -248,6 +248,43 @@ describe('派生配置的解析与兜底', () => {
     });
   });
 
+  it('ticker_show_indices / ticker_show_overview / ticker_hover_detail / ticker_hotkey 默认值与写入', async () => {
+    const def = await load({});
+    expect(def.tickerShowIndices).toBe(false);
+    expect(def.tickerShowOverview).toBe(false);
+    expect(def.tickerHoverDetail).toBe(true);
+    expect(def.tickerHotkey).toBe('');
+
+    invokeMock.mockResolvedValue(undefined);
+    emitMock.mockClear();
+
+    await def.setTickerShowIndices(true);
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', { key: 'ticker_show_indices', value: '1' });
+    expect(def.tickerShowIndices).toBe(true);
+
+    await def.setTickerShowOverview(true);
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', { key: 'ticker_show_overview', value: '1' });
+    expect(def.tickerShowOverview).toBe(true);
+
+    await def.setTickerHoverDetail(false);
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', { key: 'ticker_hover_detail', value: '0' });
+    expect(def.tickerHoverDetail).toBe(false);
+
+    await def.setTickerHotkey('Ctrl+Alt+KeyT');
+    expect(invokeMock).toHaveBeenCalledWith('set_ticker_hotkey', { accelerator: 'Ctrl+Alt+KeyT' });
+    expect(def.tickerHotkey).toBe('Ctrl+Alt+KeyT');
+    expect(def.tickerHotkeyError).toBeNull();
+  });
+
+  it('setTickerHotkey 注册失败时保留旧键并记录错误', async () => {
+    const store = await load({ ticker_hotkey: 'Ctrl+Alt+KeyT' });
+    invokeMock.mockRejectedValueOnce('该快捷键已被老板键占用');
+
+    await store.setTickerHotkey('Ctrl+Shift+KeyH');
+    expect(store.tickerHotkey).toBe('Ctrl+Alt+KeyT');
+    expect(store.tickerHotkeyError).toBe('该快捷键已被老板键占用');
+  });
+
   it('布尔型设置只认 "1"/"0"，缺键时取各自默认值', async () => {
     const store = await load({
       market_overview_visible: '0',
