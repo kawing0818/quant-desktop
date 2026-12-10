@@ -34,8 +34,9 @@ onMounted(async () => {
 
 // ── 外链 ──
 const GITHUB_URL = 'https://github.com/Leaderxin/quant-desktop';
-const RELEASES_URL = `${GITHUB_URL}/releases`;
-const CHANGELOG_URL = `${GITHUB_URL}/blob/master/CHANGELOG.md`;
+const FORK_GITHUB_URL = 'https://github.com/kawing0818/quant-desktop';
+const RELEASES_URL = `${FORK_GITHUB_URL}/releases`;
+const CHANGELOG_URL = `${FORK_GITHUB_URL}/blob/master/CHANGELOG.md`;
 // 商店产品页 / 评分页走 ms-windows-store: 协议直开商店客户端；
 // 网页版留作协议未注册时（精简版 Windows 等）的兜底。
 const STORE_WEB_URL = 'https://apps.microsoft.com/detail/9P46MZZDTTZ0';
