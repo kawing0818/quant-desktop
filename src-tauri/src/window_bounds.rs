@@ -22,7 +22,7 @@ pub(crate) struct WorkArea {
 /// 工作区右下角的默认边距（物理像素）。
 const DEFAULT_MARGIN: i32 = 10;
 
-fn work_area_of(monitor: &tauri::Monitor) -> WorkArea {
+pub(crate) fn work_area_of(monitor: &tauri::Monitor) -> WorkArea {
     let wa = monitor.work_area();
     WorkArea {
         x: wa.position.x,
@@ -33,13 +33,109 @@ fn work_area_of(monitor: &tauri::Monitor) -> WorkArea {
 }
 
 /// 当前所有显示器的工作区。取不到时返回空表，调用方必须把空表当成「无法判定」。
-fn work_areas(window: &tauri::WebviewWindow) -> Vec<WorkArea> {
+pub(crate) fn work_areas(window: &tauri::WebviewWindow) -> Vec<WorkArea> {
     match window.available_monitors() {
         Ok(monitors) => monitors.iter().map(work_area_of).collect(),
         Err(e) => {
             log::warn!("[bounds] 读取显示器列表失败: {e}");
             Vec::new()
         }
+    }
+}
+
+/// 主窗口最小合法客户区尺寸（物理像素），低于此值视为异常存档（如最小化缩略尺寸）。
+pub(crate) const MAIN_MIN_WIDTH: u32 = 400;
+pub(crate) const MAIN_MIN_HEIGHT: u32 = 300;
+
+/// 恢复主窗口几何的决策结果（纯数据，便于单测）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MainWindowPlan {
+    /// 物理像素的客户区尺寸；`None` 表示使用 `tauri.conf.json` 默认逻辑尺寸。
+    pub size: Option<(u32, u32)>,
+    /// 物理像素的窗口外框左上角；`None` 表示居中显示。
+    pub position: Option<(i32, i32)>,
+    /// 恢复位置与尺寸后是否最大化。
+    pub maximized: bool,
+}
+
+/// 判断主窗口位置在所有显示器工作区内是否可达，并返回水平重叠最大的宿主工作区。
+///
+/// 与行情条不同，主窗口允许贴边或轻微探出屏幕，只要顶部标题栏仍落在某块工作区
+/// 纵向可用区间内且水平有足够抓手（>= min(w, 120)px）即可，避免副屏负坐标或
+/// Windows 贴左边的 `-7px` 隐形边框被误判为越界。
+fn find_host_work_area(
+    pos: (i32, i32),
+    size: (u32, u32),
+    areas: &[WorkArea],
+) -> Option<WorkArea> {
+    let x = pos.0 as i64;
+    let y = pos.1 as i64;
+    let w = size.0.max(MAIN_MIN_WIDTH) as i64;
+    let min_h_overlap = w.min(120);
+
+    let mut best: Option<(WorkArea, i64)> = None;
+    for &a in areas {
+        let ax = a.x as i64;
+        let ay = a.y as i64;
+        let aw = a.w as i64;
+        let ah = a.h as i64;
+
+        let h_overlap = (x + w).min(ax + aw) - x.max(ax);
+        if h_overlap < min_h_overlap {
+            continue;
+        }
+        // 允许 Windows 顶部隐形边框最多越界 16px，同时要求标题栏未沉到任务栏下方。
+        if y < ay - 16 || y > ay + ah - 40 {
+            continue;
+        }
+        if best.map_or(true, |(_, best_ov)| h_overlap > best_ov) {
+            best = Some((a, h_overlap));
+        }
+    }
+    best.map(|(a, _)| a)
+}
+
+/// 决定主窗口启动首次显示时要应用的尺寸、位置与最大化状态。
+///
+/// - 按**所有显示器工作区**校验位置（支持左/右/上/下副屏及负坐标）；
+/// - 位置失效（如拔掉副屏或最小化残留 `-32000`）时退回居中，但仍保留合法尺寸；
+/// - 存档尺寸大于宿主工作区（如换小屏或老版本 `outer_size` 残留）时夹到工作区上限，
+///   而不是整组丢弃重置为默认值。
+pub(crate) fn resolve_main_window_geometry(
+    saved_size: Option<(u32, u32)>,
+    saved_pos: Option<(i32, i32)>,
+    was_maximized: bool,
+    areas: &[WorkArea],
+    primary: Option<WorkArea>,
+) -> MainWindowPlan {
+    let valid_size = saved_size.filter(|&(w, h)| w >= MAIN_MIN_WIDTH && h >= MAIN_MIN_HEIGHT);
+
+    if areas.is_empty() {
+        let position = saved_pos.filter(|&(x, y)| x.abs() < 30_000 && y.abs() < 30_000);
+        return MainWindowPlan {
+            size: valid_size,
+            position,
+            maximized: was_maximized,
+        };
+    }
+
+    let probe_size = valid_size.unwrap_or((1388, 1009));
+    let host = saved_pos.and_then(|pos| find_host_work_area(pos, probe_size, areas));
+    let (position, target_area) = match (saved_pos, host) {
+        (Some(pos), Some(area)) => (Some(pos), area),
+        _ => (None, primary.unwrap_or(areas[0])),
+    };
+
+    let size = valid_size.map(|(w, h)| {
+        let clamped_w = w.min(target_area.w).max(MAIN_MIN_WIDTH.min(target_area.w));
+        let clamped_h = h.min(target_area.h).max(MAIN_MIN_HEIGHT.min(target_area.h));
+        (clamped_w, clamped_h)
+    });
+
+    MainWindowPlan {
+        size,
+        position,
+        maximized: was_maximized,
     }
 }
 
@@ -1049,6 +1145,132 @@ mod tests {
         assert_eq!(
             resolve_popover_position((100, 100), (220, 40), (560, 380), &[], 6),
             None
+        );
+    }
+
+    #[test]
+    fn main_window_restores_normal_and_left_snapped_positions() {
+        let primary = area(0, 0, 1920, 1040);
+        let areas = [primary];
+
+        assert_eq!(
+            resolve_main_window_geometry(Some((1200, 800)), Some((150, 80)), false, &areas, Some(primary)),
+            MainWindowPlan {
+                size: Some((1200, 800)),
+                position: Some((150, 80)),
+                maximized: false,
+            }
+        );
+
+        // Windows 贴左边时外框 x 约为 -7px，应原样保留而不是夹成 0
+        assert_eq!(
+            resolve_main_window_geometry(Some((960, 1040)), Some((-7, 0)), false, &areas, Some(primary)),
+            MainWindowPlan {
+                size: Some((960, 1040)),
+                position: Some((-7, 0)),
+                maximized: false,
+            }
+        );
+    }
+
+    #[test]
+    fn main_window_restores_on_secondary_monitors_including_negative_coords() {
+        let primary = area(0, 0, 1920, 1040);
+        let left = area(-1920, 0, 1920, 1040);
+        let right_4k = area(1920, 0, 3840, 2100);
+        let areas = [primary, left, right_4k];
+
+        // 左侧负坐标副屏
+        assert_eq!(
+            resolve_main_window_geometry(Some((1400, 900)), Some((-1700, 60)), false, &areas, Some(primary)),
+            MainWindowPlan {
+                size: Some((1400, 900)),
+                position: Some((-1700, 60)),
+                maximized: false,
+            }
+        );
+
+        // 右侧 4K 副屏：窗口比主屏更大，但落在 4K 副屏内，尺寸与位置都应原样保留
+        assert_eq!(
+            resolve_main_window_geometry(Some((2400, 1500)), Some((2100, 120)), true, &areas, Some(primary)),
+            MainWindowPlan {
+                size: Some((2400, 1500)),
+                position: Some((2100, 120)),
+                maximized: true,
+            }
+        );
+    }
+
+    #[test]
+    fn main_window_unplugged_monitor_or_minimized_coords_keeps_clamped_size() {
+        let primary = area(0, 0, 1920, 1040);
+        let areas = [primary];
+
+        // 拔掉副屏后位置失效 → 居中，但保留合法尺寸并按主屏工作区钳制
+        assert_eq!(
+            resolve_main_window_geometry(Some((2200, 900)), Some((2100, 100)), false, &areas, Some(primary)),
+            MainWindowPlan {
+                size: Some((1920, 900)),
+                position: None,
+                maximized: false,
+            }
+        );
+
+        // Windows 最小化残留 (-32000, -32000) → 居中，保留合法尺寸
+        assert_eq!(
+            resolve_main_window_geometry(Some((1280, 820)), Some((-32000, -32000)), false, &areas, Some(primary)),
+            MainWindowPlan {
+                size: Some((1280, 820)),
+                position: None,
+                maximized: false,
+            }
+        );
+    }
+
+    #[test]
+    fn main_window_rejects_too_small_size_and_clamps_oversized_legacy_size() {
+        let primary = area(0, 0, 1920, 1040);
+        let areas = [primary];
+
+        // 异常小尺寸退回默认尺寸（None），但位置合法仍保留
+        assert_eq!(
+            resolve_main_window_geometry(Some((160, 28)), Some((100, 100)), false, &areas, Some(primary)),
+            MainWindowPlan {
+                size: None,
+                position: Some((100, 100)),
+                maximized: false,
+            }
+        );
+
+        // 老版本 outer_size 残留（1936×1056 略超 1920×1040）夹到工作区上限，不丢弃
+        assert_eq!(
+            resolve_main_window_geometry(Some((1936, 1056)), Some((0, 0)), false, &areas, Some(primary)),
+            MainWindowPlan {
+                size: Some((1920, 1040)),
+                position: Some((0, 0)),
+                maximized: false,
+            }
+        );
+    }
+
+    #[test]
+    fn main_window_without_monitors_keeps_sane_saved_geometry() {
+        assert_eq!(
+            resolve_main_window_geometry(Some((1200, 800)), Some((100, 80)), false, &[], None),
+            MainWindowPlan {
+                size: Some((1200, 800)),
+                position: Some((100, 80)),
+                maximized: false,
+            }
+        );
+        // 即使拿不到显示器列表，也过滤掉 Windows 最小化 (-32000, -32000)
+        assert_eq!(
+            resolve_main_window_geometry(Some((1200, 800)), Some((-32000, -32000)), false, &[], None),
+            MainWindowPlan {
+                size: Some((1200, 800)),
+                position: None,
+                maximized: false,
+            }
         );
     }
 }

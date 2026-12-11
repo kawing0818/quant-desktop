@@ -464,60 +464,29 @@ fn restore_main_window_geometry(
     main: &tauri::WebviewWindow,
     db: &Database,
 ) {
-    // Validate against actual monitor geometry — skip saved values
-    // that would place the window off-screen.
-    let (mon_w, mon_h) = main
-        .primary_monitor()
-        .ok()
-        .flatten()
-        .map(|m| {
-            let s = m.size();
-            (s.width as i32, s.height as i32)
-        })
-        .unwrap_or((1920, 1080));
-
-    // Read default window size from tauri.conf.json
+    // tauri.conf.json 中的 width/height 是逻辑像素，兜底时必须以 LogicalSize 应用。
     let (default_w, default_h) = app
         .config()
         .app
         .windows
         .iter()
         .find(|w| w.label == "main")
-        .map(|w| (w.width as u32, w.height as u32))
-        .unwrap_or((1388, 1009));
+        .map(|w| (w.width, w.height))
+        .unwrap_or((1388.0, 1009.0));
 
-    // Restore saved geometry if valid
-    let (mut saved_w, mut saved_h) = (0u32, 0u32);
-    let (mut saved_x, mut saved_y) = (0i32, 0i32);
-    let mut has_size = false;
-    let mut has_pos = false;
+    let saved_size = db
+        .get_setting(keys::WINDOW_WIDTH)
+        .ok()
+        .flatten()
+        .zip(db.get_setting(keys::WINDOW_HEIGHT).ok().flatten())
+        .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)));
 
-    if let Ok(Some(w)) = db.get_setting(keys::WINDOW_WIDTH) {
-        if let Ok(Some(h)) = db.get_setting(keys::WINDOW_HEIGHT) {
-            if let (Ok(w_val), Ok(h_val)) = (w.parse::<u32>(), h.parse::<u32>()) {
-                if w_val >= 400
-                    && w_val <= mon_w as u32
-                    && h_val >= 300
-                    && h_val <= mon_h as u32
-                {
-                    saved_w = w_val;
-                    saved_h = h_val;
-                    has_size = true;
-                }
-            }
-        }
-    }
-    if let Ok(Some(x)) = db.get_setting(keys::WINDOW_X) {
-        if let Ok(Some(y)) = db.get_setting(keys::WINDOW_Y) {
-            if let (Ok(x_val), Ok(y_val)) = (x.parse::<i32>(), y.parse::<i32>()) {
-                if x_val + 200 < mon_w && x_val > -50 && y_val + 100 < mon_h && y_val > -50 {
-                    saved_x = x_val.max(0);
-                    saved_y = y_val.max(0);
-                    has_pos = true;
-                }
-            }
-        }
-    }
+    let saved_pos = db
+        .get_setting(keys::WINDOW_X)
+        .ok()
+        .flatten()
+        .zip(db.get_setting(keys::WINDOW_Y).ok().flatten())
+        .and_then(|(x, y)| Some((x.parse::<i32>().ok()?, y.parse::<i32>().ok()?)));
 
     let was_max = db
         .get_setting(keys::WINDOW_MAXIMIZED)
@@ -526,20 +495,92 @@ fn restore_main_window_geometry(
         .map(|v| v == "1")
         .unwrap_or(false);
 
-    if was_max {
-        let w = if has_size { saved_w } else { default_w };
-        let h = if has_size { saved_h } else { default_h };
-        let _ = main.set_size(tauri::PhysicalSize::new(w, h));
-        let _ = main.maximize();
-    } else if has_pos {
-        let w = if has_size { saved_w } else { default_w };
-        let h = if has_size { saved_h } else { default_h };
-        let _ = main.set_size(tauri::PhysicalSize::new(w, h));
-        let _ = main.set_position(tauri::PhysicalPosition::new(saved_x, saved_y));
-    } else {
-        // No saved geometry: use config defaults and center
-        let _ = main.set_size(tauri::PhysicalSize::new(default_w, default_h));
+    let areas = window_bounds::work_areas(main);
+    let primary = main
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| window_bounds::work_area_of(&m));
+
+    let plan = window_bounds::resolve_main_window_geometry(
+        saved_size,
+        saved_pos,
+        was_max,
+        &areas,
+        primary,
+    );
+
+    log::info!(
+        "[window] 恢复主窗口几何: saved_pos={:?} saved_size={:?} was_max={} -> {:?}",
+        saved_pos,
+        saved_size,
+        was_max,
+        plan
+    );
+
+    // 有目标位置时先移到目标显示器再设尺寸，避免跨不同 DPI 屏幕移动时
+    // Windows WM_DPICHANGED 把刚设好的物理尺寸二次缩放。
+    if let Some((x, y)) = plan.position {
+        let _ = main.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+
+    match plan.size {
+        Some((w, h)) => {
+            let _ = main.set_size(tauri::PhysicalSize::new(w, h));
+        }
+        None => {
+            let _ = main.set_size(tauri::LogicalSize::new(default_w, default_h));
+        }
+    }
+
+    if plan.position.is_none() {
         let _ = main.center();
+    }
+
+    if plan.maximized {
+        let _ = main.maximize();
+    }
+}
+
+/// 持久化主窗口的当前几何（位置、客户区尺寸与最大化状态）。
+///
+/// `CloseRequested` 与 `Moved`/`Resized` 去抖共用这一份实现，避免两处口径漂移：
+/// - 隐藏或最小化时跳过（Windows 最小化时 `outer_position` 为 `(-32000, -32000)`）；
+/// - 最大化时只更新 `window_maximized = "1"`，不覆写常规窗口的 `window_x/y/width/height`；
+/// - 尺寸统一保存 `inner_size()`，与恢复时的 `set_size(PhysicalSize)` 口径对称
+///   （若存 `outer_size()`，每次重启都会多加一圈标题栏和边框）。
+fn save_main_window_geometry(main: &tauri::WebviewWindow, db: &Database) {
+    if !main.is_visible().unwrap_or(false) || main.is_minimized().unwrap_or(false) {
+        return;
+    }
+
+    let is_max = main.is_maximized().unwrap_or(false);
+    if let Err(e) = db.set_setting(keys::WINDOW_MAXIMIZED, if is_max { "1" } else { "0" }) {
+        log::warn!("Failed to save window_maximized: {}", e);
+    }
+    if is_max {
+        return;
+    }
+
+    if let Ok(pos) = main.outer_position() {
+        if let Err(e) = db.set_setting(keys::WINDOW_X, &pos.x.to_string()) {
+            log::warn!("Failed to save window_x: {}", e);
+        }
+        if let Err(e) = db.set_setting(keys::WINDOW_Y, &pos.y.to_string()) {
+            log::warn!("Failed to save window_y: {}", e);
+        }
+    }
+    if let Ok(size) = main.inner_size() {
+        if size.width >= window_bounds::MAIN_MIN_WIDTH
+            && size.height >= window_bounds::MAIN_MIN_HEIGHT
+        {
+            if let Err(e) = db.set_setting(keys::WINDOW_WIDTH, &size.width.to_string()) {
+                log::warn!("Failed to save window_width: {}", e);
+            }
+            if let Err(e) = db.set_setting(keys::WINDOW_HEIGHT, &size.height.to_string()) {
+                log::warn!("Failed to save window_height: {}", e);
+            }
+        }
     }
 }
 
@@ -980,30 +1021,7 @@ pub fn run() {
                     match event {
                         tauri::WindowEvent::CloseRequested { api, .. } => {
                             api.prevent_close();
-                            let is_min = main_clone.is_minimized().unwrap_or(false);
-                            let is_vis = main_clone.is_visible().unwrap_or(false);
-                            if is_vis && !is_min {
-                                let is_max = main_clone.is_maximized().unwrap_or(false);
-                                let _ = db_clone.set_setting(keys::WINDOW_MAXIMIZED, if is_max { "1" } else { "0" });
-                                if !is_max {
-                                    if let Ok(pos) = main_clone.outer_position() {
-                                        if let Err(e) = db_clone.set_setting(keys::WINDOW_X, &pos.x.to_string()) {
-                                            log::warn!("Failed to save window_x on close: {}", e);
-                                        }
-                                        if let Err(e) = db_clone.set_setting(keys::WINDOW_Y, &pos.y.to_string()) {
-                                            log::warn!("Failed to save window_y on close: {}", e);
-                                        }
-                                    }
-                                }
-                                if let Ok(size) = main_clone.outer_size() {
-                                    if let Err(e) = db_clone.set_setting(keys::WINDOW_WIDTH, &size.width.to_string()) {
-                                        log::warn!("Failed to save window_width on close: {}", e);
-                                    }
-                                    if let Err(e) = db_clone.set_setting(keys::WINDOW_HEIGHT, &size.height.to_string()) {
-                                        log::warn!("Failed to save window_height on close: {}", e);
-                                    }
-                                }
-                            }
+                            save_main_window_geometry(&main_clone, &db_clone);
                             let _ = main_clone.hide();
                         }
                         tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
@@ -1025,16 +1043,9 @@ pub fn run() {
                                 if counter.load(Ordering::SeqCst) != count {
                                     return;
                                 }
-                                if let Ok(pos) = main.outer_position() {
-                                    let _ = db.set_setting(keys::WINDOW_X, &pos.x.to_string());
-                                    let _ = db.set_setting(keys::WINDOW_Y, &pos.y.to_string());
-                                }
-                                if let Ok(size) = main.outer_size() {
-                                    if size.width > 0 && size.height > 0 {
-                                        let _ = db.set_setting(keys::WINDOW_WIDTH, &size.width.to_string());
-                                        let _ = db.set_setting(keys::WINDOW_HEIGHT, &size.height.to_string());
-                                    }
-                                }
+                                // 醒来后再次检查可见/最小化/最大化状态，避免最小化期间
+                                // 把 Windows 的 (-32000, -32000) 或最大化尺寸写进库里。
+                                save_main_window_geometry(&main, &db);
                             });
                         }
                         _ => {}
