@@ -60,6 +60,7 @@ onErrorCaptured((err, instance, info) => {
 const themeOverrides = computed(() => buildNaiveThemeOverrides(settings.theme === 'dark'));
 
 let unlistenTickerVis: UnlistenFn | null = null;
+let unlistenSettings: UnlistenFn | null = null;
 
 onMounted(async () => {
   try {
@@ -74,6 +75,11 @@ onMounted(async () => {
     unlistenTickerVis = await listen<boolean>('ticker-visibility-changed', (event) => {
       settings.applyRemoteSetting('ticker_visible', event.payload ? '1' : '0');
     });
+    // 同步来自其他窗口（如行情条详情浮窗里的分时最近均线开关）的设置变更；
+    // applyRemoteSetting 同值早退、不写库不重播，收到主窗口自己的广播也是安全 no-op。
+    unlistenSettings = await listen<{ key: string; value: string }>('settings-changed', (event) => {
+      settings.applyRemoteSetting(event.payload.key, event.payload.value);
+    });
     initReady.value = true;
 
     // Startup update check (non-blocking, gated by trading session)
@@ -87,6 +93,8 @@ onMounted(async () => {
 onUnmounted(() => {
   unlistenTickerVis?.();
   unlistenTickerVis = null;
+  unlistenSettings?.();
+  unlistenSettings = null;
   quote.stopListening();
 });
 

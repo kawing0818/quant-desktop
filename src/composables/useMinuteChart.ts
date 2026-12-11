@@ -12,12 +12,21 @@ import type {
   IndicatorDrawParams,
   YAxisOverride,
 } from 'klinecharts';
-import type { MinuteData, VolumeCompareData } from '@/types';
+import type { KLineData, MinuteData, VolumeCompareData } from '@/types';
 import { useSettingsStore } from '@/stores/settings';
 import { hexToRgba } from '@/utils/color';
 import { formatCapitalDelta, formatVolumeCompact } from '@/utils/format';
 import { mapMinuteBars, sessionKeyOf, sessionPrevClose, sessionUpdate, visibleMinuteBars } from '@/utils/minuteBars';
 import { adaptiveRange, inferBarMinutes, minuteAxisLayout, percentText, sessionFits, sessionTicks } from '@/utils/minuteAxis';
+import {
+  computeDailyMAs,
+  expandRangeWithNearbyMAs,
+  extractPriorDailyCloses,
+  layoutNearbyMaPills,
+  selectNearbyMAs,
+  type DailyMaLevel,
+  type NearbyMaPair,
+} from '@/utils/nearbyMa';
 import { minuteSubPaneHeights, subPaneHeight } from '@/utils/paneSize';
 import { attachVolumeCompare, calcCompareAxisBounds, type VolumeCompareFields } from '@/utils/volumeCompare';
 import { useChartCore } from './useChartCore';
@@ -25,6 +34,8 @@ import { useChartCore } from './useChartCore';
 const CANDLE_PANE = 'candle_pane';
 /** 均价线指标名 — 注册一次，所有分时图共用 */
 const AVG_PRICE_INDICATOR = 'MINUTE_AVG_PRICE';
+/** 分时图上下最近日线均线叠加指标（仅在设置开启时挂载） */
+const NEARBY_MA_INDICATOR = 'MINUTE_NEARBY_MA';
 /** 成交量副图 pane — 与 K 线的 sub_indicator_pane 分开，互不干扰 */
 const VOLUME_PANE_ID = 'minute_volume_pane';
 /** 今昨成交比副图 pane — 排在成交量副图下方 */
@@ -32,6 +43,93 @@ const COMPARE_PANE_ID = 'minute_volume_compare_pane';
 const COMPARE_CUM_INDICATOR = 'VOL_COMPARE_CUM';
 const COMPARE_RATIO_INDICATOR = 'VOL_COMPARE_RATIO';
 const COMPARE_RATIO_AXIS_ID = 'minute_compare_ratio';
+
+/** 日 K 线缓存（模块级）：切回分时或行情条浮窗反复悬停同一标的时免重复 IPC */
+const DAILY_CACHE_TTL_MS = 30 * 60_000;
+const DAILY_CACHE_MAX = 64;
+const dailyBarsCache = new Map<string, { bars: KLineData[]; fetchedAt: number }>();
+const dailyBarsInflight = new Map<string, Promise<KLineData[]>>();
+
+/** 供单测在用例间清理日 K 缓存 */
+export function clearMinuteNearbyMaCache() {
+  dailyBarsCache.clear();
+  dailyBarsInflight.clear();
+}
+
+function dailyCacheKey(datasource: string, market: string, code: string): string {
+  return `${datasource}:${market}:${code}`;
+}
+
+function readFreshDailyCache(key: string): KLineData[] | null {
+  const entry = dailyBarsCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.fetchedAt > DAILY_CACHE_TTL_MS) {
+    dailyBarsCache.delete(key);
+    return null;
+  }
+  return entry.bars;
+}
+
+function fetchDailyBarsCached(datasource: string, code: string, market: string): Promise<KLineData[]> {
+  const key = dailyCacheKey(datasource, market, code);
+  const cached = readFreshDailyCache(key);
+  if (cached) return Promise.resolve(cached);
+
+  const pending = dailyBarsInflight.get(key);
+  if (pending) return pending;
+
+  const req = invoke<KLineData[]>('get_kline', {
+    code,
+    market,
+    period: 'daily',
+    count: 150,
+  })
+    .then((bars) => {
+      const list = Array.isArray(bars) ? bars : [];
+      if (list.length > 0) {
+        dailyBarsCache.set(key, { bars: list, fetchedAt: Date.now() });
+        while (dailyBarsCache.size > DAILY_CACHE_MAX) {
+          const oldest = dailyBarsCache.keys().next().value;
+          if (oldest === undefined) break;
+          dailyBarsCache.delete(oldest);
+        }
+      }
+      return list;
+    })
+    .finally(() => {
+      dailyBarsInflight.delete(key);
+    });
+
+  dailyBarsInflight.set(key, req);
+  return req;
+}
+
+interface NearbyMaExtendData {
+  upper: DailyMaLevel | null;
+  lower: DailyMaLevel | null;
+  prevClose: number;
+  lineColors: string[];
+  isDark: boolean;
+  badgeBg: string;
+}
+
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
 
 interface CompareThemePalette {
   todayColor: string;
@@ -72,6 +170,146 @@ registerIndicator({
     dataList.map((bar) => ({
       avgPrice: typeof bar.avgPrice === 'number' ? bar.avgPrice : bar.close,
     })),
+});
+
+/**
+ * 分时图「上下最近日线均线」水平参考线指标（画在 candle pane 上）。
+ *
+ * 仅在 `settings.minuteShowNearbyMa` 开启时挂载：
+ * - 在当前纵轴可视范围内的均线画水平虚线 + 右侧贴近价格轴的胶囊标签；
+ * - 偏离过远、未被纳入纵轴的均线不强行压扁分时曲线，改在画布顶/底边缘以
+ *   `↑` / `↓` 虚线框标签提示其价位与涨跌幅。
+ */
+registerIndicator<Record<string, never>, unknown, NearbyMaExtendData>({
+  name: NEARBY_MA_INDICATOR,
+  shortName: '',
+  series: 'price',
+  figures: [],
+  calc: () => [],
+  createTooltipDataSource: () => ({
+    name: '',
+    calcParamsText: '',
+    features: [],
+    legends: [],
+  }),
+  draw: (params: IndicatorDrawParams<Record<string, never>, unknown, NearbyMaExtendData>) => {
+    const { ctx, chart, bounding, yAxis, indicator } = params;
+    const data = indicator.extendData;
+    if (!data || (!data.upper && !data.lower)) return true;
+
+    const precision = chart.getSymbol()?.pricePrecision ?? 2;
+    const topLineLimit = bounding.top + 4;
+    const bottomLineLimit = bounding.top + bounding.height - 4;
+    // 顶部避开蜡烛 tooltip 栏（约 18px）
+    const topPillLimit = bounding.top + 20;
+    const bottomPillLimit = bounding.top + bounding.height - 4;
+    const PILL_H = 16;
+    const PILL_PAD_X = 5;
+    const PILL_RADIUS = 3;
+
+    ctx.save();
+    ctx.font = '10px "JetBrains Mono", "Cascadia Code", Consolas, Menlo, monospace';
+
+    type PreparedLine = {
+      side: 'upper' | 'lower';
+      rawY: number;
+      inRange: boolean;
+      color: string;
+      text: string;
+      desiredY: number;
+      width: number;
+    };
+
+    const prepare = (level: DailyMaLevel | null, side: 'upper' | 'lower'): PreparedLine | null => {
+      if (!level || !Number.isFinite(level.value) || level.value <= 0) return null;
+      const rawY = yAxis.convertToPixel(level.value);
+      if (!Number.isFinite(rawY)) return null;
+      const inRange = rawY >= topLineLimit && rawY <= bottomLineLimit;
+      const color = data.lineColors[level.colorIndex] ?? '#8b949e';
+      const priceText = level.value.toFixed(precision);
+      const pct = data.prevClose > 0 ? percentText(level.value, data.prevClose, 2) : '';
+      const prefix = inRange ? '' : (side === 'upper' ? '↑ ' : '↓ ');
+      const text = pct
+        ? `${prefix}${level.label} ${priceText} (${pct})`
+        : `${prefix}${level.label} ${priceText}`;
+      const width = Math.ceil(ctx.measureText(text).width) + PILL_PAD_X * 2;
+      // upper 标签贴在均线上方、lower 标签贴在均线下方，把两条均线之间（现价活动区）让出来
+      const desiredY = inRange
+        ? (side === 'upper' ? rawY - PILL_H - 2 : rawY + 2)
+        : (side === 'upper' ? topPillLimit : bottomPillLimit - PILL_H);
+      return { side, rawY, inRange, color, text, desiredY, width };
+    };
+
+    const upperItem = prepare(data.upper, 'upper');
+    const lowerItem = prepare(data.lower, 'lower');
+    const items = [upperItem, lowerItem].filter((it): it is PreparedLine => it !== null);
+    if (items.length === 0) {
+      ctx.restore();
+      return true;
+    }
+
+    const layout = layoutNearbyMaPills({
+      upperDesiredY: upperItem?.desiredY ?? null,
+      lowerDesiredY: lowerItem?.desiredY ?? null,
+      pillHeight: PILL_H,
+      minY: topPillLimit,
+      maxBottomY: bottomPillLimit,
+      gap: 2,
+    });
+
+    // 右侧留白避开 inside 价格刻度（如 3,850.25 / 10,500.00）
+    const samplePrice = Math.max(data.prevClose, data.upper?.value ?? 0, data.lower?.value ?? 0);
+    const sampleStr = samplePrice > 0
+      ? samplePrice.toFixed(precision).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+      : '0.00';
+    const rightInset = Math.max(54, Math.ceil(ctx.measureText(sampleStr).width) + 16);
+
+    // 1. 先画水平虚线
+    for (const item of items) {
+      if (!item.inRange) continue;
+      const lineY = Math.round(item.rawY) + 0.5;
+      ctx.save();
+      ctx.strokeStyle = hexToRgba(item.color, data.isDark ? 0.78 : 0.85);
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(bounding.left, lineY);
+      ctx.lineTo(bounding.left + bounding.width, lineY);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 2. 再画标签胶囊（盖在虚线之上，读数清晰）
+    for (const item of items) {
+      const pillY = item.side === 'upper' ? layout.upperY : layout.lowerY;
+      if (pillY === null) continue;
+      const py = Math.round(pillY);
+      const pillX = Math.max(
+        bounding.left + 50,
+        Math.round(bounding.left + bounding.width - rightInset - item.width),
+      );
+
+      ctx.save();
+      drawRoundedRect(ctx, pillX + 0.5, py + 0.5, item.width - 1, PILL_H - 1, PILL_RADIUS);
+      ctx.fillStyle = data.badgeBg;
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = hexToRgba(item.color, item.inRange ? (data.isDark ? 0.55 : 0.5) : 0.45);
+      if (!item.inRange) {
+        ctx.setLineDash([2, 2]);
+      }
+      ctx.stroke();
+
+      ctx.fillStyle = item.color;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(item.text, pillX + PILL_PAD_X, py + PILL_H / 2 + 0.5);
+      ctx.restore();
+    }
+
+    ctx.restore();
+    return true;
+  },
 });
 
 /**
@@ -447,7 +685,7 @@ export function useMinuteChart(options: {
     resizeObserver.observe(el);
   }
 
-  // ---- 纵轴：价格 + 涨跌幅双刻度 ----
+  // ---- 纵轴：价格 + 涨跌幅双刻度 & 上下最近日线均线 ----
 
   const PERCENT_AXIS_ID = 'minute_percent';
   const BASELINE_OVERLAY_ID = 'minute_prev_close';
@@ -455,9 +693,120 @@ export function useMinuteChart(options: {
   let dataPrevClose: number | null = null;
   let installedPrevClose = 0;
 
+  let dailyBarsForCurrent: KLineData[] = [];
+  let dailyBarsLoadedKey = '';
+  let currentNearbyMAs: NearbyMaPair = { upper: null, lower: null };
+  let lastRenderedMaSig = '';
+
   function prevCloseValue(): number {
     const value = dataPrevClose ?? Number(unref(options.prevClose ?? 0));
     return value > 0 ? value : 0;
+  }
+
+  function recomputeNearbyMAs() {
+    if (!settings.minuteShowNearbyMa || rawBars.length === 0 || dailyBarsForCurrent.length === 0) {
+      currentNearbyMAs = { upper: null, lower: null };
+      return;
+    }
+    const lastBar = rawBars[rawBars.length - 1];
+    const sessionDate = sessionKeyOf(lastBar.timestamp);
+    const priorCloses = extractPriorDailyCloses(dailyBarsForCurrent, sessionDate);
+    const levels = computeDailyMAs(priorCloses, lastBar.close);
+    currentNearbyMAs = selectNearbyMAs(levels, lastBar.close);
+  }
+
+  function nearbyMaSignature(): string {
+    const u = currentNearbyMAs.upper
+      ? `${currentNearbyMAs.upper.period}:${currentNearbyMAs.upper.value.toFixed(4)}`
+      : '-';
+    const l = currentNearbyMAs.lower
+      ? `${currentNearbyMAs.lower.period}:${currentNearbyMAs.lower.value.toFixed(4)}`
+      : '-';
+    return `${u}|${l}|${prevCloseValue().toFixed(4)}|${settings.theme}|${settings.colorScheme}`;
+  }
+
+  function syncNearbyMaIndicator(forceAxisRefresh = false) {
+    const c = chart.value;
+    if (!c) return;
+    const hasLevels = currentNearbyMAs.upper !== null || currentNearbyMAs.lower !== null;
+    const shouldShow = settings.minuteShowNearbyMa && hasLevels;
+    const existing = c.getIndicators({ paneId: CANDLE_PANE, name: NEARBY_MA_INDICATOR });
+
+    if (!shouldShow) {
+      lastRenderedMaSig = '';
+      if (existing.length > 0) {
+        c.removeIndicator({ paneId: CANDLE_PANE, name: NEARBY_MA_INDICATOR });
+      }
+      if (forceAxisRefresh || existing.length > 0) {
+        applyPriceScale(true);
+      }
+      return;
+    }
+
+    const sig = nearbyMaSignature();
+    if (!forceAxisRefresh && existing.length > 0 && sig === lastRenderedMaSig) {
+      return;
+    }
+    lastRenderedMaSig = sig;
+
+    const colors = themeColors();
+    const isDark = settings.theme === 'dark';
+    const extendData: NearbyMaExtendData = {
+      upper: currentNearbyMAs.upper,
+      lower: currentNearbyMAs.lower,
+      prevClose: prevCloseValue(),
+      lineColors: colors.lineColors,
+      isDark,
+      badgeBg: isDark ? 'rgba(22, 27, 34, 0.88)' : 'rgba(255, 255, 255, 0.92)',
+    };
+
+    if (existing.length === 0) {
+      c.createIndicator({
+        name: NEARBY_MA_INDICATOR,
+        paneId: CANDLE_PANE,
+        extendData,
+      } as any, true);
+    } else {
+      c.overrideIndicator({
+        name: NEARBY_MA_INDICATOR,
+        paneId: CANDLE_PANE,
+        extendData,
+      } as any);
+    }
+
+    if (forceAxisRefresh) {
+      applyPriceScale(true);
+    }
+  }
+
+  async function ensureDailyBarsLoaded(epoch: number, forceRefetch = false) {
+    if (!settings.minuteShowNearbyMa) return;
+    const code = unref(options.code);
+    const market = unref(options.market);
+    if (!code || !market) return;
+
+    const ds = settings.activeDatasource;
+    const key = dailyCacheKey(ds, market, code);
+    if (forceRefetch) {
+      dailyBarsCache.delete(key);
+    }
+    if (!forceRefetch && dailyBarsLoadedKey === key && dailyBarsForCurrent.length > 0) {
+      recomputeNearbyMAs();
+      syncNearbyMaIndicator(true);
+      return;
+    }
+
+    try {
+      const bars = await fetchDailyBarsCached(ds, code, market);
+      if (epoch !== dataEpoch || !settings.minuteShowNearbyMa) return;
+      dailyBarsForCurrent = bars;
+      dailyBarsLoadedKey = key;
+      recomputeNearbyMAs();
+      syncNearbyMaIndicator(true);
+    } catch (e) {
+      if (epoch !== dataEpoch) return;
+      console.warn('[useMinuteChart] daily kline fetch for nearby MA failed:', e);
+    }
   }
 
   function applyPriceScale(force = false) {
@@ -493,7 +842,10 @@ export function useMinuteChart(options: {
       createRange: (params: AxisCreateRangeParams): AxisRange => {
         const base = prevCloseValue();
         if (base <= 0) return params.defaultRange;
-        const { from, to } = adaptiveRange(klineData.value, base);
+        const baseRange = adaptiveRange(klineData.value, base);
+        const { from, to } = settings.minuteShowNearbyMa
+          ? expandRangeWithNearbyMAs(baseRange, base, currentNearbyMAs)
+          : baseRange;
         return {
           from, to, range: to - from,
           realFrom: from, realTo: to, realRange: to - from,
@@ -619,14 +971,35 @@ export function useMinuteChart(options: {
       c.overrideIndicator(compareCumIndicatorConfig() as any);
       c.overrideIndicator(compareRatioIndicatorConfig() as any);
     }
+    syncNearbyMaIndicator();
   }
 
   watch(() => [settings.theme, settings.colorScheme], applyMinuteThemeStyles);
+
+  watch(() => settings.minuteShowNearbyMa, (enabled) => {
+    if (!chart.value) return;
+    if (enabled) {
+      if (rawBars.length > 0) {
+        void ensureDailyBarsLoaded(dataEpoch);
+      }
+    } else {
+      currentNearbyMAs = { upper: null, lower: null };
+      syncNearbyMaIndicator(true);
+    }
+  });
+
+  watch(() => settings.activeDatasource, () => {
+    if (!settings.minuteShowNearbyMa || !chart.value || rawBars.length === 0) return;
+    void ensureDailyBarsLoaded(dataEpoch);
+  });
 
   if (options.prevClose) {
     watch(() => unref(options.prevClose), () => {
       applyPriceScale();
       applyMinuteLineStyle();
+      if (settings.minuteShowNearbyMa) {
+        syncNearbyMaIndicator();
+      }
     });
   }
 
@@ -677,6 +1050,16 @@ export function useMinuteChart(options: {
         applySessionAxis();
         applyPriceScale(reset);
         applyMinuteLineStyle();
+        if (settings.minuteShowNearbyMa) {
+          if (reset) {
+            void ensureDailyBarsLoaded(epoch, true);
+          } else if (dailyBarsForCurrent.length > 0) {
+            recomputeNearbyMAs();
+            syncNearbyMaIndicator();
+          } else {
+            void ensureDailyBarsLoaded(epoch);
+          }
+        }
       } catch (e) {
         console.error('[useMinuteChart] incremental update failed:', e);
       }
@@ -695,6 +1078,7 @@ export function useMinuteChart(options: {
   async function loadData() {
     stopAutoRefresh();
     dataEpoch += 1;
+    const epoch = dataEpoch;
     if (abortController) {
       abortController.abort();
     }
@@ -704,10 +1088,30 @@ export function useMinuteChart(options: {
     loading.value = true;
     error.value = '';
 
+    const code = unref(options.code);
+    const market = unref(options.market);
+    const ds = settings.activeDatasource;
+    const targetDailyKey = dailyCacheKey(ds, market, code);
+
+    // 切股先清空上一只标的的均线状态，避免旧均线闪在新标的分时图上
+    dailyBarsForCurrent = [];
+    dailyBarsLoadedKey = '';
+    currentNearbyMAs = { upper: null, lower: null };
+    lastRenderedMaSig = '';
+
+    // 开启「最近均线」时与分时并行拉日 K，不拖慢分时图首帧呈现
+    const cachedDaily = settings.minuteShowNearbyMa ? readFreshDailyCache(targetDailyKey) : null;
+    const dailyPromise = settings.minuteShowNearbyMa && !cachedDaily
+      ? fetchDailyBarsCached(ds, code, market).catch((e) => {
+          console.warn('[useMinuteChart] daily kline fetch for nearby MA failed:', e);
+          return [] as KLineData[];
+        })
+      : null;
+
     try {
       const data = await invoke<MinuteData[]>('get_intraday', {
-        code: unref(options.code),
-        market: unref(options.market),
+        code,
+        market,
       });
       if (signal.aborted) return;
 
@@ -720,9 +1124,15 @@ export function useMinuteChart(options: {
       }
       rebuildAttachedBars();
 
+      if (cachedDaily && settings.minuteShowNearbyMa) {
+        dailyBarsForCurrent = cachedDaily;
+        dailyBarsLoadedKey = targetDailyKey;
+        recomputeNearbyMAs();
+      }
+
       if (signal.aborted) return;
       if (chart.value) {
-        chart.value.setSymbol({ ticker: unref(options.code), name: unref(options.name) || unref(options.code) });
+        chart.value.setSymbol({ ticker: code, name: unref(options.name) || code });
         chart.value.setPeriod(periodToKlinecharts('minute'));
         syncComparePane();
         chart.value.setDataLoader(dataLoader);
@@ -731,7 +1141,21 @@ export function useMinuteChart(options: {
         applySessionAxis();
         applyPriceScale(true);
         applyMinuteLineStyle(true);
+        syncNearbyMaIndicator();
       }
+
+      if (dailyPromise) {
+        void dailyPromise.then((bars) => {
+          if (epoch !== dataEpoch || !settings.minuteShowNearbyMa || !chart.value || rawBars.length === 0) {
+            return;
+          }
+          dailyBarsForCurrent = bars;
+          dailyBarsLoadedKey = targetDailyKey;
+          recomputeNearbyMAs();
+          syncNearbyMaIndicator(true);
+        });
+      }
+
       startAutoRefresh();
     } catch (e) {
       if (signal.aborted) return;
@@ -749,6 +1173,7 @@ export function useMinuteChart(options: {
   function initChart() {
     initChartCore('minute');
     if (!chart.value) return;
+    lastRenderedMaSig = '';
     chart.value.overrideXAxis({ createTicks: minuteAxisTicks });
     chart.value.setScrollEnabled(false);
     chart.value.setZoomEnabled(false);
@@ -761,6 +1186,7 @@ export function useMinuteChart(options: {
   function disposeChart() {
     stopAutoRefresh();
     barSubscriber = null;
+    lastRenderedMaSig = '';
     resizeObserver?.disconnect();
     resizeObserver = null;
     if (abortController) {

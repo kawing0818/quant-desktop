@@ -14,6 +14,7 @@ import KLineChart from './KLineChart.vue';
 import ChartSwitcher from './ChartSwitcher.vue';
 import SubIndicatorSwitcher from './SubIndicatorSwitcher.vue';
 import MainOverlaySwitcher from './MainOverlaySwitcher.vue';
+import MinuteMaToggle from './MinuteMaToggle.vue';
 
 const props = defineProps<{
   item: WatchItem;
@@ -64,8 +65,9 @@ useEscapeKey(() => emit('close'));
         <div class="chart-toolbar">
           <div class="chart-toolbar-group">
             <ChartSwitcher v-model="activePeriod" />
+            <MinuteMaToggle v-if="activePeriod === 'minute'" />
             <MainOverlaySwitcher
-              v-if="activePeriod !== 'minute'"
+              v-else
               v-model="activeMainOverlay"
             />
           </div>

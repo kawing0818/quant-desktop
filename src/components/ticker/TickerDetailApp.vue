@@ -22,6 +22,7 @@ import MarketTag from '@/components/watchlist/MarketTag.vue';
 import ChartSwitcher from '@/components/detail/ChartSwitcher.vue';
 import MainOverlaySwitcher from '@/components/detail/MainOverlaySwitcher.vue';
 import SubIndicatorSwitcher from '@/components/detail/SubIndicatorSwitcher.vue';
+import MinuteMaToggle from '@/components/detail/MinuteMaToggle.vue';
 import MinuteChart from '@/components/detail/MinuteChart.vue';
 import KLineChart from '@/components/detail/KLineChart.vue';
 
@@ -214,8 +215,9 @@ onUnmounted(() => {
         <div class="popover-toolbar">
           <div class="toolbar-group">
             <ChartSwitcher v-model="activePeriod" />
+            <MinuteMaToggle v-if="activePeriod === 'minute'" />
             <MainOverlaySwitcher
-              v-if="activePeriod !== 'minute'"
+              v-else
               v-model="activeMainOverlay"
             />
           </div>

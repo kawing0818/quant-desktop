@@ -324,6 +324,35 @@ describe('派生配置的解析与兜底', () => {
     expect(store.tickerHotkeyError).toBe('该快捷键已被老板键占用');
   });
 
+  it('minute_show_nearby_ma 默认关，写入 0/1 并广播 settings-changed', async () => {
+    expect((await load({})).minuteShowNearbyMa).toBe(false);
+    expect((await load({ minute_show_nearby_ma: '1' })).minuteShowNearbyMa).toBe(true);
+    expect((await load({ minute_show_nearby_ma: '0' })).minuteShowNearbyMa).toBe(false);
+    expect((await load({ minute_show_nearby_ma: 'bogus' })).minuteShowNearbyMa).toBe(false);
+
+    const store = await load({});
+    invokeMock.mockResolvedValue(undefined);
+    emitMock.mockClear();
+
+    await store.setMinuteShowNearbyMa(true);
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', {
+      key: 'minute_show_nearby_ma',
+      value: '1',
+    });
+    expect(store.minuteShowNearbyMa).toBe(true);
+    expect(emitMock).toHaveBeenCalledWith('settings-changed', {
+      key: 'minute_show_nearby_ma',
+      value: '1',
+    });
+
+    await store.setMinuteShowNearbyMa(false);
+    expect(invokeMock).toHaveBeenLastCalledWith('set_setting', {
+      key: 'minute_show_nearby_ma',
+      value: '0',
+    });
+    expect(store.minuteShowNearbyMa).toBe(false);
+  });
+
   it('布尔型设置只认 "1"/"0"，缺键时取各自默认值', async () => {
     const store = await load({
       market_overview_visible: '0',

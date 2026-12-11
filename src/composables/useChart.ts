@@ -4,6 +4,7 @@ import type { KLineData as KCLineData, DataLoader } from 'klinecharts';
 import type { KLineData, PeriodType, SubIndicatorType, MainOverlayType } from '@/types';
 import { useSettingsStore } from '@/stores/settings';
 import { subPaneHeight } from '@/utils/paneSize';
+import { DAILY_MA_PERIODS } from '@/utils/nearbyMa';
 import { minuteKSpan } from './minutePeriod';
 import { useChartCore } from './useChartCore';
 
@@ -301,7 +302,7 @@ export function useChart(options: {
     const existing = chart.value.getIndicators({ paneId: 'candle_pane', name });
     if (existing.length === 0) {
       const config = name === 'MA'
-        ? { name, calcParams: [5, 10, 20, 60, 120], paneId: 'candle_pane' }
+        ? { name, calcParams: [...DAILY_MA_PERIODS], paneId: 'candle_pane' }
         : { name, paneId: 'candle_pane' };
       chart.value.createIndicator(config, true);
     }

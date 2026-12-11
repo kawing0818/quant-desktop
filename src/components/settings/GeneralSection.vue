@@ -27,7 +27,7 @@ const dsOptions = computed(() =>
 
 <template>
   <section class="panel">
-    <p class="panel-hint">界面主题、启动方式、全局快捷键与行情数据来源。</p>
+    <p class="panel-hint">界面主题、图表显示、启动方式、全局快捷键与行情数据来源。</p>
 
     <div class="card">
       <div class="card-body">
@@ -43,6 +43,18 @@ const dsOptions = computed(() =>
             :options="themeOptions"
             label="主题"
             @update:model-value="settings.setThemeMode"
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          title="分时图显示最近均线"
+          description="开启后在分时图上标出离当前价格最近的上方与下方两条日线均线（从 MA5/10/20/60/120 中选取），也可以在分时图工具栏随时切换"
+        >
+          <NSwitch
+            size="small"
+            :value="settings.minuteShowNearbyMa"
+            aria-label="分时图显示最近均线"
+            @update:value="settings.setMinuteShowNearbyMa($event)"
           />
         </SettingsRow>
 

@@ -161,6 +161,10 @@ export const useSettingsStore = defineStore('settings', () => {
   const colorScheme = computed<'cn' | 'us'>(() =>
     settings.value['color_scheme'] === 'us' ? 'us' : 'cn');
 
+  /** 分时图是否显示离当前价格最近的上下两条日线均线（MA5/10/20/60/120）。默认关。 */
+  const minuteShowNearbyMa = computed(() =>
+    parseBool(settings.value['minute_show_nearby_ma'], false));
+
   /** 老板键；空串表示未设置（见 utils/prefs 的 parseAccelerator）。 */
   const bossKey = computed(() => parseAccelerator(settings.value['boss_key']));
 
@@ -315,6 +319,10 @@ export const useSettingsStore = defineStore('settings', () => {
     applyColorScheme(scheme);
   }
 
+  async function setMinuteShowNearbyMa(v: boolean) {
+    await setSetting('minute_show_nearby_ma', v ? '1' : '0');
+  }
+
   /**
    * 老板键。走 IPC 命令而不是 `setSetting` —— 改热键要真的去操作系统注册，
    * 而注册会失败（组合键已被别的程序占着）。这个失败必须留在设置页上：
@@ -439,6 +447,7 @@ export const useSettingsStore = defineStore('settings', () => {
    * matchMedia，不是主窗口解析好的结果。
    */
   function applyRemoteSetting(key: string, value: string) {
+    if (settings.value[key] === value) return;
     settings.value[key] = value;
   }
 
@@ -451,7 +460,7 @@ export const useSettingsStore = defineStore('settings', () => {
     tickerItemsPerPage, tickerChartEnabled, tickerChartStyle, watchlistColumns, watchlistDefaultSort,
     tickerKeepInScreen, tickerRotateSeconds, tickerHotkey,
     tickerShowIndices, tickerShowOverview, tickerHoverDetail, tickerShowTurnoverDelta,
-    colorScheme, bossKey,
+    colorScheme, minuteShowNearbyMa, bossKey,
     // 动作
     fetchSettings, setSetting, switchDatasource, setThemeMode, toggleAutoLaunch,
     applyColorScheme, applyRemoteSetting,
@@ -461,6 +470,6 @@ export const useSettingsStore = defineStore('settings', () => {
     setTickerChartStyle, setTickerKeepInScreen, setTickerHotkey,
     setTickerShowIndices, setTickerShowOverview, setTickerHoverDetail, setTickerShowTurnoverDelta,
     setWatchlistColumns,
-    setWatchlistDefaultSort, setColorScheme, setBossKey,
+    setWatchlistDefaultSort, setColorScheme, setMinuteShowNearbyMa, setBossKey,
   };
 });
