@@ -301,7 +301,7 @@ export function useChart(options: {
     const existing = chart.value.getIndicators({ paneId: 'candle_pane', name });
     if (existing.length === 0) {
       const config = name === 'MA'
-        ? { name, calcParams: [5, 10, 20, 60], paneId: 'candle_pane' }
+        ? { name, calcParams: [5, 10, 20, 60, 120], paneId: 'candle_pane' }
         : { name, paneId: 'candle_pane' };
       chart.value.createIndicator(config, true);
     }

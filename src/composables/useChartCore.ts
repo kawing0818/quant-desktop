@@ -46,7 +46,7 @@ export function useChartCore(options: {
     const up = rootStyle.getPropertyValue('--color-up').trim() || '#f85149';
     const down = rootStyle.getPropertyValue('--color-down').trim() || '#3fb950';
     const noChange = '#8b949e';
-    // 多条均线配色。MA5/10/20/60 按顺序取前四个；分时均价线固定取第 2 个（与 MA10 同色），
+    // 多条均线配色。MA5/10/20/60/120 按顺序取前五个；分时均价线固定取第 2 个（与 MA10 同色），
     // 两张图的黄线含义对得上。
     const lineColors = isDark
       ? ['#F1F1F1', '#FFD302', '#E454CE', '#32CD32', '#01C5C4']
