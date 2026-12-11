@@ -307,7 +307,7 @@ function rowTone(pct: string): 'up' | 'down' {
 
         <SettingsRow
           title="显示最近均线警示"
-          description="在标的下方显示离现价最近的日线均线（个股 MA5/10/20/60/120，指数 MA10/20/60/120），按上方压力/下方支撑区分配色，越靠近警示越强；触线时当前屏自动延长停留"
+          description="在标的下方显示离现价最近的日线均线（个股 MA5/10/20/60/120，指数 MA10/20/60/120），均线沿用主图本色，乖离率以上/下边框标明在线下或线上；触线时当前屏自动延长停留"
         >
           <SegmentedControl
             :model-value="settings.tickerNearbyMaMode"
@@ -320,7 +320,7 @@ function rowTone(pct: string): 'up' | 'down' {
         <SettingsRow
           v-if="settings.tickerNearbyMaMode !== 'off'"
           title="均线警示阈值"
-          description="距离最近均线进入该百分比内时着色提示（仅靠近时模式亦按此阈值展开）；进一步进入半值内（如 2% 档为 1% 内）触发触线实心高亮与延长停留"
+          description="距离最近均线进入该百分比内时着色提示（仅靠近时模式亦按此阈值展开）；进一步进入半值内（如 2% 档为 1% 内）触发触线粗边高亮与延长停留"
         >
           <SegmentedControl
             :model-value="settings.tickerNearbyMaThreshold"

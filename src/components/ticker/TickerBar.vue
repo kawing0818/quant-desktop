@@ -533,9 +533,11 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
               :class="[
                 `ma-lv-${getNearbyMa(item)!.level}`,
                 `ma-${getNearbyMa(item)!.side}`,
+                `ma-c-${getNearbyMa(item)!.ma.colorIndex}`,
               ]"
             >
               <span class="ma-left">
+                <span class="ma-bar" aria-hidden="true" />
                 <span class="ma-name">{{ getNearbyMa(item)!.ma.label }}</span>
                 <span class="ma-price">{{ formatMaPrice(item, getNearbyMa(item)!.ma.value) }}</span>
               </span>
@@ -610,9 +612,10 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   gap: var(--space-2);
 }
 
-/* ── 最近日线均线副行：三级极简分层（远离灰字 → 靠近数字着色 → 触线实心数字胶囊） ── */
+/* ── 最近日线均线副行：左侧均线本色，右侧正红负绿 + 上/下边框（无底纹），三级渐进分层 ── */
 .ticker-ma-row {
-  --ma-accent: var(--color-text-tertiary);
+  --ma-color: var(--color-text-secondary);
+  --ma-dist-color: var(--color-text-tertiary);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -625,12 +628,19 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   white-space: nowrap;
 }
 
-/* 主题色全部走 variables.css 令牌（浅色用深琥珀/深天蓝，深色用亮琥珀/亮青蓝） */
+/* 左侧均线本色槽（与 K 线主图 / 分时图 lineColors 顺序一致：MA5/10/20/60/120） */
+.ticker-ma-row.ma-c-0 { --ma-color: var(--color-ma-5); }
+.ticker-ma-row.ma-c-1 { --ma-color: var(--color-ma-10); }
+.ticker-ma-row.ma-c-2 { --ma-color: var(--color-ma-20); }
+.ticker-ma-row.ma-c-3 { --ma-color: var(--color-ma-60); }
+.ticker-ma-row.ma-c-4 { --ma-color: var(--color-ma-120); }
+
+/* 右侧乖离率沿用股票涨跌语义色：线上为正（--color-up）、线下为负（--color-down） */
 .ticker-ma-row.ma-resistance {
-  --ma-accent: var(--color-ma-resist);
+  --ma-dist-color: var(--color-down);
 }
 .ticker-ma-row.ma-support {
-  --ma-accent: var(--color-ma-support);
+  --ma-dist-color: var(--color-up);
 }
 
 .ma-left {
@@ -640,45 +650,84 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   min-width: 0;
   color: var(--color-text-secondary);
 }
+.ma-bar {
+  width: 2.5px;
+  height: 9px;
+  border-radius: 1px;
+  background: var(--ma-color);
+  flex-shrink: 0;
+}
 .ma-name {
+  color: var(--ma-color);
   font-weight: var(--font-weight-medium);
 }
 
 .ma-pill {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   flex-shrink: 0;
-  padding: 1px 0;
-  border-radius: 3px;
-  color: var(--ma-accent);
+  padding: 1px 2px;
+  background: transparent;
+  color: var(--ma-dist-color);
   line-height: 13px;
-  transition: background var(--transition-fast), color var(--transition-fast);
+  transition: color var(--transition-fast), border-color var(--transition-fast), opacity var(--transition-fast);
 }
 
-/* L0（远离）：低存在感中性灰 */
-.ticker-ma-row.ma-lv-0 .ma-left,
+/* L0（远离）：低存在感中性灰，透明 1px 边占位防跨级跳高 */
+.ticker-ma-row.ma-lv-0 .ma-bar {
+  opacity: 0.28;
+}
+.ticker-ma-row.ma-lv-0 .ma-name,
+.ticker-ma-row.ma-lv-0 .ma-price,
 .ticker-ma-row.ma-lv-0 .ma-pill {
   color: var(--color-text-tertiary);
 }
+.ticker-ma-row.ma-lv-0.ma-resistance .ma-pill {
+  border-top: 1px solid transparent;
+}
+.ticker-ma-row.ma-lv-0.ma-support .ma-pill {
+  border-bottom: 1px solid transparent;
+}
 
-/* L1（靠近，阈值内）：无右侧胶囊，仅中性灰字 + 右侧乖离率着警示色 */
-.ticker-ma-row.ma-lv-1 .ma-left {
+/* L1（靠近，阈值内）：柔和均线色 + 常规字重 + 1px 虚线上/下边框（线下上边、线上底边） */
+.ticker-ma-row.ma-lv-1 .ma-bar {
+  opacity: 0.52;
+}
+.ticker-ma-row.ma-lv-1 .ma-name {
+  opacity: 0.78;
+}
+.ticker-ma-row.ma-lv-1 .ma-price {
   color: var(--color-text-secondary);
 }
-
-/* L2（触线，阈值半值内）：主色半粗均线 + 紧凑实心反色数字胶囊 */
-.ticker-ma-row.ma-lv-2 .ma-left {
-  color: var(--color-text-primary);
+.ticker-ma-row.ma-lv-1 .ma-pill {
+  opacity: 0.78;
 }
+.ticker-ma-row.ma-lv-1.ma-resistance .ma-pill {
+  border-top: 1px dashed var(--ma-dist-color);
+}
+.ticker-ma-row.ma-lv-1.ma-support .ma-pill {
+  border-bottom: 1px dashed var(--ma-dist-color);
+}
+
+/* L2（触线，阈值半值内）：满饱和均线本色 + 主色半粗均线价 + 2px 实线上/下边框加粗数字（无底纹） */
 .ticker-ma-row.ma-lv-2 .ma-name,
 .ticker-ma-row.ma-lv-2 .ma-price {
   font-weight: var(--font-weight-semibold);
 }
+.ticker-ma-row.ma-lv-2 .ma-price {
+  color: var(--color-text-primary);
+}
 .ticker-ma-row.ma-lv-2 .ma-pill {
-  padding: 1px 4px;
-  background: var(--ma-accent);
-  color: var(--color-ma-on-solid);
   font-weight: var(--font-weight-bold);
+}
+.ticker-ma-row.ma-lv-2.ma-resistance .ma-pill {
+  padding: 1px 2px 0;
+  border-top: 2px solid var(--ma-dist-color);
+}
+.ticker-ma-row.ma-lv-2.ma-support .ma-pill {
+  padding: 0 2px 1px;
+  border-bottom: 2px solid var(--ma-dist-color);
 }
 .ticker-text {
   display: contents;

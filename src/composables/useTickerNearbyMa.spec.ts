@@ -90,7 +90,7 @@ describe('useTickerNearbyMa', () => {
     expect(nearInfo!.level).toBe(1);
     expect(nearInfo!.distancePct).toBeLessThan(0);
 
-    // 现价逼近到 9.92（MA5 = (40+9.92)/5 = 9.984，乖离 -0.64% -> L2 触线），nearby 模式展示实心胶囊
+    // 现价逼近到 9.92（MA5 = (40+9.92)/5 = 9.984，乖离 -0.64% -> L2 触线），nearby 模式展示粗边高亮
     const touchInfo = getNearbyMa(makeItem(9.92, 10.0));
     expect(touchInfo).not.toBeNull();
     expect(touchInfo!.level).toBe(2);

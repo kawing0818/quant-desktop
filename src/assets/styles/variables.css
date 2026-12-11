@@ -60,10 +60,12 @@
   --color-warning-bg: rgba(210, 153, 34, 0.08);
   --color-warning-border: rgba(210, 153, 34, 0.2);
 
-  /* 行情条最近均线警示：上方压力（琥珀橙）/ 下方支撑（青蓝） */
-  --color-ma-resist: #f59e0b;
-  --color-ma-support: #38bdf8;
-  --color-ma-on-solid: #0d1117;
+  /* 行情条最近均线本色（与 useChartCore.ts 的 MA5/10/20/60/120 色槽一致） */
+  --color-ma-5: #f1f1f1;
+  --color-ma-10: #ffd302;
+  --color-ma-20: #e454ce;
+  --color-ma-60: #32cd32;
+  --color-ma-120: #01c5c4;
 
   /* ── Brand / Accent ── */
   --color-accent: #58a6ff;
@@ -169,10 +171,12 @@
   --color-warning-bg: rgba(154, 103, 0, 0.06);
   --color-warning-border: rgba(154, 103, 0, 0.15);
 
-  /* 行情条最近均线警示：浅色主题用深琥珀与深天蓝，白底及实心胶囊反白对比度均 > 5:1 */
-  --color-ma-resist: #b45309;
-  --color-ma-support: #0369a1;
-  --color-ma-on-solid: #ffffff;
+  /* 行情条最近均线本色（MA10 在浅色底略压暗以保证 9.5px 小字对比度 > 4.5:1） */
+  --color-ma-5: #333333;
+  --color-ma-10: #9e6600;
+  --color-ma-20: #b8308f;
+  --color-ma-60: #1e8c4a;
+  --color-ma-120: #0a8a8a;
 
   --color-accent: #0969da;
   --color-accent-dim: rgba(9, 105, 218, 0.08);

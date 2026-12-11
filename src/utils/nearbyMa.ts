@@ -251,7 +251,7 @@ export function layoutNearbyMaPills(input: PillLayoutInput): PillLayoutResult {
 
 export type MaSide = 'resistance' | 'support';
 
-/** 0=远离（灰字），1=靠近（乖离率着色，无胶囊），2=触线（实心数字胶囊+轮播延长停留） */
+/** 0=远离（灰字无边），1=靠近（柔和着色+1px虚线边），2=触线（加粗+2px实线边+轮播延长停留） */
 export type MaAlertLevel = 0 | 1 | 2;
 
 export interface MaProximityInfo {
