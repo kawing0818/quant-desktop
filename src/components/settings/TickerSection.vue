@@ -21,6 +21,11 @@ import {
 } from '@/utils/prefs';
 import SparklinePreview from './SparklinePreview.vue';
 import { moveByStep } from '@/utils/dragSort';
+import {
+  evaluateMaProximity,
+  type DailyMaLevel,
+  type MaProximityInfo,
+} from '@/utils/nearbyMa';
 import SettingsRow from './SettingsRow.vue';
 import SegmentedControl from './SegmentedControl.vue';
 import HotkeyInput from './HotkeyInput.vue';
@@ -253,42 +258,69 @@ function commitCustomRotate() {
   if (clamped !== settings.tickerRotateSeconds) void settings.setTickerRotateSeconds(clamped);
 }
 
+interface PreviewRow {
+  name: string;
+  price: string;
+  pct: string;
+  delta: string;
+  ma: DailyMaLevel;
+}
+
 /** 预览用的样例行。条数上限是 TICKER_ITEMS_MAX，所以这里必须有那么多条 ——
- *  数组短了第 5 行往后就是空白。 */
-const PREVIEW_ROWS = [
-  { name: '贵州茅台', price: '1486.20', pct: '+1.24%', delta: '+3.2亿' },
-  { name: '宁德时代', price: '268.44', pct: '+0.31%', delta: '-860万' },
-  { name: '比亚迪', price: '312.60', pct: '+2.31%', delta: '+5.8亿' },
-  { name: '招商银行', price: '42.18', pct: '-0.52%', delta: '-1.4亿' },
-  { name: '中国平安', price: '56.72', pct: '+0.88%', delta: '+2.1亿' },
-  { name: '五粮液', price: '138.90', pct: '-1.07%', delta: '-6200万' },
-  { name: '隆基绿能', price: '18.63', pct: '+3.42%', delta: '+4.5亿' },
-  { name: '长江电力', price: '29.15', pct: '+0.14%', delta: '+950万' },
-  { name: '万华化学', price: '78.06', pct: '-0.76%', delta: '-3100万' },
-  { name: '紫金矿业', price: '19.84', pct: '+1.95%', delta: '+1.9亿' },
-  { name: '中芯国际', price: '92.40', pct: '+2.68%', delta: '+6.4亿' },
-  { name: '美的集团', price: '74.15', pct: '+0.45%', delta: '+8200万' },
-  { name: '海康威视', price: '31.28', pct: '-0.89%', delta: '-5400万' },
-  { name: '恒瑞医药', price: '49.60', pct: '+1.12%', delta: '+1.3亿' },
-  { name: '兴业银行', price: '21.05', pct: '+0.24%', delta: '+4100万' },
-  { name: '中信证券', price: '28.76', pct: '+1.84%', delta: '+3.9亿' },
-  { name: '工业富联', price: '23.42', pct: '-1.35%', delta: '-2.2亿' },
-  { name: '东方财富', price: '24.88', pct: '+2.15%', delta: '+7.1亿' },
-  { name: '中国神华', price: '41.30', pct: '-0.18%', delta: '-1900万' },
-  { name: '迈瑞医疗', price: '256.50', pct: '+0.92%', delta: '+1.1亿' },
+ *  数组短了第 5 行往后就是空白。每行自带示例均线，便于预览直观演示
+ *  「仅靠近时 / 始终显示」以及阈值调整对 L1/L2 警示档位的影响。 */
+const PREVIEW_ROWS: PreviewRow[] = [
+  { name: '贵州茅台', price: '1486.20', pct: '+1.24%', delta: '+3.2亿', ma: { period: 20, label: 'MA20', value: 1482.50, colorIndex: 2 } },
+  { name: '宁德时代', price: '268.44', pct: '+0.31%', delta: '-860万', ma: { period: 5, label: 'MA5', value: 272.20, colorIndex: 0 } },
+  { name: '比亚迪', price: '312.60', pct: '+2.31%', delta: '+5.8亿', ma: { period: 60, label: 'MA60', value: 302.10, colorIndex: 3 } },
+  { name: '招商银行', price: '42.18', pct: '-0.52%', delta: '-1.4亿', ma: { period: 10, label: 'MA10', value: 42.36, colorIndex: 1 } },
+  { name: '中国平安', price: '56.72', pct: '+0.88%', delta: '+2.1亿', ma: { period: 120, label: 'MA120', value: 55.80, colorIndex: 4 } },
+  { name: '五粮液', price: '138.90', pct: '-1.07%', delta: '-6200万', ma: { period: 20, label: 'MA20', value: 141.10, colorIndex: 2 } },
+  { name: '隆基绿能', price: '18.63', pct: '+3.42%', delta: '+4.5亿', ma: { period: 5, label: 'MA5', value: 18.50, colorIndex: 0 } },
+  { name: '长江电力', price: '29.15', pct: '+0.14%', delta: '+950万', ma: { period: 60, label: 'MA60', value: 29.38, colorIndex: 3 } },
+  { name: '万华化学', price: '78.06', pct: '-0.76%', delta: '-3100万', ma: { period: 10, label: 'MA10', value: 79.40, colorIndex: 1 } },
+  { name: '紫金矿业', price: '19.84', pct: '+1.95%', delta: '+1.9亿', ma: { period: 20, label: 'MA20', value: 19.20, colorIndex: 2 } },
+  { name: '中芯国际', price: '92.40', pct: '+2.68%', delta: '+6.4亿', ma: { period: 5, label: 'MA5', value: 91.85, colorIndex: 0 } },
+  { name: '美的集团', price: '74.15', pct: '+0.45%', delta: '+8200万', ma: { period: 120, label: 'MA120', value: 74.95, colorIndex: 4 } },
+  { name: '海康威视', price: '31.28', pct: '-0.89%', delta: '-5400万', ma: { period: 20, label: 'MA20', value: 31.42, colorIndex: 2 } },
+  { name: '恒瑞医药', price: '49.60', pct: '+1.12%', delta: '+1.3亿', ma: { period: 60, label: 'MA60', value: 48.20, colorIndex: 3 } },
+  { name: '兴业银行', price: '21.05', pct: '+0.24%', delta: '+4100万', ma: { period: 10, label: 'MA10', value: 20.92, colorIndex: 1 } },
+  { name: '中信证券', price: '28.76', pct: '+1.84%', delta: '+3.9亿', ma: { period: 5, label: 'MA5', value: 29.12, colorIndex: 0 } },
+  { name: '工业富联', price: '23.42', pct: '-1.35%', delta: '-2.2亿', ma: { period: 20, label: 'MA20', value: 24.30, colorIndex: 2 } },
+  { name: '东方财富', price: '24.88', pct: '+2.15%', delta: '+7.1亿', ma: { period: 10, label: 'MA10', value: 24.68, colorIndex: 1 } },
+  { name: '中国神华', price: '41.30', pct: '-0.18%', delta: '-1900万', ma: { period: 120, label: 'MA120', value: 41.95, colorIndex: 4 } },
+  { name: '迈瑞医疗', price: '256.50', pct: '+0.92%', delta: '+1.1亿', ma: { period: 60, label: 'MA60', value: 254.80, colorIndex: 3 } },
 ];
 
-const PREVIEW_INDEX_ROWS = [
-  { name: '上证指数', price: '3382.15', pct: '+0.68%', delta: '+420亿' },
-  { name: '深证成指', price: '10845.60', pct: '+1.12%', delta: '+680亿' },
+const PREVIEW_INDEX_ROWS: PreviewRow[] = [
+  { name: '上证指数', price: '3382.15', pct: '+0.68%', delta: '+420亿', ma: { period: 20, label: 'MA20', value: 3368.40, colorIndex: 2 } },
+  { name: '深证成指', price: '10845.60', pct: '+1.12%', delta: '+680亿', ma: { period: 10, label: 'MA10', value: 10985.00, colorIndex: 1 } },
 ];
 
 const previewRows = computed(() => {
   const pool = settings.tickerShowIndices
     ? [...PREVIEW_INDEX_ROWS, ...PREVIEW_ROWS]
     : PREVIEW_ROWS;
-  return pool.slice(0, settings.tickerItemsPerPage);
+  return pool.slice(0, settings.tickerItemsPerPage).map((row) => ({
+    row,
+    maInfo: previewMaOf(row),
+  }));
 });
+
+/** 复用与行情条相同的 evaluateMaProximity 规则，让预览随模式与阈值实时联动。 */
+function previewMaOf(row: PreviewRow): MaProximityInfo | null {
+  const mode = settings.tickerNearbyMaMode;
+  if (mode === 'off') return null;
+  const info = evaluateMaProximity(row.ma, Number(row.price), settings.tickerNearbyMaThreshold);
+  if (mode === 'nearby' && !info.withinThreshold) return null;
+  return info;
+}
+
+function formatPreviewMaDistance(pct: number): string {
+  if (Math.abs(pct) < 0.005) return '0.00%';
+  const sign = pct > 0 ? '+' : '';
+  return `${sign}${pct.toFixed(2)}%`;
+}
 
 /** 预览行的方向。以前价与涨跌都写死 up，跌的行会显示成红色，与实物不符。 */
 function rowTone(pct: string): 'up' | 'down' {
@@ -536,37 +568,65 @@ function rowTone(pct: string): 'up' | 'down' {
               </div>
             </div>
             <div
-              v-for="row in previewRows"
+              v-for="{ row, maInfo } in previewRows"
               :key="row.name"
-              class="preview-row"
-              :class="{ 'with-chart': settings.tickerChartEnabled, 'with-delta': settings.tickerShowTurnoverDelta }"
+              class="preview-item"
+              :class="{
+                'with-chart': settings.tickerChartEnabled,
+                'with-ma': Boolean(maInfo),
+                'is-transparent': settings.tickerTransparent,
+              }"
             >
-              <span class="preview-text">
-                <span class="preview-name-row">
-                  <span class="preview-name">{{ row.name }}</span>
-                  <span
-                    v-if="settings.tickerChartEnabled && settings.tickerShowTurnoverDelta"
-                    class="preview-delta"
-                    :class="rowTone(row.delta)"
-                  >{{ row.delta }}</span>
+              <div
+                class="preview-row"
+                :class="{ 'with-chart': settings.tickerChartEnabled, 'with-delta': settings.tickerShowTurnoverDelta }"
+              >
+                <span class="preview-text">
+                  <span class="preview-name-row">
+                    <span class="preview-name">{{ row.name }}</span>
+                    <span
+                      v-if="settings.tickerChartEnabled && settings.tickerShowTurnoverDelta"
+                      class="preview-delta"
+                      :class="rowTone(row.delta)"
+                    >{{ row.delta }}</span>
+                  </span>
+                  <span class="preview-figures">
+                    <span class="preview-price" :class="rowTone(row.pct)">{{ row.price }}</span>
+                    <span class="preview-pct" :class="rowTone(row.pct)">{{ row.pct }}</span>
+                    <span
+                      v-if="!settings.tickerChartEnabled && settings.tickerShowTurnoverDelta"
+                      class="preview-delta compact-delta"
+                      :class="rowTone(row.delta)"
+                    >{{ row.delta }}</span>
+                  </span>
                 </span>
-                <span class="preview-figures">
-                  <span class="preview-price" :class="rowTone(row.pct)">{{ row.price }}</span>
-                  <span class="preview-pct" :class="rowTone(row.pct)">{{ row.pct }}</span>
-                  <span
-                    v-if="!settings.tickerChartEnabled && settings.tickerShowTurnoverDelta"
-                    class="preview-delta compact-delta"
-                    :class="rowTone(row.delta)"
-                  >{{ row.delta }}</span>
+                <!-- 迷你分时用与行情条同一套画法（同一个 paintTickerSparkline），
+                     这里画的就是实际会看到的样子；示意数据，不发请求。 -->
+                <SparklinePreview
+                  v-if="settings.tickerChartEnabled"
+                  :chart-style="settings.tickerChartStyle"
+                  :rising="rowTone(row.pct) === 'up'"
+                />
+              </div>
+
+              <div
+                v-if="maInfo"
+                class="preview-ma-row tabular-nums"
+                :class="[
+                  `ma-lv-${maInfo.level}`,
+                  `ma-${maInfo.side}`,
+                  `ma-c-${maInfo.ma.colorIndex}`,
+                ]"
+              >
+                <span class="ma-left">
+                  <span class="ma-bar" aria-hidden="true" />
+                  <span class="ma-name">{{ maInfo.ma.label }}</span>
+                  <span class="ma-price">{{ maInfo.ma.value.toFixed(2) }}</span>
                 </span>
-              </span>
-              <!-- 迷你分时用与行情条同一套画法（同一个 paintTickerSparkline），
-                   这里画的就是实际会看到的样子；示意数据，不发请求。 -->
-              <SparklinePreview
-                v-if="settings.tickerChartEnabled"
-                :chart-style="settings.tickerChartStyle"
-                :rising="rowTone(row.pct) === 'up'"
-              />
+                <span class="ma-pill">
+                  <span class="ma-dist">{{ formatPreviewMaDistance(maInfo.distancePct) }}</span>
+                </span>
+              </div>
             </div>
           </div>
         </div>
@@ -675,6 +735,23 @@ function rowTone(pct: string): 'up' | 'down' {
   border-radius: 0;
   box-shadow: none;
 }
+.preview-item {
+  display: flex;
+  flex-direction: column;
+}
+.preview-item.with-chart + .preview-item.with-chart {
+  margin-top: var(--space-1);
+}
+.preview-item.with-ma + .preview-item,
+.preview-item + .preview-item.with-ma {
+  margin-top: 3px;
+  padding-top: 3px;
+  border-top: 1px solid var(--color-border-0);
+}
+.preview-item.is-transparent.with-ma + .preview-item,
+.preview-item.is-transparent + .preview-item.with-ma {
+  border-top-color: rgba(128, 128, 128, 0.22);
+}
 .preview-row {
   display: flex;
   align-items: center;
@@ -689,8 +766,74 @@ function rowTone(pct: string): 'up' | 'down' {
 .preview-row.with-chart {
   gap: var(--space-2);
 }
-.preview-row.with-chart + .preview-row.with-chart {
-  margin-top: var(--space-1);
+
+/* ── 均线副行预览：与 TickerBar.vue 的 .ticker-ma-row 保持同款视觉 ── */
+.preview-ma-row {
+  --ma-color: var(--color-text-secondary);
+  --ma-dist-color: var(--color-text-tertiary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 1px;
+  padding: 1px 0;
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.preview-ma-row.ma-c-0 { --ma-color: var(--color-ma-5); }
+.preview-ma-row.ma-c-1 { --ma-color: var(--color-ma-10); }
+.preview-ma-row.ma-c-2 { --ma-color: var(--color-ma-20); }
+.preview-ma-row.ma-c-3 { --ma-color: var(--color-ma-60); }
+.preview-ma-row.ma-c-4 { --ma-color: var(--color-ma-120); }
+.preview-ma-row.ma-resistance { --ma-dist-color: var(--color-down); }
+.preview-ma-row.ma-support { --ma-dist-color: var(--color-up); }
+.preview-ma-row .ma-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--color-text-secondary);
+}
+.preview-ma-row .ma-bar {
+  width: 2.5px;
+  height: 9px;
+  border-radius: 1px;
+  background: var(--ma-color);
+  flex-shrink: 0;
+}
+.preview-ma-row .ma-name {
+  color: var(--ma-color);
+  font-weight: var(--font-weight-medium);
+}
+.preview-ma-row .ma-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  padding: 1px 2px;
+  background: transparent;
+  color: var(--ma-dist-color);
+  line-height: 13px;
+}
+.preview-ma-row.ma-lv-1 .ma-bar { opacity: 0.52; }
+.preview-ma-row.ma-lv-1 .ma-name { opacity: 0.78; }
+.preview-ma-row.ma-lv-1 .ma-price { color: var(--color-text-secondary); }
+.preview-ma-row.ma-lv-1 .ma-pill { opacity: 0.78; }
+.preview-ma-row.ma-lv-1.ma-resistance .ma-pill { border-top: 1px dashed var(--ma-dist-color); }
+.preview-ma-row.ma-lv-1.ma-support .ma-pill { border-bottom: 1px dashed var(--ma-dist-color); }
+.preview-ma-row.ma-lv-2 .ma-name,
+.preview-ma-row.ma-lv-2 .ma-price { font-weight: var(--font-weight-semibold); }
+.preview-ma-row.ma-lv-2 .ma-price { color: var(--color-text-primary); }
+.preview-ma-row.ma-lv-2 .ma-pill { font-weight: var(--font-weight-bold); }
+.preview-ma-row.ma-lv-2.ma-resistance .ma-pill {
+  padding: 1px 2px 0;
+  border-top: 2px solid var(--ma-dist-color);
+}
+.preview-ma-row.ma-lv-2.ma-support .ma-pill {
+  padding: 0 2px 1px;
+  border-bottom: 2px solid var(--ma-dist-color);
 }
 .preview-text {
   display: contents;
