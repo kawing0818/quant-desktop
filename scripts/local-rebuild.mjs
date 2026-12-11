@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Local release rebuild helper for Windows dev machine:
-//   1. Build frontend first (keeps currently running app alive if TS/Vite fails)
-//   2. Close running quant-desktop.exe so target\release\quant-desktop.exe is unlocked
-//   3. Compile standalone release exe (skipping NSIS/MSI bundling & updater signing)
-//   4. Relaunch src-tauri\target\release\quant-desktop.exe detached
+// Local fast rebuild helper for Windows dev machine:
+//   1. Type-check & build frontend in parallel (keeps running app alive if build fails)
+//   2. Compile standalone exe via Cargo's fast `local` profile (no LTO, incremental,
+//      256 codegen-units, bundled lld-link when available) while current app keeps running
+//   3. Stop running quant-desktop.exe, replace target\release\quant-desktop.exe, relaunch
 
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,8 +14,9 @@ import { createInterface } from 'node:readline';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = resolve(__dirname, '..');
-const exePath = resolve(root, 'src-tauri', 'target', 'release', 'quant-desktop.exe');
-const tauriCli = resolve(root, 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
+const localExePath = resolve(root, 'src-tauri', 'target', 'local', 'quant-desktop.exe');
+const releaseExePath = resolve(root, 'src-tauri', 'target', 'release', 'quant-desktop.exe');
+const manifestPath = resolve(root, 'src-tauri', 'Cargo.toml');
 const pauseOnError = process.argv.includes('--pause-on-error');
 
 const env = { ...process.env };
@@ -29,6 +30,45 @@ if (existsSync(cargoBin)) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function runAsync(command, args, opts = {}) {
+  return new Promise((res, rej) => {
+    const child = spawn(command, args, {
+      cwd: root,
+      env,
+      stdio: 'inherit',
+      ...opts,
+    });
+    child.on('error', rej);
+    child.on('exit', (code) => {
+      if (code === 0) res();
+      else rej(new Error(`${command} ${args.join(' ')} exited with ${code}`));
+    });
+  });
+}
+
+/** 探测 Rust 工具链自带的 rust-lld.exe（rustc 传 `-flavor link` 时需指向 rust-lld，比 MSVC link.exe 快数倍）。 */
+function detectLldLinker() {
+  if (process.platform !== 'win32') return null;
+  if (env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER) return null;
+  const r = spawnSync('rustc', ['--print', 'sysroot'], {
+    env,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  if (r.status !== 0) return null;
+  const sysroot = (r.stdout || '').trim();
+  if (!sysroot) return null;
+  const candidate = join(
+    sysroot,
+    'lib',
+    'rustlib',
+    'x86_64-pc-windows-msvc',
+    'bin',
+    'rust-lld.exe',
+  );
+  return existsSync(candidate) ? candidate : null;
+}
 
 function isAppRunning() {
   const r = spawnSync('tasklist', ['/FI', 'IMAGENAME eq quant-desktop.exe', '/NH'], {
@@ -51,21 +91,21 @@ async function stopApp() {
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
     if (!isAppRunning()) {
-      await sleep(300);
+      await sleep(250);
       return;
     }
-    await sleep(200);
+    await sleep(150);
   }
   throw new Error('无法在 5 秒内关闭 quant-desktop.exe，请手动从托盘退出后重试');
 }
 
-function startApp() {
-  if (!existsSync(exePath)) {
-    throw new Error(`未找到编译产物：${exePath}`);
+function startApp(targetPath) {
+  if (!existsSync(targetPath)) {
+    throw new Error(`未找到编译产物：${targetPath}`);
   }
-  console.log(`[rebuild] 正在启动 ${exePath} ...`);
-  const child = spawn(exePath, [], {
-    cwd: dirname(exePath),
+  console.log(`[rebuild] 正在启动 ${targetPath} ...`);
+  const child = spawn(targetPath, [], {
+    cwd: dirname(targetPath),
     detached: true,
     stdio: 'ignore',
     windowsHide: false,
@@ -82,43 +122,49 @@ async function waitForEnter() {
 async function main() {
   const t0 = Date.now();
 
-  console.log('[rebuild] 1/3 构建前端 (npm run build) ...');
-  const fe = spawnSync('npm', ['run', 'build'], {
-    cwd: root,
-    env,
-    stdio: 'inherit',
-    shell: true,
-  });
-  if (fe.status !== 0) {
-    throw new Error(`前端构建失败 (exit ${fe.status})，未关闭正在运行的程序`);
+  // 1. 并行跑 vue-tsc 类型检查 + vite 生产打包，省去串行等待
+  console.log('[rebuild] 1/3 构建前端 (vue-tsc + vite build 并行) ...');
+  const tFe = Date.now();
+  await Promise.all([
+    runAsync('npx', ['vue-tsc', '--noEmit'], { shell: true }),
+    runAsync('npx', ['vite', 'build'], { shell: true }),
+  ]);
+  console.log(`[rebuild] 前端完成（${((Date.now() - tFe) / 1000).toFixed(1)}s）`);
+
+  // 2. 用 local profile 编译到 target\local\quant-desktop.exe，编译期间旧程序不中断
+  const lld = detectLldLinker();
+  const cargoEnv = { ...env };
+  if (lld) {
+    cargoEnv.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = lld;
+    console.log('[rebuild] 2/3 编译 Rust (profile=local, linker=rust-lld) ...');
+  } else {
+    console.log('[rebuild] 2/3 编译 Rust (profile=local) ...');
   }
-
-  console.log('[rebuild] 2/3 关闭旧程序并编译 release exe ...');
-  await stopApp();
-
-  const overrideConfig = JSON.stringify({
-    build: { beforeBuildCommand: '' },
-    bundle: { createUpdaterArtifacts: false },
-  });
-  const be = spawnSync(
-    process.execPath,
-    [tauriCli, 'build', '--no-bundle', '--no-sign', '--config', overrideConfig],
-    {
-      cwd: root,
-      env,
-      stdio: 'inherit',
-      shell: false,
-    }
+  const tBe = Date.now();
+  await runAsync(
+    'cargo',
+    [
+      'build',
+      '--manifest-path',
+      manifestPath,
+      '--profile',
+      'local',
+      '--features',
+      'tauri/custom-protocol',
+    ],
+    { env: cargoEnv, shell: false },
   );
-  if (be.status !== 0) {
-    throw new Error(`Rust 编译失败 (exit ${be.status})`);
-  }
+  console.log(`[rebuild] Rust 完成（${((Date.now() - tBe) / 1000).toFixed(1)}s）`);
 
-  console.log('[rebuild] 3/3 启动新版本 ...');
-  startApp();
+  // 3. 编译全部成功后再停旧进程、覆盖 target\release\quant-desktop.exe 并秒启
+  console.log('[rebuild] 3/3 替换并重启 quant-desktop.exe ...');
+  await stopApp();
+  mkdirSync(dirname(releaseExePath), { recursive: true });
+  copyFileSync(localExePath, releaseExePath);
+  startApp(releaseExePath);
 
   const secs = ((Date.now() - t0) / 1000).toFixed(1);
-  console.log(`[rebuild] 完成（耗时 ${secs}s）`);
+  console.log(`[rebuild] 完成（总耗时 ${secs}s）`);
   if (pauseOnError) {
     await sleep(1500);
   }
