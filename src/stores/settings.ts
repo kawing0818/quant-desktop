@@ -13,6 +13,8 @@ import {
   parseThemeMode,
   parseTickerChartEnabled,
   parseTickerChartStyle,
+  parseTickerNearbyMaMode,
+  parseTickerNearbyMaThreshold,
   clampTopN,
   clampTickerItems,
   clampTickerRotate,
@@ -20,6 +22,8 @@ import {
   type DefaultSort,
   type ThemeMode,
   type TickerChartStyle,
+  type TickerNearbyMaMode,
+  type TickerNearbyMaThreshold,
 } from '@/utils/prefs';
 import { resolveTheme, systemPrefersDark, watchSystemTheme, type ResolvedTheme } from '@/utils/theme';
 
@@ -143,6 +147,14 @@ export const useSettingsStore = defineStore('settings', () => {
   /** 行情条每行是否显示较昨日同期的放量/缩量资金。默认关。 */
   const tickerShowTurnoverDelta = computed(() =>
     parseBool(settings.value['ticker_show_turnover_delta'], false));
+
+  /** 行情条最近日线均线显示模式：off / nearby / always。默认 off。 */
+  const tickerNearbyMaMode = computed<TickerNearbyMaMode>(() =>
+    parseTickerNearbyMaMode(settings.value['ticker_nearby_ma_mode']));
+
+  /** 行情条最近均线警示阈值（百分比：1 / 2 / 3）。默认 2。 */
+  const tickerNearbyMaThreshold = computed<TickerNearbyMaThreshold>(() =>
+    parseTickerNearbyMaThreshold(settings.value['ticker_nearby_ma_threshold']));
 
   /** 行情条迷你分时线：开 / 关。 */
   const tickerChartEnabled = computed(() =>
@@ -285,6 +297,14 @@ export const useSettingsStore = defineStore('settings', () => {
 
   async function setTickerShowTurnoverDelta(v: boolean) {
     await setSetting('ticker_show_turnover_delta', v ? '1' : '0');
+  }
+
+  async function setTickerNearbyMaMode(mode: TickerNearbyMaMode) {
+    await setSetting('ticker_nearby_ma_mode', mode);
+  }
+
+  async function setTickerNearbyMaThreshold(threshold: TickerNearbyMaThreshold) {
+    await setSetting('ticker_nearby_ma_threshold', String(threshold));
   }
 
   async function setTickerHotkey(accelerator: string) {
@@ -460,6 +480,7 @@ export const useSettingsStore = defineStore('settings', () => {
     tickerItemsPerPage, tickerChartEnabled, tickerChartStyle, watchlistColumns, watchlistDefaultSort,
     tickerKeepInScreen, tickerRotateSeconds, tickerHotkey,
     tickerShowIndices, tickerShowOverview, tickerHoverDetail, tickerShowTurnoverDelta,
+    tickerNearbyMaMode, tickerNearbyMaThreshold,
     colorScheme, minuteShowNearbyMa, bossKey,
     // 动作
     fetchSettings, setSetting, switchDatasource, setThemeMode, toggleAutoLaunch,
@@ -469,6 +490,7 @@ export const useSettingsStore = defineStore('settings', () => {
     setTickerRotateSeconds,
     setTickerChartStyle, setTickerKeepInScreen, setTickerHotkey,
     setTickerShowIndices, setTickerShowOverview, setTickerHoverDetail, setTickerShowTurnoverDelta,
+    setTickerNearbyMaMode, setTickerNearbyMaThreshold,
     setWatchlistColumns,
     setWatchlistDefaultSort, setColorScheme, setMinuteShowNearbyMa, setBossKey,
   };

@@ -54,6 +54,10 @@ pub mod keys {
     pub const TICKER_HOVER_DETAIL: &str = "ticker_hover_detail";
     /// 行情条每行是否显示较昨日同期的放量/缩量资金（默认 "0"）。
     pub const TICKER_SHOW_TURNOVER_DELTA: &str = "ticker_show_turnover_delta";
+    /// 行情条最近日线均线显示模式：off（关）/ nearby（仅靠近时）/ always（始终显示）。默认 "off"。
+    pub const TICKER_NEARBY_MA_MODE: &str = "ticker_nearby_ma_mode";
+    /// 行情条最近均线进入警示的距离阈值（百分比整数：1 / 2 / 3，默认 "2"）。
+    pub const TICKER_NEARBY_MA_THRESHOLD: &str = "ticker_nearby_ma_threshold";
     pub const WATCHLIST_COLUMNS: &str = "watchlist_columns";
     pub const WATCHLIST_DEFAULT_SORT: &str = "watchlist_default_sort";
     pub const COLOR_SCHEME: &str = "color_scheme";
@@ -413,6 +417,9 @@ impl Database {
         (keys::TICKER_HOVER_DETAIL, "1"),
         // 行情条默认不显示单标的放量/缩量资金，按需开启以节省非必要请求。
         (keys::TICKER_SHOW_TURNOVER_DELTA, "0"),
+        // 行情条最近日线均线警示：默认关闭，按需开启「仅靠近时 / 始终显示」；默认警示阈值 2%。
+        (keys::TICKER_NEARBY_MA_MODE, "off"),
+        (keys::TICKER_NEARBY_MA_THRESHOLD, "2"),
         // 自选列表
         (keys::WATCHLIST_COLUMNS, DEFAULT_WATCHLIST_COLUMNS_JSON),
         (keys::WATCHLIST_DEFAULT_SORT, ""),
@@ -1954,6 +1961,8 @@ mod tests {
                 "ticker_show_overview",
                 "ticker_hover_detail",
                 "ticker_show_turnover_delta",
+                "ticker_nearby_ma_mode",
+                "ticker_nearby_ma_threshold",
                 "watchlist_columns",
                 "watchlist_default_sort",
                 "color_scheme",
@@ -2022,6 +2031,7 @@ mod tests {
             keys::SECTOR_TOP_N,
             keys::TICKER_ITEMS_PER_PAGE,
             keys::TICKER_ROTATE_SECONDS,
+            keys::TICKER_NEARBY_MA_THRESHOLD,
         ] {
             let v = Database::DEFAULT_SETTINGS
                 .iter()

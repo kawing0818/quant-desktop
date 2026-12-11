@@ -5,8 +5,22 @@
 // 与前复权日 K 线在当前时刻算出的均线完全同口径，且只需拉一次历史日 K，
 // 5 秒分时轮询时零网络开销重算。
 
+import { cnCategory, formatIndexCode } from './format';
+
 /** 日线均线周期集合，与 K 线主图 `MA` 指标及 `lineColors` 色槽一一对应。 */
 export const DAILY_MA_PERIODS = [5, 10, 20, 60, 120] as const;
+
+/** 指数在分时/行情条「最近均线」中的候选周期：指数日常频繁贴着 MA5，剔除 MA5 减少无效提醒。 */
+export const INDEX_NEARBY_MA_PERIODS = [10, 20, 60, 120] as const;
+
+export function isIndexSymbol(code: string, kind?: 'index' | 'stock'): boolean {
+  if (kind === 'index') return true;
+  return cnCategory(formatIndexCode(code)) === 'ZS';
+}
+
+export function nearbyMaPeriodsFor(code: string, kind?: 'index' | 'stock'): readonly number[] {
+  return isIndexSymbol(code, kind) ? INDEX_NEARBY_MA_PERIODS : DAILY_MA_PERIODS;
+}
 
 /**
  * 纵轴因容纳最近均线所允许的最大额外扩展幅度（占昨收比例）。
@@ -87,11 +101,12 @@ export function computeDailyMAs(
     }
     const value = sum / period;
     if (Number.isFinite(value) && value > 0) {
+      const paletteIdx = (DAILY_MA_PERIODS as readonly number[]).indexOf(period);
       levels.push({
         period,
         label: `MA${period}`,
         value,
-        colorIndex: i,
+        colorIndex: paletteIdx >= 0 ? paletteIdx : i,
       });
     }
   }
@@ -230,4 +245,121 @@ export function layoutNearbyMaPills(input: PillLayoutInput): PillLayoutResult {
   }
 
   return { upperY, lowerY };
+}
+
+// ---- 行情条：最近单条均线与四级渐进警示 ----
+
+export type MaSide = 'resistance' | 'support';
+
+/** 0=较远（灰字），1=接近（均线本色），2=临近（强警示底色），3=触线/贴线（脉冲+轮播延长停留） */
+export type MaAlertLevel = 0 | 1 | 2 | 3;
+
+export interface MaProximityInfo {
+  ma: DailyMaLevel;
+  /** 上方压力位（MA >= 现价）或下方支撑位（MA < 现价） */
+  side: MaSide;
+  /** 均线相对现价的偏离百分比（如 +1.25 表示均线在现价上方 1.25%） */
+  distancePct: number;
+  /** 偏离百分比绝对值 */
+  absDistancePct: number;
+  /** 四级警示强度 */
+  level: MaAlertLevel;
+  /** L2/L3 警示胶囊文案（触压 / 触撑 / 临压 / 临撑），L0/L1 为空 */
+  badgeText: string;
+}
+
+/**
+ * 从日 K 线中提取「不含实时报价所属交易日」的历史收盘价序列（供行情条实时重算均线）。
+ *
+ * 与分时图不同，行情条没有分时序列的 `sessionDate`；周末/节假日时若直接按本机日历日
+ * 过滤，会把周五收盘价保留进历史又叠加一次周五实时价导致重复计数。
+ * 处理规则：
+ * 1. 先按日期去重升序，剔除日期 >= `todayBeijing` 的 bar（即今日在途或已收盘 bar）；
+ * 2. 若仍有至少 2 根历史 bar 且实时行情给出了有效 `prevClose`，比较最后两根与 `prevClose`
+ *    的接近度：当倒数第二根明显更接近 `prevClose`（说明实时报价停留在最后一根日 K 那天，
+ *    如周末/节假日/盘前展示上一交易日），则同样剔除最后一根。
+ */
+export function extractPriorClosesForQuote(
+  dailyBars: readonly { date: string; close: number }[],
+  todayBeijing: string,
+  prevClose?: number,
+): number[] {
+  if (!todayBeijing || dailyBars.length === 0) return [];
+  const prior = extractPriorDailyCloses(dailyBars, todayBeijing);
+  if (prior.length >= 2 && typeof prevClose === 'number' && Number.isFinite(prevClose) && prevClose > 0) {
+    const lastClose = prior[prior.length - 1];
+    const secondLastClose = prior[prior.length - 2];
+    const errLast = Math.abs(lastClose - prevClose);
+    const errSecond = Math.abs(secondLastClose - prevClose);
+    // 容忍 0.1% 以内的浮点/复权舍入误差：若倒数第二根贴合昨收而最后一根偏离昨收，
+    // 说明最后一根正是当前报价所在交易日，剔除它避免重复计入。
+    if (errSecond <= prevClose * 0.001 && errLast > errSecond) {
+      return prior.slice(0, -1);
+    }
+  }
+  return prior;
+}
+
+/**
+ * 从候选日线均线中选出距离 `currentPrice` 最近的一条（同距离优先短周期）。
+ */
+export function selectClosestMa(
+  levels: readonly DailyMaLevel[],
+  currentPrice: number,
+): DailyMaLevel | null {
+  if (!Number.isFinite(currentPrice) || currentPrice <= 0) return null;
+  let best: DailyMaLevel | null = null;
+  let bestDist = Number.POSITIVE_INFINITY;
+
+  for (const level of levels) {
+    if (!Number.isFinite(level.value) || level.value <= 0) continue;
+    const dist = Math.abs(level.value - currentPrice);
+    if (
+      dist < bestDist ||
+      (dist === bestDist && best !== null && level.period < best.period)
+    ) {
+      best = level;
+      bestDist = dist;
+    }
+  }
+  return best;
+}
+
+function proximityThresholds(thresholdPct: number): { touch: number; near: number; approach: number } {
+  if (thresholdPct <= 1) return { touch: 0.25, near: 1.0, approach: 2.0 };
+  if (thresholdPct >= 3) return { touch: 0.6, near: 3.0, approach: 5.0 };
+  return { touch: 0.35, near: 2.0, approach: 3.5 };
+}
+
+/**
+ * 计算单条均线相对现价的偏离方向、百分比与四级警示等级。
+ * 区分上方压力位（`resistance`）与下方支撑位（`support`）。
+ */
+export function evaluateMaProximity(
+  ma: DailyMaLevel,
+  currentPrice: number,
+  thresholdPct = 2,
+): MaProximityInfo {
+  const distancePct = ((ma.value - currentPrice) / currentPrice) * 100;
+  const absDistancePct = Math.abs(distancePct);
+  const side: MaSide = ma.value >= currentPrice ? 'resistance' : 'support';
+  const { touch, near, approach } = proximityThresholds(thresholdPct);
+
+  let level: MaAlertLevel = 0;
+  if (absDistancePct <= touch) level = 3;
+  else if (absDistancePct <= near) level = 2;
+  else if (absDistancePct <= approach) level = 1;
+
+  let badgeText = '';
+  if (level === 3) badgeText = side === 'resistance' ? '触压' : '触撑';
+  else if (level === 2) badgeText = side === 'resistance' ? '临压' : '临撑';
+
+  return {
+    ma,
+    side,
+    distancePct,
+    absDistancePct,
+    level,
+    badgeText,
+  };
 }

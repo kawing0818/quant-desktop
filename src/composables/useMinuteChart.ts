@@ -23,6 +23,7 @@ import {
   expandRangeWithNearbyMAs,
   extractPriorDailyCloses,
   layoutNearbyMaPills,
+  nearbyMaPeriodsFor,
   selectNearbyMAs,
   type DailyMaLevel,
   type NearbyMaPair,
@@ -711,7 +712,11 @@ export function useMinuteChart(options: {
     const lastBar = rawBars[rawBars.length - 1];
     const sessionDate = sessionKeyOf(lastBar.timestamp);
     const priorCloses = extractPriorDailyCloses(dailyBarsForCurrent, sessionDate);
-    const levels = computeDailyMAs(priorCloses, lastBar.close);
+    const levels = computeDailyMAs(
+      priorCloses,
+      lastBar.close,
+      nearbyMaPeriodsFor(unref(options.code)),
+    );
     currentNearbyMAs = selectNearbyMAs(levels, lastBar.close);
   }
 

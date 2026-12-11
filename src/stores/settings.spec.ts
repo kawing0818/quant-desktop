@@ -353,6 +353,29 @@ describe('派生配置的解析与兜底', () => {
     expect(store.minuteShowNearbyMa).toBe(false);
   });
 
+  it('ticker_nearby_ma_mode 与 ticker_nearby_ma_threshold 默认值与写入', async () => {
+    const def = await load({});
+    expect(def.tickerNearbyMaMode).toBe('off');
+    expect(def.tickerNearbyMaThreshold).toBe(2);
+
+    expect((await load({ ticker_nearby_ma_mode: 'nearby', ticker_nearby_ma_threshold: '1' })).tickerNearbyMaMode).toBe('nearby');
+    expect((await load({ ticker_nearby_ma_mode: 'always', ticker_nearby_ma_threshold: '3' })).tickerNearbyMaThreshold).toBe(3);
+    expect((await load({ ticker_nearby_ma_mode: 'bogus', ticker_nearby_ma_threshold: '9' })).tickerNearbyMaMode).toBe('off');
+    expect((await load({ ticker_nearby_ma_mode: 'bogus', ticker_nearby_ma_threshold: '9' })).tickerNearbyMaThreshold).toBe(2);
+
+    invokeMock.mockResolvedValue(undefined);
+    emitMock.mockClear();
+
+    await def.setTickerNearbyMaMode('nearby');
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', { key: 'ticker_nearby_ma_mode', value: 'nearby' });
+    expect(def.tickerNearbyMaMode).toBe('nearby');
+    expect(emitMock).toHaveBeenCalledWith('settings-changed', { key: 'ticker_nearby_ma_mode', value: 'nearby' });
+
+    await def.setTickerNearbyMaThreshold(3);
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', { key: 'ticker_nearby_ma_threshold', value: '3' });
+    expect(def.tickerNearbyMaThreshold).toBe(3);
+  });
+
   it('布尔型设置只认 "1"/"0"，缺键时取各自默认值', async () => {
     const store = await load({
       market_overview_visible: '0',

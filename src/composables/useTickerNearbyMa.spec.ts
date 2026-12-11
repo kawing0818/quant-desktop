@@ -1,0 +1,125 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
+import type { TickerEntry } from '@/utils/tickerItems';
+import type { TickerNearbyMaMode, TickerNearbyMaThreshold } from '@/utils/prefs';
+
+const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }));
+vi.mock('@tauri-apps/api/window', () => ({
+  getCurrentWindow: () => ({ isVisible: vi.fn(async () => true) }),
+}));
+
+import { clearTickerNearbyMaCache, useTickerNearbyMa } from './useTickerNearbyMa';
+
+function makeItem(price: number, prevClose = 10.0, code = 'sh600000'): TickerEntry {
+  return {
+    key: `stock:CN:${code}`,
+    kind: 'stock',
+    code,
+    market: 'CN',
+    name: '浦发银行',
+    price,
+    change: price - prevClose,
+    changePct: ((price - prevClose) / prevClose) * 100,
+    prevClose,
+  };
+}
+
+function makeDailyBars(closeVal: number) {
+  // 生成早于当天的 125 根日 K（固定价格便于精确断言 MA）
+  const start = new Date(Date.UTC(2025, 0, 1));
+  return Array.from({ length: 125 }, (_, i) => {
+    const d = new Date(start.getTime() + i * 86_400_000);
+    const yyyy = d.getUTCFullYear();
+    const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(d.getUTCDate()).padStart(2, '0');
+    return { date: `${yyyy}-${mm}-${dd}`, open: closeVal, high: closeVal, low: closeVal, close: closeVal, volume: 1000 };
+  });
+}
+
+async function flush() {
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+}
+
+describe('useTickerNearbyMa', () => {
+  beforeEach(() => {
+    clearTickerNearbyMaCache();
+    vi.clearAllMocks();
+  });
+
+  it('mode=off 时不请求日 K，getNearbyMa 返回 null', async () => {
+    const mode = ref<TickerNearbyMaMode>('off');
+    const threshold = ref<TickerNearbyMaThreshold>(2);
+    const datasource = ref('tencent');
+    const visibleItems = ref([makeItem(10.0)]);
+
+    const { getNearbyMa } = useTickerNearbyMa({ mode, threshold, datasource, visibleItems });
+    await flush();
+
+    expect(invokeMock).not.toHaveBeenCalled();
+    expect(getNearbyMa(visibleItems.value[0])).toBeNull();
+  });
+
+  it('mode=nearby 只在距离 <= 阈值（L2/L3）时返回；mode=always 始终返回且分级正确', async () => {
+    invokeMock.mockResolvedValue(makeDailyBars(10.0));
+
+    const mode = ref<TickerNearbyMaMode>('nearby');
+    const threshold = ref<TickerNearbyMaThreshold>(2);
+    const datasource = ref('tencent');
+    // 历史均价 10.0；现价 9.50 时 MA5 = (40+9.5)/5 = 9.90，距现价 +4.21%（L0，超出 2% 阈值）
+    const visibleItems = ref([makeItem(9.5, 10.0)]);
+
+    const { getNearbyMa } = useTickerNearbyMa({ mode, threshold, datasource, visibleItems });
+    await flush();
+
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+    expect(getNearbyMa(visibleItems.value[0])).toBeNull();
+
+    // 切到 always：即使 L0 也返回
+    mode.value = 'always';
+    const farInfo = getNearbyMa(visibleItems.value[0]);
+    expect(farInfo).not.toBeNull();
+    expect(farInfo!.level).toBe(0);
+    expect(farInfo!.side).toBe('resistance');
+
+    // 现价逼近到 9.97（MA5 = (40+9.97)/5 = 9.994，+0.24% -> L3 触压），nearby 模式立刻展示
+    mode.value = 'nearby';
+    const nearItem = makeItem(9.97, 10.0);
+    const touchInfo = getNearbyMa(nearItem);
+    expect(touchInfo).not.toBeNull();
+    expect(touchInfo!.level).toBe(3);
+    expect(touchInfo!.side).toBe('resistance');
+    expect(touchInfo!.badgeText).toBe('触压');
+
+    // 同一只股票命中缓存，不再重复发 IPC
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('指数自动剔除 MA5，从 MA10/20/60/120 中选最近均线', async () => {
+    invokeMock.mockResolvedValue(makeDailyBars(3600));
+
+    const mode = ref<TickerNearbyMaMode>('always');
+    const threshold = ref<TickerNearbyMaThreshold>(2);
+    const datasource = ref('tencent');
+    const indexItem: TickerEntry = {
+      key: 'index:s_sh000001',
+      kind: 'index',
+      code: 's_sh000001',
+      market: 'CN',
+      name: '上证指数',
+      price: 3595,
+      change: -5,
+      changePct: -0.14,
+      prevClose: 3600,
+    };
+    const visibleItems = ref([indexItem]);
+
+    const { getNearbyMa } = useTickerNearbyMa({ mode, threshold, datasource, visibleItems });
+    await flush();
+
+    const info = getNearbyMa(indexItem);
+    expect(info).not.toBeNull();
+    expect(info!.ma.label).toBe('MA10');
+  });
+});

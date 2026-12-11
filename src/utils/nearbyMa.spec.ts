@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   DAILY_MA_PERIODS,
+  INDEX_NEARBY_MA_PERIODS,
   computeDailyMAs,
+  evaluateMaProximity,
   expandRangeWithNearbyMAs,
+  extractPriorClosesForQuote,
   extractPriorDailyCloses,
   layoutNearbyMaPills,
+  nearbyMaPeriodsFor,
+  selectClosestMa,
   selectNearbyMAs,
   type DailyMaLevel,
 } from './nearbyMa';
@@ -56,6 +61,17 @@ describe('computeDailyMAs', () => {
     const prior = Array.from({ length: 20 }, () => 10);
     expect(computeDailyMAs(prior, 0)).toEqual([]);
     expect(computeDailyMAs(prior, NaN)).toEqual([]);
+  });
+
+  it('指数候选周期剔除 MA5 且仍保持与 K 线一致的色槽索引', () => {
+    expect(nearbyMaPeriodsFor('s_sh000001', 'index')).toEqual(INDEX_NEARBY_MA_PERIODS);
+    expect(nearbyMaPeriodsFor('sz399006')).toEqual(INDEX_NEARBY_MA_PERIODS);
+    expect(nearbyMaPeriodsFor('sh600519', 'stock')).toEqual(DAILY_MA_PERIODS);
+
+    const prior = Array.from({ length: 119 }, () => 3000);
+    const levels = computeDailyMAs(prior, 3050, nearbyMaPeriodsFor('s_sh000001', 'index'));
+    expect(levels.map((l) => l.label)).toEqual(['MA10', 'MA20', 'MA60', 'MA120']);
+    expect(levels.map((l) => l.colorIndex)).toEqual([1, 2, 3, 4]);
   });
 });
 
@@ -172,5 +188,74 @@ describe('layoutNearbyMaPills', () => {
       maxBottomY: 200,
     });
     expect(res).toEqual({ upperY: 20, lowerY: 184 });
+  });
+});
+
+describe('extractPriorClosesForQuote', () => {
+  it('交易日内剔除今日 bar，保留严格早于今日的历史收盘价', () => {
+    const bars = [
+      { date: '2026-12-09', close: 10.0 },
+      { date: '2026-12-10', close: 10.5 },
+      { date: '2026-12-11', close: 11.0 },
+    ];
+    expect(extractPriorClosesForQuote(bars, '2026-12-11', 10.5)).toEqual([10.0, 10.5]);
+  });
+
+  it('周末/节假日时通过 prevClose 识别最后一根已是报价当日，避免重复计入周五', () => {
+    // 周六：日 K 最后一根是周五（11.0），实时报价也是周五（昨收 = 周四 10.5）
+    const bars = [
+      { date: '2026-12-09', close: 10.0 },
+      { date: '2026-12-10', close: 10.5 },
+      { date: '2026-12-11', close: 11.0 },
+    ];
+    expect(extractPriorClosesForQuote(bars, '2026-12-12', 10.5)).toEqual([10.0, 10.5]);
+  });
+
+  it('盘中日 K 尚未包含今日 bar 时保留最后一根（即昨收）', () => {
+    const bars = [
+      { date: '2026-12-09', close: 10.0 },
+      { date: '2026-12-10', close: 10.5 },
+    ];
+    expect(extractPriorClosesForQuote(bars, '2026-12-11', 10.5)).toEqual([10.0, 10.5]);
+  });
+});
+
+describe('selectClosestMa & evaluateMaProximity', () => {
+  const levels: DailyMaLevel[] = [
+    { period: 5, label: 'MA5', value: 10.3, colorIndex: 0 },
+    { period: 20, label: 'MA20', value: 9.85, colorIndex: 2 },
+    { period: 60, label: 'MA60', value: 10.15, colorIndex: 3 },
+  ];
+
+  it('选出距现价绝对距离最近的一条，等距时优先短周期', () => {
+    expect(selectClosestMa(levels, 10.0)?.label).toBe('MA20'); // |9.85-10| === |10.15-10|，MA20 < MA60
+    expect(selectClosestMa(levels, 10.2)?.label).toBe('MA60');
+  });
+
+  it('按阈值区分 L0~L3 四级警示与压力/支撑文案', () => {
+    const upTouch = evaluateMaProximity({ period: 60, label: 'MA60', value: 10.03, colorIndex: 3 }, 10.0, 2);
+    expect(upTouch.side).toBe('resistance');
+    expect(upTouch.level).toBe(3);
+    expect(upTouch.badgeText).toBe('触压');
+
+    const downNear = evaluateMaProximity({ period: 20, label: 'MA20', value: 9.85, colorIndex: 2 }, 10.0, 2);
+    expect(downNear.side).toBe('support');
+    expect(downNear.level).toBe(2);
+    expect(downNear.badgeText).toBe('临撑');
+
+    const approach = evaluateMaProximity({ period: 10, label: 'MA10', value: 10.3, colorIndex: 1 }, 10.0, 2);
+    expect(approach.level).toBe(1);
+    expect(approach.badgeText).toBe('');
+
+    const far = evaluateMaProximity({ period: 120, label: 'MA120', value: 11.0, colorIndex: 4 }, 10.0, 2);
+    expect(far.level).toBe(0);
+    expect(far.badgeText).toBe('');
+  });
+
+  it('不同阈值档位（1% / 3%）按比例缩放 L2/L3 判定', () => {
+    const ma = { period: 5, label: 'MA5', value: 10.12, colorIndex: 0 }; // +1.2%
+    expect(evaluateMaProximity(ma, 10.0, 1).level).toBe(1); // 超出 1% 阈值
+    expect(evaluateMaProximity(ma, 10.0, 2).level).toBe(2); // 落在 2% 阈值内
+    expect(evaluateMaProximity({ period: 5, label: 'MA5', value: 10.05, colorIndex: 0 }, 10.0, 3).level).toBe(3); // +0.5% <= 0.6%
   });
 });

@@ -4,7 +4,18 @@ import { computed, ref, watch } from 'vue';
 import { useSettingsStore } from '@/stores/settings';
 import { useWatchlistStore } from '@/stores/watchlist';
 import { formatCode } from '@/utils/format';
-import { clampTickerItems, clampTickerRotate, TICKER_ITEMS_MAX, TICKER_ITEMS_MIN, TICKER_ITEMS_PRESET_MAX, TICKER_ROTATE_MAX, TICKER_ROTATE_MIN, type TickerChartStyle } from '@/utils/prefs';
+import {
+  clampTickerItems,
+  clampTickerRotate,
+  TICKER_ITEMS_MAX,
+  TICKER_ITEMS_MIN,
+  TICKER_ITEMS_PRESET_MAX,
+  TICKER_ROTATE_MAX,
+  TICKER_ROTATE_MIN,
+  type TickerChartStyle,
+  type TickerNearbyMaMode,
+  type TickerNearbyMaThreshold,
+} from '@/utils/prefs';
 import SparklinePreview from './SparklinePreview.vue';
 import { moveByStep } from '@/utils/dragSort';
 import SettingsRow from './SettingsRow.vue';
@@ -21,6 +32,18 @@ const watchlist = useWatchlistStore();
 const chartStyleOptions: { value: TickerChartStyle; label: string }[] = [
   { value: 'axis', label: '带刻度' },
   { value: 'plain', label: '纯曲线' },
+];
+
+const nearbyMaModeOptions: { value: TickerNearbyMaMode; label: string }[] = [
+  { value: 'off', label: '关闭' },
+  { value: 'nearby', label: '仅靠近时' },
+  { value: 'always', label: '始终显示' },
+];
+
+const nearbyMaThresholdOptions: { value: TickerNearbyMaThreshold; label: string }[] = [
+  { value: 1, label: '1%' },
+  { value: 2, label: '2%' },
+  { value: 3, label: '3%' },
 ];
 
 /** 全部自选，按轮播位次排序。列表顺序即轮播顺序，所以这里必须用 ticker_order
@@ -279,6 +302,31 @@ function rowTone(pct: string): 'up' | 'down' {
             :value="settings.tickerShowTurnoverDelta"
             aria-label="行情条显示放量缩量资金"
             @update:value="settings.setTickerShowTurnoverDelta($event)"
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          title="显示最近均线警示"
+          description="在标的下方显示离现价最近的日线均线（个股 MA5/10/20/60/120，指数 MA10/20/60/120），按上方压力/下方支撑区分配色，越靠近警示越强；触线时当前屏自动延长停留"
+        >
+          <SegmentedControl
+            :model-value="settings.tickerNearbyMaMode"
+            :options="nearbyMaModeOptions"
+            label="行情条最近均线显示方式"
+            @update:model-value="settings.setTickerNearbyMaMode($event)"
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          v-if="settings.tickerNearbyMaMode !== 'off'"
+          title="均线警示阈值"
+          description="距离最近均线进入该百分比内触发高亮警示（仅靠近时模式亦按此阈值展开）；进一步贴近均线时触发脉冲与延长停留"
+        >
+          <SegmentedControl
+            :model-value="settings.tickerNearbyMaThreshold"
+            :options="nearbyMaThresholdOptions"
+            label="行情条均线警示阈值"
+            @update:model-value="settings.setTickerNearbyMaThreshold($event)"
           />
         </SettingsRow>
 

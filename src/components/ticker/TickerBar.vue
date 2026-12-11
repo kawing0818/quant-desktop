@@ -10,6 +10,7 @@ import { useSettingsStore } from '@/stores/settings';
 import { useTickerWindowHeight } from '@/composables/useTickerWindowHeight';
 import { useTickerOverview } from '@/composables/useTickerOverview';
 import { useTickerTurnoverDelta } from '@/composables/useTickerTurnoverDelta';
+import { useTickerNearbyMa } from '@/composables/useTickerNearbyMa';
 import { formatPrice, getQuotePrecision } from '@/utils/format';
 import { nextPageStart, windowItems } from '@/utils/paging';
 import { buildTickerEntries, type TickerEntry } from '@/utils/tickerItems';
@@ -182,10 +183,18 @@ function startDetailVisListen() {
   });
 }
 
+let extendedDwellUsed = false;
+
 function startCycle() {
   if (cycleTimer) clearInterval(cycleTimer);
   cycleTimer = setInterval(() => {
     if (paused.value || detailVisible.value) return;
+    // 本屏有 L3 触线标的时多停留一个轮播周期，方便余光注意到并悬停看分时，但不会永久锁死轮播
+    if (hasTouchAlertOnPage.value && !extendedDwellUsed) {
+      extendedDwellUsed = true;
+      return;
+    }
+    extendedDwellUsed = false;
     page.value = nextPageStart(page.value, tickerItems.value.length, perPage.value);
   }, settings.tickerRotateSeconds * 1000);
 }
@@ -216,6 +225,7 @@ watch(
   [() => tickerItems.value.length, perPage],
   () => {
     page.value = 0;
+    extendedDwellUsed = false;
   },
 );
 
@@ -232,9 +242,37 @@ const showTurnoverDelta = computed(
 );
 const { getDelta } = useTickerTurnoverDelta(showTurnoverDelta, visibleItems);
 
+const nearbyMaMode = computed(() =>
+  heightReady.value && !initFailed.value && !retryHintVisible.value && !openError.value
+    ? settings.tickerNearbyMaMode
+    : 'off',
+);
+const nearbyMaThreshold = computed(() => settings.tickerNearbyMaThreshold);
+const activeDatasource = computed(() => settings.activeDatasource);
+const { getNearbyMa } = useTickerNearbyMa({
+  mode: nearbyMaMode,
+  threshold: nearbyMaThreshold,
+  datasource: activeDatasource,
+  visibleItems,
+});
+
+const hasTouchAlertOnPage = computed(() =>
+  visibleItems.value.some((item) => getNearbyMa(item)?.level === 3),
+);
+
 function formatItemPrice(item: TickerEntry): string {
   const precision = item.kind === 'index' ? 2 : getQuotePrecision(item.code, item.price ?? undefined);
   return formatPrice(item.price, '--', precision);
+}
+
+function formatMaPrice(item: TickerEntry, value: number): string {
+  const precision = item.kind === 'index' ? 2 : getQuotePrecision(item.code, item.price ?? undefined);
+  return value.toFixed(precision);
+}
+
+function formatMaDistance(pct: number): string {
+  const sign = pct > 0 ? '+' : '';
+  return `${sign}${pct.toFixed(2)}%`;
 }
 
 // ── 悬停详情浮窗 ──
@@ -437,47 +475,81 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
           <div
             v-for="item in visibleItems"
             :key="item.key"
-            class="ticker-row"
-            :class="{ 'with-chart': showChart, 'with-delta': showTurnoverDelta }"
+            class="ticker-item"
+            :class="{
+              'with-chart': showChart,
+              'with-ma': Boolean(getNearbyMa(item)),
+              'is-transparent': settings.tickerTransparent,
+            }"
             @mouseenter="onRowEnter(item)"
           >
-            <div class="ticker-text">
-              <div class="ticker-name-row">
-                <span class="ticker-name">{{ item.name }}</span>
-                <span
-                  v-if="showChart && showTurnoverDelta && getDelta(item)"
-                  class="ticker-delta tabular-nums"
-                  :class="getDelta(item)!.tone"
-                >{{ getDelta(item)!.text }}</span>
+            <div
+              class="ticker-row"
+              :class="{ 'with-chart': showChart, 'with-delta': showTurnoverDelta }"
+            >
+              <div class="ticker-text">
+                <div class="ticker-name-row">
+                  <span class="ticker-name">{{ item.name }}</span>
+                  <span
+                    v-if="showChart && showTurnoverDelta && getDelta(item)"
+                    class="ticker-delta tabular-nums"
+                    :class="getDelta(item)!.tone"
+                  >{{ getDelta(item)!.text }}</span>
+                </div>
+                <span class="ticker-figures">
+                  <span
+                    v-if="item.price !== null"
+                    class="ticker-price tabular-nums"
+                    :class="item.changePct !== null && item.changePct >= 0 ? 'up' : 'down'"
+                  >{{ formatItemPrice(item) }}</span>
+                  <span v-else class="ticker-na">--</span>
+                  <span
+                    v-if="item.changePct !== null"
+                    class="ticker-change tabular-nums"
+                    :class="item.changePct >= 0 ? 'up' : 'down'"
+                  >{{ item.changePct >= 0 ? '+' : '' }}{{ item.changePct.toFixed(2) }}%</span>
+                  <span
+                    v-if="!showChart && showTurnoverDelta && getDelta(item)"
+                    class="ticker-delta compact-delta tabular-nums"
+                    :class="getDelta(item)!.tone"
+                  >{{ getDelta(item)!.text }}</span>
+                </span>
               </div>
-              <span class="ticker-figures">
+              <TickerSparkline
+                v-if="showChart"
+                :code="item.code"
+                :market="item.market"
+                :chart-style="settings.tickerChartStyle"
+                :prev-close="item.prevClose"
+                :price="item.price"
+                :quote-time="item.quoteTime"
+              />
+            </div>
+
+            <div
+              v-if="getNearbyMa(item)"
+              class="ticker-ma-row tabular-nums"
+              :class="[
+                `ma-lv-${getNearbyMa(item)!.level}`,
+                `ma-${getNearbyMa(item)!.side}`,
+                { 'is-transparent': settings.tickerTransparent },
+              ]"
+            >
+              <span class="ma-left">
                 <span
-                  v-if="item.price !== null"
-                  class="ticker-price tabular-nums"
-                  :class="item.changePct !== null && item.changePct >= 0 ? 'up' : 'down'"
-                >{{ formatItemPrice(item) }}</span>
-                <span v-else class="ticker-na">--</span>
-                <span
-                  v-if="item.changePct !== null"
-                  class="ticker-change tabular-nums"
-                  :class="item.changePct >= 0 ? 'up' : 'down'"
-                >{{ item.changePct >= 0 ? '+' : '' }}{{ item.changePct.toFixed(2) }}%</span>
-                <span
-                  v-if="!showChart && showTurnoverDelta && getDelta(item)"
-                  class="ticker-delta compact-delta tabular-nums"
-                  :class="getDelta(item)!.tone"
-                >{{ getDelta(item)!.text }}</span>
+                  v-if="getNearbyMa(item)!.level >= 3"
+                  class="ma-dot"
+                  aria-hidden="true"
+                />
+                <span class="ma-dir" aria-hidden="true">{{ getNearbyMa(item)!.side === 'resistance' ? '↑' : '↓' }}</span>
+                <span class="ma-name">{{ getNearbyMa(item)!.ma.label }}</span>
+                <span class="ma-price">{{ formatMaPrice(item, getNearbyMa(item)!.ma.value) }}</span>
+              </span>
+              <span class="ma-pill">
+                <span v-if="getNearbyMa(item)!.badgeText" class="ma-badge">{{ getNearbyMa(item)!.badgeText }}</span>
+                <span class="ma-dist">{{ formatMaDistance(getNearbyMa(item)!.distancePct) }}</span>
               </span>
             </div>
-            <TickerSparkline
-              v-if="showChart"
-              :code="item.code"
-              :market="item.market"
-              :chart-style="settings.tickerChartStyle"
-              :prev-close="item.prevClose"
-              :price="item.price"
-              :quote-time="item.quoteTime"
-            />
           </div>
         </template>
         <div v-else-if="!showOverview" class="ticker-empty">
@@ -517,6 +589,24 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   justify-content: center;
   padding: var(--space-1) var(--space-2);
 }
+.ticker-item {
+  display: flex;
+  flex-direction: column;
+}
+.ticker-item.with-chart + .ticker-item.with-chart {
+  margin-top: var(--space-1);
+}
+/* 带均线副行时，标与标之间补一条极淡分隔线，让均线明确归属到上方那只股票 */
+.ticker-item.with-ma + .ticker-item,
+.ticker-item + .ticker-item.with-ma {
+  margin-top: 3px;
+  padding-top: 3px;
+  border-top: 1px solid var(--color-border-0);
+}
+.ticker-item.is-transparent.with-ma + .ticker-item,
+.ticker-item.is-transparent + .ticker-item.with-ma {
+  border-top-color: rgba(128, 128, 128, 0.22);
+}
 .ticker-row {
   display: flex;
   align-items: center;
@@ -526,8 +616,150 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
 .ticker-row.with-chart {
   gap: var(--space-2);
 }
-.ticker-row.with-chart + .ticker-row.with-chart {
-  margin-top: var(--space-1);
+
+/* ── 最近日线均线副行：四级渐进分层（灰字 → 字着色 → 浅底胶囊 → 竖条+浅行底+呼吸点+实心胶囊） ── */
+.ticker-ma-row {
+  --ma-accent: var(--color-text-tertiary);
+  --ma-bg: transparent;
+  --ma-row-bg: transparent;
+  --ma-pulse: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 1px;
+  padding: 1px 2px 1px 4px;
+  border-left: 2px solid transparent;
+  border-radius: 0 3px 3px 0;
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+  line-height: 1.3;
+  white-space: nowrap;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+/* 主题色全部走 variables.css 令牌（浅色用深琥珀/深天蓝，深色用亮琥珀/亮青蓝） */
+.ticker-ma-row.ma-resistance {
+  --ma-accent: var(--color-ma-resist);
+  --ma-bg: var(--color-ma-resist-bg);
+  --ma-row-bg: var(--color-ma-resist-row-bg);
+  --ma-pulse: var(--color-ma-resist-pulse);
+}
+.ticker-ma-row.ma-support {
+  --ma-accent: var(--color-ma-support);
+  --ma-bg: var(--color-ma-support-bg);
+  --ma-row-bg: var(--color-ma-support-row-bg);
+  --ma-pulse: var(--color-ma-support-pulse);
+}
+
+.ma-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  color: var(--color-text-secondary);
+}
+.ma-dir {
+  font-size: 9px;
+  line-height: 1;
+  color: var(--ma-accent);
+}
+.ma-name {
+  font-weight: var(--font-weight-medium);
+}
+.ma-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ma-accent);
+  flex-shrink: 0;
+}
+
+.ma-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  padding: 1px 0;
+  border-radius: 3px;
+  color: var(--ma-accent);
+  line-height: 13px;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+.ma-badge {
+  font-size: 9px;
+  font-family: var(--font-sans);
+  font-weight: var(--font-weight-semibold);
+}
+
+/* 第 1 级（较远）：低存在感中性灰 */
+.ticker-ma-row.ma-lv-0 .ma-left,
+.ticker-ma-row.ma-lv-0 .ma-dir,
+.ticker-ma-row.ma-lv-0 .ma-pill {
+  color: var(--color-text-tertiary);
+}
+
+/* 第 2 级（接近）：中性灰字 + 箭头与右侧距离着警示色 */
+.ticker-ma-row.ma-lv-1 .ma-left {
+  color: var(--color-text-secondary);
+}
+
+/* 第 3 级（临压/临撑）：冷静提醒 —— 无圆点无行底，仅右侧浅底柔和胶囊 */
+.ticker-ma-row.ma-lv-2 .ma-left {
+  color: var(--color-text-secondary);
+}
+.ticker-ma-row.ma-lv-2 .ma-pill {
+  padding: 1px 4px;
+  background: var(--ma-bg);
+  font-weight: var(--font-weight-semibold);
+}
+
+/* 第 4 级（触压/触撑）：强触线态 —— 左侧 2px 强调竖条 + 整行极淡底色 + 专属呼吸圆点 + 实心反色胶囊 */
+.ticker-ma-row.ma-lv-3 {
+  border-left-color: var(--ma-accent);
+  background: var(--ma-row-bg);
+}
+.ticker-ma-row.ma-lv-3 .ma-left {
+  color: var(--color-text-primary);
+}
+.ticker-ma-row.ma-lv-3 .ma-name,
+.ticker-ma-row.ma-lv-3 .ma-price {
+  font-weight: var(--font-weight-semibold);
+}
+.ticker-ma-row.ma-lv-3 .ma-dot {
+  animation: ma-dot-pulse 1.6s ease-in-out infinite;
+}
+.ticker-ma-row.ma-lv-3 .ma-pill {
+  padding: 1px 5px;
+  background: var(--ma-accent);
+  color: var(--color-ma-on-solid);
+  font-weight: var(--font-weight-bold);
+}
+.ticker-ma-row.ma-lv-3 .ma-badge {
+  font-weight: var(--font-weight-bold);
+}
+
+/* 透明背景模式下给淡底胶囊 / 触线警示条补轻微毛玻璃，保证任意桌面背景都可读 */
+.ticker-ma-row.is-transparent.ma-lv-2 .ma-pill,
+.ticker-ma-row.is-transparent.ma-lv-3 {
+  backdrop-filter: blur(4px);
+}
+
+@keyframes ma-dot-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 transparent;
+    opacity: 1;
+  }
+  50% {
+    box-shadow: 0 0 0 3px var(--ma-pulse);
+    opacity: 0.72;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ticker-ma-row.ma-lv-3 .ma-dot {
+    animation: none;
+  }
 }
 .ticker-text {
   display: contents;

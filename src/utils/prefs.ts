@@ -125,6 +125,32 @@ export function parseTickerChartStyle(raw: string | undefined): TickerChartStyle
 }
 
 /**
+ * 行情条最近日线均线显示模式：
+ * - `off`：关闭（默认，不拉取日 K）
+ * - `nearby`：仅当标的距离最近均线进入阈值内时展开警示行
+ * - `always`：每只标的下方始终显示最近均线，越靠近警示越强
+ */
+export const TICKER_NEARBY_MA_MODES = ['off', 'nearby', 'always'] as const;
+export type TickerNearbyMaMode = (typeof TICKER_NEARBY_MA_MODES)[number];
+
+export function parseTickerNearbyMaMode(raw: string | undefined): TickerNearbyMaMode {
+  return (TICKER_NEARBY_MA_MODES as readonly string[]).includes(raw ?? '')
+    ? (raw as TickerNearbyMaMode)
+    : 'off';
+}
+
+/** 行情条最近均线进入 L2 警示的距离阈值（百分比整数：1% / 2% / 3%）。 */
+export const TICKER_NEARBY_MA_THRESHOLDS = [1, 2, 3] as const;
+export type TickerNearbyMaThreshold = (typeof TICKER_NEARBY_MA_THRESHOLDS)[number];
+
+export function parseTickerNearbyMaThreshold(raw: string | undefined): TickerNearbyMaThreshold {
+  const n = Number.parseInt(raw ?? '', 10);
+  return (TICKER_NEARBY_MA_THRESHOLDS as readonly number[]).includes(n)
+    ? (n as TickerNearbyMaThreshold)
+    : 2;
+}
+
+/**
  * 解析设置里的 JSON 数组。任何异常（缺键、非法 JSON、类型不符）都退回 `fallback`
  * 而不是抛出 —— 设置值可能被手工改坏或来自旧版本，一个坏键不该让整个界面白屏。
  */
