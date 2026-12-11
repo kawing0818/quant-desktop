@@ -136,6 +136,7 @@ function drawRoundedRect(
 interface CompareThemePalette {
   todayColor: string;
   prevColor: string;
+  avg5Color: string;
   ratioColor: string;
   upColor: string;
   downColor: string;
@@ -146,6 +147,7 @@ interface CompareThemePalette {
 interface CompareCumResult {
   todayVol?: number;
   prevVol?: number;
+  avg5Vol?: number;
   ratio?: number | null;
   delta?: number | null;
 }
@@ -315,7 +317,7 @@ registerIndicator<Record<string, never>, unknown, NearbyMaExtendData>({
 });
 
 /**
- * 今昨累计成交量曲线（右轴）：今累计（蓝线）+ 昨累计（橙线），并汇总展示单行联动图例。
+ * 今昨累计成交量曲线（右轴）：今累计（蓝线）+ 昨累计（橙线）+ 近 5 日均量（紫虚线），并汇总展示单行联动图例。
  */
 registerIndicator<CompareCumResult, unknown, CompareThemePalette>({
   name: COMPARE_CUM_INDICATOR,
@@ -324,6 +326,7 @@ registerIndicator<CompareCumResult, unknown, CompareThemePalette>({
   figures: [
     { key: 'todayVol', title: '今: ', type: 'line' },
     { key: 'prevVol', title: '昨: ', type: 'line' },
+    { key: 'avg5Vol', title: '5日均: ', type: 'line' },
   ],
   calc: (dataList) =>
     dataList.map((raw) => {
@@ -331,6 +334,7 @@ registerIndicator<CompareCumResult, unknown, CompareThemePalette>({
       return {
         todayVol: typeof bar.vcTodayVol === 'number' ? bar.vcTodayVol : undefined,
         prevVol: typeof bar.vcPrevVol === 'number' ? bar.vcPrevVol : undefined,
+        avg5Vol: typeof bar.vcAvg5Vol === 'number' ? bar.vcAvg5Vol : undefined,
         ratio: bar.vcRatio ?? null,
         delta: bar.vcTurnoverDelta ?? null,
       };
@@ -340,6 +344,7 @@ registerIndicator<CompareCumResult, unknown, CompareThemePalette>({
     const palette = (indicator.extendData ?? {}) as Partial<CompareThemePalette>;
     const todayColor = palette.todayColor ?? '#3b82f6';
     const prevColor = palette.prevColor ?? '#f59e0b';
+    const avg5Color = palette.avg5Color ?? '#a78bfa';
     const ratioColor = palette.ratioColor ?? '#e6edf3';
     const upColor = palette.upColor ?? '#f85149';
     const downColor = palette.downColor ?? '#3fb950';
@@ -366,6 +371,13 @@ registerIndicator<CompareCumResult, unknown, CompareThemePalette>({
         value: { text: formatVolumeCompact(item.prevVol), color: prevColor },
       },
     ];
+
+    if (item.avg5Vol != null && Number.isFinite(item.avg5Vol)) {
+      legends.push({
+        title: { text: '5日均 ', color: avg5Color },
+        value: { text: formatVolumeCompact(item.avg5Vol), color: avg5Color },
+      });
+    }
 
     if (item.ratio != null && Number.isFinite(item.ratio)) {
       const arrow = item.ratio > 1 ? ' ↑' : item.ratio < 1 ? ' ↓' : '';
@@ -506,6 +518,7 @@ export function useMinuteChart(options: {
     return {
       todayColor: isLight ? '#2563eb' : '#58a6ff',
       prevColor: isLight ? '#d97706' : '#f59e0b',
+      avg5Color: isLight ? '#7c3aed' : '#a78bfa',
       ratioColor: isLight ? '#1f2937' : '#e6edf3',
       upColor: colors.up,
       downColor: colors.down,
@@ -523,8 +536,9 @@ export function useMinuteChart(options: {
       extendData: p,
       styles: {
         lines: [
-          { color: p.todayColor, size: 1.3 },
-          { color: p.prevColor, size: 1.2 },
+          { color: p.todayColor, size: 1.3, style: 'solid' },
+          { color: p.prevColor, size: 1.2, style: 'solid' },
+          { color: p.avg5Color, size: 1.2, style: 'dashed', dashedValue: [4, 3] },
         ],
       },
     };

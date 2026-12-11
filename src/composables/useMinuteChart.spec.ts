@@ -295,14 +295,32 @@ describe('useMinuteChart 最近均线叠加', () => {
   });
 });
 
-function makeVolumeCompare(todayVol: number, prevVol: number): VolumeCompareData {
+function makeVolumeCompare(
+  todayVol: number,
+  prevVol: number,
+  avg5Vol: number | null = null,
+): VolumeCompareData {
   return {
     date: '2025-12-11',
     prev_date: '2025-12-10',
     is_today: false,
     points: [
-      { hhmm: 931, today_volume: Math.round(todayVol * 0.5), prev_volume: Math.round(prevVol * 0.5), today_turnover: null, prev_turnover: null },
-      { hhmm: 932, today_volume: todayVol, prev_volume: prevVol, today_turnover: null, prev_turnover: null },
+      {
+        hhmm: 931,
+        today_volume: Math.round(todayVol * 0.5),
+        prev_volume: Math.round(prevVol * 0.5),
+        avg5_volume: avg5Vol != null ? Math.round(avg5Vol * 0.5) : null,
+        today_turnover: null,
+        prev_turnover: null,
+      },
+      {
+        hhmm: 932,
+        today_volume: todayVol,
+        prev_volume: prevVol,
+        avg5_volume: avg5Vol,
+        today_turnover: null,
+        prev_turnover: null,
+      },
     ],
     latest_turnover_delta: null,
     latest_volume_ratio: prevVol > 0 ? todayVol / prevVol : null,
@@ -412,5 +430,22 @@ describe('useMinuteChart 今昨成交比双 Y 轴', () => {
     expect(compareAxes).toHaveLength(2);
     expect(compareAxes.find((a) => a.id === 'minute_compare_cum')?.position).toBe('right');
     expect(compareAxes.find((a) => a.id === 'minute_compare_ratio')?.position).toBe('left');
+  });
+
+  it('5 日平均成交量高于今/昨量时，右轴上界纳入 avg5_volume 且不影响左轴比值', async () => {
+    const volumeCompare = ref<VolumeCompareData | null>(
+      makeVolumeCompare(300_000_000, 250_000_000, 800_000_000),
+    );
+    const { api } = mountMinuteChart({ volumeCompare });
+    api.initChart();
+    await api.loadData();
+
+    const compareAxes = mocks.yAxes.filter((a) => a.paneId === 'minute_volume_compare_pane');
+    const cumAxis = compareAxes.find((a) => a.id === 'minute_compare_cum')!;
+    const ratioAxis = compareAxes.find((a) => a.id === 'minute_compare_ratio')!;
+    expect(cumAxis.position).toBe('right');
+    expect(cumAxis.createRange().to).toBeCloseTo(800_000_000 * 1.05, 2);
+    expect(ratioAxis.position).toBe('left');
+    expect(ratioAxis.createRange().to).toBeCloseTo(1.2 * 1.08, 4);
   });
 });

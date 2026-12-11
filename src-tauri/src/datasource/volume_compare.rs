@@ -41,11 +41,11 @@ struct DayCurve {
     points: Vec<CurvePoint>,
 }
 
-struct CachedPrevDay {
+struct CachedPriorDays {
     /// 缓存时的 UTC+8 日期 `YYYYMMDD`，跨日即失效
     for_date: String,
-    /// 与 `today_date` 对应的上一交易日曲线（键入时保证严格早于 today_date）
-    day: DayCurve,
+    /// 严格早于 `target_date` 的最近最多 4 个交易日曲线（按日期倒序，`[0]` 为上一交易日）
+    days: Vec<DayCurve>,
 }
 
 struct CachedToday {
@@ -56,17 +56,17 @@ struct CachedToday {
 /// 单标的今昨成交对比客户端（支持沪深 A 股、科创板、ETF/LOF、宽基指数及北交所）。
 ///
 /// 与 `MarketOverviewClient` 采用同一组腾讯分时/五日分时接口：
-/// - 前一交易日曲线（`day/query` ~50KB）在整天内静态不变，按 `(tc_code, UTC+8 日期)` 缓存；
+/// - 历史前 4 个交易日曲线（`day/query` ~50KB）在整天内静态不变，按 `(tc_code, UTC+8 日期)` 缓存；
 /// - 当日分时曲线（`minute/query` ~12KB）按调用场景做短/中 TTL 缓存，详情与行情条共享。
 pub struct VolumeCompareClient {
-    prev_cache: Mutex<HashMap<String, CachedPrevDay>>,
+    prior_cache: Mutex<HashMap<String, CachedPriorDays>>,
     today_cache: Mutex<HashMap<String, CachedToday>>,
 }
 
 impl VolumeCompareClient {
     pub fn new() -> Self {
         Self {
-            prev_cache: Mutex::new(HashMap::new()),
+            prior_cache: Mutex::new(HashMap::new()),
             today_cache: Mutex::new(HashMap::new()),
         }
     }
@@ -152,12 +152,14 @@ impl VolumeCompareClient {
             _ => return Ok(None),
         };
 
-        let prev_day = match self.get_prev_curve(tc_code, today_str, &today_day.date).await? {
-            Some(d) if !d.points.is_empty() => d,
-            _ => return Ok(None),
-        };
+        let prior_days = self
+            .get_prior_curves(tc_code, today_str, &today_day.date)
+            .await?;
+        if prior_days.is_empty() {
+            return Ok(None);
+        }
 
-        Ok(build_compare_data(&today_day, &prev_day, today_str))
+        Ok(build_compare_data(&today_day, &prior_days, today_str))
     }
 
     async fn get_today_curve(
@@ -202,18 +204,18 @@ impl VolumeCompareClient {
         Ok(Some(day))
     }
 
-    async fn get_prev_curve(
+    async fn get_prior_curves(
         &self,
         tc_code: &str,
         today_str: &str,
         target_date: &str,
-    ) -> Result<Option<DayCurve>, AppError> {
-        // 缓存键包含 target_date，保证跨日或 target_date 变化时不会错用前日曲线
+    ) -> Result<Vec<DayCurve>, AppError> {
+        // 缓存键包含 target_date，保证跨日或 target_date 变化时不会错用历史曲线
         let cache_key = format!("{}|{}", tc_code, target_date);
-        if let Ok(guard) = self.prev_cache.lock() {
+        if let Ok(guard) = self.prior_cache.lock() {
             if let Some(cached) = guard.get(&cache_key) {
                 if cached.for_date == today_str {
-                    return Ok(Some(cached.day.clone()));
+                    return Ok(cached.days.clone());
                 }
             }
         }
@@ -221,11 +223,12 @@ impl VolumeCompareClient {
         let url = format!("{}{}", TENCENT_DAY_QUERY, tc_code);
         let body = self.get_json(&url, "五日分时").await?;
         let days = parse_day_query(&body, tc_code);
-        let Some(prev) = pick_prev_day_before(&days, target_date).cloned() else {
-            return Ok(None);
-        };
+        let prior_days = pick_prior_days_before(&days, target_date, 4);
+        if prior_days.is_empty() {
+            return Ok(Vec::new());
+        }
 
-        if let Ok(mut guard) = self.prev_cache.lock() {
+        if let Ok(mut guard) = self.prior_cache.lock() {
             if guard.len() >= CACHE_MAX_ENTRIES && !guard.contains_key(&cache_key) {
                 // 优先清掉过期日期的条目，不够再任删一条
                 guard.retain(|_, v| v.for_date == today_str);
@@ -237,14 +240,14 @@ impl VolumeCompareClient {
             }
             guard.insert(
                 cache_key,
-                CachedPrevDay {
+                CachedPriorDays {
                     for_date: today_str.to_string(),
-                    day: prev.clone(),
+                    days: prior_days.clone(),
                 },
             );
         }
 
-        Ok(Some(prev))
+        Ok(prior_days)
     }
 
     async fn get_json(&self, url: &str, what: &str) -> Result<serde_json::Value, AppError> {
@@ -370,40 +373,73 @@ fn parse_day_query(body: &serde_json::Value, tc_code: &str) -> Vec<DayCurve> {
         .collect()
 }
 
-/// 从五日分时（倒序）中挑出严格早于 `target_date` 的最近一个交易日（且包含有效点）。
-fn pick_prev_day_before<'a>(days: &'a [DayCurve], target_date: &str) -> Option<&'a DayCurve> {
-    days.iter()
-        .find(|d| d.date.as_str() < target_date && !d.points.is_empty())
+/// 从五日分时中挑出严格早于 `target_date` 的最近最多 `max_days` 个有效交易日（按日期倒序，`[0]` 为上一交易日）。
+fn pick_prior_days_before(days: &[DayCurve], target_date: &str, max_days: usize) -> Vec<DayCurve> {
+    let mut prior: Vec<DayCurve> = days
+        .iter()
+        .filter(|d| d.date.as_str() < target_date && !d.points.is_empty())
+        .cloned()
+        .collect();
+    prior.sort_by(|a, b| b.date.cmp(&a.date));
+    prior.dedup_by(|a, b| a.date == b.date);
+    prior.truncate(max_days);
+    prior
 }
 
-/// 将今日与昨日累计曲线按 `hhmm` 严格同分钟对齐，构造前端对比载荷。
+/// 将今日与历史交易日累计曲线按 `hhmm` 严格同分钟对齐，构造前端对比载荷。
 ///
-/// 昨日某分钟若缺行（停牌/极低流动性），取 `<= hhmm` 的最近一条累计值；
-/// 昨日开盘晚于今日首条导致找不到 `<= hhmm` 时按 0 处理，保持序列完整。
+/// - `prior_days[0]` 为上一交易日，用于计算 `prev_volume`、`prev_turnover` 及量比；
+/// - 当 `prior_days.len() >= 4` 时，用 `today + prior_days[0..4]` 计算近 5 日同期平均累计量 `avg5_volume`；
+/// - 某历史交易日在该分钟若缺行（停牌/极低流动性），取 `<= hhmm` 的最近一条累计值；
+///   开盘晚于今日首条导致找不到 `<= hhmm` 时按 0 处理，保持序列完整。
 fn build_compare_data(
     today: &DayCurve,
-    prev: &DayCurve,
+    prior_days: &[DayCurve],
     today_ymd: &str,
 ) -> Option<VolumeCompareData> {
+    let prev = prior_days.first()?;
     if today.points.is_empty() || prev.points.is_empty() {
         return None;
     }
 
+    let has_avg5 = prior_days.len() >= 4;
+    let track_count = if has_avg5 { 4 } else { 1 };
+    let mut prior_idxs = vec![0usize; track_count];
     let mut points = Vec::with_capacity(today.points.len());
-    let mut prev_idx: usize = 0;
 
     for tp in &today.points {
-        while prev_idx + 1 < prev.points.len() && prev.points[prev_idx + 1].hhmm <= tp.hhmm {
-            prev_idx += 1;
+        for i in 0..track_count {
+            let day_pts = &prior_days[i].points;
+            while prior_idxs[i] + 1 < day_pts.len() && day_pts[prior_idxs[i] + 1].hhmm <= tp.hhmm {
+                prior_idxs[i] += 1;
+            }
         }
-        let matched_prev = (prev.points[prev_idx].hhmm <= tp.hhmm).then_some(&prev.points[prev_idx]);
+
+        let matched_prev = (prev.points[prior_idxs[0]].hhmm <= tp.hhmm).then_some(&prev.points[prior_idxs[0]]);
         let prev_volume = matched_prev.map(|p| p.volume).unwrap_or(0);
         let prev_turnover = matched_prev.and_then(|p| p.amount);
+
+        let avg5_volume = if has_avg5 {
+            let mut sum: u128 = tp.volume as u128;
+            for i in 0..4 {
+                let day_pts = &prior_days[i].points;
+                let vol = if day_pts[prior_idxs[i]].hhmm <= tp.hhmm {
+                    day_pts[prior_idxs[i]].volume
+                } else {
+                    0
+                };
+                sum += vol as u128;
+            }
+            Some(((sum + 2) / 5) as u64)
+        } else {
+            None
+        };
 
         points.push(VolumeComparePoint {
             hhmm: tp.hhmm,
             today_volume: tp.volume,
             prev_volume,
+            avg5_volume,
             today_turnover: tp.amount,
             prev_turnover,
         });
@@ -473,8 +509,12 @@ mod tests {
     }
 
     #[test]
-    fn picks_strictly_older_previous_day() {
+    fn picks_strictly_older_prior_days_sorted_desc() {
         let days = vec![
+            DayCurve {
+                date: "20261208".into(),
+                points: vec![CurvePoint { hhmm: 930, volume: 300, amount: Some(3000.0) }],
+            },
             DayCurve {
                 date: "20261210".into(),
                 points: vec![CurvePoint { hhmm: 930, volume: 100, amount: Some(1000.0) }],
@@ -483,14 +523,15 @@ mod tests {
                 date: "20261209".into(),
                 points: vec![CurvePoint { hhmm: 930, volume: 200, amount: Some(2000.0) }],
             },
-            DayCurve {
-                date: "20261208".into(),
-                points: vec![CurvePoint { hhmm: 930, volume: 300, amount: Some(3000.0) }],
-            },
         ];
-        assert_eq!(pick_prev_day_before(&days, "20261210").map(|d| d.date.as_str()), Some("20261209"));
-        assert_eq!(pick_prev_day_before(&days, "20261209").map(|d| d.date.as_str()), Some("20261208"));
-        assert_eq!(pick_prev_day_before(&days, "20261208"), None);
+        let p1 = pick_prior_days_before(&days, "20261210", 4);
+        assert_eq!(
+            p1.iter().map(|d| d.date.as_str()).collect::<Vec<_>>(),
+            vec!["20261209", "20261208"]
+        );
+        let p2 = pick_prior_days_before(&days, "20261209", 4);
+        assert_eq!(p2.iter().map(|d| d.date.as_str()).collect::<Vec<_>>(), vec!["20261208"]);
+        assert!(pick_prior_days_before(&days, "20261208", 4).is_empty());
     }
 
     #[test]
@@ -513,16 +554,63 @@ mod tests {
             ],
         };
 
-        let out = build_compare_data(&today, &prev, "20261210").unwrap();
+        let out = build_compare_data(&today, &[prev], "20261210").unwrap();
         assert_eq!(out.date, "2026-12-10");
         assert_eq!(out.prev_date, "2026-12-09");
         assert!(out.is_today);
         assert_eq!(out.points.len(), 3);
         assert_eq!(out.points[1].prev_volume, 2000, "缺失分钟取 <= hhmm 最近值");
         assert_eq!(out.points[2].prev_volume, 5000);
+        // 历史不足 4 日时 avg5_volume 为 None
+        assert!(out.points.iter().all(|p| p.avg5_volume.is_none()));
         // 最新点 09:32：今 40000 - 昨 50000 = -10000，量比 4000/5000 = 0.8
         assert!((out.latest_turnover_delta.unwrap() - (-10_000.0)).abs() < 0.01);
         assert!((out.latest_volume_ratio.unwrap() - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn computes_avg5_volume_across_today_and_four_prior_days() {
+        let today = DayCurve {
+            date: "20261211".into(),
+            points: vec![
+                CurvePoint { hhmm: 930, volume: 1000, amount: None },
+                CurvePoint { hhmm: 931, volume: 2003, amount: None },
+            ],
+        };
+        let prior = vec![
+            DayCurve {
+                date: "20261210".into(),
+                points: vec![
+                    CurvePoint { hhmm: 930, volume: 2000, amount: None },
+                    CurvePoint { hhmm: 931, volume: 3000, amount: None },
+                ],
+            },
+            DayCurve {
+                date: "20261209".into(),
+                // 缺 09:31，应沿用 09:30 的 3000
+                points: vec![CurvePoint { hhmm: 930, volume: 3000, amount: None }],
+            },
+            DayCurve {
+                date: "20261208".into(),
+                points: vec![
+                    CurvePoint { hhmm: 930, volume: 4000, amount: None },
+                    CurvePoint { hhmm: 931, volume: 5000, amount: None },
+                ],
+            },
+            DayCurve {
+                date: "20261207".into(),
+                points: vec![
+                    CurvePoint { hhmm: 930, volume: 5000, amount: None },
+                    CurvePoint { hhmm: 931, volume: 7000, amount: None },
+                ],
+            },
+        ];
+
+        let out = build_compare_data(&today, &prior, "20261211").unwrap();
+        // 09:30: (1000 + 2000 + 3000 + 4000 + 5000) / 5 = 3000
+        assert_eq!(out.points[0].avg5_volume, Some(3000));
+        // 09:31: (2003 + 3000 + 3000 + 5000 + 7000) = 20003 -> (20003 + 2) / 5 = 4001
+        assert_eq!(out.points[1].avg5_volume, Some(4001));
     }
 
     #[test]
@@ -536,7 +624,7 @@ mod tests {
             points: vec![CurvePoint { hhmm: 930, volume: 0, amount: None }],
         };
 
-        let out = build_compare_data(&today, &prev, "20261211").unwrap();
+        let out = build_compare_data(&today, &[prev], "20261211").unwrap();
         assert!(!out.is_today);
         assert_eq!(out.latest_turnover_delta, None);
         assert_eq!(out.latest_volume_ratio, None, "昨日为 0 时不产生 inf/NaN");

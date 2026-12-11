@@ -146,6 +146,8 @@ export interface VolumeComparePoint {
   hhmm: number;
   today_volume: number;
   prev_volume: number;
+  /** 近 5 日（含今日）截至同一分钟的平均累计成交量（股）；历史不足 5 个交易日时为 null */
+  avg5_volume?: number | null;
   today_turnover: number | null;
   prev_turnover: number | null;
 }

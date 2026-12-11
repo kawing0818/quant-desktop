@@ -7,6 +7,7 @@ const CST_OFFSET_MS = 8 * 3600 * 1000;
 export interface VolumeCompareFields {
   vcTodayVol?: number;
   vcPrevVol?: number;
+  vcAvg5Vol?: number;
   vcRatio?: number | null;
   vcTurnoverDelta?: number | null;
 }
@@ -74,6 +75,10 @@ export function attachVolumeCompare<T extends { timestamp: number }>(
     matchedCount += 1;
     const vcTodayVol = p.today_volume;
     const vcPrevVol = p.prev_volume;
+    const vcAvg5Vol =
+      typeof p.avg5_volume === 'number' && Number.isFinite(p.avg5_volume)
+        ? p.avg5_volume
+        : undefined;
     const vcRatio = vcPrevVol > 0 ? vcTodayVol / vcPrevVol : null;
     const vcTurnoverDelta =
       p.today_turnover != null && p.prev_turnover != null
@@ -82,12 +87,14 @@ export function attachVolumeCompare<T extends { timestamp: number }>(
 
     if (vcTodayVol > maxCumVol) maxCumVol = vcTodayVol;
     if (vcPrevVol > maxCumVol) maxCumVol = vcPrevVol;
+    if (vcAvg5Vol !== undefined && vcAvg5Vol > maxCumVol) maxCumVol = vcAvg5Vol;
     if (vcRatio != null && vcRatio > maxRatio) maxRatio = vcRatio;
 
     return {
       ...bar,
       vcTodayVol,
       vcPrevVol,
+      vcAvg5Vol,
       vcRatio,
       vcTurnoverDelta,
     };

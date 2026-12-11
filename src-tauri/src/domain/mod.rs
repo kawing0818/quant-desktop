@@ -136,6 +136,9 @@ pub struct VolumeComparePoint {
     pub today_volume: u64,
     /// 上一交易日截至同一分钟的累计成交量（股）
     pub prev_volume: u64,
+    /// 近 5 个交易日（含今日，即今 + 前 4 日同期）截至该分钟的平均累计成交量（股）；历史不足 4 个交易日时为 None
+    #[serde(default)]
+    pub avg5_volume: Option<u64>,
     /// 今日截至该分钟的累计成交额（元）；北交所等无成交额字段的标的为 None
     pub today_turnover: Option<f64>,
     /// 上一交易日截至同一分钟的累计成交额（元）
