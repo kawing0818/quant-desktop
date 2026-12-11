@@ -92,7 +92,7 @@ pub struct TencentAdapter;
 ///
 /// 实测（2026-12）：`v_sh688009` 的字段 6 = 22,501,655，与成交额/价格算出的股数
 /// 吻合，而新浪对同一标的给 22,622,405（股）；`v_sh588000` 的字段 6 仍是手。
-fn volume_in_shares(tencent_code: &str) -> bool {
+pub(crate) fn volume_in_shares(tencent_code: &str) -> bool {
     let digits = tencent_code
         .strip_prefix("sh")
         .or_else(|| tencent_code.strip_prefix("sz"))

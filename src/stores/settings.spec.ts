@@ -281,11 +281,12 @@ describe('派生配置的解析与兜底', () => {
     });
   });
 
-  it('ticker_show_indices / ticker_show_overview / ticker_hover_detail / ticker_hotkey 默认值与写入', async () => {
+  it('ticker_show_indices / ticker_show_overview / ticker_hover_detail / ticker_show_turnover_delta / ticker_hotkey 默认值与写入', async () => {
     const def = await load({});
     expect(def.tickerShowIndices).toBe(false);
     expect(def.tickerShowOverview).toBe(false);
     expect(def.tickerHoverDetail).toBe(true);
+    expect(def.tickerShowTurnoverDelta).toBe(false);
     expect(def.tickerHotkey).toBe('');
 
     invokeMock.mockResolvedValue(undefined);
@@ -302,6 +303,11 @@ describe('派生配置的解析与兜底', () => {
     await def.setTickerHoverDetail(false);
     expect(invokeMock).toHaveBeenCalledWith('set_setting', { key: 'ticker_hover_detail', value: '0' });
     expect(def.tickerHoverDetail).toBe(false);
+
+    await def.setTickerShowTurnoverDelta(true);
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', { key: 'ticker_show_turnover_delta', value: '1' });
+    expect(def.tickerShowTurnoverDelta).toBe(true);
+    expect(emitMock).toHaveBeenCalledWith('settings-changed', { key: 'ticker_show_turnover_delta', value: '1' });
 
     await def.setTickerHotkey('Ctrl+Alt+KeyT');
     expect(invokeMock).toHaveBeenCalledWith('set_ticker_hotkey', { accelerator: 'Ctrl+Alt+KeyT' });

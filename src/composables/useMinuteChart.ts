@@ -1,13 +1,25 @@
 import { ref, watch, onUnmounted, type Ref, type MaybeRef, unref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { registerIndicator } from 'klinecharts';
-import type { AxisCreateRangeParams, AxisCreateTicksParams, AxisRange, AxisTick, KLineData as KCLineData, DataLoader, YAxisOverride } from 'klinecharts';
-import type { MinuteData } from '@/types';
+import type {
+  AxisCreateRangeParams,
+  AxisCreateTicksParams,
+  AxisRange,
+  AxisTick,
+  KLineData as KCLineData,
+  DataLoader,
+  IndicatorCreateTooltipDataSourceParams,
+  IndicatorDrawParams,
+  YAxisOverride,
+} from 'klinecharts';
+import type { MinuteData, VolumeCompareData } from '@/types';
 import { useSettingsStore } from '@/stores/settings';
 import { hexToRgba } from '@/utils/color';
+import { formatCapitalDelta, formatVolumeCompact } from '@/utils/format';
 import { mapMinuteBars, sessionKeyOf, sessionPrevClose, sessionUpdate, visibleMinuteBars } from '@/utils/minuteBars';
 import { adaptiveRange, inferBarMinutes, minuteAxisLayout, percentText, sessionFits, sessionTicks } from '@/utils/minuteAxis';
-import { subPaneHeight } from '@/utils/paneSize';
+import { minuteSubPaneHeights, subPaneHeight } from '@/utils/paneSize';
+import { attachVolumeCompare, calcCompareAxisBounds, type VolumeCompareFields } from '@/utils/volumeCompare';
 import { useChartCore } from './useChartCore';
 
 const CANDLE_PANE = 'candle_pane';
@@ -15,6 +27,34 @@ const CANDLE_PANE = 'candle_pane';
 const AVG_PRICE_INDICATOR = 'MINUTE_AVG_PRICE';
 /** 成交量副图 pane — 与 K 线的 sub_indicator_pane 分开，互不干扰 */
 const VOLUME_PANE_ID = 'minute_volume_pane';
+/** 今昨成交比副图 pane — 排在成交量副图下方 */
+const COMPARE_PANE_ID = 'minute_volume_compare_pane';
+const COMPARE_CUM_INDICATOR = 'VOL_COMPARE_CUM';
+const COMPARE_RATIO_INDICATOR = 'VOL_COMPARE_RATIO';
+const COMPARE_RATIO_AXIS_ID = 'minute_compare_ratio';
+
+interface CompareThemePalette {
+  todayColor: string;
+  prevColor: string;
+  ratioColor: string;
+  upColor: string;
+  downColor: string;
+  neutralColor: string;
+  baselineColor: string;
+}
+
+interface CompareCumResult {
+  todayVol?: number;
+  prevVol?: number;
+  ratio?: number | null;
+  delta?: number | null;
+}
+
+interface CompareRatioResult {
+  ratio?: number;
+}
+
+type MinuteBarWithCompare = KCLineData & VolumeCompareFields;
 
 /**
  * 均价线指标：价格类指标（series: 'price'），画在 candle pane 上，与价格线共用纵轴。
@@ -25,8 +65,6 @@ const VOLUME_PANE_ID = 'minute_volume_pane';
  */
 registerIndicator({
   name: AVG_PRICE_INDICATOR,
-  // 图例并入蜡烛 tooltip（见 useChartCore 的 legend.template），指标自己那行要彻底空掉：
-  // shortName 为空 → 不画名字；figure 不带 title → 不画数值行。
   shortName: '',
   series: 'price',
   figures: [{ key: 'avgPrice', type: 'line' }],
@@ -37,10 +75,131 @@ registerIndicator({
 });
 
 /**
+ * 今昨累计成交量曲线（右轴）：今累计（蓝线）+ 昨累计（橙线），并汇总展示单行联动图例。
+ */
+registerIndicator<CompareCumResult, unknown, CompareThemePalette>({
+  name: COMPARE_CUM_INDICATOR,
+  shortName: '今昨成交比',
+  precision: 0,
+  figures: [
+    { key: 'todayVol', title: '今: ', type: 'line' },
+    { key: 'prevVol', title: '昨: ', type: 'line' },
+  ],
+  calc: (dataList) =>
+    dataList.map((raw) => {
+      const bar = raw as MinuteBarWithCompare;
+      return {
+        todayVol: typeof bar.vcTodayVol === 'number' ? bar.vcTodayVol : undefined,
+        prevVol: typeof bar.vcPrevVol === 'number' ? bar.vcPrevVol : undefined,
+        ratio: bar.vcRatio ?? null,
+        delta: bar.vcTurnoverDelta ?? null,
+      };
+    }),
+  createTooltipDataSource: (params: IndicatorCreateTooltipDataSourceParams<CompareCumResult>) => {
+    const { indicator, crosshair } = params;
+    const palette = (indicator.extendData ?? {}) as Partial<CompareThemePalette>;
+    const todayColor = palette.todayColor ?? '#3b82f6';
+    const prevColor = palette.prevColor ?? '#f59e0b';
+    const ratioColor = palette.ratioColor ?? '#e6edf3';
+    const upColor = palette.upColor ?? '#f85149';
+    const downColor = palette.downColor ?? '#3fb950';
+    const neutralColor = palette.neutralColor ?? '#8b949e';
+
+    const result = indicator.result;
+    let idx = crosshair.dataIndex;
+    if (idx == null || idx < 0 || idx >= result.length) {
+      idx = result.length - 1;
+    }
+    const item = idx >= 0 ? result[idx] : undefined;
+
+    if (!item || (item.todayVol == null && item.prevVol == null)) {
+      return { name: '今昨成交比', calcParamsText: '', features: [], legends: [] };
+    }
+
+    const legends = [
+      {
+        title: { text: '今 ', color: todayColor },
+        value: { text: formatVolumeCompact(item.todayVol), color: todayColor },
+      },
+      {
+        title: { text: '昨 ', color: prevColor },
+        value: { text: formatVolumeCompact(item.prevVol), color: prevColor },
+      },
+    ];
+
+    if (item.ratio != null && Number.isFinite(item.ratio)) {
+      const arrow = item.ratio > 1 ? ' ↑' : item.ratio < 1 ? ' ↓' : '';
+      const rColor = item.ratio > 1 ? upColor : item.ratio < 1 ? downColor : ratioColor;
+      legends.push({
+        title: { text: '比 ', color: neutralColor },
+        value: { text: `${item.ratio.toFixed(3)}${arrow}`, color: rColor },
+      });
+    }
+
+    if (item.delta != null && Number.isFinite(item.delta)) {
+      const dColor = item.delta > 0 ? upColor : item.delta < 0 ? downColor : neutralColor;
+      legends.push({
+        title: { text: '较昨 ', color: neutralColor },
+        value: { text: formatCapitalDelta(item.delta), color: dColor },
+      });
+    }
+
+    return {
+      name: '今昨成交比',
+      calcParamsText: '',
+      features: [],
+      legends,
+    };
+  },
+});
+
+/**
+ * 今/昨成交量比值曲线（左轴，与累计量叠在同一副图）：带 `1.000` 虚线基准线，图例置空避免重复行。
+ */
+registerIndicator<CompareRatioResult, unknown, CompareThemePalette>({
+  name: COMPARE_RATIO_INDICATOR,
+  shortName: '',
+  precision: 3,
+  figures: [{ key: 'ratio', title: '', type: 'line' }],
+  calc: (dataList) =>
+    dataList.map((raw) => {
+      const bar = raw as MinuteBarWithCompare;
+      return {
+        ratio: typeof bar.vcRatio === 'number' && Number.isFinite(bar.vcRatio) ? bar.vcRatio : undefined,
+      };
+    }),
+  createTooltipDataSource: () => ({
+    name: '',
+    calcParamsText: '',
+    features: [],
+    legends: [],
+  }),
+  draw: (params: IndicatorDrawParams<CompareRatioResult, unknown, CompareThemePalette>) => {
+    const { ctx, bounding, yAxis, indicator } = params;
+    const y = yAxis.convertToPixel(1.0);
+    if (Number.isFinite(y) && y >= bounding.top && y <= bounding.top + bounding.height) {
+      const palette = (indicator.extendData ?? {}) as Partial<CompareThemePalette>;
+      ctx.save();
+      ctx.strokeStyle = palette.baselineColor ?? 'rgba(139, 148, 158, 0.5)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(bounding.left, Math.round(y) + 0.5);
+      ctx.lineTo(bounding.left + bounding.width, Math.round(y) + 0.5);
+      ctx.stroke();
+      ctx.restore();
+    }
+    // 返回 false：保留 klinecharts 自身绘制比值折线
+    return false;
+  },
+});
+
+/**
  * 分时图 composable — 仅用于 MinuteChart 组件。
- * 不含副图指标、K 线懒加载等逻辑，与 K 线图表完全隔离。
+ * 不含 K 线副图指标、K 线懒加载等逻辑，与 K 线图表完全隔离。
  * 数据映射（bar 构造 + 只取当前交易日）见 @/utils/minuteBars；
- * 坐标轴（横轴固定一个交易日、纵轴自适应但保留 0% 基准）见 @/utils/minuteAxis。
+ * 坐标轴（横轴固定一个交易日、纵轴自适应但保留 0% 基准）见 @/utils/minuteAxis；
+ * 今昨成交比副图对齐与双轴上界见 @/utils/volumeCompare。
  */
 export function useMinuteChart(options: {
   chartRef: Ref<HTMLElement | null>;
@@ -52,6 +211,8 @@ export function useMinuteChart(options: {
    * 只有窗口里没有上一交易日时（新股首日）才用得上；都拿不到就退回 klinecharts 默认纵轴。
    */
   prevClose?: MaybeRef<number | undefined>;
+  /** 今昨成交比数据（由外层 useVolumeCompare 传入，异步到达时自动挂上双副图） */
+  volumeCompare?: MaybeRef<VolumeCompareData | null | undefined>;
 }) {
   const settings = useSettingsStore();
   const { chart, loading, error, periodToKlinecharts, syncPrecision, themeColors, volIndicatorConfig, initChartCore, disposeChart: coreDispose } = useChartCore(options);
@@ -71,7 +232,9 @@ export function useMinuteChart(options: {
 
   // ---- 数据加载器 ----
 
-  const klineData = ref<KCLineData[]>([]);
+  /** 原始分时 bar（不含今昨对比字段），便于 volumeCompare 异步更新时重新挂载 */
+  let rawBars: KCLineData[] = [];
+  const klineData = ref<MinuteBarWithCompare[]>([]);
 
   const dataLoader: DataLoader = {
     getBars: async (params) => {
@@ -91,9 +254,151 @@ export function useMinuteChart(options: {
     },
   };
 
+  // ---- 今昨成交比副图状态 ----
+
+  let compareAttached = false;
+  let compareMaxCumVol = 0;
+  let compareMaxRatio = 0;
+
+  function comparePalette(): CompareThemePalette {
+    const colors = themeColors();
+    const isLight = settings.theme === 'light';
+    return {
+      todayColor: isLight ? '#2563eb' : '#58a6ff',
+      prevColor: isLight ? '#d97706' : '#f59e0b',
+      ratioColor: isLight ? '#1f2937' : '#e6edf3',
+      upColor: colors.up,
+      downColor: colors.down,
+      neutralColor: colors.noChange,
+      baselineColor: isLight ? 'rgba(100, 116, 139, 0.5)' : 'rgba(139, 148, 158, 0.5)',
+    };
+  }
+
+  function compareCumIndicatorConfig() {
+    const p = comparePalette();
+    return {
+      name: COMPARE_CUM_INDICATOR,
+      paneId: COMPARE_PANE_ID,
+      extendData: p,
+      styles: {
+        lines: [
+          { color: p.todayColor, size: 1.3 },
+          { color: p.prevColor, size: 1.2 },
+        ],
+      },
+    };
+  }
+
+  function compareRatioIndicatorConfig() {
+    const p = comparePalette();
+    return {
+      name: COMPARE_RATIO_INDICATOR,
+      paneId: COMPARE_PANE_ID,
+      yAxisId: COMPARE_RATIO_AXIS_ID,
+      extendData: p,
+      styles: {
+        lines: [{ color: p.ratioColor, size: 1.4 }],
+      },
+    };
+  }
+
+  /** 将 `rawBars` 与当前 `volumeCompare` 合并并更新 `klineData` 与对比状态 */
+  function rebuildAttachedBars(): { attached: boolean; maxCumVol: number; maxRatio: number } {
+    const attached = attachVolumeCompare(rawBars, unref(options.volumeCompare));
+    klineData.value = attached.bars;
+    compareAttached = attached.attached;
+    compareMaxCumVol = attached.maxCumVol;
+    compareMaxRatio = attached.maxRatio;
+    return {
+      attached: attached.attached,
+      maxCumVol: attached.maxCumVol,
+      maxRatio: attached.maxRatio,
+    };
+  }
+
+  /** 装/卸今昨成交比副图并同步双 Y 轴区间 */
+  function syncComparePane() {
+    const c = chart.value;
+    if (!c) return;
+
+    const existing = c.getIndicators({ paneId: COMPARE_PANE_ID });
+    if (!compareAttached) {
+      if (existing.length > 0) {
+        c.removeIndicator({ paneId: COMPARE_PANE_ID });
+        applySubPaneHeights(true);
+      }
+      return;
+    }
+
+    const totalHeight = options.chartRef.value?.clientHeight ?? 0;
+    const { compareHeight } = minuteSubPaneHeights(totalHeight);
+    const { cumMax, ratioMax } = calcCompareAxisBounds(compareMaxCumVol, compareMaxRatio);
+
+    if (c.getIndicators({ paneId: COMPARE_PANE_ID, name: COMPARE_CUM_INDICATOR }).length === 0) {
+      c.createIndicator(compareCumIndicatorConfig() as any, false);
+      c.setPaneOptions({
+        id: COMPARE_PANE_ID,
+        order: 2,
+        height: compareHeight,
+      });
+    } else {
+      c.overrideIndicator(compareCumIndicatorConfig() as any);
+    }
+
+    // 右轴：今/昨累计成交量（股 → 紧凑手/万/亿）
+    c.overrideYAxis({
+      paneId: COMPARE_PANE_ID,
+      position: 'right',
+      inside: true,
+      gap: { top: 0.06, bottom: 0.02 },
+      createRange: (): AxisRange => ({
+        from: 0,
+        to: cumMax,
+        range: cumMax,
+        realFrom: 0,
+        realTo: cumMax,
+        realRange: cumMax,
+        displayFrom: 0,
+        displayTo: cumMax,
+        displayRange: cumMax,
+      }),
+      displayValueToText: (value: number) => formatVolumeCompact(value),
+    } as YAxisOverride & { displayValueToText: (value: number) => string });
+
+    // 左轴：今/昨比值（3 位小数，覆盖 1.000 基准线）
+    const ratioAxis: YAxisOverride & {
+      displayValueToText: (value: number) => string;
+    } = {
+      id: COMPARE_RATIO_AXIS_ID,
+      paneId: COMPARE_PANE_ID,
+      position: 'left',
+      inside: true,
+      gap: { top: 0.06, bottom: 0.02 },
+      createRange: (): AxisRange => ({
+        from: 0,
+        to: ratioMax,
+        range: ratioMax,
+        realFrom: 0,
+        realTo: ratioMax,
+        realRange: ratioMax,
+        displayFrom: 0,
+        displayTo: ratioMax,
+        displayRange: ratioMax,
+      }),
+      displayValueToText: (value: number) => value.toFixed(3),
+    };
+    c.createYAxis(ratioAxis);
+
+    if (c.getIndicators({ paneId: COMPARE_PANE_ID, name: COMPARE_RATIO_INDICATOR }).length === 0) {
+      c.createIndicator(compareRatioIndicatorConfig() as any, true);
+    } else {
+      c.overrideIndicator(compareRatioIndicatorConfig() as any);
+    }
+
+    applySubPaneHeights(true);
+  }
+
   // ---- 横轴：固定一个交易日 ----
-  // 分时图横轴永远是 09:30–15:00，曲线自左端向右生长。klinecharts 默认按「最近若干根」
-  // 排版、数据不够就贴右边，所以每次数据或尺寸变化后都要把格子重排一次（见 @/utils/minuteAxis）。
 
   let resizeObserver: ResizeObserver | null = null;
   /** 图里装的是哪个交易日的数据（由 sessionKeyOf 得出），用来判断刷新该重挂还是追加 */
@@ -103,56 +408,39 @@ export function useMinuteChart(options: {
     const c = chart.value;
     const bars = klineData.value;
     if (!c || bars.length === 0) return;
-    // 图区宽度取主图 bounding：yAxis 是 inside 的，等于整幅宽度
     const width = c.getSize('candle_pane', 'main')?.width ?? 0;
     if (!(width > 0)) return;
 
     const layout = minuteAxisLayout(width, bars);
-    // 图宽装不下一整天时柱宽会被 barSpaceLimit 卡住，自算的排版落不到图上：
-    // 留给 klinecharts 自己排，刻度也跟着退回默认（见 minuteAxisTicks）
     if (!sessionFits(width, layout.barMinutes)) return;
 
     c.setBarSpace(layout.barSpace);
-    // 留白按**实际**柱宽算：setBarSpace 可能被 barSpaceLimit 夹住，两者才不会打架。
-    // Chart 层的 setOffsetRightDistance 内部就是当场重排（store 的 isUpdate 恒为 true），
-    // 不用再传第二个参数
     const offset = Math.max(0, width - bars.length * c.getBarSpace().bar);
     c.setOffsetRightDistance(offset);
   }
 
-  /** 记下图里装的是哪个交易日 —— 每次把 klineData 整份交给图表后都要调 */
   function markRenderedSession() {
     const last = klineData.value[klineData.value.length - 1];
     renderedSession = last ? sessionKeyOf(last.timestamp) : null;
   }
 
-  /** 固定刻度 09:30 / 10:30 / 11:30-13:00 / 14:00 / 15:00，位置跟随实际柱宽 */
   function minuteAxisTicks(params: AxisCreateTicksParams): AxisTick[] {
     const c = chart.value;
     if (!c) return params.defaultTicks;
-    // 还没有数据时格子无从对齐：此刻的柱宽是 klinecharts 的默认值，按它摆出来的五个刻度会
-    // 全挤在右缘（数据一到 applySessionAxis 就会重排，这里先交回默认刻度）
     if (klineData.value.length === 0) return params.defaultTicks;
-    // 跨度直接由数据推（1 分钟线 240 格、5 分钟线 48 格），不依赖 applySessionAxis 跑过没有，
-    // 免得某一帧按错的跨度摆刻度
     const barMinutes = inferBarMinutes(klineData.value);
-    // 一整天铺不下时固定刻度没有意义：柱宽被 barSpaceLimit 卡住，五个刻度会全被钳到右缘叠起来
     if (!sessionFits(params.bounding.width, barMinutes)) return params.defaultTicks;
     const ticks = sessionTicks(params.bounding.width, c.getBarSpace().bar, barMinutes);
-    // 图还没量到宽度时退回 klinecharts 自己的刻度，别把横轴清空
     return ticks.length > 0 ? ticks : params.defaultTicks;
   }
 
-  /** 尺寸变化后重排：柱宽不再等于「图宽 / 240」时，左侧又会冒出留白 */
   function observeResize() {
     const el = options.chartRef.value;
     if (!el || typeof ResizeObserver === 'undefined') return;
     resizeObserver?.disconnect();
     resizeObserver = new ResizeObserver(() => {
-      // 先让 klinecharts 自己的 ResizeObserver 更新内部尺寸，下一帧再按新宽度重排，
-      // 否则这里读到的还是旧宽度；副图高度也跟着图区高度重算
       requestAnimationFrame(() => {
-        applyVolumePaneHeight();
+        applySubPaneHeights();
         applySessionAxis();
       });
     });
@@ -160,43 +448,24 @@ export function useMinuteChart(options: {
   }
 
   // ---- 纵轴：价格 + 涨跌幅双刻度 ----
-  // 右侧价格刻度、左侧涨跌幅刻度，两条轴共用同一个区间，所以刻度逐行对应。
-  // 区间不强制以昨收为中心（见 adaptiveRange）：单边行情下曲线仍能占满画布，
-  // 同时 0% 线两侧各留一条最小可见带。昨收拿不到时两条轴都不装 ——
-  // 已经装着的也要摘掉，见 applyPriceScale。
 
   const PERCENT_AXIS_ID = 'minute_percent';
   const BASELINE_OVERLAY_ID = 'minute_prev_close';
 
-  /** 从数据里算出的昨收（所画那个交易日的）；窗口里没有上一交易日时为 null */
   let dataPrevClose: number | null = null;
-  /** 已经装到图上的昨收，避免每次刷新都重建一遍轴 */
   let installedPrevClose = 0;
 
-  /**
-   * 分时图用的昨收。优先取**数据**里算出来的（见 sessionPrevClose）：它和画出来那一天是同一个
-   * 交易日，盘前窗口里画昨日行情时也只有它对得上；数据里没有上一交易日（新股首日）才退回
-   * 实时行情给的兜底值。都拿不到返回 0，调用方据此退回 klinecharts 的默认纵轴。
-   */
   function prevCloseValue(): number {
     const value = dataPrevClose ?? Number(unref(options.prevClose ?? 0));
     return value > 0 ? value : 0;
   }
 
-  /**
-   * 装/卸价格纵轴。
-   * @param force 数据整份换过（换标的、重试）时为 true：昨收可能恰好没变，但基准线的
-   *              时间戳跟着数据走，得重建
-   */
   function applyPriceScale(force = false) {
     const c = chart.value;
     if (!c) return;
     const prev = prevCloseValue();
 
     if (prev <= 0) {
-      // 昨收没了（切到停牌股、行情还没到）：把上次装的涨跌幅轴和基准线摘掉。
-      // 只保证「别重装」是不够的 —— createRange / displayValueToText 每次重绘都会读活的昨收，
-      // 留着它们就会按 prevClose = 0 算出一个以 0 为中心的区间，刻度文字也全空。
       if (installedPrevClose > 0) {
         c.removeYAxis({ id: PERCENT_AXIS_ID });
         c.removeOverlay({ id: BASELINE_OVERLAY_ID });
@@ -204,15 +473,9 @@ export function useMinuteChart(options: {
       }
       return;
     }
-    // 5s 一次的刷新里昨收通常没变：removeYAxis/createOverlay/overrideYAxis 各会触发一次 layout，
-    // 没必要每次都来一遍
     if (!force && prev === installedPrevClose) return;
     installedPrevClose = prev;
 
-    // 左侧涨跌幅轴。文字统一交给 displayValueToText：刻度用它不算，
-    // 鼠标悬浮时每个 y 轴 widget 还会在轴的位置画一个读数（CrosshairHorizontalLabelView），
-    // 那个读数走的是同一条钩子 —— 只用 createTicks 换刻度的话，悬浮读数仍是价格。
-    // 区间由下面的 overrideYAxis 给（两条轴要完全相同），这里不碰几何。
     const percentAxis: YAxisOverride & {
       displayValueToText: (value: number, precision: number) => string;
     } = {
@@ -224,9 +487,6 @@ export function useMinuteChart(options: {
     };
     c.createYAxis(percentAxis);
 
-    // 两条轴共用的区间。gap 也得一起设：默认是「上 20% / 下 10%」的非对称留白，
-    // 会叠加到自适应区间上再放大一次。昨收无效时把 klinecharts 算好的区间原样交回去，
-    // 免得停牌股那种拿不到昨收的标的被画成压在顶上的一条线。
     c.overrideYAxis({
       paneId: CANDLE_PANE,
       gap: { top: 0.05, bottom: 0.05 },
@@ -242,10 +502,6 @@ export function useMinuteChart(options: {
       },
     });
 
-    // 昨收基准线（0% 基准）。纵轴区间是自适应的，这条线不保证落在正中。
-    // 锁住不给拖，默认的点/坐标轴小标签也不画。
-    // 颜色跟蜡烛的 noChange 一样写死一个中性灰：深浅主题都读得出来，
-    // 也就不必在切主题时重建这条线。
     c.removeOverlay({ id: BASELINE_OVERLAY_ID });
     c.createOverlay({
       id: BASELINE_OVERLAY_ID,
@@ -260,14 +516,10 @@ export function useMinuteChart(options: {
     });
   }
 
-  // ---- 主图：价格线配色 + 均价线 + 成交量副图 ----
-  // A 股分时图的两项标配：价格线随涨跌变色（相对昨收），以及黄色的当日累计均价线。
-  // 成交量另起一个副图窗格，横轴与主图共用（klinecharts 的 x 轴跨 pane 对齐）。
+  // ---- 主图：价格线配色 + 均价线 + 副图高度 ----
 
-  /** 已装到图上的价格线颜色，避免 5s 刷新里价格方向没变也重设一次样式 */
   let installedLineColor = '';
 
-  /** 价格线颜色：高于昨收缴红、低于缴绿、持平中性灰；昨收/数据没到位时退回主题强调色 */
   function minuteLineColor(colors: ReturnType<typeof themeColors>): string {
     const prev = prevCloseValue();
     const last = klineData.value[klineData.value.length - 1];
@@ -277,11 +529,6 @@ export function useMinuteChart(options: {
     return colors.noChange;
   }
 
-  /**
-   * 价格线与其下方的渐变填充。
-   * @param force 主题切换/重建图表后强制重设：applyChartStyles 会把 lineColor 写回
-   *              默认蓝，颜色数值没变也得覆盖回来
-   */
   function applyMinuteLineStyle(force = false) {
     const c = chart.value;
     if (!c) return;
@@ -293,7 +540,6 @@ export function useMinuteChart(options: {
         area: {
           lineSize: 1.5,
           lineColor: color,
-          // 渐变方向与内置默认一致：offset 0 在底部、1 靠近曲线
           backgroundColor: [
             { offset: 0, color: hexToRgba(color, 0.02) },
             { offset: 1, color: hexToRgba(color, 0.18) },
@@ -303,20 +549,39 @@ export function useMinuteChart(options: {
     });
   }
 
-  /** 已应用过的副图高度；-1 表示还没设过 */
   let appliedVolumePaneHeight = -1;
+  let appliedComparePaneHeight = -1;
 
-  /** 成交量副图高度与 K 线的指标副图共用同一份口径（28%，夹在 48–80px） */
-  function applyVolumePaneHeight(force = false) {
-    if (!chart.value) return;
-    const height = subPaneHeight(options.chartRef.value?.clientHeight ?? 0);
-    // 水平 resize（高度不变）时不重复 setPaneOptions：它每次都会 setBounding + 置 shouldLayout
-    if (!force && height === appliedVolumePaneHeight) return;
-    appliedVolumePaneHeight = height;
-    chart.value.setPaneOptions({ id: VOLUME_PANE_ID, height });
+  /**
+   * 同步分时副图高度：
+   * - 有今昨成交比副图时，两块副图按 `minuteSubPaneHeights` 分配，主图仍保住 55%+ 高度；
+   * - 无对比数据时（新股首日 / 接口降级），成交量副图退回单副图口径 `subPaneHeight`。
+   */
+  function applySubPaneHeights(force = false) {
+    const c = chart.value;
+    if (!c) return;
+    const totalHeight = options.chartRef.value?.clientHeight ?? 0;
+
+    if (compareAttached) {
+      const { volHeight, compareHeight } = minuteSubPaneHeights(totalHeight);
+      if (force || volHeight !== appliedVolumePaneHeight) {
+        appliedVolumePaneHeight = volHeight;
+        c.setPaneOptions({ id: VOLUME_PANE_ID, height: volHeight });
+      }
+      if (force || compareHeight !== appliedComparePaneHeight) {
+        appliedComparePaneHeight = compareHeight;
+        c.setPaneOptions({ id: COMPARE_PANE_ID, height: compareHeight });
+      }
+    } else {
+      const volHeight = subPaneHeight(totalHeight);
+      appliedComparePaneHeight = -1;
+      if (force || volHeight !== appliedVolumePaneHeight) {
+        appliedVolumePaneHeight = volHeight;
+        c.setPaneOptions({ id: VOLUME_PANE_ID, height: volHeight });
+      }
+    }
   }
 
-  /** 补上均价线与成交量副图。换标的时图表实例是复用的，已存在就不要再创建 */
   function syncMinuteIndicators() {
     const c = chart.value;
     if (!c) return;
@@ -324,24 +589,20 @@ export function useMinuteChart(options: {
       c.createIndicator({
         name: AVG_PRICE_INDICATOR,
         paneId: CANDLE_PANE,
-        // 空短名：tooltip 图例已经并进蜡烛那行，指标自己不再占一行
         shortName: '',
         styles: { lines: [{ color: themeColors().avgLineColor, size: 1 }] },
       } as any, true);
     }
     if (c.getIndicators({ paneId: VOLUME_PANE_ID }).length === 0) {
-      // calcParams 传空数组：分时图只画量柱，不要内置的 MA5/10/20 均量线
-      c.createIndicator(volIndicatorConfig(VOLUME_PANE_ID, []) as any);
+      c.createIndicator(volIndicatorConfig(VOLUME_PANE_ID, []) as any, false);
+      c.setPaneOptions({
+        id: VOLUME_PANE_ID,
+        order: 1,
+      });
     }
-    // 新建/复用副图时强制应用一次高度（-1 初始值之外，重建时也要设回去）
-    applyVolumePaneHeight(true);
+    applySubPaneHeights(true);
   }
 
-  /**
-   * 分钟图特有的主题样式：价格线颜色按涨跌重算，均价线/量柱的实例级配色也要跟着令牌走。
-   * useChartCore 的 theme watcher 只负责通用样式（且会把 area.lineColor 写回默认蓝），
-   * 所以这里必须强制重设，不能依赖 installedLineColor 的缓存。
-   */
   function applyMinuteThemeStyles() {
     const c = chart.value;
     if (!c) return;
@@ -354,17 +615,30 @@ export function useMinuteChart(options: {
     if (c.getIndicators({ paneId: VOLUME_PANE_ID }).length > 0) {
       c.overrideIndicator(volIndicatorConfig(VOLUME_PANE_ID, []) as any);
     }
+    if (c.getIndicators({ paneId: COMPARE_PANE_ID }).length > 0) {
+      c.overrideIndicator(compareCumIndicatorConfig() as any);
+      c.overrideIndicator(compareRatioIndicatorConfig() as any);
+    }
   }
 
-  // 主题/涨跌配色翻转：通用样式由 useChartCore 的 watcher 重放，这里补分钟图特有的部分
   watch(() => [settings.theme, settings.colorScheme], applyMinuteThemeStyles);
 
-  // 兜底昨收是异步到的（行情比分钟内数据晚一拍），到了再算一次；
-  // 数据里能算出昨收时，上面的守卫会把它挡掉
   if (options.prevClose) {
     watch(() => unref(options.prevClose), () => {
       applyPriceScale();
       applyMinuteLineStyle();
+    });
+  }
+
+  // 今昨对比数据异步到达或 15s 刷新后，重挂对比字段并同步第二副图
+  if (options.volumeCompare) {
+    watch(() => unref(options.volumeCompare), () => {
+      if (!chart.value || rawBars.length === 0) return;
+      rebuildAttachedBars();
+      syncComparePane();
+      chart.value.setDataLoader(dataLoader);
+      markRenderedSession();
+      applySessionAxis();
     });
   }
 
@@ -373,7 +647,6 @@ export function useMinuteChart(options: {
   function startAutoRefresh() {
     stopAutoRefresh();
 
-    // 分时图增量刷新：通过 barSubscriber 推送增量 bar 避免全量重绘闪烁
     refreshTimer = setInterval(async () => {
       if (loading.value) return;
       const epoch = dataEpoch;
@@ -382,25 +655,24 @@ export function useMinuteChart(options: {
           code: unref(options.code),
           market: unref(options.market),
         });
-        // 切股后旧定时器的请求才回来：整批丢弃，别写进新标的的图表/缓存。
         if (epoch !== dataEpoch) return;
-        // 丢掉还没走到的时刻，但保留数据源返回的进行中分钟（标签比现在晚一分钟，
-        // 见 visibleMinuteBars）。不保留的话，5s 轮询也只能在整分钟边界推动曲线。
         const validBars = visibleMinuteBars(mapMinuteBars(data));
         if (validBars.length === 0) return;
 
-        const newLast = validBars[validBars.length - 1];
-        // 跨交易日（盘前就开着面板、隔夜没关）要整份重挂：增量回调只会往后追加，
-        // 上一个交易日的 240 根会赖在图里，正好画成「昨天的下午 + 今天的早盘」
         const reset = sessionUpdate(renderedSession, validBars) === 'reset';
-        klineData.value = validBars;
+        rawBars = validBars;
+        const prevCompareAttached = compareAttached;
+        rebuildAttachedBars();
         dataPrevClose = sessionPrevClose(data);
 
-        if (chart.value && (reset || !barSubscriber)) {
+        const newLast = klineData.value[klineData.value.length - 1];
+        if (chart.value && (reset || !barSubscriber || compareAttached !== prevCompareAttached)) {
+          syncComparePane();
           chart.value.setDataLoader(dataLoader);
           markRenderedSession();
         } else if (barSubscriber && newLast) {
           barSubscriber(newLast);
+          if (compareAttached) syncComparePane();
         }
         applySessionAxis();
         applyPriceScale(reset);
@@ -421,10 +693,7 @@ export function useMinuteChart(options: {
   // ---- 数据加载 ----
 
   async function loadData() {
-    // 换股/重试时先停旧定时器：主请求失败时不会走到 startAutoRefresh，
-    // 旧 interval 却会用新代码拉数据、推进仍显示旧标的的图表。
     stopAutoRefresh();
-    // 先换代号：从这一刻起，旧标的的增量请求回来都会被丢掉。
     dataEpoch += 1;
     if (abortController) {
       abortController.abort();
@@ -443,25 +712,23 @@ export function useMinuteChart(options: {
       if (signal.aborted) return;
 
       if (data.length) {
-        // 与 5s 增量刷新共用同一口径：保留进行中分钟，纵轴/横轴才不会漏算它
-        klineData.value = visibleMinuteBars(mapMinuteBars(data));
+        rawBars = visibleMinuteBars(mapMinuteBars(data));
         dataPrevClose = sessionPrevClose(data);
       } else {
-        // 空响应必须跟着标的清空：图表实例是复用的，留着上一只股票的 bar/昨收，
-        // 下面的 setSymbol + setDataLoader 会把旧数据当成新标的重新喂进去。
-        klineData.value = [];
+        rawBars = [];
         dataPrevClose = null;
       }
+      rebuildAttachedBars();
 
       if (signal.aborted) return;
       if (chart.value) {
         chart.value.setSymbol({ ticker: unref(options.code), name: unref(options.name) || unref(options.code) });
         chart.value.setPeriod(periodToKlinecharts('minute'));
+        syncComparePane();
         chart.value.setDataLoader(dataLoader);
         syncPrecision(klineData.value);
         markRenderedSession();
         applySessionAxis();
-        // 数据整份换过：昨收可能恰好相等，但基准线的时间戳得跟着新数据走
         applyPriceScale(true);
         applyMinuteLineStyle(true);
       }
@@ -483,8 +750,6 @@ export function useMinuteChart(options: {
     initChartCore('minute');
     if (!chart.value) return;
     chart.value.overrideXAxis({ createTicks: minuteAxisTicks });
-    // 横轴固定为一个交易日，拖拽与缩放都会把它带偏：拖完会被上面的重排拉回来，
-    // 缩完柱宽就不再等于「图宽 / 格子数」。分时图本来也不给拖，索性关掉这两个手势。
     chart.value.setScrollEnabled(false);
     chart.value.setZoomEnabled(false);
     syncMinuteIndicators();
@@ -505,8 +770,6 @@ export function useMinuteChart(options: {
     coreDispose();
   }
 
-  // 卸载时必须自己收：useChartCore 里那个 onUnmounted 只销毁图表实例，
-  // 不会停这里起的 5s 轮询，也不会断开新加的 ResizeObserver —— 切一次周期就漏一份
   onUnmounted(() => disposeChart());
 
   return {

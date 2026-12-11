@@ -140,6 +140,10 @@ export const useSettingsStore = defineStore('settings', () => {
   const tickerHoverDetail = computed(() =>
     parseBool(settings.value['ticker_hover_detail'], true));
 
+  /** 行情条每行是否显示较昨日同期的放量/缩量资金。默认关。 */
+  const tickerShowTurnoverDelta = computed(() =>
+    parseBool(settings.value['ticker_show_turnover_delta'], false));
+
   /** 行情条迷你分时线：开 / 关。 */
   const tickerChartEnabled = computed(() =>
     parseTickerChartEnabled(settings.value['ticker_chart_mode']));
@@ -273,6 +277,10 @@ export const useSettingsStore = defineStore('settings', () => {
 
   async function setTickerHoverDetail(v: boolean) {
     await setSetting('ticker_hover_detail', v ? '1' : '0');
+  }
+
+  async function setTickerShowTurnoverDelta(v: boolean) {
+    await setSetting('ticker_show_turnover_delta', v ? '1' : '0');
   }
 
   async function setTickerHotkey(accelerator: string) {
@@ -442,7 +450,7 @@ export const useSettingsStore = defineStore('settings', () => {
     tickerClickWakes,
     tickerItemsPerPage, tickerChartEnabled, tickerChartStyle, watchlistColumns, watchlistDefaultSort,
     tickerKeepInScreen, tickerRotateSeconds, tickerHotkey,
-    tickerShowIndices, tickerShowOverview, tickerHoverDetail,
+    tickerShowIndices, tickerShowOverview, tickerHoverDetail, tickerShowTurnoverDelta,
     colorScheme, bossKey,
     // 动作
     fetchSettings, setSetting, switchDatasource, setThemeMode, toggleAutoLaunch,
@@ -451,7 +459,7 @@ export const useSettingsStore = defineStore('settings', () => {
     setTickerTransparent, setTickerClickWakes, setTickerItemsPerPage, setTickerChartEnabled,
     setTickerRotateSeconds,
     setTickerChartStyle, setTickerKeepInScreen, setTickerHotkey,
-    setTickerShowIndices, setTickerShowOverview, setTickerHoverDetail,
+    setTickerShowIndices, setTickerShowOverview, setTickerHoverDetail, setTickerShowTurnoverDelta,
     setWatchlistColumns,
     setWatchlistDefaultSort, setColorScheme, setBossKey,
   };

@@ -52,6 +52,8 @@ pub mod keys {
     pub const TICKER_SHOW_OVERVIEW: &str = "ticker_show_overview";
     /// 悬停行情条标的时是否弹出分时/K 线浮窗（默认 "1"）。
     pub const TICKER_HOVER_DETAIL: &str = "ticker_hover_detail";
+    /// 行情条每行是否显示较昨日同期的放量/缩量资金（默认 "0"）。
+    pub const TICKER_SHOW_TURNOVER_DELTA: &str = "ticker_show_turnover_delta";
     pub const WATCHLIST_COLUMNS: &str = "watchlist_columns";
     pub const WATCHLIST_DEFAULT_SORT: &str = "watchlist_default_sort";
     pub const COLOR_SCHEME: &str = "color_scheme";
@@ -407,6 +409,8 @@ impl Database {
         (keys::TICKER_SHOW_OVERVIEW, "0"),
         // 悬停股票/指数默认弹出紧凑图表浮窗。
         (keys::TICKER_HOVER_DETAIL, "1"),
+        // 行情条默认不显示单标的放量/缩量资金，按需开启以节省非必要请求。
+        (keys::TICKER_SHOW_TURNOVER_DELTA, "0"),
         // 自选列表
         (keys::WATCHLIST_COLUMNS, DEFAULT_WATCHLIST_COLUMNS_JSON),
         (keys::WATCHLIST_DEFAULT_SORT, ""),
@@ -1945,6 +1949,7 @@ mod tests {
                 "ticker_show_indices",
                 "ticker_show_overview",
                 "ticker_hover_detail",
+                "ticker_show_turnover_delta",
                 "watchlist_columns",
                 "watchlist_default_sort",
                 "color_scheme",
@@ -1992,6 +1997,7 @@ mod tests {
             keys::TICKER_SHOW_INDICES,
             keys::TICKER_SHOW_OVERVIEW,
             keys::TICKER_HOVER_DETAIL,
+            keys::TICKER_SHOW_TURNOVER_DELTA,
         ] {
             let v = Database::DEFAULT_SETTINGS
                 .iter()

@@ -4,6 +4,7 @@ import type { WatchItem, PeriodType, SubIndicatorType, MainOverlayType } from '@
 import { useQuoteStore } from '@/stores/quote';
 import { useMinuteKUnavailable } from '@/composables/minutePeriod';
 import { useEscapeKey } from '@/composables/useEscapeKey';
+import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import { formatCode, cnCategory } from '@/utils/format';
 import MarketTag from '@/components/watchlist/MarketTag.vue';
 import StockSummary from './StockSummary.vue';
@@ -24,6 +25,11 @@ const emit = defineEmits<{
 
 const quoteStore = useQuoteStore();
 const quote = computed(() => quoteStore.getQuote(props.item.code, props.item.market));
+
+const { data: volumeCompare } = useVolumeCompare({
+  code: computed(() => props.item.code),
+  market: computed(() => props.item.market),
+});
 
 const activePeriod = ref<PeriodType>('minute');
 const activeSubIndicator = ref<SubIndicatorType>('VOL');
@@ -51,7 +57,7 @@ useEscapeKey(() => emit('close'));
 
     <div class="detail-content">
       <div class="detail-left">
-        <StockSummary v-if="quote" :quote="quote" />
+        <StockSummary v-if="quote" :quote="quote" :volume-compare="volumeCompare" />
         <DepthPanel :code="item.code" :market="item.market" />
       </div>
       <div class="detail-right">
@@ -74,6 +80,7 @@ useEscapeKey(() => emit('close'));
           :market="item.market"
           :name="item.name"
           :prev-close="quote ? quote.price - quote.change : undefined"
+          :volume-compare="volumeCompare"
         />
         <KLineChart
           v-else

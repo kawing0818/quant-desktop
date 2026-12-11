@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { formatIndexCode, formatTurnoverDelta, formatPrice, getQuotePrecision } from './format';
+import {
+  formatCapitalDelta,
+  formatIndexCode,
+  formatPrice,
+  formatTurnoverDelta,
+  formatVolumeCompact,
+  getQuotePrecision,
+} from './format';
 
 // 「较昨同期」的增量界面会按应用配色上色（放量=涨色、缩量=跌色，随 cn/us
 // 翻转），但符号仍必须留在文字里 —— 颜色不是唯一信号。这里把「符号 + 取整到亿
@@ -21,6 +28,33 @@ describe('formatTurnoverDelta', () => {
     expect(formatTurnoverDelta(null)).toBe('');
     expect(formatTurnoverDelta(undefined)).toBe('');
     expect(formatTurnoverDelta(NaN)).toBe('');
+  });
+});
+
+describe('formatCapitalDelta / formatVolumeCompact', () => {
+  it('按量级自适配 亿 / 万，保留正负号，不足 1 万按持平', () => {
+    expect(formatCapitalDelta(1.256e8)).toBe('+1.26亿');
+    expect(formatCapitalDelta(-12.46e8)).toBe('-12.5亿');
+    expect(formatCapitalDelta(128.4e8)).toBe('+128亿');
+    expect(formatCapitalDelta(-3580e4)).toBe('-3580万');
+    expect(formatCapitalDelta(25.6e4)).toBe('+25.6万');
+    expect(formatCapitalDelta(9999)).toBe('持平');
+    expect(formatCapitalDelta(-5000)).toBe('持平');
+    expect(formatCapitalDelta(null)).toBe('');
+  });
+
+  it('compact 模式收窄小数位以适配行情条固定宽度', () => {
+    expect(formatCapitalDelta(1.256e8, { compact: true })).toBe('+1.3亿');
+    expect(formatCapitalDelta(-25.6e4, { compact: true })).toBe('-26万');
+    expect(formatCapitalDelta(-860e4, { compact: true })).toBe('-860万');
+  });
+
+  it('formatVolumeCompact 按股换算到 手 / 万 / 亿', () => {
+    expect(formatVolumeCompact(0)).toBe('0');
+    expect(formatVolumeCompact(85000)).toBe('850手');
+    expect(formatVolumeCompact(1_250_000)).toBe('1.3万');
+    expect(formatVolumeCompact(150_000_000)).toBe('150万');
+    expect(formatVolumeCompact(25_000_000_000)).toBe('2.50亿');
   });
 });
 

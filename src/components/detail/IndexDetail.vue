@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue';
 import type { IndexQuote, PeriodType, SubIndicatorType, MainOverlayType } from '@/types';
-import { formatPrice, formatVolume, formatIndexCode } from '@/utils/format';
+import { formatCapitalDelta, formatPrice, formatVolume, formatIndexCode } from '@/utils/format';
 import { useMinuteKUnavailable } from '@/composables/minutePeriod';
 import { useEscapeKey } from '@/composables/useEscapeKey';
+import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import MinuteChart from './MinuteChart.vue';
 import KLineChart from './KLineChart.vue';
 import ChartSwitcher from './ChartSwitcher.vue';
@@ -30,36 +31,74 @@ useMinuteKUnavailable(activePeriod);
 // Esc 关闭详情（面板挂载期间才监听）
 useEscapeKey(() => emit('close'));
 
-// 指数摘要卡片 (5 items — no open/high/low from API)
-const statCards = computed(() => [
-  {
-    label: '最新价',
-    value: formatPrice(props.index.price),
-    up: isUp.value,
-  },
-  {
-    label: '涨跌额',
-    value: `${isUp.value ? '+' : ''}${formatPrice(props.index.change)}`,
-    up: isUp.value,
-  },
-  {
-    label: '涨跌幅',
-    value: `${isUp.value ? '+' : ''}${props.index.change_pct.toFixed(2)}%`,
-    up: isUp.value,
-  },
-  {
-    label: '成交量',
-    value: formatVolume(props.index.volume),
-    up: undefined,
-  },
-  {
-    label: '成交额',
-    value: props.index.turnover >= 100000000
-      ? (props.index.turnover / 100000000).toFixed(2) + '亿'
-      : (props.index.turnover / 10000).toFixed(2) + '万',
-    up: undefined,
-  },
-]);
+const { data: volumeCompare } = useVolumeCompare({
+  code: computed(() => props.index.code),
+  market: 'CN',
+});
+
+// 指数摘要卡片（有今昨对比数据时扩展为 6 列，新增「较昨同期」放量/缩量资金卡片）
+const statCards = computed(() => {
+  const cards: Array<{ label: string; value: string; sub?: string; up: boolean | undefined; title?: string }> = [
+    {
+      label: '最新价',
+      value: formatPrice(props.index.price),
+      up: isUp.value,
+    },
+    {
+      label: '涨跌额',
+      value: `${isUp.value ? '+' : ''}${formatPrice(props.index.change)}`,
+      up: isUp.value,
+    },
+    {
+      label: '涨跌幅',
+      value: `${isUp.value ? '+' : ''}${props.index.change_pct.toFixed(2)}%`,
+      up: isUp.value,
+    },
+    {
+      label: '成交量',
+      value: formatVolume(props.index.volume),
+      up: undefined,
+    },
+    {
+      label: '成交额',
+      value: props.index.turnover >= 100000000
+        ? (props.index.turnover / 100000000).toFixed(2) + '亿'
+        : (props.index.turnover / 10000).toFixed(2) + '万',
+      up: undefined,
+    },
+  ];
+
+  const vc = volumeCompare.value;
+  if (vc) {
+    const deltaText = formatCapitalDelta(vc.latest_turnover_delta);
+    const ratio = vc.latest_volume_ratio;
+    if (deltaText || ratio != null) {
+      const ratioSub = ratio != null && Number.isFinite(ratio) ? `比 ${ratio.toFixed(2)}` : undefined;
+      const dir =
+        vc.latest_turnover_delta != null
+          ? vc.latest_turnover_delta > 0
+            ? true
+            : vc.latest_turnover_delta < 0
+              ? false
+              : undefined
+          : ratio != null
+            ? ratio > 1
+              ? true
+              : ratio < 1
+                ? false
+                : undefined
+            : undefined;
+      cards.push({
+        label: '较昨同期',
+        value: deltaText || (ratio != null ? `${ratio.toFixed(2)}x` : '--'),
+        sub: deltaText ? ratioSub : undefined,
+        up: dir,
+        title: `对比上一交易日 (${vc.prev_date}) 同一分钟累计成交`,
+      });
+    }
+  }
+  return cards;
+});
 </script>
 
 <template>
@@ -73,8 +112,8 @@ const statCards = computed(() => [
     </div>
 
     <div class="detail-body">
-      <!-- 摘要卡片网格 3×2 -->
-      <div class="summary-grid">
+      <!-- 摘要卡片网格 -->
+      <div class="summary-grid" :class="{ 'cols-6': statCards.length === 6 }">
         <div
           v-for="card in statCards"
           :key="card.label"
@@ -83,15 +122,19 @@ const statCards = computed(() => [
             'card-up': card.up === true,
             'card-down': card.up === false,
           }"
+          :title="card.title"
         >
           <span class="card-label">{{ card.label }}</span>
-          <span
-            class="card-value tabular-nums"
-            :class="{
-              'up': card.up === true,
-              'down': card.up === false,
-            }"
-          >{{ card.value }}</span>
+          <span class="card-value-row">
+            <span
+              class="card-value tabular-nums"
+              :class="{
+                'up': card.up === true,
+                'down': card.up === false,
+              }"
+            >{{ card.value }}</span>
+            <span v-if="card.sub" class="card-sub tabular-nums">{{ card.sub }}</span>
+          </span>
         </div>
       </div>
 
@@ -116,6 +159,7 @@ const statCards = computed(() => [
           market="CN"
           :name="index.name"
           :prev-close="index.price - index.change"
+          :volume-compare="volumeCompare"
         />
         <KLineChart
           v-else
@@ -202,6 +246,24 @@ const statCards = computed(() => [
   grid-template-columns: repeat(5, 1fr);
   gap: 8px;
   flex-shrink: 0;
+}
+
+.summary-grid.cols-6 {
+  grid-template-columns: repeat(6, 1fr);
+}
+
+.card-value-row {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+
+.card-sub {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
 }
 
 .summary-card {

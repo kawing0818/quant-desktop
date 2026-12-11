@@ -29,6 +29,48 @@ export function formatTurnoverDelta(delta: number | null | undefined, fallback =
 }
 
 /**
+ * 格式化单只标的（个股/ETF/指数）的「较昨日同期」放量/缩量资金。输入单位为元。
+ *
+ * 与全市场口径的 `formatTurnoverDelta`（以亿为单位取整）不同，单只标的的增减跨度
+ * 从几十万到上百亿不等，按量级自适应到「亿 / 万」，不足 1 万显示「持平」。
+ * 符号（`+` / `-`）始终保留在文字中，不单靠颜色区分方向。
+ */
+export function formatCapitalDelta(
+  delta: number | null | undefined,
+  options?: { compact?: boolean; fallback?: string },
+): string {
+  const fallback = options?.fallback ?? '';
+  const compact = options?.compact ?? false;
+  if (delta == null || !Number.isFinite(delta)) return fallback;
+  const abs = Math.abs(delta);
+  if (abs < 1e4) return '持平';
+  const sign = delta > 0 ? '+' : '-';
+  if (abs >= 1e8) {
+    const yi = abs / 1e8;
+    if (yi >= 100) return `${sign}${Math.round(yi)}亿`;
+    if (yi >= 10 || compact) return `${sign}${yi.toFixed(1)}亿`;
+    return `${sign}${yi.toFixed(2)}亿`;
+  }
+  const wan = abs / 1e4;
+  if (wan >= 100 || compact) return `${sign}${Math.round(wan)}万`;
+  return `${sign}${wan.toFixed(1)}万`;
+}
+
+/**
+ * 紧凑成交量刻度格式化（输入为股，输出为手 / 万 / 亿），用于副图右轴刻度与单行图例。
+ */
+export function formatVolumeCompact(shares: number | null | undefined): string {
+  if (shares == null || !Number.isFinite(shares) || shares <= 0) return '0';
+  const shou = shares / 100;
+  if (shou >= 1e8) return `${(shou / 1e8).toFixed(2)}亿`;
+  if (shou >= 1e4) {
+    const wan = shou / 1e4;
+    return wan >= 100 ? `${Math.round(wan)}万` : `${wan.toFixed(1)}万`;
+  }
+  return `${Math.round(shou)}手`;
+}
+
+/**
  * 指数代码去掉数据源的 `s_` 前缀：`s_sh000001` → `sh000001`。
  *
  * 只去 `s_`，交易所前缀**保留** —— 指数代码跨市场会重号（`sh000001` 上证指数

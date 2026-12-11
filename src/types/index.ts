@@ -141,6 +141,34 @@ export interface MinuteData {
   avg_price: number;
 }
 
+/** 单分钟的今昨累计成交对比点 */
+export interface VolumeComparePoint {
+  hhmm: number;
+  today_volume: number;
+  prev_volume: number;
+  today_turnover: number | null;
+  prev_turnover: number | null;
+}
+
+/** 单只股票/指数的「今昨成交比」完整分时对比数据 */
+export interface VolumeCompareData {
+  date: string;
+  prev_date: string;
+  is_today: boolean;
+  points: VolumeComparePoint[];
+  latest_turnover_delta: number | null;
+  latest_volume_ratio: number | null;
+  latest_today_turnover: number | null;
+  latest_prev_turnover: number | null;
+}
+
+/** 单只标的的轻量放量/缩量资金摘要（行情条批量接口返回） */
+export interface SymbolTurnoverDelta {
+  turnover_delta: number | null;
+  volume_ratio: number | null;
+  has_turnover: boolean;
+}
+
 export interface KLineData {
   date: string;
   open: number;

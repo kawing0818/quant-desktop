@@ -469,3 +469,4 @@ pub mod market;
 pub mod market_clock;
 pub mod search;
 pub mod headers;
+pub mod volume_compare;

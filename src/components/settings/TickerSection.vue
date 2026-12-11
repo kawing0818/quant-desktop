@@ -190,21 +190,21 @@ function commitCustomRotate() {
 /** 预览用的样例行。条数上限是 TICKER_ITEMS_MAX，所以这里必须有那么多条 ——
  *  数组短了第 5 行往后就是空白。 */
 const PREVIEW_ROWS = [
-  { name: '贵州茅台', price: '1486.20', pct: '+1.24%' },
-  { name: '宁德时代', price: '268.44', pct: '+0.31%' },
-  { name: '比亚迪', price: '312.60', pct: '+2.31%' },
-  { name: '招商银行', price: '42.18', pct: '-0.52%' },
-  { name: '中国平安', price: '56.72', pct: '+0.88%' },
-  { name: '五粮液', price: '138.90', pct: '-1.07%' },
-  { name: '隆基绿能', price: '18.63', pct: '+3.42%' },
-  { name: '长江电力', price: '29.15', pct: '+0.14%' },
-  { name: '万华化学', price: '78.06', pct: '-0.76%' },
-  { name: '紫金矿业', price: '19.84', pct: '+1.95%' },
+  { name: '贵州茅台', price: '1486.20', pct: '+1.24%', delta: '+3.2亿' },
+  { name: '宁德时代', price: '268.44', pct: '+0.31%', delta: '-860万' },
+  { name: '比亚迪', price: '312.60', pct: '+2.31%', delta: '+5.8亿' },
+  { name: '招商银行', price: '42.18', pct: '-0.52%', delta: '-1.4亿' },
+  { name: '中国平安', price: '56.72', pct: '+0.88%', delta: '+2.1亿' },
+  { name: '五粮液', price: '138.90', pct: '-1.07%', delta: '-6200万' },
+  { name: '隆基绿能', price: '18.63', pct: '+3.42%', delta: '+4.5亿' },
+  { name: '长江电力', price: '29.15', pct: '+0.14%', delta: '+950万' },
+  { name: '万华化学', price: '78.06', pct: '-0.76%', delta: '-3100万' },
+  { name: '紫金矿业', price: '19.84', pct: '+1.95%', delta: '+1.9亿' },
 ];
 
 const PREVIEW_INDEX_ROWS = [
-  { name: '上证指数', price: '3382.15', pct: '+0.68%' },
-  { name: '深证成指', price: '10845.60', pct: '+1.12%' },
+  { name: '上证指数', price: '3382.15', pct: '+0.68%', delta: '+420亿' },
+  { name: '深证成指', price: '10845.60', pct: '+1.12%', delta: '+680亿' },
 ];
 
 const previewRows = computed(() => {
@@ -267,6 +267,18 @@ function rowTone(pct: string): 'up' | 'down' {
             :value="settings.tickerShowOverview"
             aria-label="行情条显示市场概览"
             @update:value="settings.setTickerShowOverview($event)"
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          title="显示放量/缩量资金"
+          description="在每行行情旁显示较昨日同期的成交额增减（北交所等无成交额标的自动显示量比）；关闭时不发额外请求"
+        >
+          <NSwitch
+            size="small"
+            :value="settings.tickerShowTurnoverDelta"
+            aria-label="行情条显示放量缩量资金"
+            @update:value="settings.setTickerShowTurnoverDelta($event)"
           />
         </SettingsRow>
 
@@ -412,13 +424,25 @@ function rowTone(pct: string): 'up' | 'down' {
               v-for="row in previewRows"
               :key="row.name"
               class="preview-row"
-              :class="{ 'with-chart': settings.tickerChartEnabled }"
+              :class="{ 'with-chart': settings.tickerChartEnabled, 'with-delta': settings.tickerShowTurnoverDelta }"
             >
               <span class="preview-text">
-                <span class="preview-name">{{ row.name }}</span>
+                <span class="preview-name-row">
+                  <span class="preview-name">{{ row.name }}</span>
+                  <span
+                    v-if="settings.tickerChartEnabled && settings.tickerShowTurnoverDelta"
+                    class="preview-delta"
+                    :class="rowTone(row.delta)"
+                  >{{ row.delta }}</span>
+                </span>
                 <span class="preview-figures">
                   <span class="preview-price" :class="rowTone(row.pct)">{{ row.price }}</span>
                   <span class="preview-pct" :class="rowTone(row.pct)">{{ row.pct }}</span>
+                  <span
+                    v-if="!settings.tickerChartEnabled && settings.tickerShowTurnoverDelta"
+                    class="preview-delta compact-delta"
+                    :class="rowTone(row.delta)"
+                  >{{ row.delta }}</span>
                 </span>
               </span>
               <!-- 迷你分时用与行情条同一套画法（同一个 paintTickerSparkline），
@@ -556,12 +580,36 @@ function rowTone(pct: string): 'up' | 'down' {
 .preview-text {
   display: contents;
 }
+.preview-name-row {
+  display: contents;
+}
 .preview-row.with-chart .preview-text {
   display: flex;
   flex-direction: column;
   gap: 2px;
   flex: 1;
   min-width: 0;
+}
+.preview-row.with-chart .preview-name-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+.preview-delta {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  text-align: right;
+  white-space: nowrap;
+}
+.preview-delta.compact-delta {
+  min-width: 36px;
+}
+.preview-row.with-delta:not(.with-chart) .preview-pct {
+  width: 42px;
 }
 .preview-figures {
   display: flex;

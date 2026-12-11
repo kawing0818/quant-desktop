@@ -331,7 +331,7 @@ impl TickerDetailState {
 
 /// 悬浮详情窗默认逻辑尺寸（宽 × 高）。
 pub const TICKER_DETAIL_WIDTH: u32 = 560;
-pub const TICKER_DETAIL_HEIGHT: u32 = 380;
+pub const TICKER_DETAIL_HEIGHT: u32 = 420;
 
 /// 懒创建（首次悬停）并显示/更新 `ticker-detail` 悬浮窗。
 ///
@@ -821,6 +821,9 @@ pub fn run() {
             app.manage(Arc::new(
                 crate::datasource::market::MarketOverviewClient::new(),
             ));
+            app.manage(Arc::new(
+                crate::datasource::volume_compare::VolumeCompareClient::new(),
+            ));
             app.manage(Arc::new(TickerDetailState::new()));
             app.manage(MainWindowState::new());
             app.manage(PortableMode(is_portable));
@@ -1176,6 +1179,8 @@ pub fn run() {
             commands::quote::get_depth,
             commands::quote::get_intraday,
             commands::quote::get_kline,
+            commands::quote::get_volume_compare,
+            commands::quote::get_ticker_turnover_deltas,
             commands::watchlist::get_watchlist,
             commands::watchlist::add_watch,
             commands::watchlist::remove_watch,

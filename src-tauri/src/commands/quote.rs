@@ -1,8 +1,13 @@
-use tauri::State;
+use std::collections::HashMap;
 use std::sync::Arc;
+use serde::Deserialize;
+use tauri::State;
 use crate::cache::QuoteCache;
+use crate::datasource::volume_compare::VolumeCompareClient;
 use crate::datasource::DataSourceManager;
-use crate::domain::{Quote, IndexQuote, Depth, MinuteData, KLineData};
+use crate::domain::{
+    Depth, IndexQuote, KLineData, MinuteData, Quote, SymbolTurnoverDelta, VolumeCompareData,
+};
 
 #[tauri::command]
 pub fn get_quotes(cache: State<'_, Arc<QuoteCache>>) -> Vec<Quote> {
@@ -136,4 +141,42 @@ pub async fn get_kline(
     }
     // 回退失败时返回活跃源的结果（可能为空或单根）。
     Ok(active_result)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SymbolReq {
+    pub code: String,
+    pub market: String,
+}
+
+/// 获取单只股票/指数的「今昨成交比」完整分时对比曲线及最新较昨同期指标。
+#[tauri::command]
+pub async fn get_volume_compare(
+    code: String,
+    market: String,
+    client: State<'_, Arc<VolumeCompareClient>>,
+) -> Result<Option<VolumeCompareData>, String> {
+    client
+        .fetch_volume_compare(&code, &market)
+        .await
+        .map_err(|e| {
+            crate::logging::warn_throttled(
+                &format!("quote.volume_compare:{}:{}", market, code),
+                || format!("Volume compare fetch failed ({}:{}): {}", market, code, e),
+            );
+            e.to_string()
+        })
+}
+
+/// 批量获取行情条可见标的的较昨日同期放量/缩量资金与量比。
+#[tauri::command]
+pub async fn get_ticker_turnover_deltas(
+    symbols: Vec<SymbolReq>,
+    client: State<'_, Arc<VolumeCompareClient>>,
+) -> Result<HashMap<String, SymbolTurnoverDelta>, String> {
+    let pairs: Vec<(String, String)> = symbols
+        .into_iter()
+        .map(|s| (s.code, s.market))
+        .collect();
+    Ok(client.inner().fetch_ticker_deltas(pairs).await)
 }

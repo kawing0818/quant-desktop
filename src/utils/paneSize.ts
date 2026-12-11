@@ -20,3 +20,21 @@ export function subPaneHeight(totalHeight: number): number {
   if (!(totalHeight > 0)) return SUB_PANE_FALLBACK;
   return Math.round(Math.min(SUB_PANE_MAX, Math.max(SUB_PANE_MIN, totalHeight * SUB_PANE_RATIO)));
 }
+
+/**
+ * 分时图双副图（成交量 + 今昨成交比）的组合高度。
+ *
+ * 两块副图同时出现时，合计占图区约 43% 并带上下界夹取，确保 1080p @150%
+ * 与行情条悬停浮窗这类矮视口里主图仍保住 55% 以上高度且不被裁剪。
+ */
+export function minuteSubPaneHeights(totalHeight: number): {
+  volHeight: number;
+  compareHeight: number;
+} {
+  if (!(totalHeight > 0)) {
+    return { volHeight: 52, compareHeight: 68 };
+  }
+  const volHeight = Math.round(Math.min(72, Math.max(40, totalHeight * 0.19)));
+  const compareHeight = Math.round(Math.min(92, Math.max(56, totalHeight * 0.24)));
+  return { volHeight, compareHeight };
+}

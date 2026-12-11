@@ -15,8 +15,9 @@ import { useSettingsStore } from '@/stores/settings';
 import { useQuoteStore } from '@/stores/quote';
 import { useMinuteKUnavailable } from '@/composables/minutePeriod';
 import { useEscapeKey } from '@/composables/useEscapeKey';
+import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import { buildNaiveThemeOverrides } from '@/utils/naiveTheme';
-import { cnCategory, formatCode, formatIndexCode, formatPrice, getQuotePrecision } from '@/utils/format';
+import { cnCategory, formatCapitalDelta, formatCode, formatIndexCode, formatPrice, getQuotePrecision } from '@/utils/format';
 import MarketTag from '@/components/watchlist/MarketTag.vue';
 import ChartSwitcher from '@/components/detail/ChartSwitcher.vue';
 import MainOverlaySwitcher from '@/components/detail/MainOverlaySwitcher.vue';
@@ -86,6 +87,36 @@ const displayCode = computed(() => {
 });
 
 const isUp = computed(() => (liveInfo.value?.changePct ?? 0) >= 0);
+
+// 浮窗隐藏时传空 code/market，停掉 15s 轮询
+const { data: volumeCompare } = useVolumeCompare({
+  code: computed(() => (visible.value && target.value ? target.value.code : '')),
+  market: computed(() => (visible.value && target.value ? target.value.market : '')),
+});
+
+const compareBadge = computed(() => {
+  const vc = volumeCompare.value;
+  if (!vc) return null;
+  const deltaText = formatCapitalDelta(vc.latest_turnover_delta, { compact: true });
+  const ratio = vc.latest_volume_ratio;
+  if (!deltaText && ratio == null) return null;
+  const text = deltaText ? `较昨 ${deltaText}` : `比 ${ratio!.toFixed(2)}x`;
+  const dir =
+    vc.latest_turnover_delta != null
+      ? vc.latest_turnover_delta > 0
+        ? 'up'
+        : vc.latest_turnover_delta < 0
+          ? 'down'
+          : ''
+      : ratio != null
+        ? ratio > 1
+          ? 'up'
+          : ratio < 1
+            ? 'down'
+            : ''
+        : '';
+  return { text, dir };
+});
 
 function onMouseEnter() {
   void invoke('cancel_hide_ticker_detail').catch(() => {});
@@ -188,6 +219,13 @@ onUnmounted(() => {
               v-model="activeMainOverlay"
             />
           </div>
+          <span
+            v-if="activePeriod === 'minute' && compareBadge"
+            class="compare-badge tabular-nums"
+            :class="compareBadge.dir"
+          >
+            {{ compareBadge.text }}
+          </span>
           <SubIndicatorSwitcher
             v-if="activePeriod !== 'minute'"
             v-model="activeSubIndicator"
@@ -201,6 +239,7 @@ onUnmounted(() => {
             :market="target.market"
             :name="target.name"
             :prev-close="liveInfo?.prevClose"
+            :volume-compare="volumeCompare"
           />
           <KLineChart
             v-else-if="visible"
@@ -334,6 +373,16 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
 }
+
+.compare-badge {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+.compare-badge.up { color: var(--color-up); }
+.compare-badge.down { color: var(--color-down); }
 
 .popover-chart {
   flex: 1;

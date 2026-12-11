@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, nextTick } from 'vue';
+import type { VolumeCompareData } from '@/types';
 import { useMinuteChart } from '@/composables/useMinuteChart';
+import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import { CircleAlert } from '@lucide/vue';
 
 const props = defineProps<{
@@ -9,9 +11,26 @@ const props = defineProps<{
   name?: string;
   /** 兜底昨收（`price - change`）：正常从分时数据里算，只在窗口里没有上一交易日时用到 */
   prevClose?: number;
+  /**
+   * 外层详情页共享的今昨成交比数据。
+   * 未传入（`undefined`）时组件内部兜底自拉一份，传入时直接复用避免重复 IPC。
+   */
+  volumeCompare?: VolumeCompareData | null;
 }>();
 
 const chartRef = ref<HTMLElement | null>(null);
+
+// 外层未传 volumeCompare 时才由内部自拉（传入 null 表示外层正在加载/暂无数据，仍走外层）
+const fallbackCompare = props.volumeCompare === undefined
+  ? useVolumeCompare({
+      code: computed(() => props.code),
+      market: computed(() => props.market),
+    }).data
+  : null;
+
+const resolvedCompare = computed<VolumeCompareData | null>(() =>
+  props.volumeCompare !== undefined ? props.volumeCompare : (fallbackCompare?.value ?? null),
+);
 
 const { loading, error, initChart, loadData } = useMinuteChart({
   chartRef,
@@ -19,6 +38,7 @@ const { loading, error, initChart, loadData } = useMinuteChart({
   market: computed(() => props.market),
   name: computed(() => props.name ?? ''),
   prevClose: computed(() => props.prevClose),
+  volumeCompare: resolvedCompare,
 });
 
 onMounted(async () => {

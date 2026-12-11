@@ -127,6 +127,53 @@ pub struct MarketSummary {
     pub flat: u32,
 }
 
+/// 单分钟的今昨累计成交对比点（由腾讯分时/五日分时构造）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VolumeComparePoint {
+    /// 北京时间分钟刻度 `HHMM`（例如 `930`、`1130`、`1500`）
+    pub hhmm: u32,
+    /// 今日截至该分钟的累计成交量（股）
+    pub today_volume: u64,
+    /// 上一交易日截至同一分钟的累计成交量（股）
+    pub prev_volume: u64,
+    /// 今日截至该分钟的累计成交额（元）；北交所等无成交额字段的标的为 None
+    pub today_turnover: Option<f64>,
+    /// 上一交易日截至同一分钟的累计成交额（元）
+    pub prev_turnover: Option<f64>,
+}
+
+/// 单只股票/指数的「今昨成交比」完整分时对比数据。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VolumeCompareData {
+    /// 当前对比日 `YYYY-MM-DD`（与分时图当前展示的交易日对应）
+    pub date: String,
+    /// 基准上一交易日 `YYYY-MM-DD`
+    pub prev_date: String,
+    /// `date` 是否为今日（UTC+8）
+    pub is_today: bool,
+    /// 按时间升序的同分钟对比序列（09:30–15:00）
+    pub points: Vec<VolumeComparePoint>,
+    /// 最新同分钟的成交额增量（元：正=放量，负=缩量）；无成交额数据时为 None
+    pub latest_turnover_delta: Option<f64>,
+    /// 最新同分钟的今/昨成交量比值；昨日同期为 0 时为 None
+    pub latest_volume_ratio: Option<f64>,
+    /// 最新同分钟的今日累计成交额（元）
+    pub latest_today_turnover: Option<f64>,
+    /// 最新同分钟的昨日同期累计成交额（元）
+    pub latest_prev_turnover: Option<f64>,
+}
+
+/// 单只标的的轻量放量/缩量资金摘要（供行情条批量展示）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SymbolTurnoverDelta {
+    /// 较昨日同期的成交额增量（元：正=放量，负=缩量）；无成交额或盘前未开盘为 None
+    pub turnover_delta: Option<f64>,
+    /// 今/昨同期成交量比值；昨日为 0 或盘前未开盘为 None
+    pub volume_ratio: Option<f64>,
+    /// 是否包含有效成交额口径（北交所为 false，前端据此回退展示量比）
+    pub has_turnover: bool,
+}
+
 // ── Structured Error Type ──
 
 /// Unified application error type replacing ad-hoc String errors.

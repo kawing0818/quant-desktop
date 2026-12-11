@@ -9,6 +9,7 @@ import { useWatchlistStore } from '@/stores/watchlist';
 import { useSettingsStore } from '@/stores/settings';
 import { useTickerWindowHeight } from '@/composables/useTickerWindowHeight';
 import { useTickerOverview } from '@/composables/useTickerOverview';
+import { useTickerTurnoverDelta } from '@/composables/useTickerTurnoverDelta';
 import { formatPrice, getQuotePrecision } from '@/utils/format';
 import { nextPageStart, windowItems } from '@/utils/paging';
 import { buildTickerEntries, type TickerEntry } from '@/utils/tickerItems';
@@ -226,6 +227,11 @@ const showChart = computed(
   () => heightReady.value && settings.tickerChartEnabled,
 );
 
+const showTurnoverDelta = computed(
+  () => heightReady.value && !initFailed.value && !retryHintVisible.value && !openError.value && settings.tickerShowTurnoverDelta,
+);
+const { getDelta } = useTickerTurnoverDelta(showTurnoverDelta, visibleItems);
+
 function formatItemPrice(item: TickerEntry): string {
   const precision = item.kind === 'index' ? 2 : getQuotePrecision(item.code, item.price ?? undefined);
   return formatPrice(item.price, '--', precision);
@@ -432,11 +438,18 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
             v-for="item in visibleItems"
             :key="item.key"
             class="ticker-row"
-            :class="{ 'with-chart': showChart }"
+            :class="{ 'with-chart': showChart, 'with-delta': showTurnoverDelta }"
             @mouseenter="onRowEnter(item)"
           >
             <div class="ticker-text">
-              <span class="ticker-name">{{ item.name }}</span>
+              <div class="ticker-name-row">
+                <span class="ticker-name">{{ item.name }}</span>
+                <span
+                  v-if="showChart && showTurnoverDelta && getDelta(item)"
+                  class="ticker-delta tabular-nums"
+                  :class="getDelta(item)!.tone"
+                >{{ getDelta(item)!.text }}</span>
+              </div>
               <span class="ticker-figures">
                 <span
                   v-if="item.price !== null"
@@ -449,6 +462,11 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
                   class="ticker-change tabular-nums"
                   :class="item.changePct >= 0 ? 'up' : 'down'"
                 >{{ item.changePct >= 0 ? '+' : '' }}{{ item.changePct.toFixed(2) }}%</span>
+                <span
+                  v-if="!showChart && showTurnoverDelta && getDelta(item)"
+                  class="ticker-delta compact-delta tabular-nums"
+                  :class="getDelta(item)!.tone"
+                >{{ getDelta(item)!.text }}</span>
               </span>
             </div>
             <TickerSparkline
@@ -514,12 +532,37 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
 .ticker-text {
   display: contents;
 }
+.ticker-name-row {
+  display: contents;
+}
 .ticker-row.with-chart .ticker-text {
   display: flex;
   flex-direction: column;
   gap: 2px;
   flex: 1;
   min-width: 0;
+}
+.ticker-row.with-chart .ticker-name-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+.ticker-delta {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: var(--color-text-secondary);
+  text-align: right;
+  white-space: nowrap;
+}
+.ticker-delta.compact-delta {
+  min-width: 36px;
+}
+.ticker-row.with-delta:not(.with-chart) .ticker-change {
+  width: 42px;
 }
 .ticker-figures {
   display: flex;
