@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ref } from 'vue';
 import type { TickerEntry } from '@/utils/tickerItems';
-import type { TickerNearbyMaMode, TickerNearbyMaThreshold } from '@/utils/prefs';
+import type { TickerNearbyMaMode } from '@/utils/prefs';
 
 const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }));
@@ -50,7 +50,7 @@ describe('useTickerNearbyMa', () => {
 
   it('mode=off 时不请求日 K，getNearbyMa 返回 null', async () => {
     const mode = ref<TickerNearbyMaMode>('off');
-    const threshold = ref<TickerNearbyMaThreshold>(2);
+    const threshold = ref(2);
     const datasource = ref('tencent');
     const visibleItems = ref([makeItem(10.0)]);
 
@@ -61,13 +61,13 @@ describe('useTickerNearbyMa', () => {
     expect(getNearbyMa(visibleItems.value[0])).toBeNull();
   });
 
-  it('mode=nearby 只在距离 <= 阈值（L1/L2）时返回；mode=always 始终返回且分级正确', async () => {
+  it('mode=nearby 只在距离 <= 阈值（withinThreshold）时返回；mode=always 始终返回且只分 L1/L2 两档', async () => {
     invokeMock.mockResolvedValue(makeDailyBars(10.0));
 
     const mode = ref<TickerNearbyMaMode>('nearby');
-    const threshold = ref<TickerNearbyMaThreshold>(2);
+    const threshold = ref(2);
     const datasource = ref('tencent');
-    // 历史均价 10.0；现价 9.50 时 MA5 = (40+9.5)/5 = 9.90，距现价 +4.21%（L0，超出 2% 阈值）
+    // 历史均价 10.0；现价 9.50 时 MA5 = (40+9.5)/5 = 9.90，乖离 -4.04%（超出 2% 阈值）
     const visibleItems = ref([makeItem(9.5, 10.0)]);
 
     const { getNearbyMa } = useTickerNearbyMa({ mode, threshold, datasource, visibleItems });
@@ -76,23 +76,26 @@ describe('useTickerNearbyMa', () => {
     expect(invokeMock).toHaveBeenCalledTimes(1);
     expect(getNearbyMa(visibleItems.value[0])).toBeNull();
 
-    // 切到 always：即使 L0 也返回
+    // 切到 always：超出阈值也返回，且不再有灰字 L0，统一走常规 L1
     mode.value = 'always';
     const farInfo = getNearbyMa(visibleItems.value[0]);
     expect(farInfo).not.toBeNull();
-    expect(farInfo!.level).toBe(0);
+    expect(farInfo!.withinThreshold).toBe(false);
+    expect(farInfo!.level).toBe(1);
     expect(farInfo!.side).toBe('resistance');
 
-    // 现价 9.82 时 MA5 = (40+9.82)/5 = 9.964，乖离 -1.45%（2% 档落在 1%~2% 为 L1 靠近）
+    // 现价 9.82 时 MA5 = (40+9.82)/5 = 9.964，乖离 -1.45%（2% 档落在 1%~2% 为阈值内常规 L1）
     mode.value = 'nearby';
     const nearInfo = getNearbyMa(makeItem(9.82, 10.0));
     expect(nearInfo).not.toBeNull();
+    expect(nearInfo!.withinThreshold).toBe(true);
     expect(nearInfo!.level).toBe(1);
     expect(nearInfo!.distancePct).toBeLessThan(0);
 
     // 现价逼近到 9.92（MA5 = (40+9.92)/5 = 9.984，乖离 -0.64% -> L2 触线），nearby 模式展示粗边高亮
     const touchInfo = getNearbyMa(makeItem(9.92, 10.0));
     expect(touchInfo).not.toBeNull();
+    expect(touchInfo!.withinThreshold).toBe(true);
     expect(touchInfo!.level).toBe(2);
     expect(touchInfo!.side).toBe('resistance');
     expect(touchInfo!.distancePct).toBeLessThan(0);
@@ -105,7 +108,7 @@ describe('useTickerNearbyMa', () => {
     invokeMock.mockResolvedValue(makeDailyBars(3600));
 
     const mode = ref<TickerNearbyMaMode>('always');
-    const threshold = ref<TickerNearbyMaThreshold>(2);
+    const threshold = ref(2);
     const datasource = ref('tencent');
     const indexItem: TickerEntry = {
       key: 'index:s_sh000001',

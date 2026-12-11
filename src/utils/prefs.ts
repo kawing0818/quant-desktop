@@ -64,10 +64,10 @@ export const TICKER_ITEMS_MIN = 1;
 export const TICKER_ITEMS_PRESET_MAX = 4;
 
 /** 单次轮播条数的上限，也是「自定义」能填到的最大值。
- *  它同时决定行情条窗口的最大高度：开迷你分时线后一行被 30px 的图格撑到约 32px，
- *  10 条约 320px（宽度固定 220px，见 datasource::TICKER_WIDTH 的配平；窗口高度由 useTickerWindowHeight 按内容量出来，
- *  没有 maxHeight 约束）。 */
-export const TICKER_ITEMS_MAX = 10;
+ *  它同时决定行情条窗口的最大高度：开迷你分时线与均线副行后每行约 50px，
+ *  20 条仍落在 Rust 侧 `TICKER_HEIGHT_MAX`（1200px）以内；窗口高度由 useTickerWindowHeight
+ *  按内容量出来。 */
+export const TICKER_ITEMS_MAX = 20;
 
 export function clampTopN(n: number): number {
   if (!Number.isFinite(n)) return SECTOR_TOP_N_MIN;
@@ -139,15 +139,27 @@ export function parseTickerNearbyMaMode(raw: string | undefined): TickerNearbyMa
     : 'off';
 }
 
-/** 行情条最近均线进入 L2 警示的距离阈值（百分比整数：1% / 2% / 3%）。 */
-export const TICKER_NEARBY_MA_THRESHOLDS = [1, 2, 3] as const;
-export type TickerNearbyMaThreshold = (typeof TICKER_NEARBY_MA_THRESHOLDS)[number];
+/** 行情条最近均线警示阈值的预设档位（百分比）。其余取值走「自定义」输入框。 */
+export const TICKER_NEARBY_MA_THRESHOLD_PRESETS = [1, 2, 3] as const;
 
-export function parseTickerNearbyMaThreshold(raw: string | undefined): TickerNearbyMaThreshold {
-  const n = Number.parseInt(raw ?? '', 10);
-  return (TICKER_NEARBY_MA_THRESHOLDS as readonly number[]).includes(n)
-    ? (n as TickerNearbyMaThreshold)
-    : 2;
+/** 行情条最近均线警示阈值（%）的合法区间与默认值。支持一位小数（如 0.5%、1.5%）。 */
+export const TICKER_NEARBY_MA_THRESHOLD_MIN = 0.1;
+export const TICKER_NEARBY_MA_THRESHOLD_MAX = 20;
+export const TICKER_NEARBY_MA_THRESHOLD_DEFAULT = 2;
+
+export function clampTickerNearbyMaThreshold(n: number): number {
+  if (!Number.isFinite(n)) return TICKER_NEARBY_MA_THRESHOLD_DEFAULT;
+  const clamped = Math.min(Math.max(n, TICKER_NEARBY_MA_THRESHOLD_MIN), TICKER_NEARBY_MA_THRESHOLD_MAX);
+  return Math.round(clamped * 10) / 10;
+}
+
+export function parseTickerNearbyMaThreshold(raw: string | undefined): number {
+  const trimmed = raw?.trim() ?? '';
+  if (!trimmed) return TICKER_NEARBY_MA_THRESHOLD_DEFAULT;
+  const n = Number(trimmed);
+  return Number.isFinite(n)
+    ? clampTickerNearbyMaThreshold(n)
+    : TICKER_NEARBY_MA_THRESHOLD_DEFAULT;
 }
 
 /**

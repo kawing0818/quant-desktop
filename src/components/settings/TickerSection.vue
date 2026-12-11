@@ -6,15 +6,18 @@ import { useWatchlistStore } from '@/stores/watchlist';
 import { formatCode } from '@/utils/format';
 import {
   clampTickerItems,
+  clampTickerNearbyMaThreshold,
   clampTickerRotate,
   TICKER_ITEMS_MAX,
   TICKER_ITEMS_MIN,
   TICKER_ITEMS_PRESET_MAX,
+  TICKER_NEARBY_MA_THRESHOLD_MAX,
+  TICKER_NEARBY_MA_THRESHOLD_MIN,
+  TICKER_NEARBY_MA_THRESHOLD_PRESETS,
   TICKER_ROTATE_MAX,
   TICKER_ROTATE_MIN,
   type TickerChartStyle,
   type TickerNearbyMaMode,
-  type TickerNearbyMaThreshold,
 } from '@/utils/prefs';
 import SparklinePreview from './SparklinePreview.vue';
 import { moveByStep } from '@/utils/dragSort';
@@ -40,11 +43,51 @@ const nearbyMaModeOptions: { value: TickerNearbyMaMode; label: string }[] = [
   { value: 'always', label: '始终显示' },
 ];
 
-const nearbyMaThresholdOptions: { value: TickerNearbyMaThreshold; label: string }[] = [
-  { value: 1, label: '1%' },
-  { value: 2, label: '2%' },
-  { value: 3, label: '3%' },
+// ── 均线警示阈值 ──
+// 与「单次轮播条数」「轮播间隔」同一套交互：预设 1% / 2% / 3%，其余值走「自定义」（0.1–20%）。
+const thresholdPresets: readonly number[] = TICKER_NEARBY_MA_THRESHOLD_PRESETS;
+
+type ThresholdMode = number | 'custom';
+
+function deriveThresholdMode(n: number): ThresholdMode {
+  return thresholdPresets.includes(n) ? n : 'custom';
+}
+
+const nearbyMaThresholdOptions = [
+  ...thresholdPresets.map((p) => ({ value: p as number, label: `${p}%` })),
+  { value: 'custom' as const, label: '自定义' },
 ];
+
+const thresholdMode = ref<ThresholdMode>(deriveThresholdMode(settings.tickerNearbyMaThreshold));
+const customThresholdText = ref(String(settings.tickerNearbyMaThreshold));
+
+watch(
+  () => settings.tickerNearbyMaThreshold,
+  (n) => {
+    thresholdMode.value = deriveThresholdMode(n);
+    customThresholdText.value = String(n);
+  },
+);
+
+function onThresholdModeChange(m: ThresholdMode) {
+  thresholdMode.value = m;
+  if (m === 'custom') return; // 等用户在输入框里填，不在这里改设置
+  void settings.setTickerNearbyMaThreshold(m);
+}
+
+function commitCustomThreshold() {
+  const raw = customThresholdText.value.trim().replace(/%$/, '');
+  const n = raw ? Number(raw) : Number.NaN;
+  if (!Number.isFinite(n)) {
+    customThresholdText.value = String(settings.tickerNearbyMaThreshold);
+    return;
+  }
+  const clamped = clampTickerNearbyMaThreshold(n);
+  customThresholdText.value = String(clamped);
+  if (clamped !== settings.tickerNearbyMaThreshold) {
+    void settings.setTickerNearbyMaThreshold(clamped);
+  }
+}
 
 /** 全部自选，按轮播位次排序。列表顺序即轮播顺序，所以这里必须用 ticker_order
  *  而不是分组顺序 —— 播报范围是跨分组的扁平列表。 */
@@ -223,6 +266,16 @@ const PREVIEW_ROWS = [
   { name: '长江电力', price: '29.15', pct: '+0.14%', delta: '+950万' },
   { name: '万华化学', price: '78.06', pct: '-0.76%', delta: '-3100万' },
   { name: '紫金矿业', price: '19.84', pct: '+1.95%', delta: '+1.9亿' },
+  { name: '中芯国际', price: '92.40', pct: '+2.68%', delta: '+6.4亿' },
+  { name: '美的集团', price: '74.15', pct: '+0.45%', delta: '+8200万' },
+  { name: '海康威视', price: '31.28', pct: '-0.89%', delta: '-5400万' },
+  { name: '恒瑞医药', price: '49.60', pct: '+1.12%', delta: '+1.3亿' },
+  { name: '兴业银行', price: '21.05', pct: '+0.24%', delta: '+4100万' },
+  { name: '中信证券', price: '28.76', pct: '+1.84%', delta: '+3.9亿' },
+  { name: '工业富联', price: '23.42', pct: '-1.35%', delta: '-2.2亿' },
+  { name: '东方财富', price: '24.88', pct: '+2.15%', delta: '+7.1亿' },
+  { name: '中国神华', price: '41.30', pct: '-0.18%', delta: '-1900万' },
+  { name: '迈瑞医疗', price: '256.50', pct: '+0.92%', delta: '+1.1亿' },
 ];
 
 const PREVIEW_INDEX_ROWS = [
@@ -320,14 +373,28 @@ function rowTone(pct: string): 'up' | 'down' {
         <SettingsRow
           v-if="settings.tickerNearbyMaMode !== 'off'"
           title="均线警示阈值"
-          description="距离最近均线进入该百分比内时着色提示（仅靠近时模式亦按此阈值展开）；进一步进入半值内（如 2% 档为 1% 内）触发触线粗边高亮与延长停留"
+          :description="`仅靠近时模式按该阈值决定是否显示均线行（可选 ${TICKER_NEARBY_MA_THRESHOLD_MIN}–${TICKER_NEARBY_MA_THRESHOLD_MAX}%）；进入半值内（如 2% 档为 1% 内）触发触线粗边高亮与延长停留`"
         >
           <SegmentedControl
-            :model-value="settings.tickerNearbyMaThreshold"
+            :model-value="thresholdMode"
             :options="nearbyMaThresholdOptions"
             label="行情条均线警示阈值"
-            @update:model-value="settings.setTickerNearbyMaThreshold($event)"
+            @update:model-value="onThresholdModeChange"
           />
+          <span v-if="thresholdMode === 'custom'" class="input-with-unit">
+            <input
+              v-model="customThresholdText"
+              class="num-input"
+              type="text"
+              inputmode="decimal"
+              maxlength="5"
+              aria-label="自定义均线警示阈值（%）"
+              :placeholder="String(settings.tickerNearbyMaThreshold)"
+              @blur="commitCustomThreshold"
+              @keydown.enter="commitCustomThreshold"
+            />
+            <span class="input-unit">%</span>
+          </span>
         </SettingsRow>
 
         <SettingsRow
@@ -779,6 +846,15 @@ function rowTone(pct: string): 'up' | 'down' {
 .empty-note {
   margin: 0;
   padding: var(--space-3) var(--space-4);
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+.input-with-unit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.input-unit {
   font-size: var(--text-xs);
   color: var(--color-text-tertiary);
 }

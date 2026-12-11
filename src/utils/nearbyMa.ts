@@ -247,12 +247,12 @@ export function layoutNearbyMaPills(input: PillLayoutInput): PillLayoutResult {
   return { upperY, lowerY };
 }
 
-// ---- 行情条：最近单条均线与三级渐进警示 ----
+// ---- 行情条：最近单条均线与两级警示 ----
 
 export type MaSide = 'resistance' | 'support';
 
-/** 0=远离（灰字无边），1=靠近（柔和着色+1px虚线边），2=触线（加粗+2px实线边+轮播延长停留） */
-export type MaAlertLevel = 0 | 1 | 2;
+/** 1=常规（柔和着色+1px虚线边），2=触线（加粗+2px实线边+轮播延长停留） */
+export type MaAlertLevel = 1 | 2;
 
 export interface MaProximityInfo {
   ma: DailyMaLevel;
@@ -262,7 +262,9 @@ export interface MaProximityInfo {
   distancePct: number;
   /** 偏离百分比绝对值 */
   absDistancePct: number;
-  /** 三级警示强度 */
+  /** 是否进入设定阈值范围内（供「仅靠近时」模式过滤显示） */
+  withinThreshold: boolean;
+  /** 两级警示强度：触线(2) 或 常规(1) */
   level: MaAlertLevel;
 }
 
@@ -329,11 +331,11 @@ function proximityThresholds(thresholdPct: number): { touch: number; near: numbe
 }
 
 /**
- * 计算单条均线相对现价的偏离方向、百分比与三级警示等级。
+ * 计算单条均线相对现价的偏离方向、百分比与两级警示等级。
  * 区分上方压力位（`resistance`）与下方支撑位（`support`）。
  * - `level = 2`（触线）：偏离 <= 阈值一半（1%/2%/3% 对应 0.5%/1.0%/1.5%）；
- * - `level = 1`（靠近）：偏离 <= 阈值（1%/2%/3%）；
- * - `level = 0`（远离）：超出阈值。
+ * - `level = 1`（常规）：超出阈值一半；
+ * - `withinThreshold`：偏离 <= 阈值（1%/2%/3%），供「仅靠近时」模式决定是否展示。
  */
 export function evaluateMaProximity(
   ma: DailyMaLevel,
@@ -347,17 +349,17 @@ export function evaluateMaProximity(
   const side: MaSide = ma.value >= currentPrice ? 'resistance' : 'support';
   const { touch, near } = proximityThresholds(thresholdPct);
 
-  let level: MaAlertLevel = 0;
   // 容忍浮点尾差（例如 (10.05 - 10.0) / 10.0 * 100 === 0.5000000000000071），保证刚好踩在边界上能稳定命中
   const eps = 1e-9;
-  if (absDistancePct <= touch + eps) level = 2;
-  else if (absDistancePct <= near + eps) level = 1;
+  const withinThreshold = absDistancePct <= near + eps;
+  const level: MaAlertLevel = absDistancePct <= touch + eps ? 2 : 1;
 
   return {
     ma,
     side,
     distancePct,
     absDistancePct,
+    withinThreshold,
     level,
   };
 }

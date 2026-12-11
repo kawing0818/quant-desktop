@@ -18,12 +18,12 @@ import {
   clampTopN,
   clampTickerItems,
   clampTickerRotate,
+  clampTickerNearbyMaThreshold,
   type ColumnKey,
   type DefaultSort,
   type ThemeMode,
   type TickerChartStyle,
   type TickerNearbyMaMode,
-  type TickerNearbyMaThreshold,
 } from '@/utils/prefs';
 import { resolveTheme, systemPrefersDark, watchSystemTheme, type ResolvedTheme } from '@/utils/theme';
 
@@ -152,8 +152,8 @@ export const useSettingsStore = defineStore('settings', () => {
   const tickerNearbyMaMode = computed<TickerNearbyMaMode>(() =>
     parseTickerNearbyMaMode(settings.value['ticker_nearby_ma_mode']));
 
-  /** 行情条最近均线警示阈值（百分比：1 / 2 / 3）。默认 2。 */
-  const tickerNearbyMaThreshold = computed<TickerNearbyMaThreshold>(() =>
+  /** 行情条最近均线警示阈值（百分比，支持 0.1–20% 自定义）。默认 2。 */
+  const tickerNearbyMaThreshold = computed<number>(() =>
     parseTickerNearbyMaThreshold(settings.value['ticker_nearby_ma_threshold']));
 
   /** 行情条迷你分时线：开 / 关。 */
@@ -303,8 +303,11 @@ export const useSettingsStore = defineStore('settings', () => {
     await setSetting('ticker_nearby_ma_mode', mode);
   }
 
-  async function setTickerNearbyMaThreshold(threshold: TickerNearbyMaThreshold) {
-    await setSetting('ticker_nearby_ma_threshold', String(threshold));
+  async function setTickerNearbyMaThreshold(threshold: number) {
+    await setSetting(
+      'ticker_nearby_ma_threshold',
+      String(clampTickerNearbyMaThreshold(threshold)),
+    );
   }
 
   async function setTickerHotkey(accelerator: string) {

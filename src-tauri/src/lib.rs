@@ -656,7 +656,7 @@ fn saved_ticker_height(db: &Database) -> u32 {
         .ok()
         .flatten()
         .and_then(|v| v.parse::<u32>().ok())
-        .map(|h| h.clamp(24, 600))
+        .map(|h| h.clamp(24, crate::datasource::TICKER_HEIGHT_MAX))
         .unwrap_or(crate::datasource::TICKER_HEIGHT)
 }
 
@@ -1368,7 +1368,11 @@ mod tests {
         assert_eq!(saved_ticker_height(&db), 24, "过小夹到下限");
 
         db.set_setting(keys::TICKER_HEIGHT, "9999").unwrap();
-        assert_eq!(saved_ticker_height(&db), 600, "过大夹到上限");
+        assert_eq!(
+            saved_ticker_height(&db),
+            crate::datasource::TICKER_HEIGHT_MAX,
+            "过大夹到上限"
+        );
 
         db.set_setting(keys::TICKER_HEIGHT, "not-a-number").unwrap();
         assert_eq!(

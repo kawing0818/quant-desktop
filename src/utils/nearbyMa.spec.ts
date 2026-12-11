@@ -232,37 +232,43 @@ describe('selectClosestMa & evaluateMaProximity', () => {
     expect(selectClosestMa(levels, 10.2)?.label).toBe('MA60');
   });
 
-  it('按阈值区分 L0~L2 三级警示，乖离率现价在均线上方为正、下方为负', () => {
+  it('按阈值区分两级警示（L1 常规 / L2 触线）与 withinThreshold，乖离率现价在均线上方为正、下方为负', () => {
     const upTouch = evaluateMaProximity({ period: 60, label: 'MA60', value: 10.08, colorIndex: 3 }, 10.0, 2);
     expect(upTouch.side).toBe('resistance');
     expect(upTouch.distancePct).toBeLessThan(0);
+    expect(upTouch.withinThreshold).toBe(true);
     expect(upTouch.level).toBe(2);
 
     const downTouch = evaluateMaProximity({ period: 20, label: 'MA20', value: 9.91, colorIndex: 2 }, 10.0, 2);
     expect(downTouch.side).toBe('support');
     expect(downTouch.distancePct).toBeGreaterThan(0);
+    expect(downTouch.withinThreshold).toBe(true);
     expect(downTouch.level).toBe(2);
 
     const downNear = evaluateMaProximity({ period: 20, label: 'MA20', value: 9.85, colorIndex: 2 }, 10.0, 2);
     expect(downNear.side).toBe('support');
     expect(downNear.distancePct).toBeGreaterThan(0);
+    expect(downNear.withinThreshold).toBe(true);
     expect(downNear.level).toBe(1);
 
     const far = evaluateMaProximity({ period: 120, label: 'MA120', value: 10.25, colorIndex: 4 }, 10.0, 2);
     expect(far.distancePct).toBeLessThan(0);
-    expect(far.level).toBe(0);
+    expect(far.withinThreshold).toBe(false);
+    expect(far.level).toBe(1);
   });
 
   it('不同阈值档位（1% / 2% / 3%）触线边界均为阈值一半（0.5% / 1.0% / 1.5%）', () => {
     const ma10 = { period: 5, label: 'MA5', value: 10.0, colorIndex: 0 };
-    // 现价 9.88 相对 MA=10.00 为 -1.20%：1% 档远离(0)，2% 档靠近(1)，3% 档落在 <= 1.5% 内触线(2)
-    expect(evaluateMaProximity(ma10, 9.88, 1).level).toBe(0);
-    expect(evaluateMaProximity(ma10, 9.88, 2).level).toBe(1);
-    expect(evaluateMaProximity(ma10, 9.88, 3).level).toBe(2);
+    // 现价 9.88 相对 MA=10.00 为 -1.20%：1% 档超阈值(L1)，2% 档在阈值内(L1)，3% 档落在 <= 1.5% 内触线(L2)
+    expect(evaluateMaProximity(ma10, 9.88, 1)).toMatchObject({ withinThreshold: false, level: 1 });
+    expect(evaluateMaProximity(ma10, 9.88, 2)).toMatchObject({ withinThreshold: true, level: 1 });
+    expect(evaluateMaProximity(ma10, 9.88, 3)).toMatchObject({ withinThreshold: true, level: 2 });
 
-    // 正负恰好 0.5%：1% 档均稳定触线(2)；0.6% 为靠近(1)
-    expect(evaluateMaProximity(ma10, 10.05, 1).level).toBe(2);
-    expect(evaluateMaProximity(ma10, 9.95, 1).level).toBe(2);
-    expect(evaluateMaProximity(ma10, 10.06, 1).level).toBe(1);
+    // 正负恰好 0.5%：1% 档均稳定触线(2)；0.6% 为阈值内常规(1)；1.0% 恰踩阈值边界
+    expect(evaluateMaProximity(ma10, 10.05, 1)).toMatchObject({ withinThreshold: true, level: 2 });
+    expect(evaluateMaProximity(ma10, 9.95, 1)).toMatchObject({ withinThreshold: true, level: 2 });
+    expect(evaluateMaProximity(ma10, 10.06, 1)).toMatchObject({ withinThreshold: true, level: 1 });
+    expect(evaluateMaProximity(ma10, 10.1, 1)).toMatchObject({ withinThreshold: true, level: 1 });
+    expect(evaluateMaProximity(ma10, 10.11, 1)).toMatchObject({ withinThreshold: false, level: 1 });
   });
 });

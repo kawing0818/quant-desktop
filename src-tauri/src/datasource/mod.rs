@@ -116,6 +116,8 @@ pub const DEFAULT_INDEX_CODES: &[&str] = &[
 /// undersizes the window at DPI ≠ 100%.
 pub const TICKER_WIDTH: u32 = 220;
 pub const TICKER_HEIGHT: u32 = 40;
+/// 行情条窗口逻辑高度上限（兼容最多 20 条 + 迷你分时 + 均线副行 + 市场概览）。
+pub const TICKER_HEIGHT_MAX: u32 = 1200;
 
 // ── Data Normalization ──
 

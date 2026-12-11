@@ -8,7 +8,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { KLineData } from '@/types';
 import type { TickerEntry } from '@/utils/tickerItems';
-import type { TickerNearbyMaMode, TickerNearbyMaThreshold } from '@/utils/prefs';
+import type { TickerNearbyMaMode } from '@/utils/prefs';
 import { beijingNow, sessionKeyOf } from '@/utils/minuteBars';
 import {
   computeDailyMAs,
@@ -46,7 +46,7 @@ function cacheKey(datasource: string, market: string, code: string): string {
 
 export function useTickerNearbyMa(options: {
   mode: Ref<TickerNearbyMaMode>;
-  threshold: Ref<TickerNearbyMaThreshold>;
+  threshold: Ref<number>;
   datasource: Ref<string>;
   visibleItems: Ref<TickerEntry[]>;
 }) {
@@ -138,11 +138,11 @@ export function useTickerNearbyMa(options: {
   );
 
   /**
-   * 获取指定行情条标的的「最近日线均线 + 三级警示信息」。
+   * 获取指定行情条标的的「最近日线均线 + 两级警示信息」。
    * 根据当前显示模式过滤：
    * - `off`：始终返回 null
-   * - `nearby`：仅当进入 L1/L2（距离 <= 阈值）时返回
-   * - `always`：只要有日 K 均线就返回（远离 L0 灰字，靠近 L1 着色，触线 L2 强警示）
+   * - `nearby`：仅当距离 <= 阈值（`withinThreshold`）时返回
+   * - `always`：只要有日 K 均线就返回（常规 L1 虚线边，触线 L2 粗实线边）
    */
   function getNearbyMa(item: TickerEntry): MaProximityInfo | null {
     const mode = options.mode.value;
@@ -164,7 +164,7 @@ export function useTickerNearbyMa(options: {
     if (!closest) return null;
 
     const info = evaluateMaProximity(closest, item.price, options.threshold.value);
-    if (mode === 'nearby' && info.level < 1) return null;
+    if (mode === 'nearby' && !info.withinThreshold) return null;
     return info;
   }
 

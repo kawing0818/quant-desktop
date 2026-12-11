@@ -10,7 +10,10 @@ import {
   SECTOR_TOP_N_PRESETS,
   TICKER_ITEMS_MAX,
   TICKER_ITEMS_PRESET_MAX,
+  TICKER_NEARBY_MA_THRESHOLD_MAX,
+  TICKER_NEARBY_MA_THRESHOLD_PRESETS,
   clampTickerItems,
+  clampTickerNearbyMaThreshold,
   clampTopN,
   nearestTopNPreset,
   parseAccelerator,
@@ -22,6 +25,7 @@ import {
   parseThemeMode,
   parseTickerChartEnabled,
   parseTickerChartStyle,
+  parseTickerNearbyMaThreshold,
 } from './prefs';
 
 describe('parseJsonArray', () => {
@@ -96,7 +100,7 @@ describe('clampTopN / clampTickerItems', () => {
     expect(clampTopN(999)).toBe(50);
     expect(clampTickerItems(0)).toBe(1);
     expect(clampTickerItems(2)).toBe(2);
-    expect(clampTickerItems(99)).toBe(10);
+    expect(clampTickerItems(99)).toBe(20);
   });
 
   it('小数取整、NaN 退回下限', () => {
@@ -132,6 +136,32 @@ describe('nearestTopNPreset', () => {
 describe('自定义档的存在前提', () => {
   it('行情条：预设上限严格小于夹取上限', () => {
     expect(TICKER_ITEMS_PRESET_MAX).toBeLessThan(TICKER_ITEMS_MAX);
+  });
+
+  it('均线警示阈值：预设上限严格小于夹取上限', () => {
+    expect(Math.max(...TICKER_NEARBY_MA_THRESHOLD_PRESETS)).toBeLessThan(TICKER_NEARBY_MA_THRESHOLD_MAX);
+  });
+});
+
+describe('clampTickerNearbyMaThreshold / parseTickerNearbyMaThreshold', () => {
+  it('支持预设与自定义小数，并按 0.1–20 夹取且保留一位小数', () => {
+    expect(clampTickerNearbyMaThreshold(0.5)).toBe(0.5);
+    expect(clampTickerNearbyMaThreshold(1.26)).toBe(1.3);
+    expect(clampTickerNearbyMaThreshold(0)).toBe(0.1);
+    expect(clampTickerNearbyMaThreshold(-2)).toBe(0.1);
+    expect(clampTickerNearbyMaThreshold(50)).toBe(20);
+    expect(clampTickerNearbyMaThreshold(Number.NaN)).toBe(2);
+  });
+
+  it('合法数字按规则夹取，空串与坏值退回默认 2', () => {
+    expect(parseTickerNearbyMaThreshold('1')).toBe(1);
+    expect(parseTickerNearbyMaThreshold('0.5')).toBe(0.5);
+    expect(parseTickerNearbyMaThreshold('4.5')).toBe(4.5);
+    expect(parseTickerNearbyMaThreshold('99')).toBe(20);
+    expect(parseTickerNearbyMaThreshold('0')).toBe(0.1);
+    expect(parseTickerNearbyMaThreshold(undefined)).toBe(2);
+    expect(parseTickerNearbyMaThreshold('')).toBe(2);
+    expect(parseTickerNearbyMaThreshold('bogus')).toBe(2);
   });
 });
 

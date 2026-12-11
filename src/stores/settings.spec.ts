@@ -124,11 +124,11 @@ describe('派生配置的解析与兜底', () => {
     expect((await load({})).sectorTopN).toBe(5);
   });
 
-  it('ticker_items_per_page 越界夹到 1–10，非法值退回 2', async () => {
+  it('ticker_items_per_page 越界夹到 1–20，非法值退回 2', async () => {
     expect((await load({ ticker_items_per_page: '0' })).tickerItemsPerPage).toBe(1);
-    expect((await load({ ticker_items_per_page: '99' })).tickerItemsPerPage).toBe(10);
+    expect((await load({ ticker_items_per_page: '99' })).tickerItemsPerPage).toBe(20);
     // 预设档（1–4）之外的取值就是「自定义」，必须原样读回来 —— 夹成 4 等于把自定义吞掉
-    expect((await load({ ticker_items_per_page: '9' })).tickerItemsPerPage).toBe(9);
+    expect((await load({ ticker_items_per_page: '15' })).tickerItemsPerPage).toBe(15);
     expect((await load({ ticker_items_per_page: '3' })).tickerItemsPerPage).toBe(3);
     expect((await load({ ticker_items_per_page: 'x' })).tickerItemsPerPage).toBe(2);
     expect((await load({})).tickerItemsPerPage).toBe(2);
@@ -360,8 +360,11 @@ describe('派生配置的解析与兜底', () => {
 
     expect((await load({ ticker_nearby_ma_mode: 'nearby', ticker_nearby_ma_threshold: '1' })).tickerNearbyMaMode).toBe('nearby');
     expect((await load({ ticker_nearby_ma_mode: 'always', ticker_nearby_ma_threshold: '3' })).tickerNearbyMaThreshold).toBe(3);
-    expect((await load({ ticker_nearby_ma_mode: 'bogus', ticker_nearby_ma_threshold: '9' })).tickerNearbyMaMode).toBe('off');
-    expect((await load({ ticker_nearby_ma_mode: 'bogus', ticker_nearby_ma_threshold: '9' })).tickerNearbyMaThreshold).toBe(2);
+    expect((await load({ ticker_nearby_ma_mode: 'always', ticker_nearby_ma_threshold: '0.5' })).tickerNearbyMaThreshold).toBe(0.5);
+    expect((await load({ ticker_nearby_ma_mode: 'always', ticker_nearby_ma_threshold: '9' })).tickerNearbyMaThreshold).toBe(9);
+    expect((await load({ ticker_nearby_ma_mode: 'always', ticker_nearby_ma_threshold: '99' })).tickerNearbyMaThreshold).toBe(20);
+    expect((await load({ ticker_nearby_ma_mode: 'bogus', ticker_nearby_ma_threshold: 'bogus' })).tickerNearbyMaMode).toBe('off');
+    expect((await load({ ticker_nearby_ma_mode: 'bogus', ticker_nearby_ma_threshold: 'bogus' })).tickerNearbyMaThreshold).toBe(2);
 
     invokeMock.mockResolvedValue(undefined);
     emitMock.mockClear();
@@ -371,9 +374,13 @@ describe('派生配置的解析与兜底', () => {
     expect(def.tickerNearbyMaMode).toBe('nearby');
     expect(emitMock).toHaveBeenCalledWith('settings-changed', { key: 'ticker_nearby_ma_mode', value: 'nearby' });
 
-    await def.setTickerNearbyMaThreshold(3);
-    expect(invokeMock).toHaveBeenCalledWith('set_setting', { key: 'ticker_nearby_ma_threshold', value: '3' });
-    expect(def.tickerNearbyMaThreshold).toBe(3);
+    await def.setTickerNearbyMaThreshold(1.5);
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', { key: 'ticker_nearby_ma_threshold', value: '1.5' });
+    expect(def.tickerNearbyMaThreshold).toBe(1.5);
+
+    await def.setTickerNearbyMaThreshold(50);
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', { key: 'ticker_nearby_ma_threshold', value: '20' });
+    expect(def.tickerNearbyMaThreshold).toBe(20);
   });
 
   it('布尔型设置只认 "1"/"0"，缺键时取各自默认值', async () => {

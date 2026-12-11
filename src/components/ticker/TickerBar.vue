@@ -612,7 +612,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   gap: var(--space-2);
 }
 
-/* ── 最近日线均线副行：左侧均线本色，右侧正红负绿 + 上/下边框（无底纹），三级渐进分层 ── */
+/* ── 最近日线均线副行：左侧均线本色，右侧正红负绿 + 上/下边框（无底纹），两级分层 ── */
 .ticker-ma-row {
   --ma-color: var(--color-text-secondary);
   --ma-dist-color: var(--color-text-tertiary);
@@ -674,23 +674,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   transition: color var(--transition-fast), border-color var(--transition-fast), opacity var(--transition-fast);
 }
 
-/* L0（远离）：低存在感中性灰，透明 1px 边占位防跨级跳高 */
-.ticker-ma-row.ma-lv-0 .ma-bar {
-  opacity: 0.28;
-}
-.ticker-ma-row.ma-lv-0 .ma-name,
-.ticker-ma-row.ma-lv-0 .ma-price,
-.ticker-ma-row.ma-lv-0 .ma-pill {
-  color: var(--color-text-tertiary);
-}
-.ticker-ma-row.ma-lv-0.ma-resistance .ma-pill {
-  border-top: 1px solid transparent;
-}
-.ticker-ma-row.ma-lv-0.ma-support .ma-pill {
-  border-bottom: 1px solid transparent;
-}
-
-/* L1（靠近，阈值内）：柔和均线色 + 常规字重 + 1px 虚线上/下边框（线下上边、线上底边） */
+/* L1（常规，未触线）：柔和均线色 + 常规字重 + 1px 虚线上/下边框（线下上边、线上底边） */
 .ticker-ma-row.ma-lv-1 .ma-bar {
   opacity: 0.52;
 }
