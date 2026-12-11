@@ -62,13 +62,7 @@
 
   /* 行情条最近均线警示：上方压力（琥珀橙）/ 下方支撑（青蓝） */
   --color-ma-resist: #f59e0b;
-  --color-ma-resist-bg: rgba(245, 158, 11, 0.14);
-  --color-ma-resist-row-bg: rgba(245, 158, 11, 0.10);
-  --color-ma-resist-pulse: rgba(245, 158, 11, 0.50);
   --color-ma-support: #38bdf8;
-  --color-ma-support-bg: rgba(56, 189, 248, 0.14);
-  --color-ma-support-row-bg: rgba(56, 189, 248, 0.10);
-  --color-ma-support-pulse: rgba(56, 189, 248, 0.50);
   --color-ma-on-solid: #0d1117;
 
   /* ── Brand / Accent ── */
@@ -177,13 +171,7 @@
 
   /* 行情条最近均线警示：浅色主题用深琥珀与深天蓝，白底及实心胶囊反白对比度均 > 5:1 */
   --color-ma-resist: #b45309;
-  --color-ma-resist-bg: rgba(180, 83, 9, 0.08);
-  --color-ma-resist-row-bg: rgba(180, 83, 9, 0.07);
-  --color-ma-resist-pulse: rgba(180, 83, 9, 0.42);
   --color-ma-support: #0369a1;
-  --color-ma-support-bg: rgba(3, 105, 161, 0.08);
-  --color-ma-support-row-bg: rgba(3, 105, 161, 0.07);
-  --color-ma-support-pulse: rgba(3, 105, 161, 0.42);
   --color-ma-on-solid: #ffffff;
 
   --color-accent: #0969da;

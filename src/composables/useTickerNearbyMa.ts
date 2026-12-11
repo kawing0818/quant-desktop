@@ -138,11 +138,11 @@ export function useTickerNearbyMa(options: {
   );
 
   /**
-   * 获取指定行情条标的的「最近日线均线 + 四级警示信息」。
+   * 获取指定行情条标的的「最近日线均线 + 三级警示信息」。
    * 根据当前显示模式过滤：
    * - `off`：始终返回 null
-   * - `nearby`：仅当进入 L2/L3（距离 <= 阈值）时返回
-   * - `always`：只要有日 K 均线就返回（远时 L0 灰字，近时渐进高亮）
+   * - `nearby`：仅当进入 L1/L2（距离 <= 阈值）时返回
+   * - `always`：只要有日 K 均线就返回（远离 L0 灰字，靠近 L1 着色，触线 L2 强警示）
    */
   function getNearbyMa(item: TickerEntry): MaProximityInfo | null {
     const mode = options.mode.value;
@@ -164,7 +164,7 @@ export function useTickerNearbyMa(options: {
     if (!closest) return null;
 
     const info = evaluateMaProximity(closest, item.price, options.threshold.value);
-    if (mode === 'nearby' && info.level < 2) return null;
+    if (mode === 'nearby' && info.level < 1) return null;
     return info;
   }
 

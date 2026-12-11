@@ -189,7 +189,7 @@ function startCycle() {
   if (cycleTimer) clearInterval(cycleTimer);
   cycleTimer = setInterval(() => {
     if (paused.value || detailVisible.value) return;
-    // 本屏有 L3 触线标的时多停留一个轮播周期，方便余光注意到并悬停看分时，但不会永久锁死轮播
+    // 本屏有触线（L2）标的时多停留一个轮播周期，方便余光注意到并悬停看分时，但不会永久锁死轮播
     if (hasTouchAlertOnPage.value && !extendedDwellUsed) {
       extendedDwellUsed = true;
       return;
@@ -257,7 +257,7 @@ const { getNearbyMa } = useTickerNearbyMa({
 });
 
 const hasTouchAlertOnPage = computed(() =>
-  visibleItems.value.some((item) => getNearbyMa(item)?.level === 3),
+  visibleItems.value.some((item) => getNearbyMa(item)?.level === 2),
 );
 
 function formatItemPrice(item: TickerEntry): string {
@@ -271,6 +271,7 @@ function formatMaPrice(item: TickerEntry, value: number): string {
 }
 
 function formatMaDistance(pct: number): string {
+  if (Math.abs(pct) < 0.005) return '0.00%';
   const sign = pct > 0 ? '+' : '';
   return `${sign}${pct.toFixed(2)}%`;
 }
@@ -532,21 +533,13 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
               :class="[
                 `ma-lv-${getNearbyMa(item)!.level}`,
                 `ma-${getNearbyMa(item)!.side}`,
-                { 'is-transparent': settings.tickerTransparent },
               ]"
             >
               <span class="ma-left">
-                <span
-                  v-if="getNearbyMa(item)!.level >= 3"
-                  class="ma-dot"
-                  aria-hidden="true"
-                />
-                <span class="ma-dir" aria-hidden="true">{{ getNearbyMa(item)!.side === 'resistance' ? '↑' : '↓' }}</span>
                 <span class="ma-name">{{ getNearbyMa(item)!.ma.label }}</span>
                 <span class="ma-price">{{ formatMaPrice(item, getNearbyMa(item)!.ma.value) }}</span>
               </span>
               <span class="ma-pill">
-                <span v-if="getNearbyMa(item)!.badgeText" class="ma-badge">{{ getNearbyMa(item)!.badgeText }}</span>
                 <span class="ma-dist">{{ formatMaDistance(getNearbyMa(item)!.distancePct) }}</span>
               </span>
             </div>
@@ -617,68 +610,43 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   gap: var(--space-2);
 }
 
-/* ── 最近日线均线副行：四级渐进分层（灰字 → 字着色 → 浅底胶囊 → 竖条+浅行底+呼吸点+实心胶囊） ── */
+/* ── 最近日线均线副行：三级极简分层（远离灰字 → 靠近数字着色 → 触线实心数字胶囊） ── */
 .ticker-ma-row {
   --ma-accent: var(--color-text-tertiary);
-  --ma-bg: transparent;
-  --ma-row-bg: transparent;
-  --ma-pulse: transparent;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
   margin-top: 1px;
-  padding: 1px 2px 1px 4px;
-  border-left: 2px solid transparent;
-  border-radius: 0 3px 3px 0;
+  padding: 1px 0;
   font-size: 9.5px;
   font-family: var(--font-mono);
   line-height: 1.3;
   white-space: nowrap;
-  transition: background var(--transition-fast), border-color var(--transition-fast);
 }
 
 /* 主题色全部走 variables.css 令牌（浅色用深琥珀/深天蓝，深色用亮琥珀/亮青蓝） */
 .ticker-ma-row.ma-resistance {
   --ma-accent: var(--color-ma-resist);
-  --ma-bg: var(--color-ma-resist-bg);
-  --ma-row-bg: var(--color-ma-resist-row-bg);
-  --ma-pulse: var(--color-ma-resist-pulse);
 }
 .ticker-ma-row.ma-support {
   --ma-accent: var(--color-ma-support);
-  --ma-bg: var(--color-ma-support-bg);
-  --ma-row-bg: var(--color-ma-support-row-bg);
-  --ma-pulse: var(--color-ma-support-pulse);
 }
 
 .ma-left {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
   color: var(--color-text-secondary);
 }
-.ma-dir {
-  font-size: 9px;
-  line-height: 1;
-  color: var(--ma-accent);
-}
 .ma-name {
   font-weight: var(--font-weight-medium);
-}
-.ma-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--ma-accent);
-  flex-shrink: 0;
 }
 
 .ma-pill {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
   flex-shrink: 0;
   padding: 1px 0;
   border-radius: 3px;
@@ -686,80 +654,31 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   line-height: 13px;
   transition: background var(--transition-fast), color var(--transition-fast);
 }
-.ma-badge {
-  font-size: 9px;
-  font-family: var(--font-sans);
-  font-weight: var(--font-weight-semibold);
-}
 
-/* 第 1 级（较远）：低存在感中性灰 */
+/* L0（远离）：低存在感中性灰 */
 .ticker-ma-row.ma-lv-0 .ma-left,
-.ticker-ma-row.ma-lv-0 .ma-dir,
 .ticker-ma-row.ma-lv-0 .ma-pill {
   color: var(--color-text-tertiary);
 }
 
-/* 第 2 级（接近）：中性灰字 + 箭头与右侧距离着警示色 */
+/* L1（靠近，阈值内）：无右侧胶囊，仅中性灰字 + 右侧乖离率着警示色 */
 .ticker-ma-row.ma-lv-1 .ma-left {
   color: var(--color-text-secondary);
 }
 
-/* 第 3 级（临压/临撑）：冷静提醒 —— 无圆点无行底，仅右侧浅底柔和胶囊 */
+/* L2（触线，阈值半值内）：主色半粗均线 + 紧凑实心反色数字胶囊 */
 .ticker-ma-row.ma-lv-2 .ma-left {
-  color: var(--color-text-secondary);
+  color: var(--color-text-primary);
+}
+.ticker-ma-row.ma-lv-2 .ma-name,
+.ticker-ma-row.ma-lv-2 .ma-price {
+  font-weight: var(--font-weight-semibold);
 }
 .ticker-ma-row.ma-lv-2 .ma-pill {
   padding: 1px 4px;
-  background: var(--ma-bg);
-  font-weight: var(--font-weight-semibold);
-}
-
-/* 第 4 级（触压/触撑）：强触线态 —— 左侧 2px 强调竖条 + 整行极淡底色 + 专属呼吸圆点 + 实心反色胶囊 */
-.ticker-ma-row.ma-lv-3 {
-  border-left-color: var(--ma-accent);
-  background: var(--ma-row-bg);
-}
-.ticker-ma-row.ma-lv-3 .ma-left {
-  color: var(--color-text-primary);
-}
-.ticker-ma-row.ma-lv-3 .ma-name,
-.ticker-ma-row.ma-lv-3 .ma-price {
-  font-weight: var(--font-weight-semibold);
-}
-.ticker-ma-row.ma-lv-3 .ma-dot {
-  animation: ma-dot-pulse 1.6s ease-in-out infinite;
-}
-.ticker-ma-row.ma-lv-3 .ma-pill {
-  padding: 1px 5px;
   background: var(--ma-accent);
   color: var(--color-ma-on-solid);
   font-weight: var(--font-weight-bold);
-}
-.ticker-ma-row.ma-lv-3 .ma-badge {
-  font-weight: var(--font-weight-bold);
-}
-
-/* 透明背景模式下给淡底胶囊 / 触线警示条补轻微毛玻璃，保证任意桌面背景都可读 */
-.ticker-ma-row.is-transparent.ma-lv-2 .ma-pill,
-.ticker-ma-row.is-transparent.ma-lv-3 {
-  backdrop-filter: blur(4px);
-}
-
-@keyframes ma-dot-pulse {
-  0%, 100% {
-    box-shadow: 0 0 0 0 transparent;
-    opacity: 1;
-  }
-  50% {
-    box-shadow: 0 0 0 3px var(--ma-pulse);
-    opacity: 0.72;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ticker-ma-row.ma-lv-3 .ma-dot {
-    animation: none;
-  }
 }
 .ticker-text {
   display: contents;

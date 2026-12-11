@@ -247,25 +247,23 @@ export function layoutNearbyMaPills(input: PillLayoutInput): PillLayoutResult {
   return { upperY, lowerY };
 }
 
-// ---- 行情条：最近单条均线与四级渐进警示 ----
+// ---- 行情条：最近单条均线与三级渐进警示 ----
 
 export type MaSide = 'resistance' | 'support';
 
-/** 0=较远（灰字），1=接近（均线本色），2=临近（强警示底色），3=触线/贴线（脉冲+轮播延长停留） */
-export type MaAlertLevel = 0 | 1 | 2 | 3;
+/** 0=远离（灰字），1=靠近（乖离率着色，无胶囊），2=触线（实心数字胶囊+轮播延长停留） */
+export type MaAlertLevel = 0 | 1 | 2;
 
 export interface MaProximityInfo {
   ma: DailyMaLevel;
   /** 上方压力位（MA >= 现价）或下方支撑位（MA < 现价） */
   side: MaSide;
-  /** 均线相对现价的偏离百分比（如 +1.25 表示均线在现价上方 1.25%） */
+  /** 乖离率：现价相对均线的偏离百分比（如 +1.25 表示现价在均线上方 1.25%，-0.35 表示在均线下方 0.35%） */
   distancePct: number;
   /** 偏离百分比绝对值 */
   absDistancePct: number;
-  /** 四级警示强度 */
+  /** 三级警示强度 */
   level: MaAlertLevel;
-  /** L2/L3 警示胶囊文案（触压 / 触撑 / 临压 / 临撑），L0/L1 为空 */
-  badgeText: string;
 }
 
 /**
@@ -325,34 +323,35 @@ export function selectClosestMa(
   return best;
 }
 
-function proximityThresholds(thresholdPct: number): { touch: number; near: number; approach: number } {
-  if (thresholdPct <= 1) return { touch: 0.25, near: 1.0, approach: 2.0 };
-  if (thresholdPct >= 3) return { touch: 0.6, near: 3.0, approach: 5.0 };
-  return { touch: 0.35, near: 2.0, approach: 3.5 };
+function proximityThresholds(thresholdPct: number): { touch: number; near: number } {
+  const near = Number.isFinite(thresholdPct) && thresholdPct > 0 ? thresholdPct : 2;
+  return { touch: near / 2, near };
 }
 
 /**
- * 计算单条均线相对现价的偏离方向、百分比与四级警示等级。
+ * 计算单条均线相对现价的偏离方向、百分比与三级警示等级。
  * 区分上方压力位（`resistance`）与下方支撑位（`support`）。
+ * - `level = 2`（触线）：偏离 <= 阈值一半（1%/2%/3% 对应 0.5%/1.0%/1.5%）；
+ * - `level = 1`（靠近）：偏离 <= 阈值（1%/2%/3%）；
+ * - `level = 0`（远离）：超出阈值。
  */
 export function evaluateMaProximity(
   ma: DailyMaLevel,
   currentPrice: number,
   thresholdPct = 2,
 ): MaProximityInfo {
-  const distancePct = ((ma.value - currentPrice) / currentPrice) * 100;
+  // 按经典乖离率（BIAS）口径：(现价 - 均线) / 均线 * 100
+  // 现价在均线上方为正（如支撑位上方 +0.37%），在均线下方为负（如压力位下方 -0.35%）
+  const distancePct = ((currentPrice - ma.value) / ma.value) * 100;
   const absDistancePct = Math.abs(distancePct);
   const side: MaSide = ma.value >= currentPrice ? 'resistance' : 'support';
-  const { touch, near, approach } = proximityThresholds(thresholdPct);
+  const { touch, near } = proximityThresholds(thresholdPct);
 
   let level: MaAlertLevel = 0;
-  if (absDistancePct <= touch) level = 3;
-  else if (absDistancePct <= near) level = 2;
-  else if (absDistancePct <= approach) level = 1;
-
-  let badgeText = '';
-  if (level === 3) badgeText = side === 'resistance' ? '触压' : '触撑';
-  else if (level === 2) badgeText = side === 'resistance' ? '临压' : '临撑';
+  // 容忍浮点尾差（例如 (10.05 - 10.0) / 10.0 * 100 === 0.5000000000000071），保证刚好踩在边界上能稳定命中
+  const eps = 1e-9;
+  if (absDistancePct <= touch + eps) level = 2;
+  else if (absDistancePct <= near + eps) level = 1;
 
   return {
     ma,
@@ -360,6 +359,5 @@ export function evaluateMaProximity(
     distancePct,
     absDistancePct,
     level,
-    badgeText,
   };
 }

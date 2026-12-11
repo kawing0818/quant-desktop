@@ -232,30 +232,37 @@ describe('selectClosestMa & evaluateMaProximity', () => {
     expect(selectClosestMa(levels, 10.2)?.label).toBe('MA60');
   });
 
-  it('按阈值区分 L0~L3 四级警示与压力/支撑文案', () => {
-    const upTouch = evaluateMaProximity({ period: 60, label: 'MA60', value: 10.03, colorIndex: 3 }, 10.0, 2);
+  it('按阈值区分 L0~L2 三级警示，乖离率现价在均线上方为正、下方为负', () => {
+    const upTouch = evaluateMaProximity({ period: 60, label: 'MA60', value: 10.08, colorIndex: 3 }, 10.0, 2);
     expect(upTouch.side).toBe('resistance');
-    expect(upTouch.level).toBe(3);
-    expect(upTouch.badgeText).toBe('触压');
+    expect(upTouch.distancePct).toBeLessThan(0);
+    expect(upTouch.level).toBe(2);
+
+    const downTouch = evaluateMaProximity({ period: 20, label: 'MA20', value: 9.91, colorIndex: 2 }, 10.0, 2);
+    expect(downTouch.side).toBe('support');
+    expect(downTouch.distancePct).toBeGreaterThan(0);
+    expect(downTouch.level).toBe(2);
 
     const downNear = evaluateMaProximity({ period: 20, label: 'MA20', value: 9.85, colorIndex: 2 }, 10.0, 2);
     expect(downNear.side).toBe('support');
-    expect(downNear.level).toBe(2);
-    expect(downNear.badgeText).toBe('临撑');
+    expect(downNear.distancePct).toBeGreaterThan(0);
+    expect(downNear.level).toBe(1);
 
-    const approach = evaluateMaProximity({ period: 10, label: 'MA10', value: 10.3, colorIndex: 1 }, 10.0, 2);
-    expect(approach.level).toBe(1);
-    expect(approach.badgeText).toBe('');
-
-    const far = evaluateMaProximity({ period: 120, label: 'MA120', value: 11.0, colorIndex: 4 }, 10.0, 2);
+    const far = evaluateMaProximity({ period: 120, label: 'MA120', value: 10.25, colorIndex: 4 }, 10.0, 2);
+    expect(far.distancePct).toBeLessThan(0);
     expect(far.level).toBe(0);
-    expect(far.badgeText).toBe('');
   });
 
-  it('不同阈值档位（1% / 3%）按比例缩放 L2/L3 判定', () => {
-    const ma = { period: 5, label: 'MA5', value: 10.12, colorIndex: 0 }; // +1.2%
-    expect(evaluateMaProximity(ma, 10.0, 1).level).toBe(1); // 超出 1% 阈值
-    expect(evaluateMaProximity(ma, 10.0, 2).level).toBe(2); // 落在 2% 阈值内
-    expect(evaluateMaProximity({ period: 5, label: 'MA5', value: 10.05, colorIndex: 0 }, 10.0, 3).level).toBe(3); // +0.5% <= 0.6%
+  it('不同阈值档位（1% / 2% / 3%）触线边界均为阈值一半（0.5% / 1.0% / 1.5%）', () => {
+    const ma10 = { period: 5, label: 'MA5', value: 10.0, colorIndex: 0 };
+    // 现价 9.88 相对 MA=10.00 为 -1.20%：1% 档远离(0)，2% 档靠近(1)，3% 档落在 <= 1.5% 内触线(2)
+    expect(evaluateMaProximity(ma10, 9.88, 1).level).toBe(0);
+    expect(evaluateMaProximity(ma10, 9.88, 2).level).toBe(1);
+    expect(evaluateMaProximity(ma10, 9.88, 3).level).toBe(2);
+
+    // 正负恰好 0.5%：1% 档均稳定触线(2)；0.6% 为靠近(1)
+    expect(evaluateMaProximity(ma10, 10.05, 1).level).toBe(2);
+    expect(evaluateMaProximity(ma10, 9.95, 1).level).toBe(2);
+    expect(evaluateMaProximity(ma10, 10.06, 1).level).toBe(1);
   });
 });

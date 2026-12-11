@@ -320,7 +320,7 @@ function rowTone(pct: string): 'up' | 'down' {
         <SettingsRow
           v-if="settings.tickerNearbyMaMode !== 'off'"
           title="均线警示阈值"
-          description="距离最近均线进入该百分比内触发高亮警示（仅靠近时模式亦按此阈值展开）；进一步贴近均线时触发脉冲与延长停留"
+          description="距离最近均线进入该百分比内时着色提示（仅靠近时模式亦按此阈值展开）；进一步进入半值内（如 2% 档为 1% 内）触发触线实心高亮与延长停留"
         >
           <SegmentedControl
             :model-value="settings.tickerNearbyMaThreshold"

@@ -61,7 +61,7 @@ describe('useTickerNearbyMa', () => {
     expect(getNearbyMa(visibleItems.value[0])).toBeNull();
   });
 
-  it('mode=nearby 只在距离 <= 阈值（L2/L3）时返回；mode=always 始终返回且分级正确', async () => {
+  it('mode=nearby 只在距离 <= 阈值（L1/L2）时返回；mode=always 始终返回且分级正确', async () => {
     invokeMock.mockResolvedValue(makeDailyBars(10.0));
 
     const mode = ref<TickerNearbyMaMode>('nearby');
@@ -83,14 +83,19 @@ describe('useTickerNearbyMa', () => {
     expect(farInfo!.level).toBe(0);
     expect(farInfo!.side).toBe('resistance');
 
-    // 现价逼近到 9.97（MA5 = (40+9.97)/5 = 9.994，+0.24% -> L3 触压），nearby 模式立刻展示
+    // 现价 9.82 时 MA5 = (40+9.82)/5 = 9.964，乖离 -1.45%（2% 档落在 1%~2% 为 L1 靠近）
     mode.value = 'nearby';
-    const nearItem = makeItem(9.97, 10.0);
-    const touchInfo = getNearbyMa(nearItem);
+    const nearInfo = getNearbyMa(makeItem(9.82, 10.0));
+    expect(nearInfo).not.toBeNull();
+    expect(nearInfo!.level).toBe(1);
+    expect(nearInfo!.distancePct).toBeLessThan(0);
+
+    // 现价逼近到 9.92（MA5 = (40+9.92)/5 = 9.984，乖离 -0.64% -> L2 触线），nearby 模式展示实心胶囊
+    const touchInfo = getNearbyMa(makeItem(9.92, 10.0));
     expect(touchInfo).not.toBeNull();
-    expect(touchInfo!.level).toBe(3);
+    expect(touchInfo!.level).toBe(2);
     expect(touchInfo!.side).toBe('resistance');
-    expect(touchInfo!.badgeText).toBe('触压');
+    expect(touchInfo!.distancePct).toBeLessThan(0);
 
     // 同一只股票命中缓存，不再重复发 IPC
     expect(invokeMock).toHaveBeenCalledTimes(1);
