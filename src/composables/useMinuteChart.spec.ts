@@ -1,10 +1,22 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createApp, nextTick, ref } from 'vue';
+import { createApp, nextTick, ref, type Ref } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
+import type { VolumeCompareData } from '@/types';
 
 const mocks = vi.hoisted(() => {
-  const createdIndicators: Array<{ name: string; paneId: string; extendData?: any }> = [];
+  const createdIndicators: Array<{ name: string; paneId: string; yAxisId?: string; extendData?: any }> = [];
+  const yAxes: Array<Record<string, any>> = [];
+  let autoAxisSeq = 0;
+
+  const getYAxes = vi.fn((filter?: { paneId?: string; id?: string }) =>
+    yAxes.filter(
+      (axis) =>
+        (!filter?.paneId || axis.paneId === filter.paneId) &&
+        (filter?.id == null || axis.id === filter.id),
+    ),
+  );
+
   const chart = new Proxy(
     {
       getIndicators: vi.fn((filter?: { paneId?: string; name?: string }) =>
@@ -15,32 +27,85 @@ const mocks = vi.hoisted(() => {
         ),
       ),
       createIndicator: vi.fn((cfg: any) => {
+        const paneId = cfg.paneId ?? 'candle_pane';
+        const existingPaneAxis = yAxes.find((a) => a.paneId === paneId);
+        const yAxisId = cfg.yAxisId ?? existingPaneAxis?.id ?? `yAxis_auto_${++autoAxisSeq}`;
         createdIndicators.push({
           name: cfg.name,
-          paneId: cfg.paneId,
+          paneId,
+          yAxisId,
           extendData: cfg.extendData,
         });
+        if (!yAxes.some((a) => a.paneId === paneId && a.id === yAxisId)) {
+          yAxes.push({ id: yAxisId, paneId });
+        }
         return cfg.name;
       }),
       overrideIndicator: vi.fn((cfg: any) => {
         const hit = createdIndicators.find(
           (i) => i.paneId === cfg.paneId && i.name === cfg.name,
         );
-        if (hit && cfg.extendData !== undefined) {
-          hit.extendData = cfg.extendData;
+        if (hit) {
+          if (cfg.extendData !== undefined) hit.extendData = cfg.extendData;
+          if (cfg.yAxisId !== undefined) hit.yAxisId = cfg.yAxisId;
         }
         return Boolean(hit);
       }),
       removeIndicator: vi.fn((filter?: { paneId?: string; name?: string }) => {
+        const touchedPanes = new Set<string>();
         for (let i = createdIndicators.length - 1; i >= 0; i--) {
           const ind = createdIndicators[i];
           if (
             (!filter?.paneId || ind.paneId === filter.paneId) &&
             (!filter?.name || ind.name === filter.name)
           ) {
+            touchedPanes.add(ind.paneId);
             createdIndicators.splice(i, 1);
           }
         }
+        for (const paneId of touchedPanes) {
+          if (paneId === 'candle_pane') continue;
+          if (!createdIndicators.some((ind) => ind.paneId === paneId)) {
+            for (let i = yAxes.length - 1; i >= 0; i--) {
+              if (yAxes[i].paneId === paneId) yAxes.splice(i, 1);
+            }
+          }
+        }
+      }),
+      getYAxes,
+      createYAxis: vi.fn((cfg: any) => {
+        const paneId = cfg.paneId ?? 'candle_pane';
+        const id = cfg.id ?? `yAxis_auto_${++autoAxisSeq}`;
+        // 还原 klinecharts 真实语义：同 pane 同 id 已存在时直接跳过，不做覆盖
+        if (yAxes.some((a) => a.paneId === paneId && a.id === id)) {
+          return id;
+        }
+        yAxes.push({ ...cfg, id, paneId });
+        return id;
+      }),
+      overrideYAxis: vi.fn((cfg: any) => {
+        // 还原 klinecharts 真实语义：未传 id 时匹配该 pane 下全部 Y 轴并逐一合并
+        const targets = getYAxes({ paneId: cfg.paneId, id: cfg.id });
+        for (const axis of targets) {
+          Object.assign(axis, { ...cfg, id: axis.id });
+        }
+      }),
+      removeYAxis: vi.fn((filter?: { paneId?: string; id?: string }) => {
+        let removed = false;
+        for (let i = yAxes.length - 1; i >= 0; i--) {
+          const axis = yAxes[i];
+          if (
+            (!filter?.paneId || axis.paneId === filter.paneId) &&
+            (filter?.id == null || axis.id === filter.id)
+          ) {
+            yAxes.splice(i, 1);
+            removed = true;
+          }
+        }
+        return removed;
+      }),
+      setDataLoader: vi.fn((loader: any) => {
+        loader?.subscribeBar?.({ symbol: {}, period: {}, callback: vi.fn() });
       }),
       getSize: vi.fn(() => ({ width: 600, height: 240 })),
       getBarSpace: vi.fn(() => ({ bar: 2.5 })),
@@ -54,7 +119,7 @@ const mocks = vi.hoisted(() => {
       },
     },
   );
-  return { chart, createdIndicators };
+  return { chart, createdIndicators, yAxes };
 });
 
 vi.mock('klinecharts', () => ({
@@ -98,7 +163,7 @@ async function flushMicrotasks() {
 
 let teardown: (() => void) | null = null;
 
-function mountMinuteChart() {
+function mountMinuteChart(opts?: { volumeCompare?: Ref<VolumeCompareData | null> }) {
   const code = ref('sh600000');
   const market = ref('CN');
   const name = ref('浦发银行');
@@ -108,7 +173,13 @@ function mountMinuteChart() {
   document.body.appendChild(host);
   const app = createApp({
     setup() {
-      api = useMinuteChart({ chartRef, code, market, name });
+      api = useMinuteChart({
+        chartRef,
+        code,
+        market,
+        name,
+        volumeCompare: opts?.volumeCompare,
+      });
       return () => null;
     },
   });
@@ -126,6 +197,7 @@ describe('useMinuteChart 最近均线叠加', () => {
     setActivePinia(createPinia());
     clearMinuteNearbyMaCache();
     mocks.createdIndicators.length = 0;
+    mocks.yAxes.length = 0;
     vi.clearAllMocks();
   });
 
@@ -220,5 +292,125 @@ describe('useMinuteChart 最近均线叠加', () => {
     expect(maInd).toBeDefined();
     expect(maInd!.extendData.upper?.value).toBeGreaterThan(19);
     expect(maInd!.extendData.lower?.value).toBeGreaterThan(18);
+  });
+});
+
+function makeVolumeCompare(todayVol: number, prevVol: number): VolumeCompareData {
+  return {
+    date: '2025-12-11',
+    prev_date: '2025-12-10',
+    is_today: false,
+    points: [
+      { hhmm: 931, today_volume: Math.round(todayVol * 0.5), prev_volume: Math.round(prevVol * 0.5), today_turnover: null, prev_turnover: null },
+      { hhmm: 932, today_volume: todayVol, prev_volume: prevVol, today_turnover: null, prev_turnover: null },
+    ],
+    latest_turnover_delta: null,
+    latest_volume_ratio: prevVol > 0 ? todayVol / prevVol : null,
+    latest_today_turnover: null,
+    latest_prev_turnover: null,
+  };
+}
+
+describe('useMinuteChart 今昨成交比双 Y 轴', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    clearMinuteNearbyMaCache();
+    mocks.createdIndicators.length = 0;
+    mocks.yAxes.length = 0;
+    vi.clearAllMocks();
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_intraday') return MINUTE_BARS;
+      return [];
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    teardown?.();
+    teardown = null;
+  });
+
+  it('5 秒增量自动刷新后，左轴（比值）不被右轴（累计成交量）覆盖', async () => {
+    vi.useFakeTimers();
+    const volumeCompare = ref<VolumeCompareData | null>(
+      makeVolumeCompare(558_000_000, 473_000_000),
+    );
+    const { api } = mountMinuteChart({ volumeCompare });
+    api.initChart();
+    await api.loadData();
+
+    const getCompareAxes = () => mocks.yAxes.filter((a) => a.paneId === 'minute_volume_compare_pane');
+
+    // 首次加载：右轴为累计成交量，左轴为比值
+    expect(getCompareAxes()).toHaveLength(2);
+    const cumAxisInit = getCompareAxes().find((a) => a.id === 'minute_compare_cum')!;
+    const ratioAxisInit = getCompareAxes().find((a) => a.id === 'minute_compare_ratio')!;
+    expect(cumAxisInit.position).toBe('right');
+    expect(cumAxisInit.createRange().to).toBeGreaterThan(500_000_000);
+    expect(ratioAxisInit.position).toBe('left');
+    expect(ratioAxisInit.createRange().to).toBeLessThan(10);
+    expect(ratioAxisInit.displayValueToText(1)).toBe('1.000');
+
+    const cumInd = mocks.createdIndicators.find((i) => i.name === 'VOL_COMPARE_CUM');
+    const ratioInd = mocks.createdIndicators.find((i) => i.name === 'VOL_COMPARE_RATIO');
+    expect(cumInd?.yAxisId).toBe('minute_compare_cum');
+    expect(ratioInd?.yAxisId).toBe('minute_compare_ratio');
+
+    // 推进 5 秒触发 startAutoRefresh 增量刷新（barSubscriber + syncComparePane）
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(getCompareAxes()).toHaveLength(2);
+    const cumAxisAfter = getCompareAxes().find((a) => a.id === 'minute_compare_cum')!;
+    const ratioAxisAfter = getCompareAxes().find((a) => a.id === 'minute_compare_ratio')!;
+    expect(cumAxisAfter.position).toBe('right');
+    expect(cumAxisAfter.createRange().to).toBeGreaterThan(500_000_000);
+    expect(ratioAxisAfter.position).toBe('left');
+    expect(ratioAxisAfter.createRange().to).toBeLessThan(10);
+    expect(ratioAxisAfter.displayValueToText(1)).toBe('1.000');
+  });
+
+  it('volumeCompare 刷新后，左轴 ratioMax 与右轴 cumMax 各自独立更新', async () => {
+    const volumeCompare = ref<VolumeCompareData | null>(
+      makeVolumeCompare(558_000_000, 473_000_000),
+    );
+    const { api } = mountMinuteChart({ volumeCompare });
+    api.initChart();
+    await api.loadData();
+
+    // 峰值比值升至 2.5，累计量升至 10 亿
+    volumeCompare.value = makeVolumeCompare(1_000_000_000, 400_000_000);
+    await nextTick();
+
+    const compareAxes = mocks.yAxes.filter((a) => a.paneId === 'minute_volume_compare_pane');
+    expect(compareAxes).toHaveLength(2);
+    const cumAxis = compareAxes.find((a) => a.id === 'minute_compare_cum')!;
+    const ratioAxis = compareAxes.find((a) => a.id === 'minute_compare_ratio')!;
+    expect(cumAxis.position).toBe('right');
+    expect(cumAxis.createRange().to).toBeCloseTo(1_000_000_000 * 1.05, 2);
+    expect(ratioAxis.position).toBe('left');
+    expect(ratioAxis.createRange().to).toBeCloseTo(2.5 * 1.08, 4);
+    expect(ratioAxis.displayValueToText(2.5)).toBe('2.500');
+  });
+
+  it('对比数据清空卸载后再恢复，双指标与双 Y 轴均能干净重建', async () => {
+    const volumeCompare = ref<VolumeCompareData | null>(
+      makeVolumeCompare(558_000_000, 473_000_000),
+    );
+    const { api } = mountMinuteChart({ volumeCompare });
+    api.initChart();
+    await api.loadData();
+
+    volumeCompare.value = null;
+    await nextTick();
+    expect(mocks.createdIndicators.filter((i) => i.paneId === 'minute_volume_compare_pane')).toHaveLength(0);
+    expect(mocks.yAxes.filter((a) => a.paneId === 'minute_volume_compare_pane')).toHaveLength(0);
+
+    volumeCompare.value = makeVolumeCompare(600_000_000, 300_000_000);
+    await nextTick();
+    expect(mocks.createdIndicators.filter((i) => i.paneId === 'minute_volume_compare_pane')).toHaveLength(2);
+    const compareAxes = mocks.yAxes.filter((a) => a.paneId === 'minute_volume_compare_pane');
+    expect(compareAxes).toHaveLength(2);
+    expect(compareAxes.find((a) => a.id === 'minute_compare_cum')?.position).toBe('right');
+    expect(compareAxes.find((a) => a.id === 'minute_compare_ratio')?.position).toBe('left');
   });
 });

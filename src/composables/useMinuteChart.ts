@@ -43,6 +43,7 @@ const VOLUME_PANE_ID = 'minute_volume_pane';
 const COMPARE_PANE_ID = 'minute_volume_compare_pane';
 const COMPARE_CUM_INDICATOR = 'VOL_COMPARE_CUM';
 const COMPARE_RATIO_INDICATOR = 'VOL_COMPARE_RATIO';
+const COMPARE_CUM_AXIS_ID = 'minute_compare_cum';
 const COMPARE_RATIO_AXIS_ID = 'minute_compare_ratio';
 
 /** 日 K 线缓存（模块级）：切回分时或行情条浮窗反复悬停同一标的时免重复 IPC */
@@ -518,6 +519,7 @@ export function useMinuteChart(options: {
     return {
       name: COMPARE_CUM_INDICATOR,
       paneId: COMPARE_PANE_ID,
+      yAxisId: COMPARE_CUM_AXIS_ID,
       extendData: p,
       styles: {
         lines: [
@@ -585,7 +587,9 @@ export function useMinuteChart(options: {
     }
 
     // 右轴：今/昨累计成交量（股 → 紧凑手/万/亿）
+    // 必须显式指定 id，否则 overrideYAxis 会按 paneId 广播覆盖同 pane 的左轴（比值轴）
     c.overrideYAxis({
+      id: COMPARE_CUM_AXIS_ID,
       paneId: COMPARE_PANE_ID,
       position: 'right',
       inside: true,
@@ -605,6 +609,7 @@ export function useMinuteChart(options: {
     } as YAxisOverride & { displayValueToText: (value: number) => string });
 
     // 左轴：今/昨比值（3 位小数，覆盖 1.000 基准线）
+    // klinecharts 的 createYAxis 对已存在 id 直接跳过，二次刷新需改用 overrideYAxis 才能同步新 ratioMax
     const ratioAxis: YAxisOverride & {
       displayValueToText: (value: number) => string;
     } = {
@@ -626,7 +631,12 @@ export function useMinuteChart(options: {
       }),
       displayValueToText: (value: number) => value.toFixed(3),
     };
-    c.createYAxis(ratioAxis);
+    const existingRatioAxes = c.getYAxes({ paneId: COMPARE_PANE_ID, id: COMPARE_RATIO_AXIS_ID }) ?? [];
+    if (existingRatioAxes.length === 0) {
+      c.createYAxis(ratioAxis);
+    } else {
+      c.overrideYAxis(ratioAxis);
+    }
 
     if (c.getIndicators({ paneId: COMPARE_PANE_ID, name: COMPARE_RATIO_INDICATOR }).length === 0) {
       c.createIndicator(compareRatioIndicatorConfig() as any, true);
