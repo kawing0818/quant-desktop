@@ -76,6 +76,25 @@ async function waitForEnter() {
   rl.close();
 }
 
+/**
+ * 打包用的 tar。
+ *
+ * Git 自带的 GNU tar 会把 `C:\...` 里的盘符当成远程主机
+ * （`Cannot connect to C: resolve failed`），并且还要另找 MSYS 的 gzip。
+ * Windows 自带的 bsdtar 内置压缩、把盘符当本地路径，优先用它。
+ */
+function resolveTarBin() {
+  if (process.platform === 'win32') {
+    const systemTar = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+    if (existsSync(systemTar)) return systemTar;
+  }
+  return 'tar';
+}
+
+const tarBin = resolveTarBin();
+// 只有退回到 GNU tar 时才需要：告诉它 -f 后面的盘符是本地文件。
+const tarLocalFlags = tarBin === 'tar' && process.platform === 'win32' ? ['--force-local'] : [];
+
 function assertDeployTarget() {
   if (!/^[A-Za-z0-9._-]+$/.test(host) || !/^[A-Za-z0-9._-]+$/.test(user)) {
     throw new Error(`非法的部署主机或用户：${target}`);
@@ -104,7 +123,8 @@ async function main() {
 
   console.log('[deploy] 2/3 打包并上传源码与 dist-mobile ...');
   const archive = join(tmpdir(), 'quant-deploy.tgz');
-  await run('tar', [
+  await run(tarBin, [
+    ...tarLocalFlags,
     '-czf',
     archive,
     '-C',
@@ -123,7 +143,10 @@ async function main() {
     'server',
     'dist-mobile',
   ]);
-  const listing = spawnSync('tar', ['-tf', archive], { encoding: 'utf8', windowsHide: true });
+  const listing = spawnSync(tarBin, [...tarLocalFlags, '-tf', archive], {
+    encoding: 'utf8',
+    windowsHide: true,
+  });
   if (listing.status !== 0) {
     throw new Error(`无法读取部署包：${listing.stderr || listing.stdout}`);
   }
