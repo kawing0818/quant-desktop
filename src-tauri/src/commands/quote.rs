@@ -1,12 +1,15 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 use serde::Deserialize;
 use tauri::State;
 use crate::cache::QuoteCache;
 use crate::datasource::volume_compare::VolumeCompareClient;
 use crate::datasource::DataSourceManager;
+use crate::db::Database;
 use crate::domain::{
-    Depth, IndexQuote, KLineData, MinuteData, Quote, SymbolTurnoverDelta, VolumeCompareData,
+    Depth, HistoricalMinuteData, IndexQuote, KLineData, MinuteData, Quote, SymbolTurnoverDelta,
+    VolumeCompareData,
 };
 
 #[tauri::command]
@@ -179,4 +182,89 @@ pub async fn get_ticker_turnover_deltas(
         .map(|s| (s.code, s.market))
         .collect();
     Ok(client.inner().fetch_ticker_deltas(pairs).await)
+}
+
+/// 获取指定历史交易日的单日分时数据。
+/// 若已配置云端同步服务器与访问令牌，优先向云端 `/api/market/hist-minute` 查询（命中归档库）；
+/// 未配置或云端不可用时自动回退到本地多级链路（腾讯 5 日 → 通达信 1 分钟 → 通达信 5 分钟）。
+#[tauri::command]
+pub async fn get_historical_intraday(
+    code: String,
+    market: String,
+    date: String,
+    prev_close_hint: Option<f64>,
+    prior_dates: Option<Vec<String>>,
+    db: State<'_, Arc<Database>>,
+) -> Result<Option<HistoricalMinuteData>, String> {
+    let prior = prior_dates.unwrap_or_default();
+    let server_url = db
+        .get_setting(crate::db::keys::SYNC_SERVER_URL)
+        .ok()
+        .flatten()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty());
+    let access_token = db
+        .get_setting(crate::db::keys::SYNC_ACCESS_TOKEN)
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if let (Some(base), Some(token)) = (server_url, access_token) {
+        let mut params = vec![
+            ("code", code.clone()),
+            ("market", market.clone()),
+            ("date", date.clone()),
+        ];
+        if let Some(pc) = prev_close_hint.filter(|v| v.is_finite() && *v > 0.0) {
+            params.push(("prev_close", format!("{}", pc)));
+        }
+        if !prior.is_empty() {
+            params.push(("prior_dates", prior.join(",")));
+        }
+        let url = format!("{}/api/market/hist-minute", base);
+        let req = crate::datasource::shared_client()
+            .get(&url)
+            .query(&params)
+            .bearer_auth(&token)
+            .timeout(Duration::from_secs(6));
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(Some(data)) = resp.json::<Option<HistoricalMinuteData>>().await {
+                    if !data.bars.is_empty() {
+                        return Ok(Some(data));
+                    }
+                }
+            }
+            Ok(resp) => {
+                log::debug!(
+                    "[hist-minute] cloud server returned HTTP {} for {}:{} {}, falling back locally",
+                    resp.status(),
+                    market,
+                    code,
+                    date
+                );
+            }
+            Err(e) => {
+                log::debug!(
+                    "[hist-minute] cloud server request failed for {}:{} {}: {}, falling back locally",
+                    market,
+                    code,
+                    date,
+                    e
+                );
+            }
+        }
+    }
+
+    quant_core::datasource::hist_minute::fetch_historical_minute_with_compare(
+        &code,
+        &market,
+        &date,
+        prev_close_hint,
+        &prior,
+        None,
+    )
+    .await
+    .map_err(|e| e.to_string())
 }

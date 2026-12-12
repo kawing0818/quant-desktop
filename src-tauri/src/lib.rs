@@ -1,6 +1,6 @@
-pub mod domain;
+pub use quant_core::domain;
 pub mod db;
-pub mod datasource;
+pub use quant_core::datasource;
 pub mod cache;
 pub mod commands;
 /// Linux 启动后端（Wayland → XWayland），见模块内说明。
@@ -10,6 +10,7 @@ pub mod hotkey;
 pub mod import;
 pub mod events;
 pub mod logging;
+pub mod sync;
 mod window_bounds;
 
 use std::sync::Arc;
@@ -332,11 +333,14 @@ impl TickerDetailState {
     }
 }
 
-/// 悬浮详情窗逻辑尺寸（宽 × 高）：双图模式（左日K + 右分时）与单图模式。
+/// 悬浮详情窗逻辑尺寸（宽 × 高）：双图模式（左日K + 右分时）、单图模式与市场概览详情模式。
 pub const TICKER_DETAIL_DUAL_WIDTH: u32 = 1160;
 pub const TICKER_DETAIL_DUAL_HEIGHT: u32 = 500;
 pub const TICKER_DETAIL_SINGLE_WIDTH: u32 = 560;
 pub const TICKER_DETAIL_SINGLE_HEIGHT: u32 = 420;
+pub const TICKER_DETAIL_OVERVIEW_WIDTH: u32 = 760;
+pub const TICKER_DETAIL_OVERVIEW_HEIGHT_COMPACT: u32 = 316;
+pub const TICKER_DETAIL_OVERVIEW_HEIGHT_EXPANDED: u32 = 480;
 
 /// 解析浮窗双图开关：仅 `"0"` 为单图，缺键或坏值均按默认双图。
 fn parse_ticker_detail_dual(raw: Option<&str>) -> bool {
@@ -348,6 +352,28 @@ fn ticker_detail_size_for(dual: bool) -> (u32, u32) {
         (TICKER_DETAIL_DUAL_WIDTH, TICKER_DETAIL_DUAL_HEIGHT)
     } else {
         (TICKER_DETAIL_SINGLE_WIDTH, TICKER_DETAIL_SINGLE_HEIGHT)
+    }
+}
+
+fn ticker_detail_overview_size(top_n: usize) -> (u32, u32) {
+    if top_n <= 5 {
+        (TICKER_DETAIL_OVERVIEW_WIDTH, TICKER_DETAIL_OVERVIEW_HEIGHT_COMPACT)
+    } else {
+        (TICKER_DETAIL_OVERVIEW_WIDTH, TICKER_DETAIL_OVERVIEW_HEIGHT_EXPANDED)
+    }
+}
+
+fn ticker_detail_size_for_target(target: &TickerDetailTarget, db: &Database) -> (u32, u32) {
+    if target.kind == "overview" {
+        let top_n = db
+            .get_setting(keys::SECTOR_TOP_N)
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(5);
+        ticker_detail_overview_size(top_n)
+    } else {
+        ticker_detail_size_for(should_ticker_detail_dual(db))
     }
 }
 
@@ -399,6 +425,16 @@ fn apply_ticker_detail_geometry(
 /// 动态切换悬浮详情窗单/双图尺寸并重新定位。
 pub fn resize_ticker_detail(app: &tauri::AppHandle, dual: bool) -> Result<(), String> {
     let state = app.state::<Arc<TickerDetailState>>();
+    let is_overview = state
+        .target
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|t| t.kind == "overview")
+        .unwrap_or(false);
+    if is_overview {
+        return Ok(());
+    }
     let target_size = ticker_detail_size_for(dual);
     if let Some(popup) = app.get_webview_window("ticker-detail") {
         apply_ticker_detail_geometry(app, &popup, &state, target_size, true);
@@ -432,7 +468,7 @@ pub async fn show_ticker_detail(
     }
 
     let db = app.state::<Arc<Database>>();
-    let target_size = ticker_detail_size_for(should_ticker_detail_dual(&db));
+    let target_size = ticker_detail_size_for_target(&target, &db);
 
     let (popup, newly_created) = if let Some(existing) = app.get_webview_window("ticker-detail") {
         (existing, false)
@@ -1276,6 +1312,7 @@ pub fn run() {
             commands::quote::get_kline,
             commands::quote::get_volume_compare,
             commands::quote::get_ticker_turnover_deltas,
+            commands::quote::get_historical_intraday,
             commands::watchlist::get_watchlist,
             commands::watchlist::add_watch,
             commands::watchlist::remove_watch,
@@ -1324,6 +1361,14 @@ pub fn run() {
             commands::updater::install_update,
             commands::updater::is_trading_session,
             commands::log::log_event,
+            commands::sync::sync_get_status,
+            commands::sync::sync_login,
+            commands::sync::sync_register,
+            commands::sync::sync_logout,
+            commands::sync::sync_set_auto,
+            commands::sync::sync_now,
+            commands::sync::sync_pull_overwrite,
+            commands::sync::sync_push_overwrite,
         ])
         .run(tauri::generate_context!())
         .expect("Failed to start application");
@@ -1511,6 +1556,20 @@ mod tests {
         assert_eq!(
             ticker_detail_size_for(false),
             (TICKER_DETAIL_SINGLE_WIDTH, TICKER_DETAIL_SINGLE_HEIGHT)
+        );
+        assert_eq!(
+            ticker_detail_overview_size(5),
+            (
+                TICKER_DETAIL_OVERVIEW_WIDTH,
+                TICKER_DETAIL_OVERVIEW_HEIGHT_COMPACT
+            )
+        );
+        assert_eq!(
+            ticker_detail_overview_size(10),
+            (
+                TICKER_DETAIL_OVERVIEW_WIDTH,
+                TICKER_DETAIL_OVERVIEW_HEIGHT_EXPANDED
+            )
         );
     }
 

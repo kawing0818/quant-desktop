@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, nextTick } from 'vue';
-import type { VolumeCompareData } from '@/types';
+import type { KLineData, MinuteData, VolumeCompareData } from '@/types';
 import { useMinuteChart } from '@/composables/useMinuteChart';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import { CircleAlert } from '@lucide/vue';
@@ -16,21 +16,31 @@ const props = defineProps<{
    * 未传入（`undefined`）时组件内部兜底自拉一份，传入时直接复用避免重复 IPC。
    */
   volumeCompare?: VolumeCompareData | null;
+  /**
+   * 历史只读模式：传入指定交易日的分钟 bar 列表（`null` 表示历史模式下暂无数据）。
+   * 未传（`undefined`）时走正常实时分时逻辑。
+   */
+  historicalBars?: MinuteData[] | null;
+  /** 历史模式下的日 K 线列表（用于还原该历史交易日当时的 MA5/10/20/60/120 最近均线） */
+  historicalDailyBars?: KLineData[] | null;
 }>();
 
 const chartRef = ref<HTMLElement | null>(null);
 
-// 外层未传 volumeCompare 时才由内部自拉（传入 null 表示外层正在加载/暂无数据，仍走外层）
-const fallbackCompare = props.volumeCompare === undefined
+const isHistorical = computed(() => props.historicalBars !== undefined);
+
+// 外层未传 volumeCompare 且非历史模式时才由内部自拉（传入 null 表示外层正在加载/暂无数据，仍走外层）
+const fallbackCompare = !isHistorical.value && props.volumeCompare === undefined
   ? useVolumeCompare({
       code: computed(() => props.code),
       market: computed(() => props.market),
     }).data
   : null;
 
-const resolvedCompare = computed<VolumeCompareData | null>(() =>
-  props.volumeCompare !== undefined ? props.volumeCompare : (fallbackCompare?.value ?? null),
-);
+const resolvedCompare = computed<VolumeCompareData | null>(() => {
+  if (props.volumeCompare !== undefined) return props.volumeCompare;
+  return isHistorical.value ? null : (fallbackCompare?.value ?? null);
+});
 
 const { loading, error, initChart, loadData } = useMinuteChart({
   chartRef,
@@ -39,6 +49,8 @@ const { loading, error, initChart, loadData } = useMinuteChart({
   name: computed(() => props.name ?? ''),
   prevClose: computed(() => props.prevClose),
   volumeCompare: resolvedCompare,
+  historicalBars: computed(() => props.historicalBars),
+  historicalDailyBars: computed(() => props.historicalDailyBars),
 });
 
 onMounted(async () => {

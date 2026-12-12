@@ -568,9 +568,20 @@ export function useMinuteChart(options: {
   prevClose?: MaybeRef<number | undefined>;
   /** 今昨成交比数据（由外层 useVolumeCompare 传入，异步到达时自动挂上双副图） */
   volumeCompare?: MaybeRef<VolumeCompareData | null | undefined>;
+  /**
+   * 历史只读模式：传入该交易日的分钟 bar（`null` 表示历史模式下暂无数据/加载中，`undefined` 表示实时模式）。
+   * 开启后不调用 `get_intraday`、不启 5s 定时器、也不按当前墙钟截断 bar；
+   * 若同时传入 `historicalDailyBars` 或 `volumeCompare`，仍完整展示当日历史「最近均线」「每小时同比」「今昨成交比」。
+   */
+  historicalBars?: MaybeRef<MinuteData[] | null | undefined>;
+  /** 历史模式下的日 K 线序列（供计算该历史交易日当时的 MA5/10/20/60/120 最近均线） */
+  historicalDailyBars?: MaybeRef<KLineData[] | null | undefined>;
 }) {
   const settings = useSettingsStore();
   const { chart, loading, error, periodToKlinecharts, syncPrecision, themeColors, volIndicatorConfig, initChartCore, disposeChart: coreDispose } = useChartCore(options);
+
+  const isHistoricalMode = () =>
+    options.historicalBars !== undefined && unref(options.historicalBars) !== undefined;
 
   let abortController: AbortController | null = null;
   let refreshTimer: ReturnType<typeof setInterval> | null = null;
@@ -662,7 +673,9 @@ export function useMinuteChart(options: {
 
   /** 将 `rawBars` 与当前 `volumeCompare` 合并并更新 `klineData` 与对比状态 */
   function rebuildAttachedBars(): { attached: boolean; maxCumVol: number; maxRatio: number } {
-    const attached = attachVolumeCompare(rawBars, unref(options.volumeCompare));
+    const attached = attachVolumeCompare(rawBars, unref(options.volumeCompare), {
+      showAvg5: settings.minuteShowCompareAvg5,
+    });
     klineData.value = attached.bars;
     compareAttached = attached.attached;
     compareMaxCumVol = attached.maxCumVol;
@@ -1175,6 +1188,13 @@ export function useMinuteChart(options: {
     if (!chart.value) return;
     if (enabled) {
       if (rawBars.length > 0) {
+        if (isHistoricalMode()) {
+          const histDaily = unref(options.historicalDailyBars);
+          dailyBarsForCurrent = histDaily && histDaily.length > 0 ? histDaily : [];
+          recomputeNearbyMAs();
+          syncNearbyMaIndicator(true);
+          return;
+        }
         void ensureDailyBarsLoaded(dataEpoch);
       }
     } else {
@@ -1184,7 +1204,7 @@ export function useMinuteChart(options: {
   });
 
   watch(() => settings.activeDatasource, () => {
-    if (!settings.minuteShowNearbyMa || !chart.value || rawBars.length === 0) return;
+    if (isHistoricalMode() || !settings.minuteShowNearbyMa || !chart.value || rawBars.length === 0) return;
     void ensureDailyBarsLoaded(dataEpoch);
   });
 
@@ -1195,6 +1215,22 @@ export function useMinuteChart(options: {
       if (settings.minuteShowNearbyMa) {
         syncNearbyMaIndicator();
       }
+    });
+  }
+
+  if (options.historicalBars !== undefined) {
+    watch(() => unref(options.historicalBars), (next) => {
+      if (next === undefined) return;
+      applyHistoricalBars();
+    });
+  }
+
+  if (options.historicalDailyBars !== undefined) {
+    watch(() => unref(options.historicalDailyBars), (next) => {
+      if (!isHistoricalMode() || !chart.value || rawBars.length === 0) return;
+      dailyBarsForCurrent = next && next.length > 0 ? next : [];
+      recomputeNearbyMAs();
+      syncNearbyMaIndicator(true);
     });
   }
 
@@ -1210,6 +1246,16 @@ export function useMinuteChart(options: {
       syncHourlyVolumeIndicator();
     });
   }
+
+  // 切换「今昨成交比显示 5 日均线」时仅在本地重挂字段并同步右轴，不触发网络重拉
+  watch(() => settings.minuteShowCompareAvg5, () => {
+    if (!chart.value || rawBars.length === 0 || !unref(options.volumeCompare)) return;
+    rebuildAttachedBars();
+    syncComparePane();
+    chart.value.setDataLoader(dataLoader);
+    markRenderedSession();
+    applySessionAxis();
+  });
 
   // ---- 自动刷新 ----
 
@@ -1272,7 +1318,53 @@ export function useMinuteChart(options: {
 
   // ---- 数据加载 ----
 
+  /** 历史只读模式：直接将外部传入的该日分钟序列渲染到图表，不发 IPC、不截断、不启定时器 */
+  function applyHistoricalBars() {
+    stopAutoRefresh();
+    dataEpoch += 1;
+    if (abortController) {
+      abortController.abort();
+      abortController = null;
+    }
+    loading.value = false;
+    error.value = '';
+
+    const bars = unref(options.historicalBars) ?? [];
+    rawBars = bars.length > 0 ? mapMinuteBars(bars) : [];
+    dataPrevClose = bars.length > 0 ? sessionPrevClose(bars) : null;
+    rebuildAttachedBars();
+
+    const histDaily = unref(options.historicalDailyBars);
+    dailyBarsForCurrent = histDaily && histDaily.length > 0 ? histDaily : [];
+    dailyBarsLoadedKey = '';
+    currentNearbyMAs = { upper: null, lower: null };
+    lastRenderedMaSig = '';
+    lastRenderedHourlySig = '';
+    if (settings.minuteShowNearbyMa && rawBars.length > 0 && dailyBarsForCurrent.length > 0) {
+      recomputeNearbyMAs();
+    }
+
+    if (chart.value) {
+      const code = unref(options.code);
+      chart.value.setSymbol({ ticker: code, name: unref(options.name) || code });
+      chart.value.setPeriod(periodToKlinecharts('minute'));
+      syncComparePane();
+      chart.value.setDataLoader(dataLoader);
+      syncPrecision(klineData.value);
+      markRenderedSession();
+      applySessionAxis();
+      applyPriceScale(true);
+      applyMinuteLineStyle(true);
+      syncHourlyVolumeIndicator(true);
+      syncNearbyMaIndicator(true);
+    }
+  }
+
   async function loadData() {
+    if (isHistoricalMode()) {
+      applyHistoricalBars();
+      return;
+    }
     stopAutoRefresh();
     dataEpoch += 1;
     const epoch = dataEpoch;

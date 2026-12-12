@@ -1,13 +1,22 @@
 import { ref, watch, onUnmounted, type Ref, type MaybeRef, unref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import type { KLineData as KCLineData, DataLoader } from 'klinecharts';
-import type { KLineData, PeriodType, SubIndicatorType, MainOverlayType } from '@/types';
+import type {
+  DailyBarItem,
+  DailyBarSelection,
+  KLineData,
+  PeriodType,
+  SubIndicatorType,
+  MainOverlayType,
+} from '@/types';
 import { useSettingsStore } from '@/stores/settings';
 import { subPaneHeight } from '@/utils/paneSize';
 import { DAILY_MA_PERIODS } from '@/utils/nearbyMa';
 import { fetchDailyKlineFresh } from '@/utils/dailyKlineCache';
 import { minuteKSpan } from './minutePeriod';
 import { useChartCore } from './useChartCore';
+
+export type { DailyBarItem, DailyBarSelection };
 
 /** 固定副图 pane ID — 切换指标时复用同一个子窗格 */
 const SUB_PANE_ID = 'sub_indicator_pane';
@@ -23,6 +32,8 @@ export function useChart(options: {
   name?: MaybeRef<string>;
   subIndicator?: MaybeRef<SubIndicatorType>;
   mainOverlay?: MaybeRef<MainOverlayType>;
+  /** 日 K 模式下双击 K 线柱时回调，用于打开该交易日的历史分时图 */
+  onSelectDailyBar?: (sel: DailyBarSelection) => void;
 }) {
   const settings = useSettingsStore();
   const { chart, loading, error, currentPeriod, volIndicatorConfig, periodToKlinecharts, syncPrecision: syncPrecisionCore, initChartCore, disposeChart: disposeChartCore, reapplyStyles } = useChartCore(options);
@@ -55,6 +66,248 @@ export function useChart(options: {
 
   /** subscribeBar 回调引用，增量推送数据到图表避免全量重绘导致的抖动 */
   let barSubscriber: ((bar: KCLineData) => void) | null = null;
+
+  // ---- 日 K 双击/双击触控选日（查看历史单日分时） ----
+
+  let hoveredBarIndex: number | null = null;
+  let hoveredTimestamp: number | null = null;
+  const hoveredDay = ref<DailyBarItem | null>(null);
+  let crosshairSubscribed = false;
+  let dblclickEl: HTMLElement | null = null;
+  let lastTapTime = 0;
+  let lastTapX = 0;
+  let lastTapY = 0;
+
+  function formatBeijingDate(ts: number): string {
+    const bj = new Date(ts + 8 * 60 * 60 * 1000);
+    const y = bj.getUTCFullYear();
+    const m = String(bj.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(bj.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function buildHistoryDays(list: KCLineData[]): DailyBarItem[] {
+    return list.map((b, i) => ({
+      date: formatBeijingDate(b.timestamp),
+      prevClose: i > 0 ? list[i - 1].close : undefined,
+      open: b.open,
+      high: b.high,
+      low: b.low,
+      close: b.close,
+      volume: b.volume ?? 0,
+    }));
+  }
+
+  function toDailyBarItem(list: KCLineData[], idx: number): DailyBarItem | null {
+    if (idx < 0 || idx >= list.length) return null;
+    const b = list[idx];
+    return {
+      date: formatBeijingDate(b.timestamp),
+      prevClose: idx > 0 ? list[idx - 1].close : undefined,
+      open: b.open,
+      high: b.high,
+      low: b.low,
+      close: b.close,
+      volume: b.volume ?? 0,
+    };
+  }
+
+  /**
+   * 通过 klinecharts 的 `convertFromPixel` 将蜡烛窗格横坐标 `x` 映射为 K 线索引/时间戳。
+   * klinecharts v10 的 `onCrosshairChange` 回调只传原始 `{ x, y, paneId }`，并不含
+   * `dataIndex` / `kLineData` / `timestamp`，必须借此换算才能定位到具体日期。
+   */
+  function resolvePointFromPixelX(x: number): { dataIndex: number | null; timestamp: number | null } {
+    if (!chart.value || !Number.isFinite(x)) {
+      return { dataIndex: null, timestamp: null };
+    }
+    const raw = (chart.value as unknown as {
+      convertFromPixel?: (
+        coord: { x: number; y?: number },
+        filter?: { paneId?: string },
+      ) => { dataIndex?: number; timestamp?: number } | Array<{ dataIndex?: number; timestamp?: number }>;
+    }).convertFromPixel?.({ x }, { paneId: 'candle_pane' });
+    const pt = Array.isArray(raw) ? raw[0] : raw;
+    if (!pt || typeof pt !== 'object') {
+      return { dataIndex: null, timestamp: null };
+    }
+    const dataIndex = typeof pt.dataIndex === 'number' && Number.isFinite(pt.dataIndex)
+      ? pt.dataIndex
+      : null;
+    const timestamp = typeof pt.timestamp === 'number' && Number.isFinite(pt.timestamp)
+      ? pt.timestamp
+      : null;
+    return { dataIndex, timestamp };
+  }
+
+  function resolveIndexFromClientX(clientX: number): number {
+    const list = allData.value;
+    if (list.length === 0 || !chart.value) return -1;
+    const candleDom = (chart.value as unknown as {
+      getDom?: (paneId?: string, position?: string) => HTMLElement | null;
+    }).getDom?.('candle_pane', 'main') ?? options.chartRef.value;
+    if (!candleDom) return -1;
+    const rect = candleDom.getBoundingClientRect();
+    if (rect.width <= 0 || clientX < rect.left || clientX > rect.right) {
+      return -1;
+    }
+    const localX = clientX - rect.left;
+    const pt = resolvePointFromPixelX(localX);
+    if (pt.timestamp !== null) {
+      const byTs = list.findIndex((b) => b.timestamp === pt.timestamp);
+      if (byTs >= 0) return byTs;
+    }
+    if (pt.dataIndex !== null && pt.dataIndex >= 0 && pt.dataIndex < list.length) {
+      return pt.dataIndex;
+    }
+    return -1;
+  }
+
+  function syncHoveredDay() {
+    if (currentPeriod.value !== 'daily') {
+      hoveredDay.value = null;
+      return;
+    }
+    const idx = resolveHoveredBarIndex();
+    if (idx >= 0) {
+      hoveredDay.value = toDailyBarItem(allData.value, idx);
+    } else if (allData.value.length > 0) {
+      hoveredDay.value = toDailyBarItem(allData.value, allData.value.length - 1);
+    } else {
+      hoveredDay.value = null;
+    }
+  }
+
+  function handleCrosshairChange(data: unknown) {
+    const ch = data as {
+      x?: number;
+      dataIndex?: number;
+      realDataIndex?: number;
+      kLineData?: KCLineData;
+      timestamp?: number;
+    } | null | undefined;
+    if (!ch) return;
+
+    if (typeof ch.dataIndex === 'number' && ch.dataIndex >= 0) {
+      hoveredBarIndex = ch.dataIndex;
+      hoveredTimestamp = ch.kLineData?.timestamp ?? ch.timestamp ?? null;
+    } else if (typeof ch.realDataIndex === 'number' && ch.realDataIndex >= 0) {
+      hoveredBarIndex = ch.realDataIndex;
+      hoveredTimestamp = ch.kLineData?.timestamp ?? ch.timestamp ?? null;
+    } else if (typeof ch.kLineData?.timestamp === 'number' || typeof ch.timestamp === 'number') {
+      hoveredBarIndex = null;
+      hoveredTimestamp = ch.kLineData?.timestamp ?? ch.timestamp ?? null;
+    } else if (typeof ch.x === 'number') {
+      const pt = resolvePointFromPixelX(ch.x);
+      hoveredBarIndex = pt.dataIndex !== null && pt.dataIndex >= 0 ? pt.dataIndex : null;
+      hoveredTimestamp = pt.timestamp;
+    } else {
+      hoveredBarIndex = null;
+      hoveredTimestamp = null;
+    }
+    syncHoveredDay();
+  }
+
+  function resolveHoveredBarIndex(): number {
+    const list = allData.value;
+    if (list.length === 0) return -1;
+    if (hoveredTimestamp !== null) {
+      const byTs = list.findIndex((b) => b.timestamp === hoveredTimestamp);
+      if (byTs >= 0) return byTs;
+    }
+    if (hoveredBarIndex !== null && hoveredBarIndex >= 0 && hoveredBarIndex < list.length) {
+      return hoveredBarIndex;
+    }
+    return -1;
+  }
+
+  function emitSelectionByIndex(idx: number) {
+    if (!options.onSelectDailyBar) return;
+    if (currentPeriod.value !== 'daily') return;
+    const list = allData.value;
+    if (idx < 0 || idx >= list.length) return;
+    const historyDays = buildHistoryDays(list);
+    const target = historyDays[idx];
+    options.onSelectDailyBar({
+      ...target,
+      historyDays,
+    });
+  }
+
+  /** 以代码方式打开当前悬停/指定日期的历史分时（供移动端点击按钮触发）。 */
+  function selectDailyBar(date?: string) {
+    if (currentPeriod.value !== 'daily') return;
+    const list = allData.value;
+    if (list.length === 0) return;
+    if (date) {
+      const byDate = list.findIndex((b) => formatBeijingDate(b.timestamp) === date);
+      if (byDate >= 0) {
+        emitSelectionByIndex(byDate);
+        return;
+      }
+    }
+    const idx = resolveHoveredBarIndex();
+    emitSelectionByIndex(idx >= 0 ? idx : list.length - 1);
+  }
+
+  function handleChartDblClick(e: MouseEvent) {
+    if (!options.onSelectDailyBar) return;
+    if (currentPeriod.value !== 'daily') return;
+    const byPixel = resolveIndexFromClientX(e.clientX);
+    const idx = byPixel >= 0 ? byPixel : resolveHoveredBarIndex();
+    emitSelectionByIndex(idx);
+  }
+
+  function handleChartTouchEnd(e: TouchEvent) {
+    if (!options.onSelectDailyBar) return;
+    if (currentPeriod.value !== 'daily') return;
+    const touch = e.changedTouches?.[0];
+    if (!touch || e.touches.length > 0) return;
+    const now = Date.now();
+    const dx = Math.abs(touch.clientX - lastTapX);
+    const dy = Math.abs(touch.clientY - lastTapY);
+    if (now - lastTapTime <= 320 && dx + dy <= 28) {
+      lastTapTime = 0;
+      const byPixel = resolveIndexFromClientX(touch.clientX);
+      const idx = byPixel >= 0 ? byPixel : resolveHoveredBarIndex();
+      emitSelectionByIndex(idx);
+    } else {
+      lastTapTime = now;
+      lastTapX = touch.clientX;
+      lastTapY = touch.clientY;
+    }
+  }
+
+  function attachDailySelectListeners() {
+    if (chart.value && !crosshairSubscribed) {
+      chart.value.subscribeAction('onCrosshairChange', handleCrosshairChange);
+      crosshairSubscribed = true;
+    }
+    const el = options.chartRef.value;
+    if (el && dblclickEl !== el) {
+      dblclickEl?.removeEventListener('dblclick', handleChartDblClick);
+      dblclickEl?.removeEventListener('touchend', handleChartTouchEnd);
+      el.addEventListener('dblclick', handleChartDblClick);
+      el.addEventListener('touchend', handleChartTouchEnd, { passive: true });
+      dblclickEl = el;
+    }
+  }
+
+  function detachDailySelectListeners() {
+    if (crosshairSubscribed && chart.value) {
+      chart.value.unsubscribeAction('onCrosshairChange', handleCrosshairChange);
+      crosshairSubscribed = false;
+    }
+    if (dblclickEl) {
+      dblclickEl.removeEventListener('dblclick', handleChartDblClick);
+      dblclickEl.removeEventListener('touchend', handleChartTouchEnd);
+      dblclickEl = null;
+    }
+    hoveredBarIndex = null;
+    hoveredTimestamp = null;
+    hoveredDay.value = null;
+    lastTapTime = 0;
+  }
 
   // ---- 日期格式化 ----
 
@@ -258,6 +511,11 @@ export function useChart(options: {
   function applySubPaneHeight() {
     if (!chart.value) return;
     chart.value.setPaneOptions({ id: SUB_PANE_ID, height: currentSubPaneHeight() });
+    // klinecharts 默认 offsetRightDistance=80px，窄屏手机上会在右侧留出近 1/4 空白；
+    // 收紧为 12px（窄屏）/ 24px（宽屏），让最新 K 线贴近右侧纵轴且留 1–2 根呼吸感。
+    const totalWidth = options.chartRef.value?.clientWidth ?? 0;
+    const rightOffset = totalWidth > 0 && totalWidth < 500 ? 12 : 24;
+    chart.value.setOffsetRightDistance(rightOffset);
   }
 
   /** 图区高度随详情面板/窗口变化时同步副图比例（不监听会一直停留在初始像素值） */
@@ -333,6 +591,9 @@ export function useChart(options: {
     // 重置累积数据和分页状态（切换股票/周期时重新开始）
     allData.value = [];
     hasMoreForward.value = true;
+    hoveredBarIndex = null;
+    hoveredTimestamp = null;
+    hoveredDay.value = null;
 
     try {
       const code = unref(options.code);
@@ -353,11 +614,13 @@ export function useChart(options: {
         // 分钟 K 不做前向加载：mkline 不按 end_date 翻页，见 loadMoreHistory。
         hasMoreForward.value = !isSina && minuteKSpan(period) === null;
         klineData.value = mapped;
+        syncHoveredDay();
       } else {
         // 空响应也要清掉上一只股票的数据：syncPrecision 还会读 klineData，
         // 留着旧精度会让新标的（比如 ETF 3 位 vs 股票 2 位）显示错。
         klineData.value = [];
         hasMoreForward.value = false;
+        hoveredDay.value = null;
       }
 
       if (signal.aborted) return;
@@ -365,6 +628,7 @@ export function useChart(options: {
         chart.value.setSymbol({ ticker: unref(options.code), name: unref(options.name) || unref(options.code) });
         chart.value.setPeriod(periodToKlinecharts(period));
         chart.value.setDataLoader(dataLoader);
+        applySubPaneHeight();
         syncPrecisionCore(klineData.value);
       }
       startAutoRefresh(period);
@@ -396,6 +660,7 @@ export function useChart(options: {
 
     if (!chart.value) return;
     observePaneResize();
+    attachDailySelectListeners();
 
     if (period !== 'minute') {
       // 叠加主图指标（MA/BOLL）到蜡烛 pane
@@ -415,6 +680,7 @@ export function useChart(options: {
 
   function disposeChart() {
     stopAutoRefresh();
+    detachDailySelectListeners();
     barSubscriber = null;
     paneResizeObserver?.disconnect();
     paneResizeObserver = null;
@@ -425,8 +691,9 @@ export function useChart(options: {
     disposeChartCore();
   }
 
-  // 组件卸载时 useChartCore 只销毁图表实例，这里补上自己起的 ResizeObserver
+  // 组件卸载时 useChartCore 只销毁图表实例，这里补上自己起的 ResizeObserver 与双击监听
   onUnmounted(() => {
+    detachDailySelectListeners();
     paneResizeObserver?.disconnect();
     paneResizeObserver = null;
   });
@@ -460,6 +727,8 @@ export function useChart(options: {
     loading,
     error,
     klineData,
+    hoveredDay,
+    selectDailyBar,
     initChart,
     loadData,
     disposeChart,

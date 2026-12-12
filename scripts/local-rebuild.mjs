@@ -14,8 +14,6 @@ import { createInterface } from 'node:readline';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = resolve(__dirname, '..');
-const localExePath = resolve(root, 'src-tauri', 'target', 'local', 'quant-desktop.exe');
-const releaseExePath = resolve(root, 'src-tauri', 'target', 'release', 'quant-desktop.exe');
 const manifestPath = resolve(root, 'src-tauri', 'Cargo.toml');
 const pauseOnError = process.argv.includes('--pause-on-error');
 
@@ -28,6 +26,29 @@ if (existsSync(cargoBin)) {
     env[pathKey] = `${cargoBin}${sep}${env[pathKey] || ''}`;
   }
 }
+
+/** 通过 cargo metadata 探测真实的 target 目录（兼容 Cargo workspace 根目录 target/ 与独立 crate）。 */
+function resolveTargetDir() {
+  const r = spawnSync(
+    'cargo',
+    ['metadata', '--manifest-path', manifestPath, '--no-deps', '--format-version', '1'],
+    { cwd: root, env, encoding: 'utf8', windowsHide: true },
+  );
+  if (r.status === 0 && r.stdout) {
+    try {
+      const meta = JSON.parse(r.stdout);
+      if (meta.target_directory) return resolve(meta.target_directory);
+    } catch {
+      // fall through
+    }
+  }
+  return resolve(root, 'target');
+}
+
+const targetDir = resolveTargetDir();
+const localExePath = resolve(targetDir, 'local', 'quant-desktop.exe');
+const releaseExePath = resolve(targetDir, 'release', 'quant-desktop.exe');
+const legacyReleaseExePath = resolve(root, 'src-tauri', 'target', 'release', 'quant-desktop.exe');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -157,10 +178,20 @@ async function main() {
   console.log(`[rebuild] Rust 完成（${((Date.now() - tBe) / 1000).toFixed(1)}s）`);
 
   // 3. 编译全部成功后再停旧进程、覆盖 target\release\quant-desktop.exe 并秒启
+  if (!existsSync(localExePath)) {
+    throw new Error(`未找到编译产物：${localExePath}`);
+  }
   console.log('[rebuild] 3/3 替换并重启 quant-desktop.exe ...');
   await stopApp();
   mkdirSync(dirname(releaseExePath), { recursive: true });
   copyFileSync(localExePath, releaseExePath);
+  if (
+    legacyReleaseExePath.toLowerCase() !== releaseExePath.toLowerCase() &&
+    existsSync(legacyReleaseExePath)
+  ) {
+    copyFileSync(localExePath, legacyReleaseExePath);
+    console.log(`[rebuild] 已同步更新旧路径：${legacyReleaseExePath}`);
+  }
   startApp(releaseExePath);
 
   const secs = ((Date.now() - t0) / 1000).toFixed(1);

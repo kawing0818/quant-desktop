@@ -99,6 +99,27 @@ describe('attachVolumeCompare', () => {
     expect(res.bars[1].vcAvg5Vol).toBeUndefined();
     expect(res.maxCumVol).toBe(45_000);
   });
+
+  it('showAvg5 为 false 时不挂载 vcAvg5Vol，且 maxCumVol 不受 avg5_volume 影响', () => {
+    const bars = [
+      { timestamp: cstMs('2026-12-10T09:30:00'), close: 10 },
+      { timestamp: cstMs('2026-12-10T09:31:00'), close: 10.1 },
+    ];
+    const cmp: VolumeCompareData = {
+      ...makeCompare(),
+      points: [
+        { hhmm: 930, today_volume: 10_000, prev_volume: 20_000, avg5_volume: 45_000, today_turnover: null, prev_turnover: null },
+        { hhmm: 931, today_volume: 30_000, prev_volume: 25_000, avg5_volume: 90_000, today_turnover: null, prev_turnover: null },
+      ],
+    };
+    const res = attachVolumeCompare(bars, cmp, { showAvg5: false });
+    expect(res.attached).toBe(true);
+    expect(res.bars[0].vcTodayVol).toBe(10_000);
+    expect(res.bars[0].vcPrevVol).toBe(20_000);
+    expect(res.bars[0].vcAvg5Vol).toBeUndefined();
+    expect(res.bars[1].vcAvg5Vol).toBeUndefined();
+    expect(res.maxCumVol).toBe(30_000);
+  });
 });
 
 describe('calcCompareAxisBounds', () => {

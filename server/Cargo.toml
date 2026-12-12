@@ -1,0 +1,28 @@
+[package]
+name = "quant-server"
+version = "0.1.0"
+edition = "2021"
+description = "Self-hosted sync, market proxy, mobile PWA, and historical intraday archive server for QuantDesktop"
+
+[dependencies]
+argon2 = "0.5"
+axum = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+flate2 = "1"
+hex = "0.4"
+jsonwebtoken = "9"
+log = "0.4"
+quant-core = { path = "../crates/quant-core" }
+rand = "0.8"
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
+tower-http = { version = "0.6", features = ["fs", "cors", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }

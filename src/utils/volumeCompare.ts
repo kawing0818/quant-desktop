@@ -47,7 +47,9 @@ export function extractBeijingHHMM(timestampMs: number): number {
 export function attachVolumeCompare<T extends { timestamp: number }>(
   bars: T[],
   compare: VolumeCompareData | null | undefined,
+  options?: { showAvg5?: boolean },
 ): AttachedVolumeCompare<T> {
+  const showAvg5 = options?.showAvg5 ?? true;
   if (!bars.length || !compare || !compare.points.length) {
     return { attached: false, bars: bars.map((b) => ({ ...b })), maxCumVol: 0, maxRatio: 0 };
   }
@@ -76,7 +78,7 @@ export function attachVolumeCompare<T extends { timestamp: number }>(
     const vcTodayVol = p.today_volume;
     const vcPrevVol = p.prev_volume;
     const vcAvg5Vol =
-      typeof p.avg5_volume === 'number' && Number.isFinite(p.avg5_volume)
+      showAvg5 && typeof p.avg5_volume === 'number' && Number.isFinite(p.avg5_volume)
         ? p.avg5_volume
         : undefined;
     const vcRatio = vcPrevVol > 0 ? vcTodayVol / vcPrevVol : null;

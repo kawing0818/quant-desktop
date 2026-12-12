@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => {
     loader: null as {
       getBars: (params: any) => Promise<void>;
     } | null,
+    actionListeners: new Map<string, Set<(data: unknown) => void>>(),
   };
   const chart = new Proxy(
     {
@@ -22,6 +23,16 @@ const mocks = vi.hoisted(() => {
         state.loader = loader;
       }),
       getIndicators: vi.fn(() => []),
+      subscribeAction: vi.fn((type: string, cb: (data: unknown) => void) => {
+        if (!state.actionListeners.has(type)) {
+          state.actionListeners.set(type, new Set());
+        }
+        state.actionListeners.get(type)!.add(cb);
+      }),
+      unsubscribeAction: vi.fn((type: string, cb?: (data: unknown) => void) => {
+        if (!cb) state.actionListeners.delete(type);
+        else state.actionListeners.get(type)?.delete(cb);
+      }),
     },
     {
       get(target, prop) {
@@ -45,7 +56,7 @@ const { invokeMock } = vi.hoisted(() => ({
 }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }));
 
-import { useChart } from './useChart';
+import { useChart, type DailyBarSelection } from './useChart';
 import type { MainOverlayType, SubIndicatorType } from '@/types';
 
 function bar(date: string, close: number) {
@@ -58,7 +69,7 @@ const B_MAIN = [bar('2010-01-04', 20), bar('2026-01-02', 21)];
 
 let teardown: (() => void) | null = null;
 
-function mountChart() {
+function mountChart(opts?: { onSelectDailyBar?: (sel: DailyBarSelection) => void }) {
   const code = ref('sh600000');
   const market = ref('cn');
   const name = ref('A');
@@ -75,6 +86,7 @@ function mountChart() {
         name,
         subIndicator: ref<SubIndicatorType>('VOL'),
         mainOverlay: ref<MainOverlayType>('MA'),
+        onSelectDailyBar: opts?.onSelectDailyBar,
       });
       return () => null;
     },
@@ -85,13 +97,14 @@ function mountChart() {
     app.unmount();
     host.remove();
   };
-  return { api, code };
+  return { api, code, chartRef };
 }
 
 describe('useChart 切股丢弃旧请求', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     mocks.state.loader = null;
+    mocks.state.actionListeners.clear();
     vi.clearAllMocks();
   });
 
@@ -293,5 +306,152 @@ describe('useChart 切股丢弃旧请求', () => {
       { name: 'MA', calcParams: [5, 10, 20, 60, 120], paneId: 'candle_pane' },
       true,
     );
+  });
+});
+
+describe('useChart 日 K 双击选日', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    mocks.state.loader = null;
+    mocks.state.actionListeners.clear();
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    teardown?.();
+    teardown = null;
+  });
+
+  it('日 K 模式下悬停并双击返回准确日期、前一日收盘价及完整 historyDays', async () => {
+    const dailyBars = [
+      { date: '2026-12-07', open: 9.8, high: 10.2, low: 9.7, close: 10.0, volume: 1000 },
+      { date: '2026-12-08', open: 10.1, high: 10.8, low: 10.0, close: 10.5, volume: 2500 },
+      { date: '2026-12-09', open: 10.5, high: 10.9, low: 10.3, close: 10.6, volume: 1800 },
+    ];
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_kline') return dailyBars;
+      return undefined;
+    });
+
+    const onSelectDailyBar = vi.fn();
+    const { api, chartRef } = mountChart({ onSelectDailyBar });
+    await api.initChart('daily');
+    await api.loadData('daily');
+
+    const listeners = mocks.state.actionListeners.get('onCrosshairChange');
+    expect(listeners?.size).toBe(1);
+    for (const cb of listeners!) {
+      cb({ dataIndex: 1, timestamp: new Date('2026-12-08').getTime() });
+    }
+
+    chartRef.value!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+
+    expect(onSelectDailyBar).toHaveBeenCalledTimes(1);
+    const payload = onSelectDailyBar.mock.calls[0][0] as DailyBarSelection;
+    expect(payload).toMatchObject({
+      date: '2026-12-08',
+      prevClose: 10.0,
+      open: 10.1,
+      high: 10.8,
+      low: 10.0,
+      close: 10.5,
+      volume: 2500,
+    });
+    expect(payload.historyDays).toHaveLength(3);
+    expect(payload.historyDays.map((d) => d.date)).toEqual([
+      '2026-12-07',
+      '2026-12-08',
+      '2026-12-09',
+    ]);
+    expect(payload.historyDays[0].prevClose).toBeUndefined();
+    expect(payload.historyDays[2].prevClose).toBe(10.5);
+  });
+
+  it('周 K 与分钟 K 双击不触发 onSelectDailyBar', async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_kline') return A_MAIN;
+      return undefined;
+    });
+
+    const onSelectDailyBar = vi.fn();
+    const { api, chartRef } = mountChart({ onSelectDailyBar });
+
+    for (const period of ['weekly', '5min'] as const) {
+      await api.initChart(period);
+      await api.loadData(period);
+      for (const cb of mocks.state.actionListeners.get('onCrosshairChange') ?? []) {
+        cb({ dataIndex: 1 });
+      }
+      chartRef.value!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    }
+
+    expect(onSelectDailyBar).not.toHaveBeenCalled();
+  });
+
+  it('disposeChart 清理 crosshair 订阅与 dblclick 监听', async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_kline') return A_MAIN;
+      return undefined;
+    });
+
+    const onSelectDailyBar = vi.fn();
+    const { api, chartRef } = mountChart({ onSelectDailyBar });
+    await api.initChart('daily');
+    await api.loadData('daily');
+    for (const cb of mocks.state.actionListeners.get('onCrosshairChange') ?? []) {
+      cb({ dataIndex: 1 });
+    }
+
+    api.disposeChart();
+    expect(mocks.chart.unsubscribeAction).toHaveBeenCalledWith('onCrosshairChange', expect.any(Function));
+
+    chartRef.value!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    expect(onSelectDailyBar).not.toHaveBeenCalled();
+  });
+
+  it('klinecharts v10 真实 onCrosshairChange 仅传 { x, y, paneId } 时经 convertFromPixel 准确选日', async () => {
+    const dailyBars = [
+      { date: '2026-12-07', open: 9.8, high: 10.2, low: 9.7, close: 10.0, volume: 1000 },
+      { date: '2026-12-08', open: 10.1, high: 10.8, low: 10.0, close: 10.5, volume: 2500 },
+      { date: '2026-12-09', open: 10.5, high: 10.9, low: 10.3, close: 10.6, volume: 1800 },
+    ];
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_kline') return dailyBars;
+      return undefined;
+    });
+
+    const convertFromPixel = vi.fn(({ x }: { x: number }) => ({
+      dataIndex: x >= 150 ? 2 : 1,
+      timestamp: new Date(x >= 150 ? '2026-12-09' : '2026-12-08').getTime(),
+    }));
+    (mocks.chart as Record<string, unknown>).convertFromPixel = convertFromPixel;
+    (mocks.chart as Record<string, unknown>).getDom = vi.fn(() => ({
+      getBoundingClientRect: () => ({ left: 20, right: 320, width: 300, top: 0, bottom: 200, height: 200 }),
+    }));
+
+    const onSelectDailyBar = vi.fn();
+    const { api, chartRef } = mountChart({ onSelectDailyBar });
+    await api.initChart('daily');
+    await api.loadData('daily');
+
+    // klinecharts v10 实际只传 { x, y, paneId }，不含 dataIndex/timestamp
+    for (const cb of mocks.state.actionListeners.get('onCrosshairChange') ?? []) {
+      cb({ x: 80, y: 60, paneId: 'candle_pane' });
+    }
+    expect(api.hoveredDay.value?.date).toBe('2026-12-08');
+
+    // 双击 clientX=190 -> localX=170 -> 命中 2026-12-09
+    chartRef.value!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: 190, clientY: 60 }));
+    expect(onSelectDailyBar).toHaveBeenCalledTimes(1);
+    expect((onSelectDailyBar.mock.calls[0][0] as DailyBarSelection).date).toBe('2026-12-09');
+    expect((onSelectDailyBar.mock.calls[0][0] as DailyBarSelection).prevClose).toBe(10.5);
+
+    // 代码触发 selectDailyBar（供移动端按钮使用）
+    api.selectDailyBar('2026-12-08');
+    expect(onSelectDailyBar).toHaveBeenCalledTimes(2);
+    expect((onSelectDailyBar.mock.calls[1][0] as DailyBarSelection).date).toBe('2026-12-08');
+
+    delete (mocks.chart as Record<string, unknown>).convertFromPixel;
+    delete (mocks.chart as Record<string, unknown>).getDom;
   });
 });

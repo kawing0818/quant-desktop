@@ -12,24 +12,37 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { NConfigProvider, darkTheme, lightTheme } from 'naive-ui';
 import { X } from '@lucide/vue';
 
-import type { PeriodType, SubIndicatorType, MainOverlayType } from '@/types';
+import type { PeriodType, SubIndicatorType, MainOverlayType, DailyBarSelection } from '@/types';
 import { useSettingsStore } from '@/stores/settings';
 import { useQuoteStore } from '@/stores/quote';
+import { useMarketStore } from '@/stores/market';
 import { useMinuteKUnavailable } from '@/composables/minutePeriod';
 import { useEscapeKey } from '@/composables/useEscapeKey';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import { buildNaiveThemeOverrides } from '@/utils/naiveTheme';
-import { cnCategory, formatCapitalDelta, formatCode, formatIndexCode, formatPrice, getQuotePrecision } from '@/utils/format';
+import {
+  cnCategory,
+  formatAmount,
+  formatCapitalDelta,
+  formatCode,
+  formatIndexCode,
+  formatPrice,
+  formatTurnoverDelta,
+  getQuotePrecision,
+} from '@/utils/format';
 import MarketTag from '@/components/watchlist/MarketTag.vue';
+import MarketOverviewSectors from '@/components/market/MarketOverviewSectors.vue';
 import ChartSwitcher from '@/components/detail/ChartSwitcher.vue';
 import MainOverlaySwitcher from '@/components/detail/MainOverlaySwitcher.vue';
 import SubIndicatorSwitcher from '@/components/detail/SubIndicatorSwitcher.vue';
 import MinuteMaToggle from '@/components/detail/MinuteMaToggle.vue';
+import CompareAvg5Toggle from '@/components/detail/CompareAvg5Toggle.vue';
 import MinuteChart from '@/components/detail/MinuteChart.vue';
 import KLineChart from '@/components/detail/KLineChart.vue';
+import HistoricalMinuteDialog from '@/components/detail/HistoricalMinuteDialog.vue';
 
 interface TickerDetailTarget {
-  kind: 'index' | 'stock';
+  kind: 'index' | 'stock' | 'overview';
   code: string;
   market: string;
   name: string;
@@ -37,15 +50,47 @@ interface TickerDetailTarget {
 
 const settings = useSettingsStore();
 const quoteStore = useQuoteStore();
+const marketStore = useMarketStore();
 
 const target = ref<TickerDetailTarget | null>(null);
 const visible = ref(false);
+
+const isOverview = computed(() => target.value?.kind === 'overview');
+const overviewTurnoverText = computed(() => formatAmount(marketStore.overview?.turnover));
+const overviewDelta = computed(() => marketStore.overview?.turnover_delta ?? null);
+const overviewDeltaText = computed(() => formatTurnoverDelta(overviewDelta.value));
+const overviewUp = computed(() => marketStore.overview?.up ?? 0);
+const overviewFlat = computed(() => marketStore.overview?.flat ?? 0);
+const overviewDown = computed(() => marketStore.overview?.down ?? 0);
+const overviewBreadthAvailable = computed(
+  () => overviewUp.value + overviewFlat.value + overviewDown.value > 0,
+);
+
+watch(
+  () => visible.value && isOverview.value,
+  (active) => {
+    if (active) {
+      void marketStore.startRefresh();
+    } else {
+      marketStore.stopRefresh();
+    }
+  },
+  { immediate: true },
+);
 
 const isDualMode = computed(() => settings.tickerHoverDetailDual);
 const singlePeriod = ref<PeriodType>('minute');
 const klinePeriod = ref<PeriodType>('daily');
 const activeSubIndicator = ref<SubIndicatorType>('VOL');
 const activeMainOverlay = ref<MainOverlayType>('MA');
+const historicalSelection = ref<DailyBarSelection | null>(null);
+
+watch(
+  () => [target.value?.code, target.value?.market, visible.value],
+  () => {
+    historicalSelection.value = null;
+  },
+);
 
 useMinuteKUnavailable(singlePeriod);
 useMinuteKUnavailable(klinePeriod);
@@ -63,7 +108,7 @@ watch(
 
 const liveInfo = computed(() => {
   const t = target.value;
-  if (!t) return null;
+  if (!t || t.kind === 'overview') return null;
   if (t.kind === 'index') {
     const idx = quoteStore.indices.find((i) => i.code === t.code);
     if (!idx) return null;
@@ -88,16 +133,16 @@ const liveInfo = computed(() => {
 
 const displayCode = computed(() => {
   const t = target.value;
-  if (!t) return '';
+  if (!t || t.kind === 'overview') return '';
   return t.kind === 'index' ? formatIndexCode(t.code) : formatCode(t.code);
 });
 
 const isUp = computed(() => (liveInfo.value?.changePct ?? 0) >= 0);
 
-// 浮窗隐藏时传空 code/market，停掉 15s 轮询
+// 浮窗隐藏或展示市场概览时传空 code/market，停掉 15s 轮询
 const { data: volumeCompare } = useVolumeCompare({
-  code: computed(() => (visible.value && target.value ? target.value.code : '')),
-  market: computed(() => (visible.value && target.value ? target.value.market : '')),
+  code: computed(() => (visible.value && target.value && target.value.kind !== 'overview' ? target.value.code : '')),
+  market: computed(() => (visible.value && target.value && target.value.kind !== 'overview' ? target.value.market : '')),
 });
 
 const compareBadge = computed(() => {
@@ -145,7 +190,7 @@ async function setDualLayout(next: boolean) {
 }
 
 watch(isDualMode, (dual) => {
-  if (lastResizedDual === null) return;
+  if (lastResizedDual === null || isOverview.value) return;
   syncWindowSize(dual);
 });
 
@@ -154,7 +199,7 @@ function onMouseEnter() {
 }
 
 function onMouseLeave() {
-  if (Date.now() < ignoreLeaveUntil) return;
+  if (Date.now() < ignoreLeaveUntil || historicalSelection.value !== null) return;
   void invoke('schedule_hide_ticker_detail', { delayMs: 250 }).catch(() => {});
 }
 
@@ -208,6 +253,7 @@ onUnmounted(() => {
   unlistenVis?.();
   unlistenSettings?.();
   unlistenDatasource?.();
+  marketStore.stopRefresh();
   quoteStore.stopListening();
 });
 </script>
@@ -219,7 +265,59 @@ onUnmounted(() => {
       @mouseenter="onMouseEnter"
       @mouseleave="onMouseLeave"
     >
-      <template v-if="target">
+      <template v-if="target && isOverview">
+        <header class="popover-header overview-popover-header">
+          <div class="popover-title">
+            <span class="popover-name">市场概览</span>
+          </div>
+
+          <div class="popover-right overview-popover-right">
+            <span class="ov-turnover">
+              <span class="ov-label">两市成交额</span>
+              <span class="ov-value tabular-nums">{{ overviewTurnoverText }}</span>
+              <span v-if="overviewDelta !== null" class="ov-delta">
+                <span class="ov-label">较昨同期</span>
+                <span
+                  class="ov-delta-val tabular-nums"
+                  :class="{ up: overviewDelta > 0, down: overviewDelta < 0 }"
+                >{{ overviewDeltaText }}</span>
+              </span>
+            </span>
+
+            <span v-if="overviewBreadthAvailable" class="ov-breadth">
+              <span class="ov-breadth-counts tabular-nums">
+                <span class="up">涨 {{ overviewUp }}</span>
+                <span class="flat">平 {{ overviewFlat }}</span>
+                <span class="down">跌 {{ overviewDown }}</span>
+              </span>
+              <span
+                class="ov-breadth-bar"
+                role="img"
+                :aria-label="`上涨${overviewUp}家，下跌${overviewDown}家，平盘${overviewFlat}家`"
+              >
+                <span class="bar-up" :style="{ flex: overviewUp }"></span>
+                <span class="bar-flat" :style="{ flex: overviewFlat }"></span>
+                <span class="bar-down" :style="{ flex: overviewDown }"></span>
+              </span>
+            </span>
+
+            <button
+              type="button"
+              class="popover-close"
+              aria-label="关闭市场概览"
+              @click="closeNow"
+            >
+              <X :size="14" aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+
+        <div class="popover-overview">
+          <MarketOverviewSectors />
+        </div>
+      </template>
+
+      <template v-else-if="target">
         <header class="popover-header">
           <div class="popover-title">
             <span v-if="target.kind === 'index'" class="index-badge">指数</span>
@@ -279,7 +377,10 @@ onUnmounted(() => {
                 <ChartSwitcher v-model="klinePeriod" hide-minute compact />
                 <MainOverlaySwitcher v-model="activeMainOverlay" compact />
               </div>
-              <SubIndicatorSwitcher v-model="activeSubIndicator" compact />
+              <div class="toolbar-group">
+                <span v-if="klinePeriod === 'daily'" class="kline-hint">双击K线看分时</span>
+                <SubIndicatorSwitcher v-model="activeSubIndicator" compact />
+              </div>
             </div>
             <div class="popover-chart">
               <KLineChart
@@ -290,6 +391,7 @@ onUnmounted(() => {
                 :period="klinePeriod"
                 :sub-indicator="activeSubIndicator"
                 :main-overlay="activeMainOverlay"
+                @select-day="historicalSelection = $event"
               />
             </div>
           </section>
@@ -301,6 +403,7 @@ onUnmounted(() => {
               <div class="toolbar-group">
                 <span class="pane-pill">分时</span>
                 <MinuteMaToggle compact />
+                <CompareAvg5Toggle compact />
               </div>
               <span
                 v-if="compareBadge"
@@ -328,7 +431,10 @@ onUnmounted(() => {
           <div class="popover-toolbar">
             <div class="toolbar-group">
               <ChartSwitcher v-model="singlePeriod" />
-              <MinuteMaToggle v-if="singlePeriod === 'minute'" />
+              <template v-if="singlePeriod === 'minute'">
+                <MinuteMaToggle />
+                <CompareAvg5Toggle />
+              </template>
               <MainOverlaySwitcher
                 v-else
                 v-model="activeMainOverlay"
@@ -341,10 +447,10 @@ onUnmounted(() => {
             >
               {{ compareBadge.text }}
             </span>
-            <SubIndicatorSwitcher
-              v-if="singlePeriod !== 'minute'"
-              v-model="activeSubIndicator"
-            />
+            <div v-if="singlePeriod !== 'minute'" class="toolbar-group">
+              <span v-if="singlePeriod === 'daily'" class="kline-hint">双击K线看分时</span>
+              <SubIndicatorSwitcher v-model="activeSubIndicator" />
+            </div>
           </div>
 
           <div class="popover-chart">
@@ -364,9 +470,19 @@ onUnmounted(() => {
               :period="singlePeriod"
               :sub-indicator="activeSubIndicator"
               :main-overlay="activeMainOverlay"
+              @select-day="historicalSelection = $event"
             />
           </div>
         </div>
+
+        <HistoricalMinuteDialog
+          :visible="historicalSelection !== null"
+          :code="target.code"
+          :market="target.market"
+          :name="target.name"
+          :selection="historicalSelection"
+          @close="historicalSelection = null"
+        />
       </template>
     </div>
   </NConfigProvider>
@@ -554,6 +670,13 @@ onUnmounted(() => {
   min-width: 0;
 }
 
+.kline-hint {
+  font-size: 10px;
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+  user-select: none;
+}
+
 .pane-pill {
   display: inline-flex;
   align-items: center;
@@ -582,5 +705,77 @@ onUnmounted(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+
+/* ── 市场概览浮窗 ── */
+.overview-popover-header {
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--color-border-0);
+}
+
+.overview-popover-right {
+  gap: 14px;
+}
+
+.ov-turnover {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.ov-label {
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+.ov-value {
+  font-size: var(--text-md);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+}
+
+.ov-delta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  font-size: var(--text-xs);
+}
+
+.ov-delta-val {
+  color: var(--color-text-secondary);
+}
+
+.ov-breadth {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ov-breadth-counts {
+  display: inline-flex;
+  gap: 6px;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.ov-breadth-bar {
+  display: flex;
+  width: 96px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  overflow: hidden;
+  background: var(--color-surface-2);
+}
+
+.bar-up { background: var(--color-up); }
+.bar-flat { background: var(--color-text-tertiary); }
+.bar-down { background: var(--color-down); }
+.flat { color: var(--color-text-tertiary); }
+
+.popover-overview {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 </style>

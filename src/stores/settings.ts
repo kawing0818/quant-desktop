@@ -26,6 +26,7 @@ import {
   type TickerNearbyMaMode,
 } from '@/utils/prefs';
 import { resolveTheme, systemPrefersDark, watchSystemTheme, type ResolvedTheme } from '@/utils/theme';
+import { isSyncableSettingKey, useSyncStore } from './sync';
 
 /** 设置项默认值（前端侧兜底）。后端 `init_defaults()` 会在首启时写入同名的键，
  *  这里的值只在键缺失（旧库、手工删键）时生效。 */
@@ -181,6 +182,10 @@ export const useSettingsStore = defineStore('settings', () => {
   const minuteShowNearbyMa = computed(() =>
     parseBool(settings.value['minute_show_nearby_ma'], false));
 
+  /** 分时图「今昨成交比」副图是否显示近 5 日均量曲线。默认开。 */
+  const minuteShowCompareAvg5 = computed(() =>
+    parseBool(settings.value['minute_show_compare_avg5'], true));
+
   /** 老板键；空串表示未设置（见 utils/prefs 的 parseAccelerator）。 */
   const bossKey = computed(() => parseAccelerator(settings.value['boss_key']));
 
@@ -225,6 +230,9 @@ export const useSettingsStore = defineStore('settings', () => {
       emit('settings-changed', { key, value }).catch((e) => {
         console.error('[settings] Failed to emit settings-changed:', e);
       });
+      if (isSyncableSettingKey(key)) {
+        useSyncStore().scheduleAutoPush();
+      }
     } catch (e) {
       console.error(`[settings] setSetting('${key}') failed:`, e);
       error.value = `保存设置失败: ${e}`;
@@ -354,6 +362,10 @@ export const useSettingsStore = defineStore('settings', () => {
     await setSetting('minute_show_nearby_ma', v ? '1' : '0');
   }
 
+  async function setMinuteShowCompareAvg5(v: boolean) {
+    await setSetting('minute_show_compare_avg5', v ? '1' : '0');
+  }
+
   /**
    * 老板键。走 IPC 命令而不是 `setSetting` —— 改热键要真的去操作系统注册，
    * 而注册会失败（组合键已被别的程序占着）。这个失败必须留在设置页上：
@@ -381,6 +393,7 @@ export const useSettingsStore = defineStore('settings', () => {
       emit('datasource-changed', { datasource: name }).catch((e) => {
         console.error('[settings] Failed to emit datasource-changed:', e);
       });
+      useSyncStore().scheduleAutoPush();
     } catch (e) {
       activeDatasource.value = previous;
       error.value = `数据源切换失败: ${e}`;
@@ -492,7 +505,7 @@ export const useSettingsStore = defineStore('settings', () => {
     tickerKeepInScreen, tickerRotateSeconds, tickerHotkey,
     tickerShowIndices, tickerShowOverview, tickerHoverDetail, tickerHoverDetailDual, tickerShowTurnoverDelta,
     tickerNearbyMaMode, tickerNearbyMaThreshold,
-    colorScheme, minuteShowNearbyMa, bossKey,
+    colorScheme, minuteShowNearbyMa, minuteShowCompareAvg5, bossKey,
     // 动作
     fetchSettings, setSetting, switchDatasource, setThemeMode, toggleAutoLaunch,
     applyColorScheme, applyRemoteSetting,
@@ -503,6 +516,6 @@ export const useSettingsStore = defineStore('settings', () => {
     setTickerShowIndices, setTickerShowOverview, setTickerHoverDetail, setTickerHoverDetailDual, setTickerShowTurnoverDelta,
     setTickerNearbyMaMode, setTickerNearbyMaThreshold,
     setWatchlistColumns,
-    setWatchlistDefaultSort, setColorScheme, setMinuteShowNearbyMa, setBossKey,
+    setWatchlistDefaultSort, setColorScheme, setMinuteShowNearbyMa, setMinuteShowCompareAvg5, setBossKey,
   };
 });

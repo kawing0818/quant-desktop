@@ -1,0 +1,20 @@
+services:
+  quant-server:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    container_name: quant-server
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    environment:
+      - BIND_ADDR=0.0.0.0:8080
+      - DB_PATH=/data/quant-server.db
+      - STATIC_DIR=/app/dist-mobile
+    volumes:
+      - quant-data:/data
+
+volumes:
+  quant-data:

@@ -1,16 +1,18 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue';
-import type { IndexQuote, PeriodType, SubIndicatorType, MainOverlayType } from '@/types';
+import { ref, computed, watch } from 'vue';
+import type { IndexQuote, PeriodType, SubIndicatorType, MainOverlayType, DailyBarSelection } from '@/types';
 import { formatCapitalDelta, formatPrice, formatVolume, formatIndexCode } from '@/utils/format';
 import { useMinuteKUnavailable } from '@/composables/minutePeriod';
 import { useEscapeKey } from '@/composables/useEscapeKey';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import MinuteChart from './MinuteChart.vue';
 import KLineChart from './KLineChart.vue';
+import HistoricalMinuteDialog from './HistoricalMinuteDialog.vue';
 import ChartSwitcher from './ChartSwitcher.vue';
 import SubIndicatorSwitcher from './SubIndicatorSwitcher.vue';
 import MainOverlaySwitcher from './MainOverlaySwitcher.vue';
 import MinuteMaToggle from './MinuteMaToggle.vue';
+import CompareAvg5Toggle from './CompareAvg5Toggle.vue';
 
 const props = defineProps<{
   index: IndexQuote;
@@ -25,6 +27,11 @@ const isUp = computed(() => props.index.change_pct >= 0);
 const activePeriod = ref<PeriodType>('minute');
 const activeSubIndicator = ref<SubIndicatorType>('VOL');
 const activeMainOverlay = ref<MainOverlayType>('MA');
+const historicalSelection = ref<DailyBarSelection | null>(null);
+
+watch(() => props.index.code, () => {
+  historicalSelection.value = null;
+});
 
 // 新浪数据源不支持 1 分钟：若正在查看 1 分钟时切到新浪，自动回落到 5 分钟。
 useMinuteKUnavailable(activePeriod);
@@ -144,16 +151,19 @@ const statCards = computed(() => {
         <div class="chart-toolbar">
           <div class="chart-toolbar-group">
             <ChartSwitcher v-model="activePeriod" />
-            <MinuteMaToggle v-if="activePeriod === 'minute'" />
+            <template v-if="activePeriod === 'minute'">
+              <MinuteMaToggle />
+              <CompareAvg5Toggle />
+            </template>
             <MainOverlaySwitcher
               v-else
               v-model="activeMainOverlay"
             />
           </div>
-          <SubIndicatorSwitcher
-            v-if="activePeriod !== 'minute'"
-            v-model="activeSubIndicator"
-          />
+          <div v-if="activePeriod !== 'minute'" class="chart-toolbar-group">
+            <span v-if="activePeriod === 'daily'" class="kline-hint">双击K线看分时</span>
+            <SubIndicatorSwitcher v-model="activeSubIndicator" />
+          </div>
         </div>
         <MinuteChart
           v-if="activePeriod === 'minute'"
@@ -171,9 +181,19 @@ const statCards = computed(() => {
           :period="activePeriod"
           :sub-indicator="activeSubIndicator"
           :main-overlay="activeMainOverlay"
+          @select-day="historicalSelection = $event"
         />
       </div>
     </div>
+
+    <HistoricalMinuteDialog
+      :visible="historicalSelection !== null"
+      :code="index.code"
+      market="CN"
+      :name="index.name"
+      :selection="historicalSelection"
+      @close="historicalSelection = null"
+    />
   </div>
 </template>
 
@@ -322,6 +342,13 @@ const statCards = computed(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.kline-hint {
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+  user-select: none;
 }
 
 /* 矮视口收紧留白，摘要卡与标题各让出几像素给图表 */

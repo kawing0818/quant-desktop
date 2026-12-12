@@ -10,7 +10,12 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+# 手机端 Vite 产物（npm run build:mobile），由部署脚本现场生成。
+dist-mobile/
 *.local
+
+# Cargo workspace 构建产物。src-tauri/.gitignore 只覆盖 src-tauri/target。
+/target/
 
 # Website build product — assembled from public/ and src-tauri/icons by
 # scripts/site-assets.mjs. Never edit by hand; it is regenerated and deleted.

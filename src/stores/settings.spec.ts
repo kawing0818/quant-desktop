@@ -363,6 +363,42 @@ describe('派生配置的解析与兜底', () => {
     expect(store.minuteShowNearbyMa).toBe(false);
   });
 
+  it('minute_show_compare_avg5 默认开，写入 0/1 并广播 settings-changed，支持 applyRemoteSetting', async () => {
+    expect((await load({})).minuteShowCompareAvg5).toBe(true);
+    expect((await load({ minute_show_compare_avg5: '1' })).minuteShowCompareAvg5).toBe(true);
+    expect((await load({ minute_show_compare_avg5: '0' })).minuteShowCompareAvg5).toBe(false);
+    expect((await load({ minute_show_compare_avg5: 'bogus' })).minuteShowCompareAvg5).toBe(true);
+
+    const store = await load({});
+    invokeMock.mockResolvedValue(undefined);
+    emitMock.mockClear();
+
+    await store.setMinuteShowCompareAvg5(false);
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', {
+      key: 'minute_show_compare_avg5',
+      value: '0',
+    });
+    expect(store.minuteShowCompareAvg5).toBe(false);
+    expect(emitMock).toHaveBeenCalledWith('settings-changed', {
+      key: 'minute_show_compare_avg5',
+      value: '0',
+    });
+
+    await store.setMinuteShowCompareAvg5(true);
+    expect(invokeMock).toHaveBeenLastCalledWith('set_setting', {
+      key: 'minute_show_compare_avg5',
+      value: '1',
+    });
+    expect(store.minuteShowCompareAvg5).toBe(true);
+
+    invokeMock.mockClear();
+    emitMock.mockClear();
+    store.applyRemoteSetting('minute_show_compare_avg5', '0');
+    expect(store.minuteShowCompareAvg5).toBe(false);
+    expect(invokeMock).not.toHaveBeenCalled();
+    expect(emitMock).not.toHaveBeenCalled();
+  });
+
   it('ticker_nearby_ma_mode 与 ticker_nearby_ma_threshold 默认值与写入', async () => {
     const def = await load({});
     expect(def.tickerNearbyMaMode).toBe('off');

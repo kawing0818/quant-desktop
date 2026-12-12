@@ -1,0 +1,5 @@
+# Example Caddyfile for automatic HTTPS reverse proxy in front of quant-server
+quant.example.com {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:8080
+}

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, nextTick } from 'vue';
-import { useChart } from '@/composables/useChart';
+import { useChart, type DailyBarItem, type DailyBarSelection } from '@/composables/useChart';
 import type { PeriodType, SubIndicatorType, MainOverlayType } from '@/types';
 import { CircleAlert } from '@lucide/vue';
 
@@ -13,16 +13,32 @@ const props = defineProps<{
   mainOverlay: MainOverlayType;
 }>();
 
+const emit = defineEmits<{
+  selectDay: [selection: DailyBarSelection];
+  hoverDay: [day: DailyBarItem | null];
+}>();
+
 const chartRef = ref<HTMLElement | null>(null);
 
-const { loading, error, initChart, loadData } = useChart({
+const { loading, error, hoveredDay, selectDailyBar, initChart, loadData } = useChart({
   chartRef,
   code: computed(() => props.code),
   market: computed(() => props.market),
   name: computed(() => props.name ?? ''),
   subIndicator: computed(() => props.subIndicator),
   mainOverlay: computed(() => props.mainOverlay),
+  onSelectDailyBar: (sel) => {
+    if (props.period === 'daily') {
+      emit('selectDay', sel);
+    }
+  },
 });
+
+watch(hoveredDay, (day) => {
+  emit('hoverDay', props.period === 'daily' ? day : null);
+}, { immediate: true });
+
+defineExpose({ selectDailyBar });
 
 onMounted(async () => {
   await nextTick();

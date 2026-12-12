@@ -5,7 +5,10 @@ use std::time::{Duration, Instant};
 use chrono::{FixedOffset, Utc};
 use tokio::sync::Semaphore;
 
-use crate::domain::{AppError, SymbolTurnoverDelta, VolumeCompareData, VolumeComparePoint};
+use crate::domain::{
+    AppError, HistoricalMinuteData, MinuteData, SymbolTurnoverDelta, VolumeCompareData,
+    VolumeComparePoint,
+};
 use super::headers;
 use super::market_clock::MarketSession;
 use super::tencent;
@@ -301,6 +304,275 @@ fn format_ymd(raw: &str) -> String {
     } else {
         raw.to_string()
     }
+}
+
+/// 标准化目标日期为 `YYYYMMDD`（接受 `YYYY-MM-DD` 或 `YYYYMMDD`）。
+fn normalize_date_yyyymmdd(raw: &str) -> Option<String> {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() == 8 {
+        Some(digits)
+    } else {
+        None
+    }
+}
+
+/// 从腾讯五日分时（`day/query`）拉取指定交易日的 1 分钟历史分时数据。
+/// 若 `target_date_ymd` 落在近 5 个交易日载荷内，返回 `Ok(Some(HistoricalMinuteData))`；
+/// 否则返回 `Ok(None)`。
+pub async fn fetch_tencent_day_minute(
+    code: &str,
+    market: &str,
+    target_date_ymd: &str,
+) -> Result<Option<HistoricalMinuteData>, AppError> {
+    let Some(tc_code) = normalize_tencent_symbol(code, market) else {
+        return Ok(None);
+    };
+    let Some(target_compact) = normalize_date_yyyymmdd(target_date_ymd) else {
+        return Ok(None);
+    };
+
+    let url = format!("{}{}", TENCENT_DAY_QUERY, tc_code);
+    let resp = headers::with_browser_headers(super::shared_client().get(&url), "https://gu.qq.com")
+        .send()
+        .await
+        .map_err(|e| AppError::network("tencent", format!("五日分时请求失败: {:#}", e)))?;
+
+    if !resp.status().is_success() {
+        return Err(AppError::network(
+            "tencent",
+            format!("五日分时 HTTP {}", resp.status()),
+        ));
+    }
+
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| AppError::parse("tencent", format!("五日分时解析失败: {}", e)))?;
+
+    Ok(parse_day_query_for_date(
+        &body,
+        code,
+        market,
+        &tc_code,
+        &target_compact,
+    ))
+}
+
+/// 从 `day/query` JSON 载荷中解析指定日期（`YYYYMMDD`）的单日 1 分钟分时（含增量成交量与昨收）。
+pub(crate) fn parse_day_query_for_date(
+    body: &serde_json::Value,
+    code: &str,
+    market: &str,
+    tc_code: &str,
+    target_compact: &str,
+) -> Option<HistoricalMinuteData> {
+    let days = body
+        .pointer(&format!("/data/{}/data", tc_code))
+        .and_then(|d| d.as_array())?;
+
+    let vol_in_shares = tencent::volume_in_shares(tc_code);
+
+    // 收集每个交易日的 (date, prec, last_price) 以便按前一日收盘价兜底昨收
+    let mut day_closes: Vec<(String, Option<f64>)> = Vec::with_capacity(days.len());
+    let mut target_entry: Option<&serde_json::Value> = None;
+
+    for d in days {
+        let Some(date) = d.get("date").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if date == target_compact {
+            target_entry = Some(d);
+        }
+        let last_price = d
+            .get("data")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| {
+                arr.iter().rev().find_map(|line| {
+                    let mut parts = line.as_str()?.split_whitespace();
+                    let hhmm = parts.next()?.parse::<u32>().ok()?;
+                    if hhmm > 1500 {
+                        return None;
+                    }
+                    parts.next()?.parse::<f64>().ok().filter(|p| p.is_finite() && *p > 0.0)
+                })
+            });
+        day_closes.push((date.to_string(), last_price));
+    }
+
+    let entry = target_entry?;
+    let lines = entry.get("data")?.as_array()?;
+    let formatted_date = format_ymd(target_compact);
+
+    // 优先读载荷自带的 `prec` 字段；否则取严格早于 target_compact 的最近交易日收盘价
+    let prec_from_field = entry.get("prec").and_then(|v| {
+        v.as_f64()
+            .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+    }).filter(|p| p.is_finite() && *p > 0.0);
+
+    let prev_close = prec_from_field.or_else(|| {
+        day_closes
+            .iter()
+            .filter(|(d, p)| d.as_str() < target_compact && p.is_some())
+            .max_by(|(a, _), (b, _)| a.cmp(b))
+            .and_then(|(_, p)| *p)
+    });
+
+    let mut prev_cum_vol: u64 = 0;
+    let mut bars = Vec::with_capacity(lines.len());
+
+    for val in lines {
+        let Some(line) = val.as_str() else {
+            continue;
+        };
+        let mut fields = line.split_whitespace();
+        let Some(hhmm_str) = fields.next() else {
+            continue;
+        };
+        let Ok(hhmm) = hhmm_str.parse::<u32>() else {
+            continue;
+        };
+        if hhmm > 1500 {
+            continue;
+        }
+        let Some(price) = fields
+            .next()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|p| p.is_finite() && *p > 0.0)
+        else {
+            continue;
+        };
+        let raw_cum_vol = fields
+            .next()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .unwrap_or(0.0);
+        let cum_vol = if vol_in_shares {
+            raw_cum_vol.round() as u64
+        } else {
+            (raw_cum_vol * super::VOLUME_HANDS_TO_SHARES as f64).round() as u64
+        };
+        let delta_vol = cum_vol.saturating_sub(prev_cum_vol);
+        prev_cum_vol = cum_vol;
+
+        let hh = hhmm / 100;
+        let mm = hhmm % 100;
+        bars.push(MinuteData {
+            time: format!("{} {:02}:{:02}", formatted_date, hh, mm),
+            price,
+            open: price,
+            high: price,
+            low: price,
+            volume: delta_vol,
+            avg_price: price,
+        });
+    }
+
+    if bars.is_empty() {
+        return None;
+    }
+
+    // 同一个五日分时载荷里若已有严格早于目标日的前序交易日，直接附带精确的今昨成交比（含精确成交额）
+    let all_curves = parse_day_query(body, tc_code);
+    let volume_compare = all_curves
+        .iter()
+        .find(|d| d.date == target_compact && !d.points.is_empty())
+        .and_then(|target_curve| {
+            let prior = pick_prior_days_before(&all_curves, target_compact, 4);
+            build_compare_data(target_curve, &prior, target_compact)
+        });
+
+    Some(HistoricalMinuteData {
+        code: code.to_string(),
+        market: market.to_string(),
+        date: formatted_date,
+        prev_close,
+        interval_minutes: 1,
+        source: "tencent".to_string(),
+        bars,
+        volume_compare,
+    })
+}
+
+/// 将单日分钟 bar（增量量 + 价格）累加为 `DayCurve`（按 `hhmm` 升序）。
+/// 个股/ETF 以 `volume * price` 估算累计成交额（元）；指数价格为点位而非每股单价，不强行乘量。
+fn bars_to_day_curve(date_ymd: &str, bars: &[MinuteData], is_index: bool) -> DayCurve {
+    let compact: String = date_ymd.chars().filter(|c| c.is_ascii_digit()).collect();
+    let mut points = Vec::with_capacity(bars.len());
+    let mut cum_vol: u64 = 0;
+    let mut cum_amt: f64 = 0.0;
+
+    for bar in bars {
+        let Some(hhmm) = parse_bar_hhmm(&bar.time) else {
+            continue;
+        };
+        if hhmm > 1500 {
+            continue;
+        }
+        cum_vol = cum_vol.saturating_add(bar.volume);
+        let amount = if is_index {
+            None
+        } else {
+            if bar.price.is_finite() && bar.price > 0.0 {
+                cum_amt += bar.volume as f64 * bar.price;
+            }
+            Some(cum_amt)
+        };
+        if let Some(last) = points.last_mut().filter(|p: &&mut CurvePoint| p.hhmm == hhmm) {
+            last.volume = cum_vol;
+            last.amount = amount;
+        } else {
+            points.push(CurvePoint {
+                hhmm,
+                volume: cum_vol,
+                amount,
+            });
+        }
+    }
+
+    DayCurve {
+        date: compact,
+        points,
+    }
+}
+
+fn parse_bar_hhmm(time: &str) -> Option<u32> {
+    let hm = time.split_whitespace().last()?;
+    let mut parts = hm.split(':');
+    let hh = parts.next()?.parse::<u32>().ok()?;
+    let mm = parts.next()?.parse::<u32>().ok()?;
+    if hh > 23 || mm > 59 {
+        return None;
+    }
+    Some(hh * 100 + mm)
+}
+
+/// 基于目标交易日及其前序最多 4 个交易日的分钟 bar，构造历史单日「今昨成交比」载荷。
+///
+/// - `prior_days` 为 `(date_ymd, bars)`，内部自动按日期倒序取严格早于 `target_date` 的最多 4 天；
+/// - 返回的 `VolumeCompareData` 可直接驱动分时图的「今昨成交比」第二副图与每小时成交量同比。
+pub fn build_compare_from_minute_bars(
+    code: &str,
+    target_date: &str,
+    target_bars: &[MinuteData],
+    prior_days: &[(String, Vec<MinuteData>)],
+) -> Option<VolumeCompareData> {
+    if target_bars.is_empty() || prior_days.is_empty() {
+        return None;
+    }
+    let stripped = code.trim().strip_prefix("s_").unwrap_or(code.trim());
+    let is_index = super::cn_category(stripped) == "ZS";
+    let target_curve = bars_to_day_curve(target_date, target_bars, is_index);
+    if target_curve.points.is_empty() {
+        return None;
+    }
+
+    let prior_curves: Vec<DayCurve> = prior_days
+        .iter()
+        .map(|(d, b)| bars_to_day_curve(d, b, is_index))
+        .filter(|c| !c.points.is_empty())
+        .collect();
+    let ordered = pick_prior_days_before(&prior_curves, &target_curve.date, 4);
+    build_compare_data(&target_curve, &ordered, &target_curve.date)
 }
 
 /// 解析腾讯分时单行：
@@ -628,5 +900,123 @@ mod tests {
         assert!(!out.is_today);
         assert_eq!(out.latest_turnover_delta, None);
         assert_eq!(out.latest_volume_ratio, None, "昨日为 0 时不产生 inf/NaN");
+    }
+
+    #[test]
+    fn parses_tencent_day_minute_with_incremental_vol_and_prev_close() {
+        let payload = serde_json::json!({
+            "data": {
+                "sh600519": {
+                    "data": [
+                        {
+                            "date": "20261210",
+                            "prec": "1500.00",
+                            "data": [
+                                "0930 1505.00 10 1505000.00",
+                                "0931 1510.00 25 3770000.00",
+                                "1505 1510.00 26 3921000.00"
+                            ]
+                        },
+                        {
+                            "date": "20261209",
+                            "data": [
+                                "0930 1495.00 5 747500.00",
+                                "1500 1499.50 100 14995000.00"
+                            ]
+                        }
+                    ]
+                }
+            }
+        });
+
+        let hit = parse_day_query_for_date(&payload, "600519", "CN", "sh600519", "20261210")
+            .expect("should hit 20261210");
+        assert_eq!(hit.date, "2026-12-10");
+        assert_eq!(hit.interval_minutes, 1);
+        assert_eq!(hit.source, "tencent");
+        assert_eq!(hit.prev_close, Some(1500.0));
+        assert_eq!(hit.bars.len(), 2, "15:05 after-hours bar should be filtered");
+        assert_eq!(hit.bars[0].time, "2026-12-10 09:30");
+        assert_eq!(hit.bars[0].volume, 1000, "10 hands -> 1000 shares");
+        assert_eq!(hit.bars[1].time, "2026-12-10 09:31");
+        assert_eq!(hit.bars[1].volume, 1500, "incremental 15 hands -> 1500 shares");
+
+        // Fallback to prior day's closing price when `prec` is absent
+        let payload_no_prec = serde_json::json!({
+            "data": {
+                "sh688009": {
+                    "data": [
+                        {
+                            "date": "20261210",
+                            "data": ["0930 10.50 120 1260.00", "0931 10.60 300 3168.00"]
+                        },
+                        {
+                            "date": "20261209",
+                            "data": ["1500 10.40 500 5200.00"]
+                        }
+                    ]
+                }
+            }
+        });
+        let kcb = parse_day_query_for_date(&payload_no_prec, "688009", "CN", "sh688009", "20261210")
+            .expect("should hit kcb");
+        assert_eq!(kcb.prev_close, Some(10.40));
+        assert_eq!(kcb.bars[0].volume, 120, "STAR market already in shares");
+        assert_eq!(kcb.bars[1].volume, 180);
+
+        // Missing date returns None
+        assert!(parse_day_query_for_date(&payload, "600519", "CN", "sh600519", "20261101").is_none());
+    }
+
+    #[test]
+    fn builds_historical_compare_from_minute_bars_for_stock_and_index() {
+        let mk_bars = |date: &str, v1: u64, v2: u64, price: f64| {
+            vec![
+                MinuteData {
+                    time: format!("{} 09:30", date),
+                    price,
+                    open: price,
+                    high: price,
+                    low: price,
+                    volume: v1,
+                    avg_price: price,
+                },
+                MinuteData {
+                    time: format!("{} 09:31", date),
+                    price,
+                    open: price,
+                    high: price,
+                    low: price,
+                    volume: v2,
+                    avg_price: price,
+                },
+            ]
+        };
+
+        let target = mk_bars("2026-11-25", 1000, 2000, 20.0); // cum: 1000, 3000; amt: 20k, 60k
+        let prior = vec![
+            ("2026-11-24".to_string(), mk_bars("2026-11-24", 1000, 1000, 20.0)), // cum: 1000, 2000; amt: 40k
+            ("2026-11-23".to_string(), mk_bars("2026-11-23", 1000, 3000, 20.0)), // cum: 1000, 4000
+            ("2026-11-20".to_string(), mk_bars("2026-11-20", 2000, 2000, 20.0)), // cum: 2000, 4000
+            ("2026-11-19".to_string(), mk_bars("2026-11-19", 1000, 1000, 20.0)), // cum: 1000, 2000
+        ];
+
+        let stock = build_compare_from_minute_bars("sz002983", "2026-11-25", &target, &prior)
+            .expect("should build stock compare");
+        assert_eq!(stock.date, "2026-11-25");
+        assert_eq!(stock.prev_date, "2026-11-24");
+        assert_eq!(stock.points.len(), 2);
+        assert_eq!(stock.points[1].today_volume, 3000);
+        assert_eq!(stock.points[1].prev_volume, 2000);
+        // avg5 at 09:31: (3000 + 2000 + 4000 + 4000 + 2000) / 5 = 3000
+        assert_eq!(stock.points[1].avg5_volume, Some(3000));
+        assert!((stock.latest_volume_ratio.unwrap() - 1.5).abs() < 1e-6);
+        assert!((stock.latest_turnover_delta.unwrap() - 20_000.0).abs() < 1.0);
+
+        let idx = build_compare_from_minute_bars("s_sh000001", "2026-11-25", &target, &prior)
+            .expect("should build index compare");
+        assert_eq!(idx.points[1].today_volume, 3000);
+        assert_eq!(idx.points[1].avg5_volume, Some(3000));
+        assert!(idx.latest_turnover_delta.is_none(), "index minute bars should not fabricate yuan turnover");
     }
 }

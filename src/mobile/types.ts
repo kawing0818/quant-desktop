@@ -1,0 +1,91 @@
+import type { MinuteData } from '@/types';
+
+export type MarketSession =
+  | 'PreOpen'
+  | 'MorningTrade'
+  | 'LunchBreak'
+  | 'AfternoonTrade'
+  | 'Closed';
+
+export interface MobileNearbyMa {
+  period: number;
+  label: string;
+  value: number;
+  color_index: number;
+  distance_pct: number;
+  alert_level: number;
+}
+
+export interface MobileTickerItem {
+  key: string;
+  kind: 'index' | 'stock';
+  code: string;
+  market: string;
+  name: string;
+  price: number | null;
+  change: number | null;
+  change_pct: number | null;
+  prev_close: number | null;
+  quote_time: number | null;
+  turnover_delta?: number | null;
+  volume_ratio?: number | null;
+  nearby_ma?: MobileNearbyMa | null;
+}
+
+export interface MobileTickerSettings {
+  theme: 'system' | 'dark' | 'light';
+  color_scheme: 'cn' | 'us';
+  ticker_chart_enabled: boolean;
+  ticker_chart_style: 'axis' | 'plain';
+  ticker_show_overview: boolean;
+  ticker_show_turnover_delta: boolean;
+  ticker_nearby_ma_mode: 'off' | 'nearby' | 'always';
+  ticker_items_per_page: number;
+  ticker_rotate_seconds: number;
+  sector_top_n?: number;
+  minute_show_nearby_ma?: boolean;
+  minute_show_compare_avg5?: boolean;
+}
+
+export interface MobileOverview {
+  turnover: number;
+  turnover_delta: number | null;
+  up: number;
+  down: number;
+  flat: number;
+}
+
+export interface MobileTickerFeed {
+  session: MarketSession;
+  recommended_interval_ms: number;
+  server_time: number;
+  settings: MobileTickerSettings;
+  overview?: MobileOverview | null;
+  items: MobileTickerItem[];
+}
+
+export interface AuthUser {
+  id: string | number;
+  username: string;
+}
+
+export interface AuthLoginResponse {
+  access_token: string;
+  refresh_token: string;
+  user: AuthUser;
+}
+
+export interface AuthRefreshResponse {
+  access_token: string;
+  refresh_token: string;
+}
+
+export interface HistMinuteResponse {
+  code: string;
+  market: string;
+  date: string;
+  prev_close: number | null;
+  interval_minutes: number;
+  source: string;
+  bars: MinuteData[];
+}

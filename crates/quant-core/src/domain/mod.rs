@@ -237,3 +237,49 @@ pub struct UpdateInfo {
     pub release_url: String,
     pub download_size: Option<u64>,
 }
+
+/// Historical single-day intraday minute bars (1-min or 5-min fallback).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoricalMinuteData {
+    pub code: String,
+    pub market: String,
+    pub date: String,           // "YYYY-MM-DD"
+    pub prev_close: Option<f64>,
+    pub interval_minutes: u32,  // 1 or 5
+    pub source: String,         // "archive" | "tencent" | "tdx" | "tdx_5m" | "mairui" | "tushare"
+    pub bars: Vec<MinuteData>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_compare: Option<VolumeCompareData>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchItem {
+    pub id: i64,
+    pub code: String,
+    pub market: String,
+    pub name: String,
+    pub added_at: String,
+    /// 是否参与行情条（ticker 窗口）滚动播报。新行默认 true。
+    pub ticker_enabled: bool,
+    /// 行情条轮播位次。与分组无关 —— 播报范围是跨分组的扁平列表。
+    pub ticker_order: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchGroup {
+    pub id: i64,
+    pub name: String,
+    pub sort_order: i32,
+    pub created_at: String,
+    /// 组内成员的自选 id,按组内顺序。由 `get_watchlist_snapshot` 填充;
+    /// `get_watch_groups` 单独调用时为空数组。
+    pub watch_ids: Vec<i64>,
+}
+
+/// 自选表一次拉全的状态。分组标签栏切换因此是纯本地过滤，无需再往返 IPC。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchlistSnapshot {
+    pub items: Vec<WatchItem>,
+    pub groups: Vec<WatchGroup>,
+    pub default_group_id: i64,
+}

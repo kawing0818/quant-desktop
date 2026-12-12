@@ -308,10 +308,25 @@ function onRowEnter(item: TickerEntry) {
 }
 
 function onOverviewEnter() {
+  if (!settings.tickerHoverDetail || isDragging || initFailed.value) return;
   clearHoverTimer();
-  if (detailVisible.value || detailRequested) {
-    void invoke('schedule_hide_ticker_detail', { delayMs: HOVER_CLOSE_DELAY_MS }).catch(() => {});
-  }
+  const delay = detailVisible.value ? HOVER_SWITCH_DELAY_MS : HOVER_OPEN_DELAY_MS;
+  hoverTimer = setTimeout(() => {
+    hoverTimer = null;
+    if (isDragging || !settings.tickerHoverDetail) return;
+    detailRequested = true;
+    void invoke('show_ticker_detail', {
+      target: {
+        kind: 'overview',
+        code: 'overview',
+        market: 'CN',
+        name: '市场概览',
+      },
+    }).catch((e) => {
+      detailRequested = false;
+      console.warn('[TickerBar] show_ticker_detail(overview) failed:', e);
+    });
+  }, delay);
 }
 
 function onBarEnter() {

@@ -33,8 +33,10 @@ pub struct MarketOverviewClient {
     summary_cache: Mutex<Option<(Instant, MarketSummary)>>,
 }
 
-/// 新浪指数接口(GBK) —— 成交额用
+/// 新浪指数接口(GBK) —— 成交额用（部分云服务器 IP 会返回 403，失败时回落腾讯接口）
 const SINA_INDEX_URL: &str = "https://hq.sinajs.cn/list=sh000001,sz399106";
+/// 腾讯指数实时接口(GBK) —— 两市成交额备用（与新浪同取 sh000001 + sz399106）
+const TENCENT_INDEX_URL: &str = "http://qt.gtimg.cn/q=sh000001,sz399106";
 
 /// 东财涨跌分布接口
 const EASTMONEY_PUSH2EX: &str = "https://push2ex.eastmoney.com";
@@ -102,7 +104,21 @@ impl MarketOverviewClient {
 
     /// 沪深两市总成交额(元)。
     /// 取 上证指数(sh000001) + 深证综指(sz399106) 的成交额相加。
+    /// 新浪在部分云服务器 IP 上会返回 403 Forbidden，失败或返回 0 时自动回落到腾讯实时接口。
     pub async fn fetch_total_turnover(&self) -> Result<f64, AppError> {
+        match self.fetch_total_turnover_sina().await {
+            Ok(v) if v.is_finite() && v > 0.0 => return Ok(v),
+            Ok(_) => {
+                log::debug!("[market] sina total turnover returned 0, falling back to tencent");
+            }
+            Err(e) => {
+                log::debug!("[market] sina total turnover failed ({}), falling back to tencent", e);
+            }
+        }
+        self.fetch_total_turnover_tencent().await
+    }
+
+    async fn fetch_total_turnover_sina(&self) -> Result<f64, AppError> {
         let resp = headers::with_browser_headers(
             super::shared_client().get(SINA_INDEX_URL),
             "https://finance.sina.com.cn",
@@ -122,6 +138,28 @@ impl MarketOverviewClient {
         let (body, _, _) = GBK.decode(&body_bytes);
 
         Ok(parse_sina_turnover(&body))
+    }
+
+    async fn fetch_total_turnover_tencent(&self) -> Result<f64, AppError> {
+        let resp = headers::with_browser_headers(
+            super::shared_client().get(TENCENT_INDEX_URL),
+            "https://gu.qq.com",
+        )
+            .send()
+            .await
+            .map_err(|e| AppError::network("tencent", format!("成交额请求失败: {:#}", e)))?;
+
+        if !resp.status().is_success() {
+            return Err(AppError::network("tencent", format!("成交额 HTTP {}", resp.status())));
+        }
+
+        let body_bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| AppError::network("tencent", format!("成交额读取失败: {:#}", e)))?;
+        let (body, _, _) = GBK.decode(&body_bytes);
+
+        Ok(parse_tencent_turnover(&body))
     }
 
     /// 两市成交额较**上一交易日同一时点**的增量(元):正数=放量,负数=缩量。
@@ -427,6 +465,41 @@ fn parse_sina_turnover(body: &str) -> f64 {
                 return None;
             }
             fields[9].parse::<f64>().ok()
+        })
+        .sum()
+}
+
+/// 解析腾讯指数实时响应,累加两行(上证 + 深证)的成交额(元)。
+/// 响应形如 `v_sh000001="1~上证指数~000001~...~price/vol/amount_yuan~vol~amount_wan~...";`
+/// 优先取字段 35 中的精确元数 (`price/vol/amount`)，缺失时回落字段 37 (`万元 × 10000`)。
+fn parse_tencent_turnover(body: &str) -> f64 {
+    body.lines()
+        .filter_map(|line| {
+            let eq = line.find('=')?;
+            let start = line[eq + 1..].find('"')? + eq + 2;
+            let end = line[start..].find('"')? + start;
+            let data = &line[start..end];
+            let fields: Vec<&str> = data.split('~').collect();
+            if fields.len() > 35 {
+                if let Some(amount) = fields[35]
+                    .split('/')
+                    .nth(2)
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                {
+                    return Some(amount);
+                }
+            }
+            if fields.len() > 37 {
+                if let Some(wan) = fields[37]
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                {
+                    return Some(wan * 10_000.0);
+                }
+            }
+            None
         })
         .sum()
 }
@@ -968,5 +1041,22 @@ var hq_str_sz399106="深证综指,1,2,3,4,5,0,0,57760736028,951499754726.529,0";
         assert_eq!(parse_count(Some(&serde_json::json!(1313.0))), 1313);
         assert_eq!(parse_count(Some(&serde_json::json!("x"))), 0);
         assert_eq!(parse_count(None), 0);
+    }
+
+    #[test]
+    fn tencent_turnover_parses_exact_yuan_and_falls_back_to_wan() {
+        let mut sh = vec!["0"; 38];
+        sh[35] = "3629.10/558403534/851878483470";
+        sh[37] = "85187848";
+        let mut sz = vec!["0"; 38];
+        sz[35] = "2037.67/613735966/";
+        sz[37] = "86233479";
+        let body = format!(
+            "v_sh000001=\"{}\";\nv_sz399106=\"{}\";",
+            sh.join("~"),
+            sz.join("~"),
+        );
+        let total = parse_tencent_turnover(&body);
+        assert!((total - (851_878_483_470.0 + 862_334_790_000.0)).abs() < 1.0);
     }
 }

@@ -141,6 +141,35 @@ export interface MinuteData {
   avg_price: number;
 }
 
+/** 历史单日分时图数据（由 `get_historical_intraday` 返回） */
+export interface HistoricalMinuteData {
+  code: string;
+  market: string;
+  date: string;            // "YYYY-MM-DD"
+  prev_close: number | null;
+  interval_minutes: number; // 1 or 5
+  source: string;          // "archive" | "tencent" | "tdx" | "tdx_5m" | "mairui" | "tushare"
+  bars: MinuteData[];
+  volume_compare?: VolumeCompareData | null;
+}
+
+/** 日 K 线单日摘要（用于历史分时弹窗及前/后交易日切换） */
+export interface DailyBarItem {
+  date: string;        // "YYYY-MM-DD"
+  prevClose?: number;  // previous daily bar's close
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+/** 双击日 K 柱选中的交易日载荷 */
+export interface DailyBarSelection extends DailyBarItem {
+  /** Sorted list of available daily bars for prev/next trading day navigation */
+  historyDays: DailyBarItem[];
+}
+
 /** 单分钟的今昨累计成交对比点 */
 export interface VolumeComparePoint {
   hhmm: number;
@@ -192,7 +221,7 @@ export type PeriodType =
   | 'weekly'
   | 'monthly';
 
-export type SubIndicatorType = 'VOL' | 'MACD';
+export type SubIndicatorType = 'VOL' | 'MACD' | 'KDJ' | 'RSI';
 
 /** 主图叠加指标 — 均线 / 布林通道，叠加在蜡烛 pane 上（区别于副图指标） */
 export type MainOverlayType = 'MA' | 'BOLL';

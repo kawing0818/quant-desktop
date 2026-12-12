@@ -1,0 +1,19 @@
+{
+  "name": "Quant 行情",
+  "short_name": "Quant",
+  "description": "QuantDesktop 移动端实时行情与桌面支架轮播",
+  "start_url": "../",
+  "scope": "../",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0d1117",
+  "theme_color": "#0d1117",
+  "icons": [
+    {
+      "src": "../tauri.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

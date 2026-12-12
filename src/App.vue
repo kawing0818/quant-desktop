@@ -7,6 +7,7 @@ import { useSettingsStore } from '@/stores/settings';
 import { useWatchlistStore } from '@/stores/watchlist';
 import { useQuoteStore } from '@/stores/quote';
 import { useUpdaterStore } from '@/stores/updater';
+import { useSyncStore } from '@/stores/sync';
 import AppLayout from '@/components/layout/AppLayout.vue';
 import UpdateDialog from '@/components/updater/UpdateDialog.vue';
 import { useUpdateCheck } from '@/composables/useUpdateCheck';
@@ -14,6 +15,7 @@ import { useUpdateCheck } from '@/composables/useUpdateCheck';
 const settings = useSettingsStore();
 const watchlist = useWatchlistStore();
 const quote = useQuoteStore();
+const sync = useSyncStore();
 // Initialize updater event listeners early so backend events during
 // startup are not missed (Pinia stores are lazy-initialized).
 useUpdaterStore().initListeners();
@@ -84,6 +86,13 @@ onMounted(async () => {
 
     // Startup update check (non-blocking, gated by trading session)
     performStartupCheck();
+
+    // Startup cloud sync check (non-blocking)
+    void sync.fetchStatus().then(() => {
+      if (sync.loggedIn && sync.autoSync) {
+        void sync.syncNow();
+      }
+    });
   } catch (e) {
     initError.value = `应用启动失败: ${String(e).slice(0, 200)}`;
     console.error('[App] init failed:', e);

@@ -3,6 +3,7 @@ import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import type { WatchItem, WatchGroup, WatchlistSnapshot } from '@/types';
+import { useSyncStore } from './sync';
 
 export const useWatchlistStore = defineStore('watchlist', () => {
   /** 全局股票池。一只股票只出现一次，可同时属于多个分组。 */
@@ -87,6 +88,7 @@ export const useWatchlistStore = defineStore('watchlist', () => {
     try {
       await action();
       await fetchWatchlist();
+      useSyncStore().scheduleAutoPush();
     } catch (e) {
       error.value = `${failureMessage}: ${e}`;
       console.error(`[watchlist] ${failureMessage} failed:`, e);
@@ -168,6 +170,7 @@ export const useWatchlistStore = defineStore('watchlist', () => {
       const g = await invoke<WatchGroup>('add_watch_group', { name });
       await fetchWatchlist();
       activeGroupId.value = g.id;
+      useSyncStore().scheduleAutoPush();
       return g.id;
     } catch (e) {
       error.value = `新建分组失败: ${e}`;
@@ -186,6 +189,7 @@ export const useWatchlistStore = defineStore('watchlist', () => {
     try {
       const rescued = await invoke<number>('delete_watch_group', { id });
       await fetchWatchlist();
+      useSyncStore().scheduleAutoPush();
       return rescued;
     } catch (e) {
       error.value = `删除分组失败: ${e}`;
@@ -214,6 +218,7 @@ export const useWatchlistStore = defineStore('watchlist', () => {
     item.ticker_enabled = enabled;
     try {
       await invoke('set_watch_ticker_enabled', { id, enabled });
+      useSyncStore().scheduleAutoPush();
     } catch (e) {
       await fetchWatchlist();
       error.value = null;
@@ -228,6 +233,7 @@ export const useWatchlistStore = defineStore('watchlist', () => {
     try {
       await invoke('set_ticker_enabled_bulk', { ids, enabled });
       await fetchWatchlist();
+      useSyncStore().scheduleAutoPush();
     } catch (e) {
       error.value = `批量设置播报失败: ${e}`;
       console.error('[watchlist] setTickerEnabledBulk failed:', e);
@@ -240,6 +246,7 @@ export const useWatchlistStore = defineStore('watchlist', () => {
     try {
       await invoke('reorder_ticker', { ids });
       await fetchWatchlist();
+      useSyncStore().scheduleAutoPush();
     } catch (e) {
       error.value = `调整播报顺序失败: ${e}`;
       console.error('[watchlist] reorderTicker failed:', e);

@@ -7,3 +7,4 @@ pub mod updater;
 pub mod window;
 pub mod market;
 pub mod log;
+pub mod sync;

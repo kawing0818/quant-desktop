@@ -65,6 +65,8 @@ pub mod keys {
     pub const COLOR_SCHEME: &str = "color_scheme";
     /// 分时图是否显示离当前价格最近的上下两条日线均线（MA5/10/20/60/120，默认 "0"）。
     pub const MINUTE_SHOW_NEARBY_MA: &str = "minute_show_nearby_ma";
+    /// 分时图「今昨成交比」副图是否显示近 5 日均量曲线（默认 "1"）。
+    pub const MINUTE_SHOW_COMPARE_AVG5: &str = "minute_show_compare_avg5";
     /// 老板键(全局快捷键,按下即隐藏主窗口)。空串表示不设 —— 见 `crate::hotkey`。
     pub const BOSS_KEY: &str = "boss_key";
 
@@ -90,6 +92,15 @@ pub mod keys {
     /// 一次性迁移的完成标记。内部键,不对用户暴露,因而不在 `DEFAULT_SETTINGS` 里:
     /// 它必须"不存在"才能触发迁移,给它写默认值会让迁移永不执行。
     pub const GROUPS_MIGRATED: &str = "groups_migrated";
+
+    // ── 云端账号同步状态: 内部键, 不在 `DEFAULT_SETTINGS` 里 ──
+    pub const SYNC_SERVER_URL: &str = "sync_server_url";
+    pub const SYNC_USERNAME: &str = "sync_username";
+    pub const SYNC_ACCESS_TOKEN: &str = "sync_access_token";
+    pub const SYNC_REFRESH_TOKEN: &str = "sync_refresh_token";
+    pub const SYNC_VERSION: &str = "sync_version";
+    pub const SYNC_AUTO_ENABLED: &str = "sync_auto_enabled";
+    pub const SYNC_LAST_AT: &str = "sync_last_at";
 }
 
 /// 指数区默认勾选的指数(JSON 数组,顺序即顶栏展示顺序)。
@@ -429,6 +440,8 @@ impl Database {
         (keys::COLOR_SCHEME, "cn"),
         // 分时图默认不叠加日线均线，按需开启以节省额外日 K 请求并保持分时图简洁。
         (keys::MINUTE_SHOW_NEARBY_MA, "0"),
+        // 分时图「今昨成交比」副图默认显示近 5 日均量曲线，保持既有行为；关闭后右轴仅按今/昨量缩放。
+        (keys::MINUTE_SHOW_COMPARE_AVG5, "1"),
         // 通用。默认不占用任何全局热键:注册一个用户没要的组合键会去抢别的软件
         // 已经在用的键,而失败的提示用户根本看不到(设置页没开)。空串 = 不注册。
         (keys::BOSS_KEY, ""),
@@ -1002,6 +1015,23 @@ impl Database {
         Self::set_setting_conn(&conn, key, value)
     }
 
+    pub fn delete_setting(&self, key: &str) -> SqliteResult<()> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute("DELETE FROM settings WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
+    /// Run a closure with exclusive access to the underlying SQLite connection.
+    /// Used by `crate::sync` for atomic snapshot export/import transactions
+    /// without re-entering the mutex.
+    pub fn with_connection<F, T>(&self, f: F) -> SqliteResult<T>
+    where
+        F: FnOnce(&mut Connection) -> SqliteResult<T>,
+    {
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut conn)
+    }
+
     pub fn get_all_settings(&self) -> SqliteResult<Vec<(String, String)>> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
@@ -1072,37 +1102,7 @@ enum MoveMode {
     Down,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct WatchItem {
-    pub id: i64,
-    pub code: String,
-    pub market: String,
-    pub name: String,
-    pub added_at: String,
-    /// 是否参与行情条（ticker 窗口）滚动播报。新行默认 true。
-    pub ticker_enabled: bool,
-    /// 行情条轮播位次。与分组无关 —— 播报范围是跨分组的扁平列表。
-    pub ticker_order: i32,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct WatchGroup {
-    pub id: i64,
-    pub name: String,
-    pub sort_order: i32,
-    pub created_at: String,
-    /// 组内成员的自选 id,按组内顺序。由 `get_watchlist_snapshot` 填充;
-    /// `get_watch_groups` 单独调用时为空数组。
-    pub watch_ids: Vec<i64>,
-}
-
-/// 自选表一次拉全的状态。分组标签栏切换因此是纯本地过滤，无需再往返 IPC。
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct WatchlistSnapshot {
-    pub items: Vec<WatchItem>,
-    pub groups: Vec<WatchGroup>,
-    pub default_group_id: i64,
-}
+pub use crate::domain::{WatchGroup, WatchItem, WatchlistSnapshot};
 
 #[cfg(test)]
 mod tests {
@@ -1971,6 +1971,7 @@ mod tests {
                 "watchlist_default_sort",
                 "color_scheme",
                 "minute_show_nearby_ma",
+                "minute_show_compare_avg5",
                 "boss_key",
             ]
         );
@@ -2018,6 +2019,7 @@ mod tests {
             keys::TICKER_HOVER_DETAIL_DUAL,
             keys::TICKER_SHOW_TURNOVER_DELTA,
             keys::MINUTE_SHOW_NEARBY_MA,
+            keys::MINUTE_SHOW_COMPARE_AVG5,
         ] {
             let v = Database::DEFAULT_SETTINGS
                 .iter()

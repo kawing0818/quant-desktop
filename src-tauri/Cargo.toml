@@ -33,6 +33,7 @@ store = ["dep:windows"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+quant-core = { path = "../crates/quant-core" }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-opener = "2"
 tauri-plugin-autostart = "2"
@@ -82,31 +83,3 @@ windows = { version = "0.62", optional = true, features = ["ApplicationModel"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9"
 
-
-
-# Release 体积优先：LTO + 单 codegen unit + 去符号，exe/NSIS 安装包更小，
-# 冷启动时 Windows Defender 的扫描与加载也更快。编译时间会翻倍左右，只影响
-# release 构建。
-#
-# 刻意不加 `panic = "abort"`：调度器等后台任务依赖 panic 隔离（单个任务 panic
-# 不应结束整个进程，见 cache/mod.rs 的 spawn 注释），abort 会把这个容错设计
-# 换掉，而体积收益只有个位数百分比。
-[profile.release]
-lto = "thin"
-codegen-units = 1
-opt-level = "s"
-strip = true
-
-# 本地快速打包（scripts/local-rebuild.mjs / pre-push 专用，不影响正式 release 发版产物）：
-# 关掉跨 crate LTO 与单 codegen-unit，打开增量编译与并行 codegen，避免每次改几行代码就
-# 等 2–3 分钟；第三方依赖维持 opt-level = 2，只编译一次后常驻缓存，运行性能接近 release。
-[profile.local]
-inherits = "release"
-opt-level = 1
-lto = false
-codegen-units = 256
-incremental = true
-strip = false
-
-[profile.local.package."*"]
-opt-level = 2

@@ -14,10 +14,12 @@ import MarketSection from './MarketSection.vue';
 import WatchlistSection from './WatchlistSection.vue';
 import TickerSection from './TickerSection.vue';
 import GeneralSection from './GeneralSection.vue';
+import SyncSection from './SyncSection.vue';
 import AboutSection from './AboutSection.vue';
 import {
   ChartColumn,
   ChevronLeft,
+  Cloud,
   Info,
   LayoutDashboard,
   RectangleEllipsis,
@@ -36,6 +38,7 @@ const sections = [
   { key: 'watchlist', label: '自选列表', component: WatchlistSection, icon: Star },
   { key: 'ticker', label: '行情条', component: TickerSection, icon: RectangleEllipsis },
   { key: 'general', label: '通用', component: GeneralSection, icon: Settings },
+  { key: 'sync', label: '账号同步', component: SyncSection, icon: Cloud },
   { key: 'about', label: '关于', component: AboutSection, icon: Info },
 ] as const;
 
@@ -143,7 +146,7 @@ const activeSection = computed(
    任何窗口宽度下解出的左边距都相等（宽窗口平分、窄窗口回落 24px）。 */
 .section-tabs {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(7, 1fr);
   gap: 2px;
   max-width: 1000px;
   margin: var(--space-3) max(var(--space-6), calc((100% - 1000px) / 2)) 0;

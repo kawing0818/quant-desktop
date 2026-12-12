@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, nextTick, ref, type Ref } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
-import type { VolumeCompareData } from '@/types';
+import type { MinuteData, VolumeCompareData } from '@/types';
 
 const mocks = vi.hoisted(() => {
   const createdIndicators: Array<{ name: string; paneId: string; yAxisId?: string; extendData?: any }> = [];
@@ -166,7 +166,11 @@ async function flushMicrotasks() {
 
 let teardown: (() => void) | null = null;
 
-function mountMinuteChart(opts?: { volumeCompare?: Ref<VolumeCompareData | null> }) {
+function mountMinuteChart(opts?: {
+  volumeCompare?: Ref<VolumeCompareData | null>;
+  historicalBars?: Ref<MinuteData[] | null>;
+  prevClose?: Ref<number | undefined>;
+}) {
   const code = ref('sh600000');
   const market = ref('CN');
   const name = ref('浦发银行');
@@ -181,7 +185,9 @@ function mountMinuteChart(opts?: { volumeCompare?: Ref<VolumeCompareData | null>
         code,
         market,
         name,
+        prevClose: opts?.prevClose,
         volumeCompare: opts?.volumeCompare,
+        historicalBars: opts?.historicalBars,
       });
       return () => null;
     },
@@ -451,6 +457,56 @@ describe('useMinuteChart 今昨成交比双 Y 轴', () => {
     expect(ratioAxis.position).toBe('left');
     expect(ratioAxis.createRange().to).toBeCloseTo(1.2 * 1.08, 4);
   });
+
+  it('动态切换 minuteShowCompareAvg5 时实时移除/恢复 vcAvg5Vol 并重算右轴上界，不重拉网络', async () => {
+    const settings = useSettingsStore();
+    const volumeCompare = ref<VolumeCompareData | null>(
+      makeVolumeCompare(300_000_000, 250_000_000, 800_000_000),
+    );
+    const { api } = mountMinuteChart({ volumeCompare });
+    api.initChart();
+    await api.loadData();
+
+    const readLoadedBars = async () => {
+      const loader = mocks.chart.setDataLoader.mock.calls.at(-1)![0];
+      let loaded: any[] = [];
+      await loader.getBars({
+        type: 'init',
+        callback: (bars: any[]) => {
+          loaded = bars;
+        },
+      });
+      return loaded;
+    };
+
+    const getCumAxis = () =>
+      mocks.yAxes.find((a) => a.paneId === 'minute_volume_compare_pane' && a.id === 'minute_compare_cum')!;
+
+    // 默认开启：含 vcAvg5Vol，右轴按 800M 缩放
+    const initialBars = await readLoadedBars();
+    expect(initialBars.at(-1)?.vcAvg5Vol).toBe(800_000_000);
+    expect(getCumAxis().createRange().to).toBeCloseTo(800_000_000 * 1.05, 2);
+
+    const invokeCountBefore = invokeMock.mock.calls.length;
+
+    // 动态关闭：清除 vcAvg5Vol，右轴缩回到 300M * 1.05，不发网络请求
+    settings.applyRemoteSetting('minute_show_compare_avg5', '0');
+    await nextTick();
+
+    const hiddenBars = await readLoadedBars();
+    expect(hiddenBars.every((b) => b.vcAvg5Vol === undefined)).toBe(true);
+    expect(getCumAxis().createRange().to).toBeCloseTo(300_000_000 * 1.05, 2);
+    expect(invokeMock.mock.calls.length).toBe(invokeCountBefore);
+
+    // 重新开启：恢复 vcAvg5Vol，右轴恢复 800M * 1.05，仍不发网络请求
+    settings.applyRemoteSetting('minute_show_compare_avg5', '1');
+    await nextTick();
+
+    const restoredBars = await readLoadedBars();
+    expect(restoredBars.at(-1)?.vcAvg5Vol).toBe(800_000_000);
+    expect(getCumAxis().createRange().to).toBeCloseTo(800_000_000 * 1.05, 2);
+    expect(invokeMock.mock.calls.length).toBe(invokeCountBefore);
+  });
 });
 
 describe('useMinuteChart 每小时成交量叠加', () => {
@@ -639,5 +695,106 @@ describe('useMinuteChart 每小时成交量叠加', () => {
       indicator: { extendData: {} },
     });
     expect(ratioMoveYs).toEqual([42.5]);
+  });
+});
+
+describe('useMinuteChart 历史只读模式', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    clearMinuteNearbyMaCache();
+    mocks.createdIndicators.length = 0;
+    mocks.yAxes.length = 0;
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    teardown?.();
+    teardown = null;
+  });
+
+  async function readLoadedBars() {
+    const loader = mocks.chart.setDataLoader.mock.calls.at(-1)![0];
+    let loaded: any[] = [];
+    await loader.getBars({
+      type: 'init',
+      callback: (bars: any[]) => {
+        loaded = bars;
+      },
+    });
+    return loaded;
+  }
+
+  it('不调用 get_intraday / get_kline、不启动 5 秒定时刷新，且保留全量历史 5 分钟 bar', async () => {
+    vi.useFakeTimers();
+    // 故意开启最近均线开关，确认历史模式下也不会拉日 K
+    const settings = useSettingsStore();
+    settings.applyRemoteSetting('minute_show_nearby_ma', '1');
+
+    // 使用未来时间（2099 年）验证不会调用 visibleMinuteBars 截断历史 bar
+    const bars5m: MinuteData[] = [
+      { time: '2099-03-10 09:35', price: 10.1, open: 10.0, high: 10.2, low: 9.95, volume: 5000, avg_price: 10.0 },
+      { time: '2099-03-10 09:40', price: 10.2, open: 10.1, high: 10.3, low: 10.05, volume: 6000, avg_price: 10.1 },
+      { time: '2099-03-10 15:00', price: 10.5, open: 10.4, high: 10.6, low: 10.35, volume: 9000, avg_price: 10.4 },
+    ];
+    const historicalBars = ref<MinuteData[] | null>(bars5m);
+    const prevClose = ref<number | undefined>(10.0);
+
+    const { api } = mountMinuteChart({ historicalBars, prevClose });
+    api.initChart();
+    await api.loadData();
+
+    expect(invokeMock).not.toHaveBeenCalled();
+
+    const loaded = await readLoadedBars();
+    expect(loaded).toHaveLength(3);
+    expect(loaded[2].close).toBe(10.5);
+    expect(typeof loaded[2].avgPrice).toBe('number');
+
+    // 推进 15 秒确认无 5 秒轮询触发
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(invokeMock).not.toHaveBeenCalled();
+
+    // 确认未挂载最近日线均线，但挂载了均价线、成交量副图与 0% 基准线
+    expect(mocks.createdIndicators.some((i) => i.name === 'MINUTE_NEARBY_MA')).toBe(false);
+    expect(mocks.createdIndicators.some((i) => i.name === 'MINUTE_AVG_PRICE')).toBe(true);
+    expect(mocks.createdIndicators.some((i) => i.name === 'VOL' && i.paneId === 'minute_volume_pane')).toBe(true);
+    expect(mocks.yAxes.some((a) => a.id === 'minute_percent')).toBe(true);
+  });
+
+  it('切换交易日更新 historicalBars 与 prevClose 时自动重绘，不发网络请求', async () => {
+    const day1: MinuteData[] = [
+      { time: '2026-12-08 09:31', price: 10.2, open: 10.1, high: 10.3, low: 10.0, volume: 1000, avg_price: 10.1 },
+      { time: '2026-12-08 09:32', price: 10.4, open: 10.2, high: 10.5, low: 10.2, volume: 1200, avg_price: 10.2 },
+    ];
+    const day2: MinuteData[] = [
+      { time: '2026-12-09 09:31', price: 10.6, open: 10.5, high: 10.7, low: 10.4, volume: 1500, avg_price: 10.5 },
+      { time: '2026-12-09 09:32', price: 10.8, open: 10.6, high: 10.9, low: 10.6, volume: 1800, avg_price: 10.6 },
+      { time: '2026-12-09 09:33', price: 10.9, open: 10.8, high: 11.0, low: 10.7, volume: 2000, avg_price: 10.8 },
+    ];
+
+    const historicalBars = ref<MinuteData[] | null>(day1);
+    const prevClose = ref<number | undefined>(10.0);
+
+    const { api } = mountMinuteChart({ historicalBars, prevClose });
+    api.initChart();
+    await api.loadData();
+
+    let loaded = await readLoadedBars();
+    expect(loaded).toHaveLength(2);
+    expect(loaded[1].close).toBe(10.4);
+
+    // 切换到下一交易日
+    historicalBars.value = day2;
+    prevClose.value = 10.4;
+    await nextTick();
+
+    loaded = await readLoadedBars();
+    expect(loaded).toHaveLength(3);
+    expect(loaded[2].close).toBe(10.9);
+    expect(invokeMock).not.toHaveBeenCalled();
+
+    const percentAxis = mocks.yAxes.find((a) => a.id === 'minute_percent')!;
+    expect(percentAxis.displayValueToText(10.4)).toBe('0.00%');
   });
 });

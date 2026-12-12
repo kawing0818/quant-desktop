@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:mobile": "vite --config vite.mobile.config.ts",
     "build": "vue-tsc --noEmit && vite build",
+    "build:mobile": "vite build --config vite.mobile.config.ts",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -14,7 +16,8 @@
     "msix:icons": "node scripts/msix-icons.mjs",
     "tauri": "tauri",
     "tauri:build": "node scripts/build.mjs",
-    "rebuild": "node scripts/local-rebuild.mjs"
+    "rebuild": "node scripts/local-rebuild.mjs",
+    "deploy:cloud": "node scripts/deploy-cloud.mjs"
   },
   "dependencies": {
     "@lucide/vue": "^1.69.0",
@@ -24,11 +27,13 @@
     "klinecharts": "^10.1.0",
     "naive-ui": "^2.44.1",
     "pinia": "^3.0.4",
+    "qrcode": "^1.5.4",
     "vue": "^3.5.45"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
     "@types/node": "^25.9.3",
+    "@types/qrcode": "^1.5.6",
     "@vitejs/plugin-vue": "^6.0.10",
     "happy-dom": "^21.0.4",
     "typescript": "^5.6.2",

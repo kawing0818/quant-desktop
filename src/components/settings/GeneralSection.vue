@@ -59,6 +59,18 @@ const dsOptions = computed(() =>
         </SettingsRow>
 
         <SettingsRow
+          title="今昨成交比显示 5 日均线"
+          description="开启后在分时图「今昨成交比」副图中叠加近 5 日同分钟累计成交量均线，关闭后右轴仅按今/昨两条量线缩放，也可以在分时图工具栏随时切换"
+        >
+          <NSwitch
+            size="small"
+            :value="settings.minuteShowCompareAvg5"
+            aria-label="今昨成交比显示 5 日均线"
+            @update:value="settings.setMinuteShowCompareAvg5($event)"
+          />
+        </SettingsRow>
+
+        <SettingsRow
           title="开机自启"
           description="开机进入 Windows 后自动打开本应用"
         >
