@@ -133,9 +133,17 @@ export const useSettingsStore = defineStore('settings', () => {
   /** 行情条显隐快捷键；空串表示未设置。 */
   const tickerHotkey = computed(() => parseAccelerator(settings.value['ticker_hotkey']));
 
-  /** 行情条是否合并显示主界面勾选的指数。默认关。 */
+  /** 行情条是否在顶部固定显示主界面勾选的指数。默认关。 */
   const tickerShowIndices = computed(() =>
     parseBool(settings.value['ticker_show_indices'], false));
+
+  /** 行情条上次选中的自选分组 id（设备本地记忆；缺失或非法返回 null，回落到默认分组）。 */
+  const tickerActiveGroupId = computed<number | null>(() => {
+    const raw = settings.value['ticker_active_group_id'];
+    if (!raw) return null;
+    const n = Number.parseInt(raw, 10);
+    return Number.isInteger(n) && n > 0 ? n : null;
+  });
 
   /** 行情条顶部是否固定展示市场概览条。默认关。 */
   const tickerShowOverview = computed(() =>
@@ -297,6 +305,11 @@ export const useSettingsStore = defineStore('settings', () => {
 
   async function setTickerShowIndices(v: boolean) {
     await setSetting('ticker_show_indices', v ? '1' : '0');
+  }
+
+  async function setTickerActiveGroupId(groupId: number) {
+    if (!Number.isInteger(groupId) || groupId <= 0) return;
+    await setSetting('ticker_active_group_id', String(groupId));
   }
 
   async function setTickerShowOverview(v: boolean) {
@@ -503,7 +516,7 @@ export const useSettingsStore = defineStore('settings', () => {
     tickerClickWakes,
     tickerItemsPerPage, tickerChartEnabled, tickerChartStyle, watchlistColumns, watchlistDefaultSort,
     tickerKeepInScreen, tickerRotateSeconds, tickerHotkey,
-    tickerShowIndices, tickerShowOverview, tickerHoverDetail, tickerHoverDetailDual, tickerShowTurnoverDelta,
+    tickerShowIndices, tickerActiveGroupId, tickerShowOverview, tickerHoverDetail, tickerHoverDetailDual, tickerShowTurnoverDelta,
     tickerNearbyMaMode, tickerNearbyMaThreshold,
     colorScheme, minuteShowNearbyMa, minuteShowCompareAvg5, bossKey,
     // 动作
@@ -513,7 +526,7 @@ export const useSettingsStore = defineStore('settings', () => {
     setTickerTransparent, setTickerClickWakes, setTickerItemsPerPage, setTickerChartEnabled,
     setTickerRotateSeconds,
     setTickerChartStyle, setTickerKeepInScreen, setTickerHotkey,
-    setTickerShowIndices, setTickerShowOverview, setTickerHoverDetail, setTickerHoverDetailDual, setTickerShowTurnoverDelta,
+    setTickerShowIndices, setTickerActiveGroupId, setTickerShowOverview, setTickerHoverDetail, setTickerHoverDetailDual, setTickerShowTurnoverDelta,
     setTickerNearbyMaMode, setTickerNearbyMaThreshold,
     setWatchlistColumns,
     setWatchlistDefaultSort, setColorScheme, setMinuteShowNearbyMa, setMinuteShowCompareAvg5, setBossKey,

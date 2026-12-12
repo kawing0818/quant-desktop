@@ -24,6 +24,16 @@ export const useWatchlistStore = defineStore('watchlist', () => {
   const activeGroup = computed<WatchGroup | null>(() =>
     groups.value.find((g) => g.id === activeGroupId.value) ?? null);
 
+  /** 指定分组下的自选，按组内顺序；过滤关联表中可能残留的悬空 id。 */
+  function itemsOfGroup(groupId: number): WatchItem[] {
+    const g = groups.value.find((grp) => grp.id === groupId);
+    if (!g) return [];
+    const byId = itemsById.value;
+    return g.watch_ids
+      .map((id) => byId.get(id))
+      .filter((it): it is WatchItem => it !== undefined);
+  }
+
   /**
    * 当前分组下要展示的自选，按组内顺序。
    *
@@ -31,14 +41,7 @@ export const useWatchlistStore = defineStore('watchlist', () => {
    * 池表根本不携带它。同时按池表过滤一遍：关联表里若残留已删除的 watch_id
    * （异常中断等），不会渲染出空洞。
    */
-  const visibleItems = computed<WatchItem[]>(() => {
-    const g = activeGroup.value;
-    if (!g) return [];
-    const byId = itemsById.value;
-    return g.watch_ids
-      .map((id) => byId.get(id))
-      .filter((it): it is WatchItem => it !== undefined);
-  });
+  const visibleItems = computed<WatchItem[]>(() => itemsOfGroup(activeGroupId.value));
 
   /** 行情条播报范围，按轮播位次排序。跨分组的扁平列表。 */
   const tickerItems = computed<WatchItem[]>(() =>
@@ -154,9 +157,9 @@ export const useWatchlistStore = defineStore('watchlist', () => {
       '下移失败',
     );
   }
-  function reorderGroupMembers(watchIds: number[]) {
+  function reorderGroupMembers(watchIds: number[], groupId: number = activeGroupId.value) {
     return mutate(
-      () => invoke('reorder_group_members', { groupId: activeGroupId.value, watchIds }),
+      () => invoke('reorder_group_members', { groupId, watchIds }),
       '调整顺序失败',
     );
   }
@@ -256,7 +259,7 @@ export const useWatchlistStore = defineStore('watchlist', () => {
   return {
     items, groups, defaultGroupId, activeGroupId, loading, error,
     itemsById, activeGroup, visibleItems, tickerItems,
-    groupsOf, groupName,
+    itemsOfGroup, groupsOf, groupName,
     fetchWatchlist,
     addStock, removeStock, removeFromActiveGroup, setWatchGroups,
     moveTop, moveUp, moveDown, reorderGroupMembers,

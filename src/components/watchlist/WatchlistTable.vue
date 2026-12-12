@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, defineComponent, h, inject, onMounted, ref } from 'vue';
 import { NButton, NDataTable, NDropdown, useMessage } from 'naive-ui';
-import type { DataTableColumns, DropdownOption } from 'naive-ui';
+import type { DataTableColumns, DataTableSortState, DropdownOption } from 'naive-ui';
 import { useWatchlistStore } from '@/stores/watchlist';
 import { useQuoteStore } from '@/stores/quote';
 import { useMarketStore } from '@/stores/market';
@@ -10,6 +10,7 @@ import type { WatchItem } from '@/types';
 import { Inbox, Plus, Upload } from '@lucide/vue';
 import { formatPrice, formatVolume, formatCode, cnCategory, getQuotePrecision } from '@/utils/format';
 import { columnLabel, type ColumnKey } from '@/utils/prefs';
+import { computeDropTarget, moveItem } from '@/utils/dragSort';
 import AddStockDialog from './AddStockDialog.vue';
 import ImportWatchlistDialog from './ImportWatchlistDialog.vue';
 import DeleteStockDialog from './DeleteStockDialog.vue';
@@ -342,6 +343,65 @@ async function handleCtxSelect(key: string) {
 
 const emptyGroupName = computed(() => watchlist.groupName(watchlist.activeGroupId));
 
+// ── 表格行拖拽排序（仅在未按列排序时启用） ──
+
+const isColumnSorted = ref(Boolean(settings.watchlistDefaultSort));
+
+function handleSorterChange(sorter: DataTableSortState | DataTableSortState[] | null) {
+  if (!sorter) {
+    isColumnSorted.value = false;
+    return;
+  }
+  const list = Array.isArray(sorter) ? sorter : [sorter];
+  isColumnSorted.value = list.some((s) => s.order === 'ascend' || s.order === 'descend');
+}
+
+const dragRowId = ref<number | null>(null);
+const overRowId = ref<number | null>(null);
+const dropAfter = ref(false);
+const canDragRows = computed(() => !isColumnSorted.value && watchlist.visibleItems.length > 1);
+
+function onRowDragStart(row: WatchItem, e: DragEvent) {
+  if (!canDragRows.value) return;
+  dragRowId.value = row.id;
+  e.dataTransfer?.setData('text/plain', String(row.id));
+  if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+}
+
+function onRowDragOver(row: WatchItem, e: DragEvent) {
+  if (!canDragRows.value || dragRowId.value === null) return;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+  if (row.id === dragRowId.value) {
+    overRowId.value = null;
+    return;
+  }
+  overRowId.value = row.id;
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  dropAfter.value = e.clientY > rect.top + rect.height / 2;
+}
+
+function onRowDrop(e: DragEvent) {
+  e.preventDefault();
+  if (dragRowId.value === null || overRowId.value === null) return;
+  const ids = watchlist.visibleItems.map((i) => i.id);
+  const from = ids.indexOf(dragRowId.value);
+  const over = ids.indexOf(overRowId.value);
+  if (from >= 0 && over >= 0 && from !== over) {
+    const to = computeDropTarget(from, over, dropAfter.value);
+    if (from !== to) {
+      void watchlist.reorderGroupMembers(moveItem(ids, from, to));
+    }
+  }
+  onRowDragEnd();
+}
+
+function onRowDragEnd() {
+  dragRowId.value = null;
+  overRowId.value = null;
+  dropAfter.value = false;
+}
+
 defineExpose({ clearSelection: () => { selectedRow.value = null; } });
 </script>
 
@@ -390,8 +450,18 @@ defineExpose({ clearSelection: () => { selectedRow.value = null; } });
       :single-line="true"
       size="small"
       :row-props="(row: WatchItem) => ({
+        draggable: canDragRows,
+        class: [
+          dragRowId === row.id ? 'row-dragging' : '',
+          overRowId === row.id && !dropAfter ? 'row-drop-before' : '',
+          overRowId === row.id && dropAfter ? 'row-drop-after' : '',
+        ].filter(Boolean).join(' '),
         style: `height: 36px; cursor: pointer; ${selectedRow?.id === row.id ? 'background: var(--color-bg-elevated, rgba(255,255,255,0.04))' : ''}`,
         onContextmenu: (e: MouseEvent) => handleContextMenu(e, row),
+        onDragstart: (e: DragEvent) => onRowDragStart(row, e),
+        onDragover: (e: DragEvent) => onRowDragOver(row, e),
+        onDrop: (e: DragEvent) => onRowDrop(e),
+        onDragend: onRowDragEnd,
         onClick: () => {
           if (selectedRow?.id === row.id) {
             selectedRow = null;
@@ -405,6 +475,7 @@ defineExpose({ clearSelection: () => { selectedRow.value = null; } });
       })"
       flex-height
       class="watchlist-table"
+      @update:sorter="handleSorterChange"
     />
 
     <StockDetail
@@ -569,5 +640,14 @@ defineExpose({ clearSelection: () => { selectedRow.value = null; } });
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+:deep(tr.row-dragging) {
+  opacity: 0.4;
+}
+:deep(tr.row-drop-before td) {
+  box-shadow: inset 0 2px 0 var(--color-accent);
+}
+:deep(tr.row-drop-after td) {
+  box-shadow: inset 0 -2px 0 var(--color-accent);
 }
 </style>

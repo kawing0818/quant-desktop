@@ -1,26 +1,20 @@
 <script setup lang="ts">
-// 行情条：显示开关、透明背景、点击唤醒、单次轮播条数、轮播间隔、轮播范围。
+// 行情条：显示开关、快捷键、顶部固定指数与概览、外观、自选区最大显示条数。
 import { computed, ref, watch } from 'vue';
 import { useSettingsStore } from '@/stores/settings';
-import { useWatchlistStore } from '@/stores/watchlist';
-import { formatCode } from '@/utils/format';
 import {
   clampTickerItems,
   clampTickerNearbyMaThreshold,
-  clampTickerRotate,
   TICKER_ITEMS_MAX,
   TICKER_ITEMS_MIN,
   TICKER_ITEMS_PRESET_MAX,
   TICKER_NEARBY_MA_THRESHOLD_MAX,
   TICKER_NEARBY_MA_THRESHOLD_MIN,
   TICKER_NEARBY_MA_THRESHOLD_PRESETS,
-  TICKER_ROTATE_MAX,
-  TICKER_ROTATE_MIN,
   type TickerChartStyle,
   type TickerNearbyMaMode,
 } from '@/utils/prefs';
 import SparklinePreview from './SparklinePreview.vue';
-import { moveByStep } from '@/utils/dragSort';
 import {
   evaluateMaProximity,
   type DailyMaLevel,
@@ -29,12 +23,10 @@ import {
 import SettingsRow from './SettingsRow.vue';
 import SegmentedControl from './SegmentedControl.vue';
 import HotkeyInput from './HotkeyInput.vue';
-import DragSortList from '@/components/common/DragSortList.vue';
 import { NSwitch } from 'naive-ui';
 import { CircleAlert } from '@lucide/vue';
 
 const settings = useSettingsStore();
-const watchlist = useWatchlistStore();
 
 /** 画法。默认带 x 轴线与刻度 —— 格子很小时「横轴是一整天」需要一条轴来说明。 */
 const chartStyleOptions: { value: TickerChartStyle; label: string }[] = [
@@ -55,7 +47,7 @@ const hoverDetailLayoutOptions: { value: HoverDetailLayoutMode; label: string }[
 ];
 
 // ── 均线警示阈值 ──
-// 与「单次轮播条数」「轮播间隔」同一套交互：预设 1% / 2% / 3%，其余值走「自定义」（0.1–20%）。
+// 与「自选最多显示条数」同一套交互：预设 1% / 2% / 3%，其余值走「自定义」（0.1–20%）。
 const thresholdPresets: readonly number[] = TICKER_NEARBY_MA_THRESHOLD_PRESETS;
 
 type ThresholdMode = number | 'custom';
@@ -100,74 +92,7 @@ function commitCustomThreshold() {
   }
 }
 
-/** 全部自选，按轮播位次排序。列表顺序即轮播顺序，所以这里必须用 ticker_order
- *  而不是分组顺序 —— 播报范围是跨分组的扁平列表。 */
-const orderedItems = computed(() =>
-  [...watchlist.items].sort(
-    (a, b) => a.ticker_order - b.ticker_order || a.id - b.id,
-  ),
-);
-
-// ── 分组筛选 ──
-// 0 表示「全部」。分组 id 从 1 起（SQLite AUTOINCREMENT），不会撞上。
-const ALL = 0;
-const filterGroup = ref<number>(ALL);
-
-const filterOptions = computed(() => [
-  { value: ALL, label: '全部' },
-  ...watchlist.groups.map((g) => ({ value: g.id, label: g.name })),
-]);
-
-// 分组被删后筛选值会悬空，回落「全部」
-watch(
-  () => watchlist.groups.map((g) => g.id).join(','),
-  () => {
-    if (filterGroup.value !== ALL && !watchlist.groups.some((g) => g.id === filterGroup.value)) {
-      filterGroup.value = ALL;
-    }
-  },
-);
-
-const filteredItems = computed(() =>
-  filterGroup.value === ALL
-    ? orderedItems.value
-    : orderedItems.value.filter((it) => watchlist.groupsOf(it.id).some((g) => g.id === filterGroup.value)),
-);
-
-const enabledCount = computed(() => watchlist.items.filter((i) => i.ticker_enabled).length);
-
-/**
- * 排序只在「全部」视图下可用，拖拽和 ↑/↓ 按钮一起禁用。
- *
- * 筛选视图是全局顺序的**子集**，「把筛选结果里的第 3 项拖到第 1 项」映射不回
- * 全局顺序 —— 子集内换位会写出一组与其余项冲突的 `ticker_order`，把全局顺序
- * 搅乱（不是"顺序不理想"，是真正的数据损坏）。所以这里不是"禁用拖拽、保留键盘
- * 通路"，而是两条路径一起关掉、并给出回「全部」的指引。
- *
- * 勾选在筛选下照常可用 —— 那正是分组筛选的主要用途（按分组批量开关播报）。
- */
-const canDrag = computed(() => filterGroup.value === ALL);
-
-function onReorder(ids: number[]) {
-  void watchlist.reorderTicker(ids);
-}
-
-function onMove(index: number, direction: -1 | 1) {
-  if (!canDrag.value) return;
-  const next = moveByStep(orderedItems.value.map((i) => i.id), index, direction);
-  if (!next) return; // 队首上移 / 队尾下移：跳过 IPC
-  void watchlist.reorderTicker(next);
-}
-
-function toggleOne(id: number, enabled: boolean) {
-  void watchlist.setTickerEnabled(id, enabled);
-}
-
-function selectAll(enabled: boolean) {
-  void watchlist.setTickerEnabledBulk(filteredItems.value.map((i) => i.id), enabled);
-}
-
-// ── 单次轮播条数 ──
+// ── 自选最多显示条数 ──
 // 预设只列到 TICKER_ITEMS_PRESET_MAX，更大的走「自定义」输入框（上限 TICKER_ITEMS_MAX）。
 const itemPresets = Array.from(
   { length: TICKER_ITEMS_PRESET_MAX - TICKER_ITEMS_MIN + 1 },
@@ -221,49 +146,6 @@ function commitCustomItems() {
   if (clamped !== settings.tickerItemsPerPage) void settings.setTickerItemsPerPage(clamped);
 }
 
-// ── 轮播间隔 ──
-// 与「单次轮播条数」同一套交互：预设 3/5/10 秒，其余值走「自定义」（1–60 秒）。
-const rotatePresets = [3, 5, 10];
-
-type RotateMode = number | 'custom';
-
-function deriveRotateMode(n: number): RotateMode {
-  return rotatePresets.includes(n) ? n : 'custom';
-}
-
-const rotateOptions = [
-  ...rotatePresets.map((s) => ({ value: s as number, label: `${s} 秒` })),
-  { value: 'custom' as const, label: '自定义' },
-];
-
-const rotateMode = ref<RotateMode>(deriveRotateMode(settings.tickerRotateSeconds));
-const customRotateText = ref(String(settings.tickerRotateSeconds));
-
-watch(
-  () => settings.tickerRotateSeconds,
-  (n) => {
-    rotateMode.value = deriveRotateMode(n);
-    customRotateText.value = String(n);
-  },
-);
-
-function onRotateModeChange(m: RotateMode) {
-  rotateMode.value = m;
-  if (m === 'custom') return; // 等用户在输入框里填，不在这里改设置
-  void settings.setTickerRotateSeconds(m);
-}
-
-function commitCustomRotate() {
-  const n = Number.parseInt(customRotateText.value, 10);
-  if (Number.isNaN(n)) {
-    customRotateText.value = String(settings.tickerRotateSeconds);
-    return;
-  }
-  const clamped = clampTickerRotate(n);
-  customRotateText.value = String(clamped);
-  if (clamped !== settings.tickerRotateSeconds) void settings.setTickerRotateSeconds(clamped);
-}
-
 interface PreviewRow {
   name: string;
   price: string;
@@ -272,9 +154,7 @@ interface PreviewRow {
   ma: DailyMaLevel;
 }
 
-/** 预览用的样例行。条数上限是 TICKER_ITEMS_MAX，所以这里必须有那么多条 ——
- *  数组短了第 5 行往后就是空白。每行自带示例均线，便于预览直观演示
- *  「仅靠近时 / 始终显示」以及阈值调整对 L1/L2 警示档位的影响。 */
+/** 预览用的样例自选行。条数上限是 TICKER_ITEMS_MAX，所以这里保留完整样例池。 */
 const PREVIEW_ROWS: PreviewRow[] = [
   { name: '贵州茅台', price: '1486.20', pct: '+1.24%', delta: '+3.2亿', ma: { period: 20, label: 'MA20', value: 1482.50, colorIndex: 2 } },
   { name: '宁德时代', price: '268.44', pct: '+0.31%', delta: '-860万', ma: { period: 5, label: 'MA5', value: 272.20, colorIndex: 0 } },
@@ -303,16 +183,6 @@ const PREVIEW_INDEX_ROWS: PreviewRow[] = [
   { name: '深证成指', price: '10845.60', pct: '+1.12%', delta: '+680亿', ma: { period: 10, label: 'MA10', value: 10985.00, colorIndex: 1 } },
 ];
 
-const previewRows = computed(() => {
-  const pool = settings.tickerShowIndices
-    ? [...PREVIEW_INDEX_ROWS, ...PREVIEW_ROWS]
-    : PREVIEW_ROWS;
-  return pool.slice(0, settings.tickerItemsPerPage).map((row) => ({
-    row,
-    maInfo: previewMaOf(row),
-  }));
-});
-
 /** 复用与行情条相同的 evaluateMaProximity 规则，让预览随模式与阈值实时联动。 */
 function previewMaOf(row: PreviewRow): MaProximityInfo | null {
   const mode = settings.tickerNearbyMaMode;
@@ -321,6 +191,19 @@ function previewMaOf(row: PreviewRow): MaProximityInfo | null {
   if (mode === 'nearby' && !info.withinThreshold) return null;
   return info;
 }
+
+const previewIndexRows = computed(() =>
+  settings.tickerShowIndices
+    ? PREVIEW_INDEX_ROWS.map((row) => ({ row, maInfo: previewMaOf(row) }))
+    : [],
+);
+
+const previewStockRows = computed(() =>
+  PREVIEW_ROWS.slice(0, settings.tickerItemsPerPage).map((row) => ({
+    row,
+    maInfo: previewMaOf(row),
+  })),
+);
 
 function formatPreviewMaDistance(pct: number): string {
   if (Math.abs(pct) < 0.005) return '0.00%';
@@ -336,7 +219,7 @@ function rowTone(pct: string): 'up' | 'down' {
 
 <template>
   <section class="panel">
-    <p class="panel-hint">桌面右下角悬浮的行情小窗：显示开关、外观与轮播范围。</p>
+    <p class="panel-hint">桌面右下角悬浮的行情小窗：顶部固定指数，自选按分组展示并支持手动滚动。</p>
 
     <div class="card">
       <div class="card-body">
@@ -361,13 +244,13 @@ function rowTone(pct: string): 'up' | 'down' {
         </SettingsRow>
 
         <SettingsRow
-          title="显示指数"
-          description="将主界面顶部勾选的指数排在自选股前面一起轮播（顺序同步主界面指数设置）"
+          title="固定显示指数"
+          description="在行情条顶部固定显示主界面顶栏勾选的全部指数（顺序同步主界面指数设置）"
         >
           <NSwitch
             size="small"
             :value="settings.tickerShowIndices"
-            aria-label="行情条显示指数"
+            aria-label="行情条固定显示指数"
             @update:value="settings.setTickerShowIndices($event)"
           />
         </SettingsRow>
@@ -398,7 +281,7 @@ function rowTone(pct: string): 'up' | 'down' {
 
         <SettingsRow
           title="显示最近均线警示"
-          description="在标的下方显示离现价最近的日线均线（个股 MA5/10/20/60/120，指数 MA10/20/60/120），均线沿用主图本色，乖离率以上/下边框标明在线下或线上；触线时当前屏自动延长停留"
+          description="在标的下方显示离现价最近的日线均线（个股 MA5/10/20/60/120，指数 MA10/20/60/120），均线沿用主图本色，乖离率以上/下边框标明在线下或线上"
         >
           <SegmentedControl
             :model-value="settings.tickerNearbyMaMode"
@@ -411,7 +294,7 @@ function rowTone(pct: string): 'up' | 'down' {
         <SettingsRow
           v-if="settings.tickerNearbyMaMode !== 'off'"
           title="均线警示阈值"
-          :description="`仅靠近时模式按该阈值决定是否显示均线行（可选 ${TICKER_NEARBY_MA_THRESHOLD_MIN}–${TICKER_NEARBY_MA_THRESHOLD_MAX}%）；进入半值内（如 2% 档为 1% 内）触发触线粗边高亮与延长停留`"
+          :description="`仅靠近时模式按该阈值决定是否显示均线行（可选 ${TICKER_NEARBY_MA_THRESHOLD_MIN}–${TICKER_NEARBY_MA_THRESHOLD_MAX}%）；进入半值内（如 2% 档为 1% 内）触发触线粗边高亮`"
         >
           <SegmentedControl
             :model-value="thresholdMode"
@@ -522,37 +405,13 @@ function rowTone(pct: string): 'up' | 'down' {
         </SettingsRow>
 
         <SettingsRow
-          title="轮播间隔"
-          :description="`每批行情停留多久后切到下一批，可选 ${TICKER_ROTATE_MIN}–${TICKER_ROTATE_MAX} 秒；悬停时暂停`"
-        >
-          <SegmentedControl
-            :model-value="rotateMode"
-            :options="rotateOptions"
-            label="轮播间隔"
-            @update:model-value="onRotateModeChange"
-          />
-          <input
-            v-if="rotateMode === 'custom'"
-            v-model="customRotateText"
-            class="num-input"
-            type="text"
-            inputmode="numeric"
-            maxlength="2"
-            aria-label="自定义轮播间隔（秒）"
-            :placeholder="String(settings.tickerRotateSeconds)"
-            @blur="commitCustomRotate"
-            @keydown.enter="commitCustomRotate"
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          title="单次轮播条数"
-          :description="`每屏同时展示几只自选的实时行情，可选 ${TICKER_ITEMS_MIN}–${TICKER_ITEMS_MAX} 条`"
+          title="自选最多显示条数"
+          :description="`自选区一屏最多展示几只股票，可选 ${TICKER_ITEMS_MIN}–${TICKER_ITEMS_MAX} 条；分组内超出该条数时可滚动查看`"
         >
           <SegmentedControl
             :model-value="itemsMode"
             :options="itemOptions"
-            label="单次轮播条数"
+            label="自选最多显示条数"
             @update:model-value="onItemsModeChange"
           />
           <input
@@ -562,7 +421,7 @@ function rowTone(pct: string): 'up' | 'down' {
             type="text"
             inputmode="numeric"
             maxlength="2"
-            aria-label="自定义单次轮播条数"
+            aria-label="自定义自选最多显示条数"
             :placeholder="String(settings.tickerItemsPerPage)"
             @blur="commitCustomItems"
             @keydown.enter="commitCustomItems"
@@ -570,8 +429,7 @@ function rowTone(pct: string): 'up' | 'down' {
         </SettingsRow>
       </div>
 
-      <!-- 实景观感预览：透明背景是个「开了才知道什么样」的选项，
-           尤其透明模式下圆角与阴影必须一起去掉，否则会剩一圈脏边。 -->
+      <!-- 实景观感预览：按「市场概览 → 固定指数 → 分组切换栏 → 自选列表」分层展示 -->
       <div class="preview-wrap">
         <div class="preview" :class="{ transparent: settings.tickerTransparent }">
           <div class="preview-pill" :class="{ bare: settings.tickerTransparent }">
@@ -586,132 +444,160 @@ function rowTone(pct: string): 'up' | 'down' {
                 <span class="down">跌 722</span>
               </div>
             </div>
+
             <div
-              v-for="{ row, maInfo } in previewRows"
-              :key="row.name"
-              class="preview-item"
-              :class="{
-                'with-chart': settings.tickerChartEnabled,
-                'with-ma': Boolean(maInfo),
-                'is-transparent': settings.tickerTransparent,
-              }"
+              v-if="previewIndexRows.length > 0"
+              class="preview-indices"
+              :class="{ bare: settings.tickerTransparent }"
             >
               <div
-                class="preview-row"
-                :class="{ 'with-chart': settings.tickerChartEnabled, 'with-delta': settings.tickerShowTurnoverDelta }"
+                v-for="{ row, maInfo } in previewIndexRows"
+                :key="row.name"
+                class="preview-item"
+                :class="{
+                  'with-chart': settings.tickerChartEnabled,
+                  'with-ma': Boolean(maInfo),
+                  'is-transparent': settings.tickerTransparent,
+                }"
               >
-                <span class="preview-text">
-                  <span class="preview-name-row">
-                    <span class="preview-name">{{ row.name }}</span>
-                    <span
-                      v-if="settings.tickerChartEnabled && settings.tickerShowTurnoverDelta"
-                      class="preview-delta"
-                      :class="rowTone(row.delta)"
-                    >{{ row.delta }}</span>
+                <div
+                  class="preview-row"
+                  :class="{ 'with-chart': settings.tickerChartEnabled, 'with-delta': settings.tickerShowTurnoverDelta }"
+                >
+                  <span class="preview-text">
+                    <span class="preview-name-row">
+                      <span class="preview-name">{{ row.name }}</span>
+                      <span
+                        v-if="settings.tickerChartEnabled && settings.tickerShowTurnoverDelta"
+                        class="preview-delta"
+                        :class="rowTone(row.delta)"
+                      >{{ row.delta }}</span>
+                    </span>
+                    <span class="preview-figures">
+                      <span class="preview-price" :class="rowTone(row.pct)">{{ row.price }}</span>
+                      <span class="preview-pct" :class="rowTone(row.pct)">{{ row.pct }}</span>
+                      <span
+                        v-if="!settings.tickerChartEnabled && settings.tickerShowTurnoverDelta"
+                        class="preview-delta compact-delta"
+                        :class="rowTone(row.delta)"
+                      >{{ row.delta }}</span>
+                    </span>
                   </span>
-                  <span class="preview-figures">
-                    <span class="preview-price" :class="rowTone(row.pct)">{{ row.price }}</span>
-                    <span class="preview-pct" :class="rowTone(row.pct)">{{ row.pct }}</span>
-                    <span
-                      v-if="!settings.tickerChartEnabled && settings.tickerShowTurnoverDelta"
-                      class="preview-delta compact-delta"
-                      :class="rowTone(row.delta)"
-                    >{{ row.delta }}</span>
+                  <SparklinePreview
+                    v-if="settings.tickerChartEnabled"
+                    :chart-style="settings.tickerChartStyle"
+                    :rising="rowTone(row.pct) === 'up'"
+                  />
+                </div>
+                <div
+                  v-if="maInfo"
+                  class="preview-ma-row tabular-nums"
+                  :class="[
+                    `ma-lv-${maInfo.level}`,
+                    `ma-${maInfo.side}`,
+                    `ma-c-${maInfo.ma.colorIndex}`,
+                  ]"
+                >
+                  <span class="ma-left">
+                    <span class="ma-bar" aria-hidden="true" />
+                    <span class="ma-name">{{ maInfo.ma.label }}</span>
+                    <span class="ma-price">{{ maInfo.ma.value.toFixed(2) }}</span>
                   </span>
-                </span>
-                <!-- 迷你分时用与行情条同一套画法（同一个 paintTickerSparkline），
-                     这里画的就是实际会看到的样子；示意数据，不发请求。 -->
-                <SparklinePreview
-                  v-if="settings.tickerChartEnabled"
-                  :chart-style="settings.tickerChartStyle"
-                  :rising="rowTone(row.pct) === 'up'"
-                />
+                  <span class="ma-pill">
+                    <span class="ma-dist">{{ formatPreviewMaDistance(maInfo.distancePct) }}</span>
+                  </span>
+                </div>
               </div>
+            </div>
 
-              <div
-                v-if="maInfo"
-                class="preview-ma-row tabular-nums"
-                :class="[
-                  `ma-lv-${maInfo.level}`,
-                  `ma-${maInfo.side}`,
-                  `ma-c-${maInfo.ma.colorIndex}`,
-                ]"
-              >
-                <span class="ma-left">
-                  <span class="ma-bar" aria-hidden="true" />
-                  <span class="ma-name">{{ maInfo.ma.label }}</span>
-                  <span class="ma-price">{{ maInfo.ma.value.toFixed(2) }}</span>
-                </span>
-                <span class="ma-pill">
-                  <span class="ma-dist">{{ formatPreviewMaDistance(maInfo.distancePct) }}</span>
-                </span>
+            <div class="preview-group-bar" :class="{ bare: settings.tickerTransparent }">
+              <span class="preview-group-tab active">自选股</span>
+              <span class="preview-group-tab">持仓</span>
+              <span class="preview-group-count tabular-nums">{{ PREVIEW_ROWS.length }}</span>
+            </div>
+
+            <div class="preview-stock-wrap">
+              <div class="preview-stock-list">
+                <div
+                  v-for="{ row, maInfo } in previewStockRows"
+                  :key="row.name"
+                  class="preview-item"
+                  :class="{
+                    'with-chart': settings.tickerChartEnabled,
+                    'with-ma': Boolean(maInfo),
+                    'is-transparent': settings.tickerTransparent,
+                  }"
+                >
+                  <div
+                    class="preview-row"
+                    :class="{ 'with-chart': settings.tickerChartEnabled, 'with-delta': settings.tickerShowTurnoverDelta }"
+                  >
+                    <span class="preview-text">
+                      <span class="preview-name-row">
+                        <span class="preview-name">{{ row.name }}</span>
+                        <span
+                          v-if="settings.tickerChartEnabled && settings.tickerShowTurnoverDelta"
+                          class="preview-delta"
+                          :class="rowTone(row.delta)"
+                        >{{ row.delta }}</span>
+                      </span>
+                      <span class="preview-figures">
+                        <span class="preview-price" :class="rowTone(row.pct)">{{ row.price }}</span>
+                        <span class="preview-pct" :class="rowTone(row.pct)">{{ row.pct }}</span>
+                        <span
+                          v-if="!settings.tickerChartEnabled && settings.tickerShowTurnoverDelta"
+                          class="preview-delta compact-delta"
+                          :class="rowTone(row.delta)"
+                        >{{ row.delta }}</span>
+                      </span>
+                    </span>
+                    <SparklinePreview
+                      v-if="settings.tickerChartEnabled"
+                      :chart-style="settings.tickerChartStyle"
+                      :rising="rowTone(row.pct) === 'up'"
+                    />
+                  </div>
+
+                  <div
+                    v-if="maInfo"
+                    class="preview-ma-row tabular-nums"
+                    :class="[
+                      `ma-lv-${maInfo.level}`,
+                      `ma-${maInfo.side}`,
+                      `ma-c-${maInfo.ma.colorIndex}`,
+                    ]"
+                  >
+                    <span class="ma-left">
+                      <span class="ma-bar" aria-hidden="true" />
+                      <span class="ma-name">{{ maInfo.ma.label }}</span>
+                      <span class="ma-price">{{ maInfo.ma.value.toFixed(2) }}</span>
+                    </span>
+                    <span class="ma-pill">
+                      <span class="ma-dist">{{ formatPreviewMaDistance(maInfo.distancePct) }}</span>
+                    </span>
+                  </div>
+                </div>
               </div>
+              <span
+                v-if="settings.tickerItemsPerPage < PREVIEW_ROWS.length"
+                class="preview-scrollbar"
+                aria-hidden="true"
+              >
+                <span class="preview-scrollbar-thumb" />
+              </span>
             </div>
           </div>
         </div>
       </div>
+
+      <p class="card-foot">
+        行情条按自选分组展示，可在行情条上直接切换分组；分组顺序与组内自选顺序请在「自选列表」中调整。
+      </p>
     </div>
 
     <div v-if="settings.tickerHotkeyError" class="note">
       <CircleAlert :size="12" aria-hidden="true" />
       <span>{{ settings.tickerHotkeyError }}，原快捷键保持不变。</span>
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <h3>轮播范围</h3>
-        <span class="meta">{{ enabledCount }} / {{ watchlist.items.length }} 只播报</span>
-      </div>
-
-      <div class="range-toolbar">
-        <span class="toolbar-label">分组</span>
-        <SegmentedControl
-          :model-value="filterGroup"
-          :options="filterOptions"
-          label="按分组筛选"
-          small
-          @update:model-value="filterGroup = $event"
-        />
-        <div class="toolbar-actions">
-          <button class="link-btn" type="button" @click="selectAll(true)">全选</button>
-          <button class="link-btn" type="button" @click="selectAll(false)">全不选</button>
-        </div>
-      </div>
-
-      <div v-if="watchlist.items.length === 0" class="empty-note">
-        自选列表还是空的，先在主界面添加股票。
-      </div>
-      <div v-else-if="filteredItems.length === 0" class="empty-note">
-        「{{ watchlist.groupName(filterGroup) }}」分组下暂时没有自选。
-      </div>
-      <div v-else class="card-body flush">
-        <DragSortList
-          :items="filteredItems"
-          :draggable="canDrag"
-          :sortable="canDrag"
-          :label-of="(item) => item.name"
-          @reorder="onReorder"
-          @move="onMove"
-        >
-          <template #row="{ item }">
-            <input
-              class="cbx"
-              type="checkbox"
-              :checked="item.ticker_enabled"
-              :aria-label="`${item.name} 参与轮播`"
-              @change="toggleOne(item.id, ($event.target as HTMLInputElement).checked)"
-            />
-            <span class="dname">{{ item.name }}</span>
-            <span class="dcode">{{ formatCode(item.code) }}</span>
-            <span class="dmeta">{{ watchlist.groupsOf(item.id).map((g) => g.name).join(' · ') }}</span>
-          </template>
-        </DragSortList>
-      </div>
-
-      <p class="card-foot">
-        不勾选的股票不会被播报；列表顺序就是播报顺序。
-        <span v-if="!canDrag" class="warn">正在按分组筛选，此时不能拖动排序；切回「全部」即可调整播报顺序。</span>
-      </p>
     </div>
   </section>
 </template>
@@ -725,9 +611,6 @@ function rowTone(pct: string): 'up' | 'down' {
   display: flex;
   align-items: center;
   justify-content: center;
-  /* 高度跟条数走：固定 62px 只装得下 2 行，选 4 条时药丸会被
-     overflow: hidden 裁掉；min-height + 上下内边距让棋盘格画布
-     在药丸四周始终留一圈，条数多时按内容撑开 */
   min-height: 62px;
   padding: var(--space-2) 0;
   border: 1px solid var(--color-border-0);
@@ -743,6 +626,7 @@ function rowTone(pct: string): 'up' | 'down' {
   background-position: 0 0, 0 7px, 7px -7px, -7px 0;
 }
 .preview-pill {
+  min-width: 216px;
   padding: 5px 10px;
   border-radius: 7px;
   background: var(--color-surface-1);
@@ -754,6 +638,66 @@ function rowTone(pct: string): 'up' | 'down' {
   border-radius: 0;
   box-shadow: none;
 }
+.preview-indices {
+  padding-bottom: 4px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--color-border-0);
+}
+.preview-indices.bare {
+  border-bottom-color: rgba(128, 128, 128, 0.28);
+}
+.preview-group-bar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-bottom: 3px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--color-border-0);
+}
+.preview-group-bar.bare {
+  border-bottom-color: rgba(128, 128, 128, 0.24);
+}
+.preview-group-tab {
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--color-text-tertiary);
+}
+.preview-group-tab.active {
+  color: var(--color-accent);
+  background: var(--color-accent-dim);
+  font-weight: var(--font-weight-medium);
+}
+.preview-group-count {
+  margin-left: auto;
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+  color: var(--color-text-tertiary);
+}
+.preview-stock-wrap {
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+}
+.preview-stock-list {
+  flex: 1;
+  min-width: 0;
+}
+.preview-scrollbar {
+  width: 3px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+}
+.preview-scrollbar-thumb {
+  width: 3px;
+  height: 45%;
+  min-height: 12px;
+  border-radius: 9999px;
+  background: var(--color-border-1);
+}
+
 .preview-item {
   display: flex;
   flex-direction: column;
@@ -778,10 +722,6 @@ function rowTone(pct: string): 'up' | 'down' {
   line-height: 1.4;
   font-size: var(--text-xs);
 }
-/*
-  与行情条同一套排布规则：挂图时左列上下两行 + 右侧图，关掉图时退回一行三段。
-  预览要是画不出这个差别，它就只是在骗人。
-*/
 .preview-row.with-chart {
   gap: var(--space-2);
 }
@@ -967,49 +907,6 @@ function rowTone(pct: string): 'up' | 'down' {
 .ov-muted {
   color: var(--color-text-tertiary);
   font-family: var(--font-sans);
-}
-
-.range-toolbar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  flex-wrap: wrap;
-  padding: var(--space-3) var(--space-4) var(--space-2);
-}
-.toolbar-label {
-  font-size: var(--text-xs);
-  color: var(--color-text-tertiary);
-}
-.toolbar-actions {
-  display: flex;
-  gap: var(--space-2);
-  margin-left: auto;
-}
-.link-btn {
-  height: 24px;
-  padding: 0 10px;
-  border: 1px solid var(--color-border-1);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-family: var(--font-sans);
-  font-size: var(--text-xs);
-  cursor: pointer;
-  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
-}
-.link-btn:hover {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
-}
-.link-btn:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-}
-.empty-note {
-  margin: 0;
-  padding: var(--space-3) var(--space-4);
-  font-size: var(--text-xs);
-  color: var(--color-text-tertiary);
 }
 .input-with-unit {
   display: inline-flex;

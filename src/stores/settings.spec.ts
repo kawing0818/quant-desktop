@@ -539,6 +539,26 @@ describe('写入与跨窗口同步', () => {
     });
   });
 
+  it('tickerActiveGroupId 解析正整数，缺失或非法回落 null，setTickerActiveGroupId 仅写入正整数', async () => {
+    expect((await load({})).tickerActiveGroupId).toBeNull();
+    expect((await load({ ticker_active_group_id: '0' })).tickerActiveGroupId).toBeNull();
+    expect((await load({ ticker_active_group_id: 'abc' })).tickerActiveGroupId).toBeNull();
+    expect((await load({ ticker_active_group_id: '3' })).tickerActiveGroupId).toBe(3);
+
+    const store = await load({});
+    invokeMock.mockClear();
+    await store.setTickerActiveGroupId(0);
+    expect(invokeMock).not.toHaveBeenCalled();
+
+    invokeMock.mockResolvedValueOnce(undefined);
+    await store.setTickerActiveGroupId(5);
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', {
+      key: 'ticker_active_group_id',
+      value: '5',
+    });
+    expect(store.tickerActiveGroupId).toBe(5);
+  });
+
   it('applyColorScheme 落到 <html data-color-scheme> 上', async () => {
     const store = await load({});
     store.applyColorScheme('us');

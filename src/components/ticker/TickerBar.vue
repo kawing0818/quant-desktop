@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -12,8 +12,13 @@ import { useTickerOverview } from '@/composables/useTickerOverview';
 import { useTickerTurnoverDelta } from '@/composables/useTickerTurnoverDelta';
 import { useTickerNearbyMa } from '@/composables/useTickerNearbyMa';
 import { formatPrice, getQuotePrecision } from '@/utils/format';
-import { nextPageStart, windowItems } from '@/utils/paging';
-import { buildTickerEntries, type TickerEntry } from '@/utils/tickerItems';
+import {
+  buildTickerIndexEntries,
+  buildTickerStockEntries,
+  type TickerEntry,
+} from '@/utils/tickerItems';
+import { computeCappedListHeight } from '@/utils/tickerScroll';
+import { SPARKLINE_CANVAS_HEIGHT, SPARKLINE_CANVAS_WIDTH } from '@/utils/tickerSparkline';
 import TickerSparkline from './TickerSparkline.vue';
 import TickerOverviewStrip from './TickerOverviewStrip.vue';
 
@@ -33,13 +38,10 @@ const showOverview = computed(
 );
 const { summary: marketSummary } = useTickerOverview(showOverview);
 
-const paused = ref(false);
-/** 悬浮详情窗是否处于打开状态：打开期间保持轮播暂停，避免移入图表看盘时背后翻页。 */
+/** 悬浮详情窗是否处于打开状态：已开时缩短切换标的重绘防抖。 */
 const detailVisible = ref(false);
 /** 首次建窗请求在途标记：建窗尚未广播 visible=true 前移出或拖拽也能正确取消弹出。 */
 let detailRequested = false;
-const page = ref(0);
-let cycleTimer: ReturnType<typeof setInterval> | null = null;
 let hoverTimer: ReturnType<typeof setTimeout> | null = null;
 let unlistenDatasource: UnlistenFn | null = null;
 let unlistenWatchlist: UnlistenFn | null = null;
@@ -73,8 +75,13 @@ const tickerAriaLabel = computed(() => {
 const openError = ref(false);
 const OPEN_ERROR_MS = 5000;
 
-/** 每屏展示几只。设置页可配，默认 2。 */
-const perPage = computed(() => settings.tickerItemsPerPage);
+/** 自选区一屏最多展示几只，超出后可滚动。设置页可配，默认 2。 */
+const maxVisibleStocks = computed(() => settings.tickerItemsPerPage);
+
+const sparklinePlaceholderStyle = {
+  width: `${SPARKLINE_CANVAS_WIDTH}px`,
+  height: `${SPARKLINE_CANVAS_HEIGHT}px`,
+};
 
 /**
  * 透明背景是窗口级的视觉效果，而底板画在 #app 上（见 ticker.html），
@@ -106,6 +113,255 @@ watch(
   },
 );
 
+// ── 分组选择（独立于主界面，记住上次选中的分组） ──
+
+const activeGroupId = ref(0);
+const groupTabsEl = ref<HTMLElement | null>(null);
+
+function resolveInitialGroupId(): number {
+  const saved = settings.tickerActiveGroupId;
+  if (saved !== null && watchlist.groups.some((g) => g.id === saved)) {
+    return saved;
+  }
+  if (watchlist.groups.some((g) => g.id === watchlist.defaultGroupId)) {
+    return watchlist.defaultGroupId;
+  }
+  return watchlist.groups[0]?.id ?? 0;
+}
+
+watch(
+  [() => watchlist.groups.map((g) => g.id).join(','), () => settings.tickerActiveGroupId],
+  () => {
+    if (
+      activeGroupId.value === 0 ||
+      !watchlist.groups.some((g) => g.id === activeGroupId.value)
+    ) {
+      activeGroupId.value = resolveInitialGroupId();
+    }
+    void nextTick(scrollActiveGroupTabIntoView);
+  },
+  { immediate: true },
+);
+
+function scrollActiveGroupTabIntoView() {
+  const container = groupTabsEl.value;
+  if (!container) return;
+  const active = container.querySelector<HTMLElement>('.ticker-group-tab.active');
+  if (!active) return;
+  const cRect = container.getBoundingClientRect();
+  const tRect = active.getBoundingClientRect();
+  if (tRect.left < cRect.left) {
+    container.scrollLeft += tRect.left - cRect.left - 4;
+  } else if (tRect.right > cRect.right) {
+    container.scrollLeft += tRect.right - cRect.right + 4;
+  }
+}
+
+function selectGroup(groupId: number) {
+  if (activeGroupId.value === groupId) return;
+  clearHoverTimer();
+  activeGroupId.value = groupId;
+  if (stockListEl.value) {
+    stockListEl.value.scrollTop = 0;
+  }
+  void settings.setTickerActiveGroupId(groupId);
+  void nextTick(() => {
+    scrollActiveGroupTabIntoView();
+    updateStockListCap();
+    rebuildVisibilityObserver();
+  });
+}
+
+function onGroupTabsWheel(e: WheelEvent) {
+  const el = groupTabsEl.value;
+  if (!el || el.scrollWidth <= el.clientWidth) return;
+  const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+  if (delta === 0) return;
+  const next = Math.max(0, Math.min(el.scrollWidth - el.clientWidth, el.scrollLeft + delta));
+  if (next === el.scrollLeft) return;
+  e.preventDefault();
+  el.scrollLeft = next;
+}
+
+// ── 顶部固定指数 + 当前分组自选 ──
+
+const indexEntries = computed<TickerEntry[]>(() =>
+  buildTickerIndexEntries({
+    showIndices: settings.tickerShowIndices,
+    indexCodes: settings.indexCodes,
+    indices: quoteStore.indices,
+    indicesQuoteTime: quoteStore.lastIndicesUpdate,
+  }),
+);
+
+const stockEntries = computed<TickerEntry[]>(() =>
+  buildTickerStockEntries({
+    watchlistItems: watchlist.itemsOfGroup(activeGroupId.value),
+    getQuote: (code, market) => quoteStore.getQuote(code, market),
+    excludeIndexCodes: indexEntries.value.map((e) => e.code),
+  }),
+);
+
+const isStockOverflowing = computed(
+  () => stockEntries.value.length > maxVisibleStocks.value,
+);
+
+// ── 自选滚动区高度封顶 ──
+
+const stockListEl = ref<HTMLElement | null>(null);
+const stockInnerEl = ref<HTMLElement | null>(null);
+const stockListMaxHeight = ref<number | null>(null);
+let stockInnerObserver: ResizeObserver | null = null;
+
+function updateStockListCap() {
+  const inner = stockInnerEl.value;
+  if (!inner) {
+    stockListMaxHeight.value = null;
+    return;
+  }
+  const items = inner.querySelectorAll<HTMLElement>(':scope > .ticker-item');
+  const bottoms: number[] = [];
+  items.forEach((el) => {
+    bottoms.push(el.offsetTop + el.offsetHeight);
+  });
+  stockListMaxHeight.value = computeCappedListHeight(bottoms, maxVisibleStocks.value);
+}
+
+const stockListStyle = computed(() =>
+  stockListMaxHeight.value !== null
+    ? { maxHeight: `${stockListMaxHeight.value}px` }
+    : undefined,
+);
+
+// ── 视口按需拉取（防长分组并发风暴） ──
+
+const observedStockKeys = ref<Set<string>>(new Set());
+let visibilityObserver: IntersectionObserver | null = null;
+
+function rebuildVisibilityObserver() {
+  visibilityObserver?.disconnect();
+  visibilityObserver = null;
+
+  const root = stockListEl.value;
+  const inner = stockInnerEl.value;
+  if (!root || !inner || typeof IntersectionObserver === 'undefined') {
+    observedStockKeys.value = new Set(stockEntries.value.map((e) => e.key));
+    return;
+  }
+
+  const nextVisible = new Set<string>();
+  const initialCount = Math.min(stockEntries.value.length, maxVisibleStocks.value + 2);
+  for (let i = 0; i < initialCount; i++) {
+    nextVisible.add(stockEntries.value[i].key);
+  }
+  observedStockKeys.value = nextVisible;
+
+  visibilityObserver = new IntersectionObserver(
+    (entries) => {
+      const updated = new Set(observedStockKeys.value);
+      let changed = false;
+      for (const entry of entries) {
+        const key = (entry.target as HTMLElement).dataset.tickerKey;
+        if (!key) continue;
+        if (entry.isIntersecting) {
+          if (!updated.has(key)) {
+            updated.add(key);
+            changed = true;
+          }
+        } else if (updated.has(key)) {
+          updated.delete(key);
+          changed = true;
+        }
+      }
+      if (changed) {
+        observedStockKeys.value = updated;
+      }
+    },
+    { root, rootMargin: '60px 0px', threshold: 0 },
+  );
+
+  inner.querySelectorAll<HTMLElement>(':scope > .ticker-item[data-ticker-key]').forEach((el) => {
+    visibilityObserver?.observe(el);
+  });
+}
+
+function isStockActive(key: string): boolean {
+  if (observedStockKeys.value.size === 0) return true;
+  return observedStockKeys.value.has(key);
+}
+
+const activeEntries = computed<TickerEntry[]>(() => [
+  ...indexEntries.value,
+  ...stockEntries.value.filter((item) => isStockActive(item.key)),
+]);
+
+const showChart = computed(
+  () => heightReady.value && settings.tickerChartEnabled,
+);
+
+const showTurnoverDelta = computed(
+  () => heightReady.value && !initFailed.value && !retryHintVisible.value && !openError.value && settings.tickerShowTurnoverDelta,
+);
+const { getDelta } = useTickerTurnoverDelta(showTurnoverDelta, activeEntries);
+
+const nearbyMaMode = computed(() =>
+  heightReady.value && !initFailed.value && !retryHintVisible.value && !openError.value
+    ? settings.tickerNearbyMaMode
+    : 'off',
+);
+const nearbyMaThreshold = computed(() => settings.tickerNearbyMaThreshold);
+const activeDatasource = computed(() => settings.activeDatasource);
+const { getNearbyMa } = useTickerNearbyMa({
+  mode: nearbyMaMode,
+  threshold: nearbyMaThreshold,
+  datasource: activeDatasource,
+  visibleItems: activeEntries,
+});
+
+watch(
+  [
+    () => stockEntries.value.map((e) => e.key).join(','),
+    maxVisibleStocks,
+    showChart,
+    nearbyMaMode,
+    showTurnoverDelta,
+    heightReady,
+  ],
+  async () => {
+    await nextTick();
+    updateStockListCap();
+    rebuildVisibilityObserver();
+  },
+);
+
+watch(stockInnerEl, (el) => {
+  stockInnerObserver?.disconnect();
+  stockInnerObserver = null;
+  if (el && typeof ResizeObserver !== 'undefined') {
+    stockInnerObserver = new ResizeObserver(() => updateStockListCap());
+    stockInnerObserver.observe(el);
+    void nextTick(updateStockListCap);
+  }
+});
+
+function formatItemPrice(item: TickerEntry): string {
+  const precision = item.kind === 'index' ? 2 : getQuotePrecision(item.code, item.price ?? undefined);
+  return formatPrice(item.price, '--', precision);
+}
+
+function formatMaPrice(item: TickerEntry, value: number): string {
+  const precision = item.kind === 'index' ? 2 : getQuotePrecision(item.code, item.price ?? undefined);
+  return value.toFixed(precision);
+}
+
+function formatMaDistance(pct: number): string {
+  if (Math.abs(pct) < 0.005) return '0.00%';
+  const sign = pct > 0 ? '+' : '';
+  return `${sign}${pct.toFixed(2)}%`;
+}
+
+// ── 生命周期与事件监听 ──
+
 onMounted(async () => {
   try {
     await settings.fetchSettings();
@@ -113,12 +369,15 @@ onMounted(async () => {
     // `<html data-theme>` 与本窗口的原生同步一起带过去（见 stores/settings.ts）。
     settings.applyColorScheme(settings.colorScheme);
     await watchlist.fetchWatchlist();
+    activeGroupId.value = resolveInitialGroupId();
     await quoteStore.startListening();
-    startCycle();
     startDatasourceListen();
     startWatchlistListener();
     startSettingsListen();
     startDetailVisListen();
+    await nextTick();
+    updateStockListCap();
+    rebuildVisibilityObserver();
     heightReady.value = true;
   } catch (e) {
     initFailed.value = true;
@@ -132,8 +391,11 @@ onUnmounted(() => {
   clearHoverTimer();
   stopMouseTracking?.();
   clearOpenError();
+  stockInnerObserver?.disconnect();
+  stockInnerObserver = null;
+  visibilityObserver?.disconnect();
+  visibilityObserver = null;
   quoteStore.stopListening();
-  if (cycleTimer) clearInterval(cycleTimer);
   if (unlistenDatasource) unlistenDatasource();
   if (unlistenWatchlist) unlistenWatchlist();
   if (unlistenSettings) unlistenSettings();
@@ -181,99 +443,6 @@ function startDetailVisListen() {
   }).catch((e) => {
     console.error('[TickerBar] Failed to listen ticker-detail-visibility:', e);
   });
-}
-
-let extendedDwellUsed = false;
-
-function startCycle() {
-  if (cycleTimer) clearInterval(cycleTimer);
-  cycleTimer = setInterval(() => {
-    if (paused.value || detailVisible.value) return;
-    // 本屏有触线（L2）标的时多停留一个轮播周期，方便余光注意到并悬停看分时，但不会永久锁死轮播
-    if (hasTouchAlertOnPage.value && !extendedDwellUsed) {
-      extendedDwellUsed = true;
-      return;
-    }
-    extendedDwellUsed = false;
-    page.value = nextPageStart(page.value, tickerItems.value.length, perPage.value);
-  }, settings.tickerRotateSeconds * 1000);
-}
-
-watch(
-  () => settings.tickerRotateSeconds,
-  () => {
-    if (cycleTimer) startCycle();
-  },
-);
-
-/**
- * 播报列表：开启「显示指数」时主界面指数排在自选股前面一起轮播；
- * 自选股顺序取自 store 的 `tickerItems`（按 `ticker_order` 排）。
- */
-const tickerItems = computed<TickerEntry[]>(() =>
-  buildTickerEntries({
-    showIndices: settings.tickerShowIndices,
-    indexCodes: settings.indexCodes,
-    indices: quoteStore.indices,
-    indicesQuoteTime: quoteStore.lastIndicesUpdate,
-    watchlistItems: watchlist.tickerItems,
-    getQuote: (code, market) => quoteStore.getQuote(code, market),
-  }),
-);
-
-watch(
-  [() => tickerItems.value.length, perPage],
-  () => {
-    page.value = 0;
-    extendedDwellUsed = false;
-  },
-);
-
-const visibleItems = computed(() =>
-  windowItems(tickerItems.value, page.value, perPage.value),
-);
-
-const showChart = computed(
-  () => heightReady.value && settings.tickerChartEnabled,
-);
-
-const showTurnoverDelta = computed(
-  () => heightReady.value && !initFailed.value && !retryHintVisible.value && !openError.value && settings.tickerShowTurnoverDelta,
-);
-const { getDelta } = useTickerTurnoverDelta(showTurnoverDelta, visibleItems);
-
-const nearbyMaMode = computed(() =>
-  heightReady.value && !initFailed.value && !retryHintVisible.value && !openError.value
-    ? settings.tickerNearbyMaMode
-    : 'off',
-);
-const nearbyMaThreshold = computed(() => settings.tickerNearbyMaThreshold);
-const activeDatasource = computed(() => settings.activeDatasource);
-const { getNearbyMa } = useTickerNearbyMa({
-  mode: nearbyMaMode,
-  threshold: nearbyMaThreshold,
-  datasource: activeDatasource,
-  visibleItems,
-});
-
-const hasTouchAlertOnPage = computed(() =>
-  visibleItems.value.some((item) => getNearbyMa(item)?.level === 2),
-);
-
-function formatItemPrice(item: TickerEntry): string {
-  const precision = item.kind === 'index' ? 2 : getQuotePrecision(item.code, item.price ?? undefined);
-  return formatPrice(item.price, '--', precision);
-}
-
-function formatMaPrice(item: TickerEntry, value: number): string {
-  const precision = item.kind === 'index' ? 2 : getQuotePrecision(item.code, item.price ?? undefined);
-  return value.toFixed(precision);
-}
-
-function formatMaDistance(pct: number): string {
-  if (Math.abs(pct) < 0.005) return '0.00%';
-  const sign = pct > 0 ? '+' : '';
-  return `${sign}${pct.toFixed(2)}%`;
 }
 
 // ── 悬停详情浮窗 ──
@@ -329,16 +498,15 @@ function onOverviewEnter() {
   }, delay);
 }
 
-function onBarEnter() {
-  paused.value = true;
-}
-
 function onBarLeave() {
-  paused.value = false;
   clearHoverTimer();
   if (detailVisible.value || detailRequested) {
     void invoke('schedule_hide_ticker_detail', { delayMs: HOVER_CLOSE_DELAY_MS }).catch(() => {});
   }
+}
+
+function onStockListScroll() {
+  clearHoverTimer();
 }
 
 const retryHintVisible = ref(false);
@@ -346,6 +514,19 @@ const retryHintVisible = ref(false);
 // ── Dragging ──
 const DRAG_THRESHOLD_PX = 6;
 let isDragging = false;
+let isScrollbarInteraction = false;
+
+function isPointerOnStockScrollbar(e: MouseEvent): boolean {
+  const el = stockListEl.value;
+  if (!el || el.scrollHeight <= el.clientHeight) return false;
+  const rect = el.getBoundingClientRect();
+  return (
+    e.clientY >= rect.top &&
+    e.clientY <= rect.bottom &&
+    e.clientX >= rect.left + el.clientWidth &&
+    e.clientX <= rect.right
+  );
+}
 
 function onMouseDown(e: MouseEvent) {
   if (e.button !== 0) return;
@@ -353,6 +534,18 @@ function onMouseDown(e: MouseEvent) {
   if (detailVisible.value || detailRequested) {
     detailRequested = false;
     void invoke('hide_ticker_detail_now').catch(() => {});
+  }
+  if (isPointerOnStockScrollbar(e)) {
+    isScrollbarInteraction = true;
+    const clearScrollbar = () => {
+      // click 事件在 mouseup 后同步派发，留到下一帧清理以拦住误唤醒主界面
+      setTimeout(() => { isScrollbarInteraction = false; }, 0);
+      document.removeEventListener('mouseup', clearScrollbar);
+      window.removeEventListener('blur', clearScrollbar);
+    };
+    document.addEventListener('mouseup', clearScrollbar);
+    window.addEventListener('blur', clearScrollbar);
+    return;
   }
   e.preventDefault();
   (e.currentTarget as HTMLElement | null)?.blur();
@@ -404,9 +597,8 @@ function clearOpenError() {
 }
 
 async function handleClick(event: MouseEvent | KeyboardEvent) {
-  if (event instanceof MouseEvent && (event.button !== 0 || isDragging)) return;
+  if (event instanceof MouseEvent && (event.button !== 0 || isDragging || isScrollbarInteraction)) return;
   if (initFailed.value) {
-    if (cycleTimer) { clearInterval(cycleTimer); cycleTimer = null; }
     if (unlistenDatasource) { unlistenDatasource(); unlistenDatasource = null; }
     if (unlistenWatchlist) { unlistenWatchlist(); unlistenWatchlist = null; }
     if (unlistenSettings) { unlistenSettings(); unlistenSettings = null; }
@@ -420,13 +612,16 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
       await settings.fetchSettings();
       settings.applyColorScheme(settings.colorScheme);
       await watchlist.fetchWatchlist();
+      activeGroupId.value = resolveInitialGroupId();
       await quoteStore.startListening();
-      startCycle();
       startDatasourceListen();
       startWatchlistListener();
       startSettingsListen();
       startDetailVisListen();
       retryHintVisible.value = false;
+      await nextTick();
+      updateStockListCap();
+      rebuildVisibilityObserver();
       heightReady.value = true;
     } catch (e) {
       initFailed.value = true;
@@ -458,7 +653,6 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
     @keydown.enter="handleClick"
     @keydown.space.prevent="handleClick"
     @mousedown="onMouseDown"
-    @mouseenter="onBarEnter"
     @mouseleave="onBarLeave"
     @click="handleClick"
   >
@@ -487,9 +681,18 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
           :transparent="settings.tickerTransparent"
           @mouseenter="onOverviewEnter"
         />
-        <template v-if="visibleItems.length > 0">
+
+        <!-- 顶部固定指数区 -->
+        <div
+          v-if="indexEntries.length > 0"
+          class="ticker-indices"
+          :class="{
+            'is-transparent': settings.tickerTransparent,
+            'has-following': watchlist.groups.length > 0,
+          }"
+        >
           <div
-            v-for="item in visibleItems"
+            v-for="item in indexEntries"
             :key="item.key"
             class="ticker-item"
             :class="{
@@ -561,9 +764,141 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
               </span>
             </div>
           </div>
-        </template>
-        <div v-else-if="!showOverview" class="ticker-empty">
-          {{ watchlist.items.length === 0 ? '暂无自选' : '暂未设置播报标的' }}
+        </div>
+
+        <!-- 自选分组切换栏 -->
+        <div
+          v-if="watchlist.groups.length > 0"
+          class="ticker-group-bar"
+          :class="{ 'is-transparent': settings.tickerTransparent }"
+          @mouseenter="clearHoverTimer"
+        >
+          <div
+            ref="groupTabsEl"
+            class="ticker-group-tabs"
+            role="tablist"
+            aria-label="切换自选分组"
+            @wheel="onGroupTabsWheel"
+          >
+            <button
+              v-for="g in watchlist.groups"
+              :key="g.id"
+              type="button"
+              role="tab"
+              class="ticker-group-tab"
+              :class="{ active: activeGroupId === g.id }"
+              :aria-selected="activeGroupId === g.id"
+              @mousedown.stop
+              @click.stop="selectGroup(g.id)"
+            >{{ g.name }}</button>
+          </div>
+          <span
+            v-if="stockEntries.length > 0"
+            class="ticker-group-count tabular-nums"
+            :title="isStockOverflowing ? `共 ${stockEntries.length} 只，可上下滚动` : `共 ${stockEntries.length} 只`"
+          >{{ stockEntries.length }}</span>
+        </div>
+
+        <!-- 自选列表区（按条数封顶高度，超出手动滚动） -->
+        <div
+          v-if="stockEntries.length > 0"
+          ref="stockListEl"
+          class="ticker-stock-list"
+          :class="{
+            'is-scrollable': isStockOverflowing,
+            'is-transparent': settings.tickerTransparent,
+          }"
+          :style="stockListStyle"
+          @scroll.passive="onStockListScroll"
+        >
+          <div ref="stockInnerEl" class="ticker-stock-inner">
+            <div
+              v-for="item in stockEntries"
+              :key="item.key"
+              :data-ticker-key="item.key"
+              class="ticker-item"
+              :class="{
+                'with-chart': showChart,
+                'with-ma': Boolean(getNearbyMa(item)),
+                'is-transparent': settings.tickerTransparent,
+              }"
+              @mouseenter="onRowEnter(item)"
+            >
+              <div
+                class="ticker-row"
+                :class="{ 'with-chart': showChart, 'with-delta': showTurnoverDelta }"
+              >
+                <div class="ticker-text">
+                  <div class="ticker-name-row">
+                    <span class="ticker-name">{{ item.name }}</span>
+                    <span
+                      v-if="showChart && showTurnoverDelta && getDelta(item)"
+                      class="ticker-delta tabular-nums"
+                      :class="getDelta(item)!.tone"
+                    >{{ getDelta(item)!.text }}</span>
+                  </div>
+                  <span class="ticker-figures">
+                    <span
+                      v-if="item.price !== null"
+                      class="ticker-price tabular-nums"
+                      :class="item.changePct !== null && item.changePct >= 0 ? 'up' : 'down'"
+                    >{{ formatItemPrice(item) }}</span>
+                    <span v-else class="ticker-na">--</span>
+                    <span
+                      v-if="item.changePct !== null"
+                      class="ticker-change tabular-nums"
+                      :class="item.changePct >= 0 ? 'up' : 'down'"
+                    >{{ item.changePct >= 0 ? '+' : '' }}{{ item.changePct.toFixed(2) }}%</span>
+                    <span
+                      v-if="!showChart && showTurnoverDelta && getDelta(item)"
+                      class="ticker-delta compact-delta tabular-nums"
+                      :class="getDelta(item)!.tone"
+                    >{{ getDelta(item)!.text }}</span>
+                  </span>
+                </div>
+                <TickerSparkline
+                  v-if="showChart && isStockActive(item.key)"
+                  :code="item.code"
+                  :market="item.market"
+                  :chart-style="settings.tickerChartStyle"
+                  :prev-close="item.prevClose"
+                  :price="item.price"
+                  :quote-time="item.quoteTime"
+                />
+                <span
+                  v-else-if="showChart"
+                  class="sparkline-placeholder"
+                  :style="sparklinePlaceholderStyle"
+                  aria-hidden="true"
+                />
+              </div>
+
+              <div
+                v-if="getNearbyMa(item)"
+                class="ticker-ma-row tabular-nums"
+                :class="[
+                  `ma-lv-${getNearbyMa(item)!.level}`,
+                  `ma-${getNearbyMa(item)!.side}`,
+                  `ma-c-${getNearbyMa(item)!.ma.colorIndex}`,
+                ]"
+              >
+                <span class="ma-left">
+                  <span class="ma-bar" aria-hidden="true" />
+                  <span class="ma-name">{{ getNearbyMa(item)!.ma.label }}</span>
+                  <span class="ma-price">{{ formatMaPrice(item, getNearbyMa(item)!.ma.value) }}</span>
+                </span>
+                <span class="ma-pill">
+                  <span class="ma-dist">{{ formatMaDistance(getNearbyMa(item)!.distancePct) }}</span>
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div v-else-if="!showOverview && indexEntries.length === 0" class="ticker-empty">
+          {{ watchlist.items.length === 0 ? '暂无自选' : '当前分组暂无自选' }}
+        </div>
+        <div v-else-if="watchlist.groups.length > 0" class="ticker-empty">
+          当前分组暂无自选
         </div>
       </template>
     </div>
@@ -599,6 +934,116 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   justify-content: center;
   padding: var(--space-1) var(--space-2);
 }
+
+/* ── 顶部固定指数区 ── */
+.ticker-indices {
+  display: flex;
+  flex-direction: column;
+}
+.ticker-indices.has-following {
+  padding-bottom: 4px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--color-border-0);
+}
+.ticker-indices.is-transparent.has-following {
+  border-bottom-color: rgba(128, 128, 128, 0.28);
+}
+
+/* ── 分组切换栏 ── */
+.ticker-group-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 3px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--color-border-0);
+}
+.ticker-group-bar.is-transparent {
+  border-bottom-color: rgba(128, 128, 128, 0.24);
+}
+.ticker-group-tabs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+.ticker-group-tabs::-webkit-scrollbar {
+  display: none;
+}
+.ticker-group-tab {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--color-text-tertiary);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  line-height: 15px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--transition-fast), background var(--transition-fast);
+}
+.ticker-group-tab:hover {
+  color: var(--color-text-primary);
+  background: var(--color-bg-elevated);
+}
+.ticker-group-tab.active {
+  color: var(--color-accent);
+  background: var(--color-accent-dim);
+  font-weight: var(--font-weight-medium);
+}
+.ticker-group-count {
+  flex-shrink: 0;
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+  color: var(--color-text-tertiary);
+  line-height: 15px;
+}
+
+/* ── 自选滚动区 ── */
+.ticker-stock-list {
+  overflow-x: hidden;
+  overflow-y: visible;
+}
+.ticker-stock-list.is-scrollable {
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  padding-right: 2px;
+}
+.ticker-stock-list.is-scrollable::-webkit-scrollbar {
+  width: 4px;
+}
+.ticker-stock-list.is-scrollable::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ticker-stock-list.is-scrollable::-webkit-scrollbar-thumb {
+  background: var(--color-border-1);
+  border-radius: 9999px;
+}
+.ticker-stock-list.is-scrollable::-webkit-scrollbar-thumb:hover {
+  background: var(--color-text-tertiary);
+}
+.ticker-stock-list.is-transparent.is-scrollable::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.38);
+}
+.ticker-stock-inner {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.sparkline-placeholder {
+  display: block;
+  flex: none;
+  pointer-events: none;
+}
+
 .ticker-item {
   display: flex;
   flex-direction: column;
@@ -840,6 +1285,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   font-size: var(--text-xs);
   text-align: center;
   width: 100%;
+  padding: 2px 0;
 }
 .ticker-error-row {
   justify-content: center;

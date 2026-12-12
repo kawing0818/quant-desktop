@@ -1,8 +1,9 @@
-// src/utils/tickerItems.ts — 行情条轮播列表组装（主界面指数 + 自选股）
+// src/utils/tickerItems.ts — 行情条条目组装（顶部固定指数 + 当前分组自选股）
 //
-// 拆成纯函数方便单测：指数按主界面 `indexCodes` 顺序排在自选股前面，
-// 与自选股共享同一轮播队列；若用户恰好把某只指数也加进了自选，按去除 `s_`
-// 前缀后的规范代码去重（指数项优先），避免同一屏出现两行相同标的。
+// 指数与自选股分两区展示：指数按主界面 `indexCodes` 顺序固定在顶部，
+// 自选股按当前选中分组的组内顺序展示。开启固定指数时，若当前分组里恰好
+// 也加了同一只指数，按去除 `s_` 前缀后的规范代码去重（固定指数优先），
+// 避免上下两区重复出现同一标的。
 import type { IndexQuote, Quote, WatchItem } from '@/types';
 import { formatIndexCode } from './format';
 
@@ -22,47 +23,57 @@ export interface TickerEntry {
   prevClose?: number;
 }
 
-export interface BuildTickerEntriesInput {
+export interface BuildTickerIndexEntriesInput {
   showIndices: boolean;
   indexCodes: readonly string[];
   indices: readonly IndexQuote[];
   /** 最近一次实时收到 `indices-updated` 事件的 Unix 秒；0 表示尚无实时推送 */
   indicesQuoteTime?: number;
-  watchlistItems: readonly WatchItem[];
-  getQuote: (code: string, market?: string) => Quote | undefined;
 }
 
-export function buildTickerEntries(input: BuildTickerEntriesInput): TickerEntry[] {
-  const entries: TickerEntry[] = [];
-  const seenNormalized = new Set<string>();
+export interface BuildTickerStockEntriesInput {
+  watchlistItems: readonly WatchItem[];
+  getQuote: (code: string, market?: string) => Quote | undefined;
+  /** 已固定展示的指数代码集合；用于避免同一指数在自选区重复出现 */
+  excludeIndexCodes?: readonly string[];
+}
 
-  if (input.showIndices) {
-    const byCode = new Map(input.indices.map((idx) => [idx.code, idx]));
-    const idxTime =
-      input.indicesQuoteTime && input.indicesQuoteTime > 0
-        ? input.indicesQuoteTime
-        : undefined;
-    for (const code of input.indexCodes) {
-      const idx = byCode.get(code);
-      if (!idx) continue;
-      seenNormalized.add(formatIndexCode(idx.code));
-      entries.push({
-        key: `index:${idx.code}`,
-        kind: 'index',
-        code: idx.code,
-        market: 'CN',
-        name: idx.name,
-        price: idx.price,
-        change: idx.change,
-        changePct: idx.change_pct,
-        quoteTime: idxTime,
-        prevClose: idx.price - idx.change,
-      });
-    }
+export function buildTickerIndexEntries(input: BuildTickerIndexEntriesInput): TickerEntry[] {
+  if (!input.showIndices) return [];
+  const byCode = new Map(input.indices.map((idx) => [idx.code, idx]));
+  const idxTime =
+    input.indicesQuoteTime && input.indicesQuoteTime > 0
+      ? input.indicesQuoteTime
+      : undefined;
+
+  const entries: TickerEntry[] = [];
+  for (const code of input.indexCodes) {
+    const idx = byCode.get(code);
+    if (!idx) continue;
+    entries.push({
+      key: `index:${idx.code}`,
+      kind: 'index',
+      code: idx.code,
+      market: 'CN',
+      name: idx.name,
+      price: idx.price,
+      change: idx.change,
+      changePct: idx.change_pct,
+      quoteTime: idxTime,
+      prevClose: idx.price - idx.change,
+    });
   }
+  return entries;
+}
+
+export function buildTickerStockEntries(input: BuildTickerStockEntriesInput): TickerEntry[] {
+  const excluded = new Set(
+    (input.excludeIndexCodes ?? []).map((code) => formatIndexCode(code)),
+  );
+  const entries: TickerEntry[] = [];
 
   for (const item of input.watchlistItems) {
-    if (seenNormalized.has(formatIndexCode(item.code))) continue;
+    if (excluded.has(formatIndexCode(item.code))) continue;
     const q = input.getQuote(item.code, item.market);
     entries.push({
       key: `stock:${item.market}:${item.code}`,
@@ -77,6 +88,5 @@ export function buildTickerEntries(input: BuildTickerEntriesInput): TickerEntry[
       prevClose: q ? q.price - q.change : undefined,
     });
   }
-
   return entries;
 }

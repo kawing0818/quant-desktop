@@ -130,6 +130,17 @@ describe('派生状态', () => {
     expect(store.groupsOf(99)).toEqual([]);
     expect(store.groupName(2)).toBe('科技');
   });
+
+  it('itemsOfGroup 按指定分组的组内顺序返回标的，并过滤悬空 id', async () => {
+    const store = await load(
+      snapshot(
+        [item(1, 'a'), item(2, 'b'), item(3, 'c')],
+        [group(1, '自选股', [1, 2]), group(2, '科技', [3, 999, 1])],
+      ),
+    );
+    expect(store.itemsOfGroup(2).map((i) => i.code)).toEqual(['c', 'a']);
+    expect(store.itemsOfGroup(99)).toEqual([]);
+  });
 });
 
 describe('IPC 参数拼写', () => {
@@ -203,6 +214,23 @@ describe('IPC 参数拼写', () => {
 
     await store.reorderTicker([3, 1, 2]);
     expect(invokeMock).toHaveBeenCalledWith('reorder_ticker', { ids: [3, 1, 2] });
+  });
+
+  it('reorderGroupMembers 支持显式指定 groupId（设置页跨分组排序）', async () => {
+    const store = await load(
+      snapshot([item(1, 'a'), item(2, 'b')], [group(1, '自选股', [1]), group(2, '科技', [1, 2])]),
+    );
+    store.activeGroupId = 1;
+    invokeMock.mockResolvedValueOnce(undefined);
+    invokeMock.mockResolvedValueOnce(
+      snapshot([item(1, 'a'), item(2, 'b')], [group(1, '自选股', [1]), group(2, '科技', [2, 1])]),
+    );
+
+    await store.reorderGroupMembers([2, 1], 2);
+    expect(invokeMock).toHaveBeenCalledWith('reorder_group_members', {
+      groupId: 2,
+      watchIds: [2, 1],
+    });
   });
 
   it('deleteGroup 返回后端救回的孤儿数', async () => {

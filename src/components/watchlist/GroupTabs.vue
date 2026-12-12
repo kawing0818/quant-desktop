@@ -8,7 +8,7 @@ import { NDropdown } from 'naive-ui';
 import { useWatchlistStore } from '@/stores/watchlist';
 import { GROUP_NAME_MAX_LEN } from '@/utils/prefs';
 import { computeGroupRemovalImpact, type GroupRemovalImpact } from '@/utils/watchGroups';
-import { moveByStep } from '@/utils/dragSort';
+import { computeDropTarget, moveByStep, moveItem } from '@/utils/dragSort';
 import { ChevronLeft, ChevronRight, Plus } from '@lucide/vue';
 import DeleteGroupDialog from './DeleteGroupDialog.vue';
 import type { WatchGroup, WatchItem } from '@/types';
@@ -128,6 +128,50 @@ function moveGroup(index: number, direction: -1 | 1) {
   const next = moveByStep(watchlist.groups.map((g) => g.id), index, direction);
   if (!next) return; // 已在最左 / 最右：跳过 IPC
   void watchlist.reorderGroups(next);
+}
+
+// ── 拖拽排序 ──
+
+const dragIndex = ref<number | null>(null);
+const overIndex = ref<number | null>(null);
+const dropAfter = ref(false);
+const canDragGroups = computed(() => watchlist.groups.length > 1 && editing.value === null);
+
+function onGroupDragStart(index: number, e: DragEvent) {
+  if (!canDragGroups.value) return;
+  dragIndex.value = index;
+  e.dataTransfer?.setData('text/plain', String(watchlist.groups[index].id));
+  if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+}
+
+function onGroupDragOver(index: number, e: DragEvent) {
+  if (!canDragGroups.value || dragIndex.value === null) return;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+  if (index === dragIndex.value) {
+    overIndex.value = null;
+    return;
+  }
+  overIndex.value = index;
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  dropAfter.value = e.clientX > rect.left + rect.width / 2;
+}
+
+function onGroupDrop() {
+  if (dragIndex.value === null || overIndex.value === null) return;
+  const from = dragIndex.value;
+  const to = computeDropTarget(from, overIndex.value, dropAfter.value);
+  if (from !== to) {
+    const next = moveItem(watchlist.groups.map((g) => g.id), from, to);
+    void watchlist.reorderGroups(next);
+  }
+  onGroupDragEnd();
+}
+
+function onGroupDragEnd() {
+  dragIndex.value = null;
+  overIndex.value = null;
+  dropAfter.value = false;
 }
 
 function handleCtxSelect(key: string) {
@@ -364,7 +408,7 @@ watch(
           @wheel="handleTabsWheel"
         >
           <div class="group-tabs" role="tablist" aria-label="自选分组">
-            <template v-for="g in watchlist.groups" :key="g.id">
+            <template v-for="(g, i) in watchlist.groups" :key="g.id">
               <!-- 编辑态：输入框取代标签，Enter 提交 / Esc 取消 / 失焦提交 -->
               <div
                 v-if="editing?.mode === 'rename' && editing.id === g.id"
@@ -388,11 +432,21 @@ watch(
                 type="button"
                 role="tab"
                 :aria-selected="watchlist.activeGroupId === g.id"
-                :class="{ active: watchlist.activeGroupId === g.id }"
-                :title="`${g.name}（双击重命名，右键更多操作）`"
+                :draggable="canDragGroups"
+                :class="{
+                  active: watchlist.activeGroupId === g.id,
+                  dragging: dragIndex === i,
+                  'drop-before': overIndex === i && !dropAfter,
+                  'drop-after': overIndex === i && dropAfter,
+                }"
+                :title="`${g.name}（拖动调序，双击重命名，右键更多操作）`"
                 @click="watchlist.activeGroupId = g.id"
                 @dblclick="startRename(g)"
                 @contextmenu="handleContextMenu($event, g)"
+                @dragstart="onGroupDragStart(i, $event)"
+                @dragover="onGroupDragOver(i, $event)"
+                @drop.prevent="onGroupDrop"
+                @dragend="onGroupDragEnd"
               >
                 {{ g.name }}
                 <span class="cnt">{{ g.watch_ids.length }}</span>
@@ -590,6 +644,15 @@ watch(
   color: var(--color-accent);
   font-weight: var(--font-weight-medium);
   border-bottom-color: var(--color-accent);
+}
+.group-tab.dragging {
+  opacity: 0.4;
+}
+.group-tab.drop-before {
+  box-shadow: inset 2px 0 0 var(--color-accent);
+}
+.group-tab.drop-after {
+  box-shadow: inset -2px 0 0 var(--color-accent);
 }
 .group-tab:focus-visible {
   outline: 2px solid var(--color-accent);

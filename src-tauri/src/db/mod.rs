@@ -89,6 +89,9 @@ pub mod keys {
     /// 一次位移,每次重启都把行情条往上推同样的距离。
     pub const TICKER_HEIGHT: &str = "ticker_height";
 
+    /// 行情条当前选中的自选分组 id（设备本地运行时状态，不进 DEFAULT_SETTINGS 与云同步）。
+    pub const TICKER_ACTIVE_GROUP_ID: &str = "ticker_active_group_id";
+
     /// 一次性迁移的完成标记。内部键,不对用户暴露,因而不在 `DEFAULT_SETTINGS` 里:
     /// 它必须"不存在"才能触发迁移,给它写默认值会让迁移永不执行。
     pub const GROUPS_MIGRATED: &str = "groups_migrated";
