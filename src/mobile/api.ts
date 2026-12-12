@@ -12,6 +12,7 @@ export const STORAGE_KEYS = {
   refreshToken: 'qd_mobile_refresh_token',
   user: 'qd_mobile_user',
   sparklineOverride: 'qd_mobile_sparkline_override',
+  activeGroupName: 'qd_mobile_active_group',
 } as const;
 
 export class ApiError extends Error {

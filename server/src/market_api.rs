@@ -74,6 +74,13 @@ pub struct MobileOverview {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct MobileWatchGroup {
+    pub name: String,
+    /// Ordered stock item keys (`"stock:{market}:{code}"`) belonging to this group.
+    pub keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct MobileTickerFeed {
     pub session: String,
     pub recommended_interval_ms: u64,
@@ -81,6 +88,7 @@ pub struct MobileTickerFeed {
     pub settings: MobileTickerSettings,
     pub overview: Option<MobileOverview>,
     pub items: Vec<MobileTickerItem>,
+    pub groups: Vec<MobileWatchGroup>,
 }
 
 // ── Query Parameters ──
@@ -191,7 +199,6 @@ struct SyncWatchEntry {
     code: String,
     market: String,
     name: String,
-    ticker_enabled: bool,
     ticker_order: i32,
 }
 
@@ -202,6 +209,7 @@ struct ParsedUserFeedPrefs {
     index_codes: Vec<String>,
     ticker_nearby_ma_threshold: f64,
     watch_items: Vec<SyncWatchEntry>,
+    watch_groups: Vec<MobileWatchGroup>,
 }
 
 fn parse_user_feed_prefs(payload: Option<&serde_json::Value>) -> ParsedUserFeedPrefs {
@@ -260,7 +268,7 @@ fn parse_user_feed_prefs(payload: Option<&serde_json::Value>) -> ParsedUserFeedP
 
     let ticker_items_per_page = get_str("ticker_items_per_page")
         .and_then(|s| s.parse::<u32>().ok())
-        .map(|n| n.clamp(1, 10))
+        .map(|n| n.clamp(1, 20))
         .unwrap_or(2);
 
     let ticker_rotate_seconds = get_str("ticker_rotate_seconds")
@@ -304,10 +312,6 @@ fn parse_user_feed_prefs(payload: Option<&serde_json::Value>) -> ParsedUserFeedP
                 .and_then(|n| n.as_str())
                 .unwrap_or(&code)
                 .to_string();
-            let ticker_enabled = v
-                .get("ticker_enabled")
-                .and_then(|b| b.as_bool())
-                .unwrap_or(true);
             let ticker_order = v
                 .get("ticker_order")
                 .and_then(|n| n.as_i64())
@@ -316,14 +320,72 @@ fn parse_user_feed_prefs(payload: Option<&serde_json::Value>) -> ParsedUserFeedP
                 code,
                 market,
                 name,
-                ticker_enabled,
                 ticker_order,
             })
         })
-        .filter(|item| item.ticker_enabled)
         .collect();
 
     watch_items.sort_by_key(|item| item.ticker_order);
+
+    let known_stock_keys: std::collections::HashSet<String> = watch_items
+        .iter()
+        .map(|it| format!("stock:{}:{}", it.market, it.code))
+        .collect();
+
+    let raw_groups = payload
+        .and_then(|p| {
+            p.pointer("/watchlist/groups")
+                .or_else(|| p.get("groups"))
+                .and_then(|v| v.as_array())
+        })
+        .cloned()
+        .unwrap_or_default();
+
+    let mut parsed_groups: Vec<(i32, usize, MobileWatchGroup)> = raw_groups
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, g)| {
+            let name = g.get("name")?.as_str()?.trim().to_string();
+            if name.is_empty() {
+                return None;
+            }
+            let sort_order = g.get("sort_order").and_then(|n| n.as_i64()).unwrap_or(idx as i64) as i32;
+            let keys: Vec<String> = g
+                .get("members")
+                .and_then(|m| m.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|pair| {
+                            let tuple = pair.as_array()?;
+                            let code = tuple.first()?.as_str()?.trim();
+                            let market = tuple.get(1).and_then(|m| m.as_str()).unwrap_or("CN").trim();
+                            if code.is_empty() {
+                                return None;
+                            }
+                            let key = format!("stock:{}:{}", market, code);
+                            known_stock_keys.contains(&key).then_some(key)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some((sort_order, idx, MobileWatchGroup { name, keys }))
+        })
+        .collect();
+
+    parsed_groups.sort_by_key(|(order, idx, _)| (*order, *idx));
+    let mut watch_groups: Vec<MobileWatchGroup> =
+        parsed_groups.into_iter().map(|(_, _, g)| g).collect();
+
+    // 兼容历史快照（无 groups 字段时回落为单一默认分组）
+    if watch_groups.is_empty() && !watch_items.is_empty() {
+        watch_groups.push(MobileWatchGroup {
+            name: "自选股".to_string(),
+            keys: watch_items
+                .iter()
+                .map(|it| format!("stock:{}:{}", it.market, it.code))
+                .collect(),
+        });
+    }
 
     ParsedUserFeedPrefs {
         settings: MobileTickerSettings {
@@ -344,6 +406,7 @@ fn parse_user_feed_prefs(payload: Option<&serde_json::Value>) -> ParsedUserFeedP
         index_codes,
         ticker_nearby_ma_threshold,
         watch_items,
+        watch_groups,
     }
 }
 
@@ -776,6 +839,7 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
         settings: prefs.settings,
         overview,
         items,
+        groups: prefs.watch_groups,
     };
 
     (StatusCode::OK, Json(feed)).into_response()

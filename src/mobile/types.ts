@@ -55,6 +55,11 @@ export interface MobileOverview {
   flat: number;
 }
 
+export interface MobileWatchGroup {
+  name: string;
+  keys: string[];
+}
+
 export interface MobileTickerFeed {
   session: MarketSession;
   recommended_interval_ms: number;
@@ -62,6 +67,7 @@ export interface MobileTickerFeed {
   settings: MobileTickerSettings;
   overview?: MobileOverview | null;
   items: MobileTickerItem[];
+  groups?: MobileWatchGroup[];
 }
 
 export interface AuthUser {

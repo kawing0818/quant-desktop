@@ -7,6 +7,7 @@ import {
   Server,
 } from '@lucide/vue';
 import { ApiError, mobileApi, STORAGE_KEYS } from './api';
+import { formatIndexCode } from '@/utils/format';
 import { syncMobileChartSettings } from './mobileSettingsStore';
 import { createVisibilityPoller, type VisibilityPoller } from './polling';
 import { clearSparklineCache } from './sparklineCache';
@@ -19,6 +20,7 @@ import type {
   MobileTickerFeed,
   MobileTickerItem,
   MobileTickerSettings,
+  MobileWatchGroup,
 } from './types';
 
 const DEFAULT_SETTINGS: MobileTickerSettings = {
@@ -157,6 +159,85 @@ const selectedItem = computed<MobileTickerItem | null>(() => {
   if (!selectedKey.value || !feed.value) return null;
   return feed.value.items.find((i) => i.key === selectedKey.value) ?? null;
 });
+
+// ── 固定指数 + 自选分组展示 ──
+
+const indexItems = computed<MobileTickerItem[]>(() =>
+  (feed.value?.items ?? []).filter((i) => i.kind === 'index'),
+);
+
+const fixedIndexCodeSet = computed<Set<string>>(
+  () => new Set(indexItems.value.map((i) => formatIndexCode(i.code))),
+);
+
+const stockByKey = computed<Map<string, MobileTickerItem>>(() => {
+  const m = new Map<string, MobileTickerItem>();
+  for (const item of feed.value?.items ?? []) {
+    if (item.kind === 'stock') m.set(item.key, item);
+  }
+  return m;
+});
+
+const watchGroups = computed<MobileWatchGroup[]>(() => {
+  const serverGroups = feed.value?.groups;
+  if (serverGroups && serverGroups.length > 0) {
+    return serverGroups;
+  }
+  const stocks = (feed.value?.items ?? []).filter((i) => i.kind === 'stock');
+  if (stocks.length === 0) return [];
+  return [{ name: '自选股', keys: stocks.map((s) => s.key) }];
+});
+
+function loadSavedGroupName(): string {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.activeGroupName) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+const activeGroupName = ref<string>(loadSavedGroupName());
+
+watch(
+  watchGroups,
+  (groups) => {
+    if (groups.length === 0) return;
+    if (!groups.some((g) => g.name === activeGroupName.value)) {
+      activeGroupName.value = groups[0].name;
+    }
+  },
+  { immediate: true },
+);
+
+function selectGroup(name: string): void {
+  activeGroupName.value = name;
+  try {
+    localStorage.setItem(STORAGE_KEYS.activeGroupName, name);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function resolveGroupStocks(group: MobileWatchGroup): MobileTickerItem[] {
+  const byKey = stockByKey.value;
+  const fixedCodes = fixedIndexCodeSet.value;
+  const out: MobileTickerItem[] = [];
+  for (const key of group.keys) {
+    const item = byKey.get(key);
+    if (!item) continue;
+    if (fixedCodes.has(formatIndexCode(item.code))) continue;
+    out.push(item);
+  }
+  return out;
+}
+
+const activeGroup = computed<MobileWatchGroup | null>(() =>
+  watchGroups.value.find((g) => g.name === activeGroupName.value) ?? watchGroups.value[0] ?? null,
+);
+
+const activeGroupStocks = computed<MobileTickerItem[]>(() =>
+  activeGroup.value ? resolveGroupStocks(activeGroup.value) : [],
+);
 
 // ── Polling ──
 let poller: VisibilityPoller | null = null;
@@ -450,25 +531,63 @@ onBeforeUnmount(() => {
           正在加载行情...
         </div>
 
-        <div v-else-if="feed && feed.items.length === 0" class="empty-state">
+        <div v-else-if="feed && indexItems.length === 0 && watchGroups.length === 0" class="empty-state">
           暂无行情标的，请在桌面端添加自选并开启同步
         </div>
 
-        <!-- List Mode -->
-        <div v-else-if="feed" class="ticker-list">
-          <MobileTickerRow
-            v-for="item in feed.items"
-            :key="item.key"
-            :item="item"
-            :session="feed.session"
-            :show-sparkline="showSparkline"
-            :sparkline-style="settings.ticker_chart_style"
-            :show-turnover-delta="settings.ticker_show_turnover_delta"
-            :nearby-ma-mode="settings.ticker_nearby_ma_mode"
-            :theme-key="themeKey"
-            @select="selectedKey = $event.key"
-          />
-        </div>
+        <template v-else-if="feed">
+          <!-- 顶部固定指数区 -->
+          <section v-if="indexItems.length > 0" class="indices-section" aria-label="主要指数">
+            <MobileTickerRow
+              v-for="item in indexItems"
+              :key="item.key"
+              :item="item"
+              :session="feed.session"
+              :show-sparkline="showSparkline"
+              :sparkline-style="settings.ticker_chart_style"
+              :show-turnover-delta="settings.ticker_show_turnover_delta"
+              :nearby-ma-mode="settings.ticker_nearby_ma_mode"
+              :theme-key="themeKey"
+              @select="selectedKey = $event.key"
+            />
+          </section>
+
+          <!-- 自选分组切换栏 -->
+          <div v-if="watchGroups.length > 0" class="group-tabs-bar" role="tablist" aria-label="自选分组">
+            <button
+              v-for="g in watchGroups"
+              :key="g.name"
+              type="button"
+              role="tab"
+              class="group-tab"
+              :class="{ active: activeGroup?.name === g.name }"
+              :aria-selected="activeGroup?.name === g.name"
+              @click="selectGroup(g.name)"
+            >
+              <span>{{ g.name }}</span>
+              <span class="group-tab-cnt tabular-nums">{{ resolveGroupStocks(g).length }}</span>
+            </button>
+          </div>
+
+          <!-- 当前分组自选列表 -->
+          <div v-if="activeGroupStocks.length > 0" class="ticker-list">
+            <MobileTickerRow
+              v-for="item in activeGroupStocks"
+              :key="item.key"
+              :item="item"
+              :session="feed.session"
+              :show-sparkline="showSparkline"
+              :sparkline-style="settings.ticker_chart_style"
+              :show-turnover-delta="settings.ticker_show_turnover_delta"
+              :nearby-ma-mode="settings.ticker_nearby_ma_mode"
+              :theme-key="themeKey"
+              @select="selectedKey = $event.key"
+            />
+          </div>
+          <div v-else-if="activeGroup" class="empty-state empty-group">
+            「{{ activeGroup.name }}」分组下暂无自选
+          </div>
+        </template>
       </main>
 
       <footer v-if="lastUpdatedText" class="feed-footer tabular-nums">
@@ -781,6 +900,63 @@ onBeforeUnmount(() => {
 .ticker-list {
   display: flex;
   flex-direction: column;
+}
+
+.indices-section {
+  display: flex;
+  flex-direction: column;
+  border-bottom: 6px solid var(--color-surface-2);
+}
+
+.group-tabs-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  background: var(--color-surface-1);
+  border-bottom: 1px solid var(--color-border-0);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.group-tabs-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.group-tab {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: none;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.group-tab.active {
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  font-weight: 600;
+}
+
+.group-tab-cnt {
+  font-size: 10px;
+  opacity: 0.78;
+}
+
+.empty-group {
+  padding: 36px 24px;
+  font-size: 13px;
 }
 
 .feed-footer {
