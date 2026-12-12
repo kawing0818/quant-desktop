@@ -3,6 +3,7 @@ import type { MainOverlayType } from '@/types';
 
 defineProps<{
   modelValue: MainOverlayType;
+  compact?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -16,7 +17,7 @@ const overlays: { key: MainOverlayType; label: string }[] = [
 </script>
 
 <template>
-  <div class="main-overlay-switcher" role="tablist" aria-label="主图叠加指标切换">
+  <div class="main-overlay-switcher" :class="{ compact }" role="tablist" aria-label="主图叠加指标切换">
     <button
       v-for="tab in overlays"
       :key="tab.key"
@@ -51,6 +52,12 @@ const overlays: { key: MainOverlayType; label: string }[] = [
   cursor: pointer;
   transition: all var(--transition-fast);
   line-height: 1.4;
+  white-space: nowrap;
+}
+
+.main-overlay-switcher.compact .switcher-tab {
+  padding: 2px 7px;
+  font-size: 11px;
 }
 
 .switcher-tab:hover {

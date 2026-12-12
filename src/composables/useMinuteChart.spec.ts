@@ -6,6 +6,7 @@ import type { VolumeCompareData } from '@/types';
 
 const mocks = vi.hoisted(() => {
   const createdIndicators: Array<{ name: string; paneId: string; yAxisId?: string; extendData?: any }> = [];
+  const registeredIndicators = new Map<string, any>();
   const yAxes: Array<Record<string, any>> = [];
   let autoAxisSeq = 0;
 
@@ -119,13 +120,15 @@ const mocks = vi.hoisted(() => {
       },
     },
   );
-  return { chart, createdIndicators, yAxes };
+  return { chart, createdIndicators, registeredIndicators, yAxes };
 });
 
 vi.mock('klinecharts', () => ({
   init: vi.fn(() => mocks.chart),
   dispose: vi.fn(),
-  registerIndicator: vi.fn(),
+  registerIndicator: vi.fn((def: any) => {
+    mocks.registeredIndicators.set(def.name, def);
+  }),
 }));
 
 const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
@@ -447,5 +450,194 @@ describe('useMinuteChart 今昨成交比双 Y 轴', () => {
     expect(cumAxis.createRange().to).toBeCloseTo(800_000_000 * 1.05, 2);
     expect(ratioAxis.position).toBe('left');
     expect(ratioAxis.createRange().to).toBeCloseTo(1.2 * 1.08, 4);
+  });
+});
+
+describe('useMinuteChart 每小时成交量叠加', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    clearMinuteNearbyMaCache();
+    mocks.createdIndicators.length = 0;
+    mocks.yAxes.length = 0;
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    teardown?.();
+    teardown = null;
+  });
+
+  it('在 minute_volume_pane 叠加 MINUTE_HOURLY_VOL 并计算各小时合计与较昨同小时%', async () => {
+    const multiHourBars = [
+      { time: '2025-12-10 15:00', price: 10.0, volume: 100, avg_price: 10.0 },
+      { time: '2025-12-11 09:31', price: 10.0, volume: 300_000, avg_price: 10.0 },
+      { time: '2025-12-11 10:30', price: 10.1, volume: 700_000, avg_price: 10.05 },
+      { time: '2025-12-11 11:00', price: 10.2, volume: 500_000, avg_price: 10.1 },
+    ];
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_intraday') return multiHourBars;
+      return [];
+    });
+
+    const volumeCompare = ref<VolumeCompareData | null>({
+      date: '2025-12-11',
+      prev_date: '2025-12-10',
+      is_today: false,
+      points: [
+        { hhmm: 1030, today_volume: 1_000_000, prev_volume: 800_000, avg5_volume: null, today_turnover: null, prev_turnover: null },
+        { hhmm: 1100, today_volume: 1_500_000, prev_volume: 1_800_000, avg5_volume: null, today_turnover: null, prev_turnover: null },
+      ],
+      latest_turnover_delta: null,
+      latest_volume_ratio: 1.5 / 1.8,
+      latest_today_turnover: null,
+      latest_prev_turnover: null,
+    });
+
+    const { api } = mountMinuteChart({ volumeCompare });
+    api.initChart();
+    await api.loadData();
+
+    const hourlyInd = mocks.createdIndicators.find(
+      (i) => i.paneId === 'minute_volume_pane' && i.name === 'MINUTE_HOURLY_VOL',
+    );
+    expect(hourlyInd).toBeDefined();
+    expect(hourlyInd!.extendData.slots[0]).toMatchObject({
+      started: true,
+      volume: 1_000_000,
+    });
+    expect(hourlyInd!.extendData.slots[0].changePct).toBeCloseTo(25, 6);
+    expect(hourlyInd!.extendData.slots[1]).toMatchObject({
+      started: true,
+      volume: 500_000,
+    });
+    // 10:30-11:00 今 50万 vs 昨 100万 => -50%
+    expect(hourlyInd!.extendData.slots[1].changePct).toBeCloseTo(-50, 6);
+    expect(hourlyInd!.extendData.slots[2].started).toBe(false);
+    expect(hourlyInd!.extendData.slots[3].started).toBe(false);
+
+    // 成交量副图 Y 轴留出顶部空间容纳图例 + 每小时胶囊
+    const volAxis = mocks.yAxes.find((a) => a.paneId === 'minute_volume_pane');
+    expect(volAxis?.gap).toEqual({ top: 0.45, bottom: 0.02 });
+  });
+
+  it('volumeCompare 异步到达或更新时实时刷新每小时较昨%', async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_intraday') return MINUTE_BARS;
+      return [];
+    });
+
+    const volumeCompare = ref<VolumeCompareData | null>(null);
+    const { api } = mountMinuteChart({ volumeCompare });
+    api.initChart();
+    await api.loadData();
+
+    let hourlyInd = mocks.createdIndicators.find((i) => i.name === 'MINUTE_HOURLY_VOL');
+    expect(hourlyInd?.extendData.slots[0].volume).toBe(220);
+    expect(hourlyInd?.extendData.slots[0].changePct).toBeNull();
+
+    volumeCompare.value = makeVolumeCompare(240, 200);
+    await nextTick();
+
+    hourlyInd = mocks.createdIndicators.find((i) => i.name === 'MINUTE_HOURLY_VOL');
+    expect(hourlyInd?.extendData.slots[0].volume).toBe(240);
+    expect(hourlyInd?.extendData.slots[0].changePct).toBeCloseTo(20, 6);
+  });
+
+  it('5 秒增量自动刷新进入下一小时后，实时刷新每小时胶囊', async () => {
+    vi.useFakeTimers();
+    let callCount = 0;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_intraday') {
+        callCount += 1;
+        return callCount === 1
+          ? MINUTE_BARS
+          : [
+              ...MINUTE_BARS,
+              { time: '2025-12-11 10:31', price: 10.2, volume: 350, avg_price: 10.1 },
+            ];
+      }
+      return [];
+    });
+
+    const { api } = mountMinuteChart();
+    api.initChart();
+    await api.loadData();
+
+    let hourlyInd = mocks.createdIndicators.find((i) => i.name === 'MINUTE_HOURLY_VOL');
+    expect(hourlyInd?.extendData.slots[1].started).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(5000);
+
+    hourlyInd = mocks.createdIndicators.find((i) => i.name === 'MINUTE_HOURLY_VOL');
+    expect(hourlyInd?.extendData.slots[1].started).toBe(true);
+    expect(hourlyInd?.extendData.slots[1].volume).toBe(350);
+  });
+
+  it('draw 在副图本地画布 (0..height) 内绘制分区线与胶囊，不叠加 bounding.top 偏移', async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_intraday') return MINUTE_BARS;
+      return [];
+    });
+
+    const volumeCompare = ref<VolumeCompareData | null>(makeVolumeCompare(240_000, 200_000));
+    const { api } = mountMinuteChart({ volumeCompare });
+    api.initChart();
+    await api.loadData();
+
+    const hourlyInd = mocks.createdIndicators.find((i) => i.name === 'MINUTE_HOURLY_VOL')!;
+    const hourlyDef = mocks.registeredIndicators.get('MINUTE_HOURLY_VOL');
+    expect(hourlyDef?.draw).toBeTypeOf('function');
+
+    const drawnTexts: Array<{ text: string; x: number; y: number }> = [];
+    const lineYs: number[] = [];
+    const fakeCtx: any = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      beginPath: vi.fn(),
+      closePath: vi.fn(),
+      moveTo: vi.fn((_x: number, y: number) => lineYs.push(y)),
+      lineTo: vi.fn((_x: number, y: number) => lineYs.push(y)),
+      arcTo: vi.fn(),
+      stroke: vi.fn(),
+      fill: vi.fn(),
+      setLineDash: vi.fn(),
+      measureText: vi.fn((t: string) => ({ width: t.length * 6 })),
+      fillText: vi.fn((text: string, x: number, y: number) => drawnTexts.push({ text, x, y })),
+    };
+
+    // 模拟真实 klinecharts 副图 bounding：top=266 是 pane 相对外层容器的偏移，画布本体只有 0..72px
+    hourlyDef.draw({
+      ctx: fakeCtx,
+      chart: { getBarSpace: () => ({ bar: 520 / 240 }) },
+      bounding: { left: 0, top: 266, width: 520, height: 72 },
+      indicator: { extendData: hourlyInd.extendData },
+    });
+
+    // 3 条竖向分区线必须画在 [0, 72] 内，不能跑到 y=266+
+    expect(lineYs.length).toBeGreaterThanOrEqual(6);
+    for (const y of lineYs) {
+      expect(y).toBeGreaterThanOrEqual(0);
+      expect(y).toBeLessThanOrEqual(72);
+    }
+
+    // 第 1 小时胶囊的成交量与较昨% 都必须落在本地画布 [0, 72] 内
+    expect(drawnTexts.some((t) => t.text === '2400手')).toBe(true);
+    expect(drawnTexts.some((t) => t.text === '+20%')).toBe(true);
+    for (const t of drawnTexts) {
+      expect(t.y).toBeGreaterThan(20);
+      expect(t.y).toBeLessThan(72);
+    }
+
+    // 同时守住 VOL_COMPARE_RATIO 的 1.000 虚线基准线同样使用本地画布坐标
+    const ratioDef = mocks.registeredIndicators.get('VOL_COMPARE_RATIO');
+    const ratioMoveYs: number[] = [];
+    ratioDef.draw({
+      ctx: { ...fakeCtx, moveTo: vi.fn((_x: number, y: number) => ratioMoveYs.push(y)), lineTo: vi.fn() },
+      bounding: { left: 0, top: 340, width: 520, height: 86 },
+      yAxis: { convertToPixel: () => 42 },
+      indicator: { extendData: {} },
+    });
+    expect(ratioMoveYs).toEqual([42.5]);
   });
 });

@@ -314,6 +314,8 @@ pub struct TickerDetailState {
     pub target: std::sync::Mutex<Option<TickerDetailTarget>>,
     pub visible: std::sync::atomic::AtomicBool,
     pub hide_generation: AtomicU64,
+    /// 上一次应用到 `ticker-detail` 的逻辑尺寸（宽 × 高），用于在双图/单图切换时按需调整尺寸。
+    pub last_size: std::sync::Mutex<(u32, u32)>,
     /// 串行化窗口懒创建与显示，避免首次建窗期间连续悬停触发重复建窗。
     pub op_lock: tokio::sync::Mutex<()>,
 }
@@ -324,14 +326,88 @@ impl TickerDetailState {
             target: std::sync::Mutex::new(None),
             visible: std::sync::atomic::AtomicBool::new(false),
             hide_generation: AtomicU64::new(0),
+            last_size: std::sync::Mutex::new((0, 0)),
             op_lock: tokio::sync::Mutex::new(()),
         }
     }
 }
 
-/// 悬浮详情窗默认逻辑尺寸（宽 × 高）。
-pub const TICKER_DETAIL_WIDTH: u32 = 560;
-pub const TICKER_DETAIL_HEIGHT: u32 = 420;
+/// 悬浮详情窗逻辑尺寸（宽 × 高）：双图模式（左日K + 右分时）与单图模式。
+pub const TICKER_DETAIL_DUAL_WIDTH: u32 = 1160;
+pub const TICKER_DETAIL_DUAL_HEIGHT: u32 = 500;
+pub const TICKER_DETAIL_SINGLE_WIDTH: u32 = 560;
+pub const TICKER_DETAIL_SINGLE_HEIGHT: u32 = 420;
+
+/// 解析浮窗双图开关：仅 `"0"` 为单图，缺键或坏值均按默认双图。
+fn parse_ticker_detail_dual(raw: Option<&str>) -> bool {
+    raw.map(|v| v != "0").unwrap_or(true)
+}
+
+fn ticker_detail_size_for(dual: bool) -> (u32, u32) {
+    if dual {
+        (TICKER_DETAIL_DUAL_WIDTH, TICKER_DETAIL_DUAL_HEIGHT)
+    } else {
+        (TICKER_DETAIL_SINGLE_WIDTH, TICKER_DETAIL_SINGLE_HEIGHT)
+    }
+}
+
+fn should_ticker_detail_dual(db: &Database) -> bool {
+    let raw = db
+        .get_setting(keys::TICKER_HOVER_DETAIL_DUAL)
+        .ok()
+        .flatten();
+    parse_ticker_detail_dual(raw.as_deref())
+}
+
+/// 统一调整 `ticker-detail` 尺寸并相对行情条定位：
+/// - 变大时先定位再放大，避免旧位置放大瞬间右/下边缘越出屏幕；
+/// - 变小时先缩小再定位，避免缩小时在旧宽坐标闪一帧。
+fn apply_ticker_detail_geometry(
+    app: &tauri::AppHandle,
+    popup: &tauri::WebviewWindow,
+    state: &TickerDetailState,
+    target_size: (u32, u32),
+    always_reposition: bool,
+) {
+    let prev_size = {
+        let mut guard = state.last_size.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = *guard;
+        *guard = target_size;
+        prev
+    };
+    let size_changed = prev_size != target_size;
+    let growing = target_size.0 > prev_size.0 || target_size.1 > prev_size.1;
+    let ticker = app.get_webview_window("ticker");
+
+    if size_changed && growing {
+        if let Some(ref ticker) = ticker {
+            window_bounds::position_popover_near(ticker, popup, target_size);
+        }
+        set_ticker_size(popup, target_size.0, target_size.1);
+    } else {
+        if size_changed {
+            set_ticker_size(popup, target_size.0, target_size.1);
+        }
+        if size_changed || always_reposition {
+            if let Some(ref ticker) = ticker {
+                window_bounds::position_popover_near(ticker, popup, target_size);
+            }
+        }
+    }
+}
+
+/// 动态切换悬浮详情窗单/双图尺寸并重新定位。
+pub fn resize_ticker_detail(app: &tauri::AppHandle, dual: bool) -> Result<(), String> {
+    let state = app.state::<Arc<TickerDetailState>>();
+    let target_size = ticker_detail_size_for(dual);
+    if let Some(popup) = app.get_webview_window("ticker-detail") {
+        apply_ticker_detail_geometry(app, &popup, &state, target_size, true);
+    } else {
+        let mut guard = state.last_size.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = target_size;
+    }
+    Ok(())
+}
 
 /// 懒创建（首次悬停）并显示/更新 `ticker-detail` 悬浮窗。
 ///
@@ -355,10 +431,14 @@ pub async fn show_ticker_detail(
         return Ok(());
     }
 
-    let popup = if let Some(existing) = app.get_webview_window("ticker-detail") {
-        existing
+    let db = app.state::<Arc<Database>>();
+    let target_size = ticker_detail_size_for(should_ticker_detail_dual(&db));
+
+    let (popup, newly_created) = if let Some(existing) = app.get_webview_window("ticker-detail") {
+        (existing, false)
     } else {
         let app_handle = app.clone();
+        let (init_w, init_h) = target_size;
         // WebviewWindowBuilder::build 会阻塞等待主线程建好 WebView2，丢进 blocking 池。
         let win = tauri::async_runtime::spawn_blocking(move || {
             tauri::WebviewWindowBuilder::new(
@@ -367,7 +447,7 @@ pub async fn show_ticker_detail(
                 tauri::WebviewUrl::App("ticker-detail.html".into()),
             )
             .title("QuantDesktop Detail")
-            .inner_size(TICKER_DETAIL_WIDTH as f64, TICKER_DETAIL_HEIGHT as f64)
+            .inner_size(init_w as f64, init_h as f64)
             .decorations(false)
             .always_on_top(true)
             .skip_taskbar(true)
@@ -386,20 +466,24 @@ pub async fn show_ticker_detail(
         {
             let _ = win.set_shadow(false);
         }
-        set_ticker_size(&win, TICKER_DETAIL_WIDTH, TICKER_DETAIL_HEIGHT);
-        win
+        set_ticker_size(&win, target_size.0, target_size.1);
+        {
+            let mut guard = state.last_size.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = target_size;
+        }
+        (win, true)
     };
 
     if state.hide_generation.load(Ordering::SeqCst) != my_gen {
         return Ok(());
     }
 
-    if let Some(ticker) = app.get_webview_window("ticker") {
-        window_bounds::position_popover_near(
-            &ticker,
-            &popup,
-            (TICKER_DETAIL_WIDTH, TICKER_DETAIL_HEIGHT),
-        );
+    if newly_created {
+        if let Some(ticker) = app.get_webview_window("ticker") {
+            window_bounds::position_popover_near(&ticker, &popup, target_size);
+        }
+    } else {
+        apply_ticker_detail_geometry(app, &popup, &state, target_size, true);
     }
 
     let was_visible = state.visible.swap(true, Ordering::SeqCst);
@@ -1231,6 +1315,7 @@ pub fn run() {
             commands::window::set_ticker_size,
             commands::window::set_window_theme,
             commands::window::show_ticker_detail,
+            commands::window::resize_ticker_detail,
             commands::window::schedule_hide_ticker_detail,
             commands::window::cancel_hide_ticker_detail,
             commands::window::hide_ticker_detail_now,
@@ -1408,6 +1493,39 @@ mod tests {
 
         db.set_setting(keys::SILENT_START, "1").unwrap();
         assert!(should_silent_start(&db));
+
+        drop(db);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn parse_ticker_detail_dual_defaults_on_for_missing_and_bad_values() {
+        assert!(parse_ticker_detail_dual(None), "缺键按默认双图");
+        assert!(parse_ticker_detail_dual(Some("1")));
+        assert!(!parse_ticker_detail_dual(Some("0")));
+        assert!(parse_ticker_detail_dual(Some("bogus")), "坏值退回默认双图");
+        assert_eq!(
+            ticker_detail_size_for(true),
+            (TICKER_DETAIL_DUAL_WIDTH, TICKER_DETAIL_DUAL_HEIGHT)
+        );
+        assert_eq!(
+            ticker_detail_size_for(false),
+            (TICKER_DETAIL_SINGLE_WIDTH, TICKER_DETAIL_SINGLE_HEIGHT)
+        );
+    }
+
+    #[test]
+    fn should_ticker_detail_dual_reads_setting_from_db() {
+        let dir = temp_path("ticker-detail-dual");
+        let db = Database::open(dir.clone()).unwrap();
+
+        assert!(should_ticker_detail_dual(&db), "新库默认启用双图浮窗");
+
+        db.set_setting(keys::TICKER_HOVER_DETAIL_DUAL, "0").unwrap();
+        assert!(!should_ticker_detail_dual(&db));
+
+        db.set_setting(keys::TICKER_HOVER_DETAIL_DUAL, "1").unwrap();
+        assert!(should_ticker_detail_dual(&db));
 
         drop(db);
         std::fs::remove_dir_all(&dir).ok();

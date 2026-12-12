@@ -281,13 +281,18 @@ describe('派生配置的解析与兜底', () => {
     });
   });
 
-  it('ticker_show_indices / ticker_show_overview / ticker_hover_detail / ticker_show_turnover_delta / ticker_hotkey 默认值与写入', async () => {
+  it('ticker_show_indices / ticker_show_overview / ticker_hover_detail / ticker_hover_detail_dual / ticker_show_turnover_delta / ticker_hotkey 默认值与写入', async () => {
     const def = await load({});
     expect(def.tickerShowIndices).toBe(false);
     expect(def.tickerShowOverview).toBe(false);
     expect(def.tickerHoverDetail).toBe(true);
+    expect(def.tickerHoverDetailDual).toBe(true);
     expect(def.tickerShowTurnoverDelta).toBe(false);
     expect(def.tickerHotkey).toBe('');
+
+    expect((await load({ ticker_hover_detail_dual: '0' })).tickerHoverDetailDual).toBe(false);
+    expect((await load({ ticker_hover_detail_dual: '1' })).tickerHoverDetailDual).toBe(true);
+    expect((await load({ ticker_hover_detail_dual: 'bogus' })).tickerHoverDetailDual).toBe(true);
 
     invokeMock.mockResolvedValue(undefined);
     emitMock.mockClear();
@@ -303,6 +308,11 @@ describe('派生配置的解析与兜底', () => {
     await def.setTickerHoverDetail(false);
     expect(invokeMock).toHaveBeenCalledWith('set_setting', { key: 'ticker_hover_detail', value: '0' });
     expect(def.tickerHoverDetail).toBe(false);
+
+    await def.setTickerHoverDetailDual(false);
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', { key: 'ticker_hover_detail_dual', value: '0' });
+    expect(def.tickerHoverDetailDual).toBe(false);
+    expect(emitMock).toHaveBeenCalledWith('settings-changed', { key: 'ticker_hover_detail_dual', value: '0' });
 
     await def.setTickerShowTurnoverDelta(true);
     expect(invokeMock).toHaveBeenCalledWith('set_setting', { key: 'ticker_show_turnover_delta', value: '1' });

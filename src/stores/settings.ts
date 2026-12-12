@@ -144,6 +144,10 @@ export const useSettingsStore = defineStore('settings', () => {
   const tickerHoverDetail = computed(() =>
     parseBool(settings.value['ticker_hover_detail'], true));
 
+  /** 悬停详情浮窗是否采用左右并排双图（分时 + 日K）。默认开。 */
+  const tickerHoverDetailDual = computed(() =>
+    parseBool(settings.value['ticker_hover_detail_dual'], true));
+
   /** 行情条每行是否显示较昨日同期的放量/缩量资金。默认关。 */
   const tickerShowTurnoverDelta = computed(() =>
     parseBool(settings.value['ticker_show_turnover_delta'], false));
@@ -293,6 +297,10 @@ export const useSettingsStore = defineStore('settings', () => {
 
   async function setTickerHoverDetail(v: boolean) {
     await setSetting('ticker_hover_detail', v ? '1' : '0');
+  }
+
+  async function setTickerHoverDetailDual(v: boolean) {
+    await setSetting('ticker_hover_detail_dual', v ? '1' : '0');
   }
 
   async function setTickerShowTurnoverDelta(v: boolean) {
@@ -482,7 +490,7 @@ export const useSettingsStore = defineStore('settings', () => {
     tickerClickWakes,
     tickerItemsPerPage, tickerChartEnabled, tickerChartStyle, watchlistColumns, watchlistDefaultSort,
     tickerKeepInScreen, tickerRotateSeconds, tickerHotkey,
-    tickerShowIndices, tickerShowOverview, tickerHoverDetail, tickerShowTurnoverDelta,
+    tickerShowIndices, tickerShowOverview, tickerHoverDetail, tickerHoverDetailDual, tickerShowTurnoverDelta,
     tickerNearbyMaMode, tickerNearbyMaThreshold,
     colorScheme, minuteShowNearbyMa, bossKey,
     // 动作
@@ -492,7 +500,7 @@ export const useSettingsStore = defineStore('settings', () => {
     setTickerTransparent, setTickerClickWakes, setTickerItemsPerPage, setTickerChartEnabled,
     setTickerRotateSeconds,
     setTickerChartStyle, setTickerKeepInScreen, setTickerHotkey,
-    setTickerShowIndices, setTickerShowOverview, setTickerHoverDetail, setTickerShowTurnoverDelta,
+    setTickerShowIndices, setTickerShowOverview, setTickerHoverDetail, setTickerHoverDetailDual, setTickerShowTurnoverDelta,
     setTickerNearbyMaMode, setTickerNearbyMaThreshold,
     setWatchlistColumns,
     setWatchlistDefaultSort, setColorScheme, setMinuteShowNearbyMa, setBossKey,

@@ -6,6 +6,10 @@ import { NDropdown } from 'naive-ui';
 
 const props = defineProps<{
   modelValue: PeriodType;
+  /** 双图模式右栏固定看 K 线时隐藏「分时」页签 */
+  hideMinute?: boolean;
+  /** 紧凑模式（用于 460px 双图浮窗右栏，确保周期 + 主/副图切换单行放下） */
+  compact?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -21,6 +25,10 @@ const tabs: { key: PeriodType; label: string }[] = [
   { key: 'weekly', label: '周K' },
   { key: 'monthly', label: '月K' },
 ];
+
+const visibleTabs = computed(() =>
+  props.hideMinute ? tabs.filter((t) => t.key !== 'minute') : tabs
+);
 
 const minuteOptions: { key: PeriodType; label: string }[] = [
   { key: '1min', label: '1分' },
@@ -60,9 +68,9 @@ function handleMinuteSelect(key: string) {
 </script>
 
 <template>
-  <div class="chart-switcher" role="tablist" aria-label="图表类型切换">
+  <div class="chart-switcher" :class="{ compact }" role="tablist" aria-label="图表类型切换">
     <button
-      v-for="tab in tabs"
+      v-for="tab in visibleTabs"
       :key="tab.key"
       role="tab"
       :aria-selected="modelValue === tab.key"
@@ -113,6 +121,11 @@ function handleMinuteSelect(key: string) {
   cursor: pointer;
   transition: all var(--transition-fast);
   line-height: 1.4;
+  white-space: nowrap;
+}
+.chart-switcher.compact .switcher-tab {
+  padding: 2px 7px;
+  font-size: 11px;
 }
 .switcher-tab:hover {
   color: var(--color-text-secondary);

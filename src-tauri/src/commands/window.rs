@@ -81,6 +81,15 @@ pub async fn show_ticker_detail(
     })
 }
 
+/// 悬浮详情窗单/双图切换时按新尺寸重设大小并相对行情条重新定位。
+#[tauri::command]
+pub fn resize_ticker_detail(app: tauri::AppHandle, dual: bool) -> Result<(), String> {
+    crate::resize_ticker_detail(&app, dual).map_err(|e| {
+        log::warn!("[window] resize_ticker_detail({}) failed: {}", dual, e);
+        e
+    })
+}
+
 /// 延时隐藏悬浮详情窗（供指针跨出行情条/浮窗时留出移入间隙）。
 #[tauri::command]
 pub fn schedule_hide_ticker_detail(app: tauri::AppHandle, delay_ms: u64) {

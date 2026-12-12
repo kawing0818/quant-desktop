@@ -52,6 +52,8 @@ pub mod keys {
     pub const TICKER_SHOW_OVERVIEW: &str = "ticker_show_overview";
     /// 悬停行情条标的时是否弹出分时/K 线浮窗（默认 "1"）。
     pub const TICKER_HOVER_DETAIL: &str = "ticker_hover_detail";
+    /// 悬停浮窗是否采用左右并排双图（左分时 + 右日K，默认 "1"）；"0" 为单图。
+    pub const TICKER_HOVER_DETAIL_DUAL: &str = "ticker_hover_detail_dual";
     /// 行情条每行是否显示较昨日同期的放量/缩量资金（默认 "0"）。
     pub const TICKER_SHOW_TURNOVER_DELTA: &str = "ticker_show_turnover_delta";
     /// 行情条最近日线均线显示模式：off（关）/ nearby（仅靠近时）/ always（始终显示）。默认 "off"。
@@ -413,8 +415,9 @@ impl Database {
         // 行情条默认只播自选股，指数与市场概览按需开启。
         (keys::TICKER_SHOW_INDICES, "0"),
         (keys::TICKER_SHOW_OVERVIEW, "0"),
-        // 悬停股票/指数默认弹出紧凑图表浮窗。
+        // 悬停股票/指数默认弹出紧凑图表浮窗，默认左右并排双图（分时 + 日K）。
         (keys::TICKER_HOVER_DETAIL, "1"),
+        (keys::TICKER_HOVER_DETAIL_DUAL, "1"),
         // 行情条默认不显示单标的放量/缩量资金，按需开启以节省非必要请求。
         (keys::TICKER_SHOW_TURNOVER_DELTA, "0"),
         // 行情条最近日线均线警示：默认关闭，按需开启「仅靠近时 / 始终显示」；默认警示阈值 2%。
@@ -1960,6 +1963,7 @@ mod tests {
                 "ticker_show_indices",
                 "ticker_show_overview",
                 "ticker_hover_detail",
+                "ticker_hover_detail_dual",
                 "ticker_show_turnover_delta",
                 "ticker_nearby_ma_mode",
                 "ticker_nearby_ma_threshold",
@@ -2011,6 +2015,7 @@ mod tests {
             keys::TICKER_SHOW_INDICES,
             keys::TICKER_SHOW_OVERVIEW,
             keys::TICKER_HOVER_DETAIL,
+            keys::TICKER_HOVER_DETAIL_DUAL,
             keys::TICKER_SHOW_TURNOVER_DELTA,
             keys::MINUTE_SHOW_NEARBY_MA,
         ] {

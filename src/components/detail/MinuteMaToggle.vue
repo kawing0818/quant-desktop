@@ -5,6 +5,10 @@ import { useSettingsStore } from '@/stores/settings';
 
 const settings = useSettingsStore();
 
+defineProps<{
+  compact?: boolean;
+}>();
+
 function toggle() {
   void settings.setMinuteShowNearbyMa(!settings.minuteShowNearbyMa);
 }
@@ -15,7 +19,7 @@ function toggle() {
     type="button"
     role="switch"
     class="minute-ma-toggle"
-    :class="{ active: settings.minuteShowNearbyMa }"
+    :class="{ active: settings.minuteShowNearbyMa, compact }"
     :aria-checked="settings.minuteShowNearbyMa"
     title="在分时图上标出离当前价格最近的上下两条日线均线（MA5/10/20/60/120）"
     @click="toggle"
@@ -37,6 +41,11 @@ function toggle() {
   transition: all var(--transition-fast);
   line-height: 1.4;
   white-space: nowrap;
+}
+
+.minute-ma-toggle.compact {
+  padding: 4px 8px;
+  font-size: 11px;
 }
 
 .minute-ma-toggle:hover {

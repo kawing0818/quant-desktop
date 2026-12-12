@@ -5,6 +5,7 @@ import type { KLineData, PeriodType, SubIndicatorType, MainOverlayType } from '@
 import { useSettingsStore } from '@/stores/settings';
 import { subPaneHeight } from '@/utils/paneSize';
 import { DAILY_MA_PERIODS } from '@/utils/nearbyMa';
+import { fetchDailyKlineFresh } from '@/utils/dailyKlineCache';
 import { minuteKSpan } from './minutePeriod';
 import { useChartCore } from './useChartCore';
 
@@ -334,11 +335,15 @@ export function useChart(options: {
     hasMoreForward.value = true;
 
     try {
-      const data = await invoke<KLineData[]>('get_kline', {
-        code: unref(options.code),
-        market: unref(options.market),
-        period: period,
-      });
+      const code = unref(options.code);
+      const market = unref(options.market);
+      const data = period === 'daily'
+        ? await fetchDailyKlineFresh(settings.activeDatasource, code, market)
+        : await invoke<KLineData[]>('get_kline', {
+            code,
+            market,
+            period: period,
+          });
       if (signal.aborted) return;
 
       if (data.length) {

@@ -30,6 +30,18 @@ import {
 } from '@/utils/nearbyMa';
 import { minuteSubPaneHeights, subPaneHeight } from '@/utils/paneSize';
 import { attachVolumeCompare, calcCompareAxisBounds, type VolumeCompareFields } from '@/utils/volumeCompare';
+import {
+  computeHourlyVolumes,
+  formatHourlyChangePct,
+  hourlyPartitionCoords,
+  type HourlyVolumeSlot,
+} from '@/utils/hourlyVolume';
+import {
+  clearDailyKlineCache,
+  fetchDailyKlineCached,
+  invalidateDailyKlineCache,
+  readFreshDailyKlineCache,
+} from '@/utils/dailyKlineCache';
 import { useChartCore } from './useChartCore';
 
 const CANDLE_PANE = 'candle_pane';
@@ -39,6 +51,8 @@ const AVG_PRICE_INDICATOR = 'MINUTE_AVG_PRICE';
 const NEARBY_MA_INDICATOR = 'MINUTE_NEARBY_MA';
 /** 成交量副图 pane — 与 K 线的 sub_indicator_pane 分开，互不干扰 */
 const VOLUME_PANE_ID = 'minute_volume_pane';
+/** 成交量副图上的 4 小时分区线与每小时成交量叠加指标 */
+const HOURLY_VOL_INDICATOR = 'MINUTE_HOURLY_VOL';
 /** 今昨成交比副图 pane — 排在成交量副图下方 */
 const COMPARE_PANE_ID = 'minute_volume_compare_pane';
 const COMPARE_CUM_INDICATOR = 'VOL_COMPARE_CUM';
@@ -46,64 +60,13 @@ const COMPARE_RATIO_INDICATOR = 'VOL_COMPARE_RATIO';
 const COMPARE_CUM_AXIS_ID = 'minute_compare_cum';
 const COMPARE_RATIO_AXIS_ID = 'minute_compare_ratio';
 
-/** 日 K 线缓存（模块级）：切回分时或行情条浮窗反复悬停同一标的时免重复 IPC */
-const DAILY_CACHE_TTL_MS = 30 * 60_000;
-const DAILY_CACHE_MAX = 64;
-const dailyBarsCache = new Map<string, { bars: KLineData[]; fetchedAt: number }>();
-const dailyBarsInflight = new Map<string, Promise<KLineData[]>>();
-
-/** 供单测在用例间清理日 K 缓存 */
+/** 供单测在用例间清理共享日 K 缓存 */
 export function clearMinuteNearbyMaCache() {
-  dailyBarsCache.clear();
-  dailyBarsInflight.clear();
+  clearDailyKlineCache();
 }
 
 function dailyCacheKey(datasource: string, market: string, code: string): string {
   return `${datasource}:${market}:${code}`;
-}
-
-function readFreshDailyCache(key: string): KLineData[] | null {
-  const entry = dailyBarsCache.get(key);
-  if (!entry) return null;
-  if (Date.now() - entry.fetchedAt > DAILY_CACHE_TTL_MS) {
-    dailyBarsCache.delete(key);
-    return null;
-  }
-  return entry.bars;
-}
-
-function fetchDailyBarsCached(datasource: string, code: string, market: string): Promise<KLineData[]> {
-  const key = dailyCacheKey(datasource, market, code);
-  const cached = readFreshDailyCache(key);
-  if (cached) return Promise.resolve(cached);
-
-  const pending = dailyBarsInflight.get(key);
-  if (pending) return pending;
-
-  const req = invoke<KLineData[]>('get_kline', {
-    code,
-    market,
-    period: 'daily',
-    count: 150,
-  })
-    .then((bars) => {
-      const list = Array.isArray(bars) ? bars : [];
-      if (list.length > 0) {
-        dailyBarsCache.set(key, { bars: list, fetchedAt: Date.now() });
-        while (dailyBarsCache.size > DAILY_CACHE_MAX) {
-          const oldest = dailyBarsCache.keys().next().value;
-          if (oldest === undefined) break;
-          dailyBarsCache.delete(oldest);
-        }
-      }
-      return list;
-    })
-    .finally(() => {
-      dailyBarsInflight.delete(key);
-    });
-
-  dailyBarsInflight.set(key, req);
-  return req;
 }
 
 interface NearbyMaExtendData {
@@ -131,6 +94,18 @@ function drawRoundedRect(
   ctx.arcTo(x, y + h, x, y, radius);
   ctx.arcTo(x, y, x + w, y, radius);
   ctx.closePath();
+}
+
+interface HourlyVolExtendData {
+  slots: HourlyVolumeSlot[];
+  barMinutes: number;
+  textColor: string;
+  upColor: string;
+  downColor: string;
+  neutralColor: string;
+  dividerColor: string;
+  badgeBg: string;
+  badgeBorder: string;
 }
 
 interface CompareThemePalette {
@@ -428,21 +403,149 @@ registerIndicator<CompareRatioResult, unknown, CompareThemePalette>({
   }),
   draw: (params: IndicatorDrawParams<CompareRatioResult, unknown, CompareThemePalette>) => {
     const { ctx, bounding, yAxis, indicator } = params;
+    // klinecharts 每个 pane 拥有独立的本地画布坐标系 (0..width, 0..height)；
+    // bounding.top/left 是 pane 在整图中的布局偏移，绘图时不得加上。
     const y = yAxis.convertToPixel(1.0);
-    if (Number.isFinite(y) && y >= bounding.top && y <= bounding.top + bounding.height) {
+    if (Number.isFinite(y) && y >= 0 && y <= bounding.height) {
       const palette = (indicator.extendData ?? {}) as Partial<CompareThemePalette>;
       ctx.save();
       ctx.strokeStyle = palette.baselineColor ?? 'rgba(139, 148, 158, 0.5)';
       ctx.lineWidth = 1;
       ctx.setLineDash([4, 3]);
       ctx.beginPath();
-      ctx.moveTo(bounding.left, Math.round(y) + 0.5);
-      ctx.lineTo(bounding.left + bounding.width, Math.round(y) + 0.5);
+      ctx.moveTo(0, Math.round(y) + 0.5);
+      ctx.lineTo(bounding.width, Math.round(y) + 0.5);
       ctx.stroke();
       ctx.restore();
     }
     // 返回 false：保留 klinecharts 自身绘制比值折线
     return false;
+  },
+});
+
+/**
+ * 成交量副图「每小时成交量」叠加指标（画在 minute_volume_pane 上，零额外高度）：
+ * - 按 A 股 4 个 1 小时交易段（09:30–10:30 / 10:30–11:30 / 13:00–14:00 / 14:00–15:00）
+ *   画竖向分区虚线；
+ * - 在每个已开始时段顶部居中标注该小时合计成交量 + 较昨同小时变化%（未到时段留空）；
+ * - 统一排在左上角「成交量 VOLUME」图例下方一行，各宽度与矮浮窗均不与图例重叠。
+ */
+registerIndicator<Record<string, never>, unknown, HourlyVolExtendData>({
+  name: HOURLY_VOL_INDICATOR,
+  shortName: '',
+  series: 'volume',
+  figures: [],
+  calc: () => [],
+  createTooltipDataSource: () => ({
+    name: '',
+    calcParamsText: '',
+    features: [],
+    legends: [],
+  }),
+  draw: (params: IndicatorDrawParams<Record<string, never>, unknown, HourlyVolExtendData>) => {
+    const { ctx, chart, bounding, indicator } = params;
+    const data = indicator.extendData;
+    if (!data || !sessionFits(bounding.width, data.barMinutes)) return true;
+
+    const barSpace = chart.getBarSpace().bar;
+    if (!(barSpace > 0)) return true;
+
+    // 副图 pane 各自在本地画布 (0, 0) → (bounding.width, bounding.height) 上绘制，
+    // 不能叠加 bounding.top / bounding.left（那是 pane 在整图容器中的偏移）。
+    const { bounds, dividers } = hourlyPartitionCoords(
+      0,
+      bounding.width,
+      barSpace,
+      data.barMinutes,
+    );
+
+    ctx.save();
+
+    // 1. 竖向小时分区虚线（10:30 / 11:30-13:00 / 14:00）
+    ctx.strokeStyle = data.dividerColor;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    for (const x of dividers) {
+      const lineX = Math.round(x) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(lineX, 0);
+      ctx.lineTo(lineX, bounding.height);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // 2. 每小时成交量 + 较昨同小时% 胶囊标注（排在左上角 VOL 图例行 10..22px 下方，四段同高对齐）
+    const compactH = bounding.height < 54;
+    const PILL_H = compactH ? 13 : 14;
+    const PILL_PAD_X = 4;
+    const PILL_RADIUS = 3;
+    const GAP_X = 4;
+    const pillTopOffset = compactH ? 22 : 24;
+    const pillY = Math.round(
+      Math.min(pillTopOffset, Math.max(2, bounding.height - PILL_H - 2)),
+    );
+
+    ctx.font = '10px "JetBrains Mono", "Cascadia Code", Consolas, Menlo, monospace';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+
+    for (const slot of data.slots) {
+      if (!slot.started || slot.volume === null) continue;
+
+      const slotLeft = bounds[slot.index];
+      const slotRight = bounds[slot.index + 1];
+      const slotWidth = slotRight - slotLeft;
+      if (slotWidth < 28) continue;
+
+      const volText = formatVolumeCompact(slot.volume);
+      const pct = formatHourlyChangePct(slot.changePct);
+      const volW = ctx.measureText(volText).width;
+      const pctW = pct ? ctx.measureText(pct.text).width : 0;
+      const fullPillW = Math.ceil(volW + (pct ? GAP_X + pctW : 0)) + PILL_PAD_X * 2;
+      const volOnlyPillW = Math.ceil(volW) + PILL_PAD_X * 2;
+
+      let showPct = Boolean(pct);
+      let pillW = fullPillW;
+      if (fullPillW > slotWidth - 4) {
+        if (volOnlyPillW <= slotWidth - 4) {
+          showPct = false;
+          pillW = volOnlyPillW;
+        } else {
+          continue;
+        }
+      }
+
+      // 末段（14:00–15:00）空间充足时略微左让，避开右侧 inside Y 轴刻度文字
+      const rightReserve = slot.index === 3 && slotWidth - 36 - 4 >= pillW ? 36 : 0;
+      const effectiveRight = slotRight - rightReserve;
+      const rawX = (slotLeft + effectiveRight - pillW) / 2;
+      const pillX = Math.round(Math.min(Math.max(rawX, slotLeft + 2), effectiveRight - pillW - 2));
+
+      drawRoundedRect(ctx, pillX + 0.5, pillY + 0.5, pillW - 1, PILL_H - 1, PILL_RADIUS);
+      ctx.fillStyle = data.badgeBg;
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = data.badgeBorder;
+      ctx.stroke();
+
+      const textY = pillY + PILL_H / 2 + 0.5;
+      const textX = pillX + PILL_PAD_X;
+      ctx.fillStyle = data.textColor;
+      ctx.fillText(volText, textX, textY);
+
+      if (showPct && pct) {
+        ctx.fillStyle =
+          pct.tone === 'up'
+            ? data.upColor
+            : pct.tone === 'down'
+              ? data.downColor
+              : data.neutralColor;
+        ctx.fillText(pct.text, textX + volW + GAP_X, textY);
+      }
+    }
+
+    ctx.restore();
+    return true;
   },
 });
 
@@ -817,7 +920,7 @@ export function useMinuteChart(options: {
     const ds = settings.activeDatasource;
     const key = dailyCacheKey(ds, market, code);
     if (forceRefetch) {
-      dailyBarsCache.delete(key);
+      invalidateDailyKlineCache(ds, code, market);
     }
     if (!forceRefetch && dailyBarsLoadedKey === key && dailyBarsForCurrent.length > 0) {
       recomputeNearbyMAs();
@@ -826,7 +929,7 @@ export function useMinuteChart(options: {
     }
 
     try {
-      const bars = await fetchDailyBarsCached(ds, code, market);
+      const bars = await fetchDailyKlineCached(ds, code, market);
       if (epoch !== dataEpoch || !settings.minuteShowNearbyMa) return;
       dailyBarsForCurrent = bars;
       dailyBarsLoadedKey = key;
@@ -963,6 +1066,63 @@ export function useMinuteChart(options: {
     }
   }
 
+  let lastRenderedHourlySig = '';
+
+  function hourlyVolumeSignature(slots: HourlyVolumeSlot[], barMinutes: number): string {
+    const body = slots
+      .map((s) => `${s.started ? 1 : 0}:${s.volume ?? '-'}:${s.changePct === null ? '-' : s.changePct.toFixed(4)}`)
+      .join('|');
+    return `${barMinutes}|${body}|${settings.theme}|${settings.colorScheme}`;
+  }
+
+  function syncHourlyVolumeIndicator(force = false) {
+    const c = chart.value;
+    if (!c) return;
+    const existing = c.getIndicators({ paneId: VOLUME_PANE_ID, name: HOURLY_VOL_INDICATOR });
+
+    if (rawBars.length === 0) {
+      lastRenderedHourlySig = '';
+      if (existing.length > 0) {
+        c.removeIndicator({ paneId: VOLUME_PANE_ID, name: HOURLY_VOL_INDICATOR });
+      }
+      return;
+    }
+
+    const barMinutes = inferBarMinutes(rawBars);
+    const slots = computeHourlyVolumes(rawBars, unref(options.volumeCompare));
+    const sig = hourlyVolumeSignature(slots, barMinutes);
+    if (!force && existing.length > 0 && sig === lastRenderedHourlySig) return;
+    lastRenderedHourlySig = sig;
+
+    const colors = themeColors();
+    const isDark = settings.theme === 'dark';
+    const extendData: HourlyVolExtendData = {
+      slots,
+      barMinutes,
+      textColor: isDark ? '#c9d1d9' : '#24292f',
+      upColor: colors.up,
+      downColor: colors.down,
+      neutralColor: colors.noChange,
+      dividerColor: isDark ? 'rgba(201, 209, 217, 0.22)' : 'rgba(31, 35, 40, 0.18)',
+      badgeBg: isDark ? 'rgba(22, 27, 34, 0.84)' : 'rgba(255, 255, 255, 0.88)',
+      badgeBorder: isDark ? 'rgba(139, 148, 158, 0.28)' : 'rgba(31, 35, 40, 0.14)',
+    };
+
+    if (existing.length === 0) {
+      c.createIndicator({
+        name: HOURLY_VOL_INDICATOR,
+        paneId: VOLUME_PANE_ID,
+        extendData,
+      } as any, true);
+    } else {
+      c.overrideIndicator({
+        name: HOURLY_VOL_INDICATOR,
+        paneId: VOLUME_PANE_ID,
+        extendData,
+      } as any);
+    }
+  }
+
   function syncMinuteIndicators() {
     const c = chart.value;
     if (!c) return;
@@ -974,11 +1134,16 @@ export function useMinuteChart(options: {
         styles: { lines: [{ color: themeColors().avgLineColor, size: 1 }] },
       } as any, true);
     }
-    if (c.getIndicators({ paneId: VOLUME_PANE_ID }).length === 0) {
+    if (c.getIndicators({ paneId: VOLUME_PANE_ID, name: 'VOL' }).length === 0) {
       c.createIndicator(volIndicatorConfig(VOLUME_PANE_ID, []) as any, false);
       c.setPaneOptions({
         id: VOLUME_PANE_ID,
         order: 1,
+      });
+      // 顶部留白容纳「成交量」图例 + 每小时成交量胶囊行，底部贴零轴不浪费高度
+      c.overrideYAxis({
+        paneId: VOLUME_PANE_ID,
+        gap: { top: 0.45, bottom: 0.02 },
       });
     }
     applySubPaneHeights(true);
@@ -993,13 +1158,14 @@ export function useMinuteChart(options: {
       paneId: CANDLE_PANE,
       styles: { lines: [{ color: themeColors().avgLineColor, size: 1 }] },
     } as any);
-    if (c.getIndicators({ paneId: VOLUME_PANE_ID }).length > 0) {
+    if (c.getIndicators({ paneId: VOLUME_PANE_ID, name: 'VOL' }).length > 0) {
       c.overrideIndicator(volIndicatorConfig(VOLUME_PANE_ID, []) as any);
     }
     if (c.getIndicators({ paneId: COMPARE_PANE_ID }).length > 0) {
       c.overrideIndicator(compareCumIndicatorConfig() as any);
       c.overrideIndicator(compareRatioIndicatorConfig() as any);
     }
+    syncHourlyVolumeIndicator(true);
     syncNearbyMaIndicator();
   }
 
@@ -1032,7 +1198,7 @@ export function useMinuteChart(options: {
     });
   }
 
-  // 今昨对比数据异步到达或 15s 刷新后，重挂对比字段并同步第二副图
+  // 今昨对比数据异步到达或 15s 刷新后，重挂对比字段、更新每小时较昨%并同步第二副图
   if (options.volumeCompare) {
     watch(() => unref(options.volumeCompare), () => {
       if (!chart.value || rawBars.length === 0) return;
@@ -1041,6 +1207,7 @@ export function useMinuteChart(options: {
       chart.value.setDataLoader(dataLoader);
       markRenderedSession();
       applySessionAxis();
+      syncHourlyVolumeIndicator();
     });
   }
 
@@ -1079,6 +1246,7 @@ export function useMinuteChart(options: {
         applySessionAxis();
         applyPriceScale(reset);
         applyMinuteLineStyle();
+        syncHourlyVolumeIndicator();
         if (settings.minuteShowNearbyMa) {
           if (reset) {
             void ensureDailyBarsLoaded(epoch, true);
@@ -1127,11 +1295,12 @@ export function useMinuteChart(options: {
     dailyBarsLoadedKey = '';
     currentNearbyMAs = { upper: null, lower: null };
     lastRenderedMaSig = '';
+    lastRenderedHourlySig = '';
 
     // 开启「最近均线」时与分时并行拉日 K，不拖慢分时图首帧呈现
-    const cachedDaily = settings.minuteShowNearbyMa ? readFreshDailyCache(targetDailyKey) : null;
+    const cachedDaily = settings.minuteShowNearbyMa ? readFreshDailyKlineCache(ds, code, market) : null;
     const dailyPromise = settings.minuteShowNearbyMa && !cachedDaily
-      ? fetchDailyBarsCached(ds, code, market).catch((e) => {
+      ? fetchDailyKlineCached(ds, code, market).catch((e) => {
           console.warn('[useMinuteChart] daily kline fetch for nearby MA failed:', e);
           return [] as KLineData[];
         })
@@ -1170,6 +1339,7 @@ export function useMinuteChart(options: {
         applySessionAxis();
         applyPriceScale(true);
         applyMinuteLineStyle(true);
+        syncHourlyVolumeIndicator(true);
         syncNearbyMaIndicator();
       }
 
@@ -1203,6 +1373,7 @@ export function useMinuteChart(options: {
     initChartCore('minute');
     if (!chart.value) return;
     lastRenderedMaSig = '';
+    lastRenderedHourlySig = '';
     chart.value.overrideXAxis({ createTicks: minuteAxisTicks });
     chart.value.setScrollEnabled(false);
     chart.value.setZoomEnabled(false);
@@ -1216,6 +1387,7 @@ export function useMinuteChart(options: {
     stopAutoRefresh();
     barSubscriber = null;
     lastRenderedMaSig = '';
+    lastRenderedHourlySig = '';
     resizeObserver?.disconnect();
     resizeObserver = null;
     if (abortController) {

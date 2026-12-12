@@ -48,6 +48,12 @@ const nearbyMaModeOptions: { value: TickerNearbyMaMode; label: string }[] = [
   { value: 'always', label: '始终显示' },
 ];
 
+type HoverDetailLayoutMode = 'dual' | 'single';
+const hoverDetailLayoutOptions: { value: HoverDetailLayoutMode; label: string }[] = [
+  { value: 'dual', label: '双图（日K+分时）' },
+  { value: 'single', label: '单图' },
+];
+
 // ── 均线警示阈值 ──
 // 与「单次轮播条数」「轮播间隔」同一套交互：预设 1% / 2% / 3%，其余值走「自定义」（0.1–20%）。
 const thresholdPresets: readonly number[] = TICKER_NEARBY_MA_THRESHOLD_PRESETS;
@@ -438,6 +444,19 @@ function rowTone(pct: string): 'up' | 'down' {
             :value="settings.tickerHoverDetail"
             aria-label="悬停行情条显示行情图表"
             @update:value="settings.setTickerHoverDetail($event)"
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          v-if="settings.tickerHoverDetail"
+          title="悬停浮窗布局"
+          description="双图并排同时展示左栏日 K 线（支持切周/月/分钟 K）与右栏当日分时；浮窗顶部也可一键切换"
+        >
+          <SegmentedControl
+            :model-value="settings.tickerHoverDetailDual ? 'dual' : 'single'"
+            :options="hoverDetailLayoutOptions"
+            label="悬停浮窗布局"
+            @update:model-value="settings.setTickerHoverDetailDual($event === 'dual')"
           />
         </SettingsRow>
 

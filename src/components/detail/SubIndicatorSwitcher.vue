@@ -5,6 +5,7 @@ import type { SubIndicatorType } from '@/types';
 
 const props = defineProps<{
   modelValue: SubIndicatorType;
+  compact?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -45,7 +46,7 @@ function handleSelect(key: string) {
 </script>
 
 <template>
-  <div class="sub-indicator-switcher" role="tablist" aria-label="副图指标切换">
+  <div class="sub-indicator-switcher" :class="{ compact }" role="tablist" aria-label="副图指标切换">
     <button
       v-for="tab in indicatorTabs"
       :key="tab.key"
@@ -98,6 +99,12 @@ function handleSelect(key: string) {
   cursor: pointer;
   transition: all var(--transition-fast);
   line-height: 1.4;
+  white-space: nowrap;
+}
+
+.sub-indicator-switcher.compact .switcher-tab {
+  padding: 2px 7px;
+  font-size: 11px;
 }
 
 .switcher-tab:hover {

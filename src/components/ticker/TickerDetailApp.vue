@@ -1,9 +1,11 @@
 <script setup lang="ts">
-// 行情条悬停详情浮窗（560×380 独立窗口）。
+// 行情条悬停详情浮窗（默认双图 1160×500：左日K + 右分时；支持顶部一键切换单图 560×420）。
 //
-// 紧凑图表卡：顶部精简标题（名称/代码/实时现价/涨跌幅/关闭）+ 周期切换 +
-// K 线主副图指标切换 + 分时/K 线图表本体。窗口隐藏时卸载图表组件，彻底停掉
-// 5s/30s 轮询；再次从隐藏打开时重置回分时图，连续在多行间滑动时保留当前周期。
+// 顶部共享标题栏（名称/代码/实时现价/涨跌幅/单双图切换/关闭），主体按模式渲染：
+// - 双图：左栏默认日K并支持切周/月/分钟K与主副图指标，右栏固定当日分时（含每小时成交量与今昨对比）；
+// - 单图：沿用单图切页布局。
+// 窗口隐藏时卸载全部图表组件，彻底停掉轮询；再次从隐藏打开时重置周期，
+// 连续在多行间滑动时保留当前周期。
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -39,11 +41,14 @@ const quoteStore = useQuoteStore();
 const target = ref<TickerDetailTarget | null>(null);
 const visible = ref(false);
 
-const activePeriod = ref<PeriodType>('minute');
+const isDualMode = computed(() => settings.tickerHoverDetailDual);
+const singlePeriod = ref<PeriodType>('minute');
+const klinePeriod = ref<PeriodType>('daily');
 const activeSubIndicator = ref<SubIndicatorType>('VOL');
 const activeMainOverlay = ref<MainOverlayType>('MA');
 
-useMinuteKUnavailable(activePeriod);
+useMinuteKUnavailable(singlePeriod);
+useMinuteKUnavailable(klinePeriod);
 useEscapeKey(() => closeNow());
 
 const themeOverrides = computed(() => buildNaiveThemeOverrides(settings.theme === 'dark'));
@@ -119,11 +124,37 @@ const compareBadge = computed(() => {
   return { text, dir };
 });
 
+// 单/双图切换改窗口尺寸时，窗口边缘可能瞬间移过鼠标；短窗口内忽略 mouseleave 防止误关
+let ignoreLeaveUntil = 0;
+let lastResizedDual: boolean | null = null;
+
+function syncWindowSize(dual: boolean) {
+  if (lastResizedDual === dual) return;
+  lastResizedDual = dual;
+  void invoke('resize_ticker_detail', { dual }).catch((e) => {
+    console.error('[TickerDetailApp] resize_ticker_detail failed:', e);
+  });
+}
+
+async function setDualLayout(next: boolean) {
+  if (isDualMode.value === next) return;
+  ignoreLeaveUntil = Date.now() + 450;
+  void invoke('cancel_hide_ticker_detail').catch(() => {});
+  await settings.setTickerHoverDetailDual(next);
+  syncWindowSize(next);
+}
+
+watch(isDualMode, (dual) => {
+  if (lastResizedDual === null) return;
+  syncWindowSize(dual);
+});
+
 function onMouseEnter() {
   void invoke('cancel_hide_ticker_detail').catch(() => {});
 }
 
 function onMouseLeave() {
+  if (Date.now() < ignoreLeaveUntil) return;
   void invoke('schedule_hide_ticker_detail', { delayMs: 250 }).catch(() => {});
 }
 
@@ -139,6 +170,7 @@ let unlistenDatasource: UnlistenFn | null = null;
 onMounted(async () => {
   try {
     await settings.fetchSettings();
+    lastResizedDual = isDualMode.value;
     settings.applyColorScheme(settings.colorScheme);
     await quoteStore.startListening();
 
@@ -148,7 +180,8 @@ onMounted(async () => {
     unlistenVis = await listen<boolean>('ticker-detail-visibility', (event) => {
       visible.value = event.payload;
       if (!event.payload) {
-        activePeriod.value = 'minute';
+        singlePeriod.value = 'minute';
+        klinePeriod.value = 'daily';
       }
     });
     unlistenSettings = await listen<{ key: string; value: string }>('settings-changed', (event) => {
@@ -201,6 +234,32 @@ onUnmounted(() => {
               <span class="q-change">{{ isUp ? '+' : '' }}{{ formatPrice(liveInfo.change, '--', liveInfo.precision) }}</span>
               <span class="q-pct">{{ isUp ? '+' : '' }}{{ liveInfo.changePct.toFixed(2) }}%</span>
             </div>
+
+            <div class="layout-toggle" role="radiogroup" aria-label="浮窗布局切换">
+              <button
+                type="button"
+                role="radio"
+                class="layout-btn"
+                :class="{ active: !isDualMode }"
+                :aria-checked="!isDualMode"
+                title="单图模式（560×420）"
+                @click="setDualLayout(false)"
+              >
+                单图
+              </button>
+              <button
+                type="button"
+                role="radio"
+                class="layout-btn"
+                :class="{ active: isDualMode }"
+                :aria-checked="isDualMode"
+                title="双图并排：左K线 + 右分时（1160×500）"
+                @click="setDualLayout(true)"
+              >
+                双图
+              </button>
+            </div>
+
             <button
               type="button"
               class="popover-close"
@@ -212,46 +271,101 @@ onUnmounted(() => {
           </div>
         </header>
 
-        <div class="popover-toolbar">
-          <div class="toolbar-group">
-            <ChartSwitcher v-model="activePeriod" />
-            <MinuteMaToggle v-if="activePeriod === 'minute'" />
-            <MainOverlaySwitcher
-              v-else
-              v-model="activeMainOverlay"
-            />
-          </div>
-          <span
-            v-if="activePeriod === 'minute' && compareBadge"
-            class="compare-badge tabular-nums"
-            :class="compareBadge.dir"
-          >
-            {{ compareBadge.text }}
-          </span>
-          <SubIndicatorSwitcher
-            v-if="activePeriod !== 'minute'"
-            v-model="activeSubIndicator"
-          />
+        <!-- 双图并排模式：左K线（默认日K，可切周/月/分钟K）+ 右分时 -->
+        <div v-if="isDualMode" class="popover-dual">
+          <section class="dual-pane">
+            <div class="pane-toolbar">
+              <div class="toolbar-group">
+                <ChartSwitcher v-model="klinePeriod" hide-minute compact />
+                <MainOverlaySwitcher v-model="activeMainOverlay" compact />
+              </div>
+              <SubIndicatorSwitcher v-model="activeSubIndicator" compact />
+            </div>
+            <div class="popover-chart">
+              <KLineChart
+                v-if="visible"
+                :code="target.code"
+                :market="target.market"
+                :name="target.name"
+                :period="klinePeriod"
+                :sub-indicator="activeSubIndicator"
+                :main-overlay="activeMainOverlay"
+              />
+            </div>
+          </section>
+
+          <div class="dual-divider" aria-hidden="true" />
+
+          <section class="dual-pane">
+            <div class="pane-toolbar">
+              <div class="toolbar-group">
+                <span class="pane-pill">分时</span>
+                <MinuteMaToggle compact />
+              </div>
+              <span
+                v-if="compareBadge"
+                class="compare-badge tabular-nums"
+                :class="compareBadge.dir"
+              >
+                {{ compareBadge.text }}
+              </span>
+            </div>
+            <div class="popover-chart">
+              <MinuteChart
+                v-if="visible"
+                :code="target.code"
+                :market="target.market"
+                :name="target.name"
+                :prev-close="liveInfo?.prevClose"
+                :volume-compare="volumeCompare"
+              />
+            </div>
+          </section>
         </div>
 
-        <div class="popover-chart">
-          <MinuteChart
-            v-if="visible && activePeriod === 'minute'"
-            :code="target.code"
-            :market="target.market"
-            :name="target.name"
-            :prev-close="liveInfo?.prevClose"
-            :volume-compare="volumeCompare"
-          />
-          <KLineChart
-            v-else-if="visible"
-            :code="target.code"
-            :market="target.market"
-            :name="target.name"
-            :period="activePeriod"
-            :sub-indicator="activeSubIndicator"
-            :main-overlay="activeMainOverlay"
-          />
+        <!-- 单图模式：经典单页签切换 -->
+        <div v-else class="popover-single">
+          <div class="popover-toolbar">
+            <div class="toolbar-group">
+              <ChartSwitcher v-model="singlePeriod" />
+              <MinuteMaToggle v-if="singlePeriod === 'minute'" />
+              <MainOverlaySwitcher
+                v-else
+                v-model="activeMainOverlay"
+              />
+            </div>
+            <span
+              v-if="singlePeriod === 'minute' && compareBadge"
+              class="compare-badge tabular-nums"
+              :class="compareBadge.dir"
+            >
+              {{ compareBadge.text }}
+            </span>
+            <SubIndicatorSwitcher
+              v-if="singlePeriod !== 'minute'"
+              v-model="activeSubIndicator"
+            />
+          </div>
+
+          <div class="popover-chart">
+            <MinuteChart
+              v-if="visible && singlePeriod === 'minute'"
+              :code="target.code"
+              :market="target.market"
+              :name="target.name"
+              :prev-close="liveInfo?.prevClose"
+              :volume-compare="volumeCompare"
+            />
+            <KLineChart
+              v-else-if="visible"
+              :code="target.code"
+              :market="target.market"
+              :name="target.name"
+              :period="singlePeriod"
+              :sub-indicator="activeSubIndicator"
+              :main-overlay="activeMainOverlay"
+            />
+          </div>
         </div>
       </template>
     </div>
@@ -318,7 +432,7 @@ onUnmounted(() => {
 .popover-right {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-shrink: 0;
 }
 
@@ -342,6 +456,38 @@ onUnmounted(() => {
 .up { color: var(--color-up); }
 .down { color: var(--color-down); }
 
+.layout-toggle {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+}
+
+.layout-btn {
+  padding: 2px 7px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  font-family: var(--font-sans);
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.layout-btn:hover {
+  color: var(--color-text-secondary);
+}
+
+.layout-btn.active {
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  font-weight: var(--font-weight-medium);
+}
+
 .popover-close {
   display: inline-flex;
   align-items: center;
@@ -362,18 +508,63 @@ onUnmounted(() => {
   color: var(--color-text-primary);
 }
 
-.popover-toolbar {
+.popover-dual {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 10px;
+}
+
+.dual-pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dual-divider {
+  width: 1px;
+  background: var(--color-border-0);
+  flex-shrink: 0;
+}
+
+.popover-single {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.popover-toolbar,
+.pane-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
 .toolbar-group {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pane-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: var(--radius-md);
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  font-size: 11px;
+  font-weight: var(--font-weight-medium);
+  line-height: 1.4;
+  white-space: nowrap;
 }
 
 .compare-badge {

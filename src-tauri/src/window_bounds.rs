@@ -1149,6 +1149,18 @@ mod tests {
     }
 
     #[test]
+    fn popover_dual_1160x500_aligns_right_and_stays_inside_work_area() {
+        let areas = [area(0, 0, 1920, 1040)];
+        // 默认右下角：右缘与行情条右缘 (1910) 对齐 -> x = 1910 - 1160 = 750，上方 y = 990 - 500 - 6 = 484
+        let pos = resolve_popover_position((1690, 990), (220, 40), (1160, 500), &areas, 6);
+        assert_eq!(pos, Some((750, 484)));
+
+        // 行情条在左边缘：1160px 宽浮窗夹回 x = 0，不会越出左边界
+        let left_edge = resolve_popover_position((10, 990), (220, 40), (1160, 500), &areas, 6);
+        assert_eq!(left_edge, Some((0, 484)));
+    }
+
+    #[test]
     fn main_window_restores_normal_and_left_snapped_positions() {
         let primary = area(0, 0, 1920, 1040);
         let areas = [primary];
