@@ -186,7 +186,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const colorScheme = computed<'cn' | 'us'>(() =>
     settings.value['color_scheme'] === 'us' ? 'us' : 'cn');
 
-  /** 分时图是否显示离当前价格最近的上下两条日线均线（MA5/10/20/60/120）。默认关。 */
+  /** 分时图是否显示离当前价格最近的上下两条日线均线（MA5/10/20/30/60/120）。默认关。 */
   const minuteShowNearbyMa = computed(() =>
     parseBool(settings.value['minute_show_nearby_ma'], false));
 

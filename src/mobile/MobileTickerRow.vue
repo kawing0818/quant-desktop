@@ -28,6 +28,7 @@ import {
   type SparklinePalette,
 } from '@/utils/tickerSparkline';
 import type { TickerChartStyle } from '@/utils/prefs';
+import { DAILY_MA_PERIODS } from '@/utils/nearbyMa';
 import { getCachedSparkline, loadSparkline } from './sparklineCache';
 import type { MarketSession, MobileTickerItem } from './types';
 
@@ -108,7 +109,7 @@ const nearbyMa = computed(() => {
   const side: 'support' | 'resistance' = ma.distance_pct >= 0 ? 'support' : 'resistance';
   const level = ma.alert_level >= 2 ? 2 : 1;
   const sign = ma.distance_pct > 0 ? '+' : '';
-  const colorIdx = Math.max(0, Math.min(4, ma.color_index ?? 0));
+  const colorIdx = Math.max(0, Math.min(DAILY_MA_PERIODS.length - 1, ma.color_index ?? 0));
   return {
     label: ma.label,
     priceText: formatPrice(ma.value, '--', precision.value),
@@ -518,8 +519,9 @@ watch(
 .ticker-ma-row.ma-c-0 { --ma-color: var(--color-ma-5); }
 .ticker-ma-row.ma-c-1 { --ma-color: var(--color-ma-10); }
 .ticker-ma-row.ma-c-2 { --ma-color: var(--color-ma-20); }
-.ticker-ma-row.ma-c-3 { --ma-color: var(--color-ma-60); }
-.ticker-ma-row.ma-c-4 { --ma-color: var(--color-ma-120); }
+.ticker-ma-row.ma-c-3 { --ma-color: var(--color-ma-30); }
+.ticker-ma-row.ma-c-4 { --ma-color: var(--color-ma-60); }
+.ticker-ma-row.ma-c-5 { --ma-color: var(--color-ma-120); }
 
 .ticker-ma-row.ma-resistance {
   --ma-dist-color: var(--color-down);

@@ -104,7 +104,7 @@ describe('useTickerNearbyMa', () => {
     expect(invokeMock).toHaveBeenCalledTimes(1);
   });
 
-  it('指数自动剔除 MA5，从 MA10/20/60/120 中选最近均线', async () => {
+  it('指数自动剔除 MA5，从 MA10/20/30/60/120 中选最近均线', async () => {
     invokeMock.mockResolvedValue(makeDailyBars(3600));
 
     const mode = ref<TickerNearbyMaMode>('always');

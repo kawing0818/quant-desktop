@@ -63,7 +63,7 @@ pub mod keys {
     pub const WATCHLIST_COLUMNS: &str = "watchlist_columns";
     pub const WATCHLIST_DEFAULT_SORT: &str = "watchlist_default_sort";
     pub const COLOR_SCHEME: &str = "color_scheme";
-    /// 分时图是否显示离当前价格最近的上下两条日线均线（MA5/10/20/60/120，默认 "0"）。
+    /// 分时图是否显示离当前价格最近的上下两条日线均线（MA5/10/20/30/60/120，默认 "0"）。
     pub const MINUTE_SHOW_NEARBY_MA: &str = "minute_show_nearby_ma";
     /// 分时图「今昨成交比」副图是否显示近 5 日均量曲线（默认 "1"）。
     pub const MINUTE_SHOW_COMPARE_AVG5: &str = "minute_show_compare_avg5";

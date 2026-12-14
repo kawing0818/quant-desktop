@@ -7,6 +7,7 @@ import type { MinuteData, VolumeCompareData } from '@/types';
 const mocks = vi.hoisted(() => {
   const createdIndicators: Array<{ name: string; paneId: string; yAxisId?: string; extendData?: any }> = [];
   const registeredIndicators = new Map<string, any>();
+  const actionListeners = new Map<string, Set<(data: unknown) => void>>();
   const yAxes: Array<Record<string, any>> = [];
   let autoAxisSeq = 0;
 
@@ -108,6 +109,14 @@ const mocks = vi.hoisted(() => {
       setDataLoader: vi.fn((loader: any) => {
         loader?.subscribeBar?.({ symbol: {}, period: {}, callback: vi.fn() });
       }),
+      subscribeAction: vi.fn((type: string, cb: (data: unknown) => void) => {
+        if (!actionListeners.has(type)) actionListeners.set(type, new Set());
+        actionListeners.get(type)!.add(cb);
+      }),
+      unsubscribeAction: vi.fn((type: string, cb?: (data: unknown) => void) => {
+        if (!cb) actionListeners.delete(type);
+        else actionListeners.get(type)?.delete(cb);
+      }),
       getSize: vi.fn(() => ({ width: 600, height: 240 })),
       getBarSpace: vi.fn(() => ({ bar: 2.5 })),
     },
@@ -120,7 +129,7 @@ const mocks = vi.hoisted(() => {
       },
     },
   );
-  return { chart, createdIndicators, registeredIndicators, yAxes };
+  return { chart, createdIndicators, registeredIndicators, actionListeners, yAxes };
 });
 
 vi.mock('klinecharts', () => ({
@@ -199,7 +208,7 @@ function mountMinuteChart(opts?: {
     app.unmount();
     host.remove();
   };
-  return { api, code };
+  return { api, code, chartRef };
 }
 
 describe('useMinuteChart 最近均线叠加', () => {
@@ -207,6 +216,7 @@ describe('useMinuteChart 最近均线叠加', () => {
     setActivePinia(createPinia());
     clearMinuteNearbyMaCache();
     mocks.createdIndicators.length = 0;
+    mocks.actionListeners.clear();
     mocks.yAxes.length = 0;
     vi.clearAllMocks();
   });
@@ -302,6 +312,190 @@ describe('useMinuteChart 最近均线叠加', () => {
     expect(maInd).toBeDefined();
     expect(maInd!.extendData.upper?.value).toBeGreaterThan(19);
     expect(maInd!.extendData.lower?.value).toBeGreaterThan(18);
+  });
+
+  it('nearbyMaDisplay 向外暴露完整价位/涨跌幅与超界标记，且关闭后清空', async () => {
+    const settings = useSettingsStore();
+    settings.applyRemoteSetting('minute_show_nearby_ma', '1');
+
+    // 近 4 日收 9.5、更早收 13.0，现价/昨收 10.0：
+    // MA5 = 9.60 (-4.00%，在 ±8% 可视区内 -> inRange=true)
+    // MA10 = 11.30 (+13.00%，超出 ±8% 扩展上限 -> inRange=false)，其余长周期均线更高
+    const start = new Date(Date.UTC(2025, 5, 1));
+    const bars = Array.from({ length: 130 }, (_, i) => {
+      const d = new Date(start.getTime() + i * 86_400_000);
+      const date = d.toISOString().slice(0, 10);
+      const close = i >= 126 ? 9.5 : 13.0;
+      return { date, open: close, high: close, low: close, close, volume: 1000 };
+    });
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_intraday') return MINUTE_BARS;
+      if (cmd === 'get_kline') return bars;
+      return [];
+    });
+
+    const { api } = mountMinuteChart();
+    api.initChart();
+    await api.loadData();
+    await flushMicrotasks();
+    await nextTick();
+
+    expect(api.nearbyMaDisplay.value.upper).toMatchObject({
+      side: 'upper',
+      label: 'MA10',
+      priceText: '11.30',
+      pctText: '+13.00%',
+      inRange: false,
+    });
+    expect(api.nearbyMaDisplay.value.lower).toMatchObject({
+      side: 'lower',
+      label: 'MA5',
+      priceText: '9.60',
+      pctText: '-4.00%',
+      inRange: true,
+    });
+
+    settings.applyRemoteSetting('minute_show_nearby_ma', '0');
+    await nextTick();
+    expect(api.nearbyMaDisplay.value).toEqual({ upper: null, lower: null });
+  });
+
+  it('画布内仅绘极简周期短标、自动避开曲线，且十字光标靠近时淡出、离开时恢复', async () => {
+    const settings = useSettingsStore();
+    settings.applyRemoteSetting('minute_show_nearby_ma', '1');
+
+    const dailyBars = makeDailyBars(130, 10.0);
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_intraday') return MINUTE_BARS;
+      if (cmd === 'get_kline') return dailyBars;
+      return [];
+    });
+
+    const { api, chartRef } = mountMinuteChart();
+    api.initChart();
+    await api.loadData();
+    await flushMicrotasks();
+    await nextTick();
+
+    const maDef = mocks.registeredIndicators.get('MINUTE_NEARBY_MA');
+    expect(maDef?.draw).toBeTypeOf('function');
+
+    const runDraw = (
+      extendData: any,
+      opts?: { upperRawY?: number; lowerRawY?: number; curvePrices?: number[] },
+    ) => {
+      const upperRawY = opts?.upperRawY ?? 80;
+      const lowerRawY = opts?.lowerRawY ?? 180;
+      const drawnTexts: Array<{ text: string; x: number; y: number; alpha: number }> = [];
+      const lineWidths: number[] = [];
+      let currentAlpha = 1;
+      const fakeCtx: any = {
+        get globalAlpha() {
+          return currentAlpha;
+        },
+        set globalAlpha(v: number) {
+          currentAlpha = v;
+        },
+        lineWidth: 1,
+        save: vi.fn(),
+        restore: vi.fn(() => {
+          currentAlpha = 1;
+        }),
+        beginPath: vi.fn(),
+        closePath: vi.fn(),
+        moveTo: vi.fn(),
+        lineTo: vi.fn(),
+        arcTo: vi.fn(),
+        stroke: vi.fn(() => lineWidths.push(fakeCtx.lineWidth)),
+        fill: vi.fn(),
+        setLineDash: vi.fn(),
+        measureText: vi.fn((t: string) => ({ width: t.length * 6 })),
+        fillText: vi.fn((text: string, x: number, y: number) =>
+          drawnTexts.push({ text, x, y, alpha: currentAlpha }),
+        ),
+      };
+      const fakeDataList = (opts?.curvePrices ?? []).map((p, idx) => ({
+        timestamp: idx,
+        close: p,
+        avgPrice: p,
+      }));
+      maDef.draw({
+        ctx: fakeCtx,
+        chart: {
+          getSymbol: () => ({ pricePrecision: 2 }),
+          getDataList: () => fakeDataList,
+        },
+        bounding: { left: 0, top: 0, width: 520, height: 240 },
+        xAxis: {
+          convertFromPixel: (px: number) => (px >= 400 ? 0 : -1),
+        },
+        yAxis: {
+          getTicks: () => [{ coord: 80, value: 10.4, text: '10.40' }],
+          convertToPixel: (val: number) => {
+            if (Math.abs(val - extendData.upper.value) < 1e-6) return upperRawY;
+            if (Math.abs(val - extendData.lower.value) < 1e-6) return lowerRawY;
+            return val; // 直接将测试用 curvePrices 作为像素 Y 透传
+          },
+        },
+        indicator: { extendData },
+      });
+      return { drawnTexts, lineWidths };
+    };
+
+    const getMaInd = () => mocks.createdIndicators.find((i) => i.name === 'MINUTE_NEARBY_MA')!;
+
+    // 1. 画布内只绘极简周期名（MA5 / MA20），不含价格与涨跌幅；且上方有曲线挡住时自动翻到虚线下方
+    const first = runDraw(getMaInd().extendData, {
+      upperRawY: 80,
+      lowerRawY: 180,
+      curvePrices: [70, 72, 75], // 落在 MA5 虚线上方 [65..78]
+    });
+    expect(first.drawnTexts.map((t) => t.text)).toEqual(['MA5', 'MA20']);
+    // MA5 应避让上方曲线翻到虚线(80)下方
+    expect(first.drawnTexts[0].y).toBeGreaterThan(80);
+    // MA20 保持在虚线(180)下方
+    expect(first.drawnTexts[1].y).toBeGreaterThan(180);
+
+    // 2. 超出可视区的均线不在画布内画浮标
+    const outOfRange = runDraw(getMaInd().extendData, { upperRawY: -30, lowerRawY: 180 });
+    expect(outOfRange.drawnTexts.map((t) => t.text)).toEqual(['MA20']);
+
+    // 恢复双线绘制并记录真实 tagRects
+    runDraw(getMaInd().extendData, { upperRawY: 80, lowerRawY: 180 });
+    const upperRect = getMaInd().extendData.tagRects.upper;
+    expect(upperRect).not.toBeNull();
+
+    // 3. 十字光标移近 MA5 短标 → 仅 upperFaded 置 true，MA5 淡出至 0.14，MA20 不受影响
+    for (const cb of mocks.actionListeners.get('onCrosshairChange') ?? []) {
+      cb({ x: upperRect.x + 5, y: upperRect.y + 5, paneId: 'candle_pane' });
+    }
+    expect(getMaInd().extendData.upperFaded).toBe(true);
+    expect(getMaInd().extendData.lowerFaded).toBe(false);
+    const faded = runDraw(getMaInd().extendData, { upperRawY: 80, lowerRawY: 180 });
+    expect(faded.drawnTexts[0].alpha).toBeCloseTo(0.14, 2);
+    expect(faded.drawnTexts[1].alpha).toBeGreaterThan(0.8);
+
+    // 4. 鼠标离开画布（klinecharts 不发 onCrosshairChange）→ mouseleave 恢复清晰
+    chartRef.value!.dispatchEvent(new MouseEvent('mouseleave'));
+    expect(getMaInd().extendData.upperFaded).toBe(false);
+
+    // 5. 悬停顶部外置条芯片 → 对应虚线加粗高亮，另一条减弱
+    api.setHoveredNearbyMa('upper');
+    expect(getMaInd().extendData.emphasizedSide).toBe('upper');
+    const emphasized = runDraw(getMaInd().extendData, { upperRawY: 80, lowerRawY: 180 });
+    expect(emphasized.lineWidths[0]).toBeCloseTo(1.6, 2);
+    expect(emphasized.drawnTexts[0].alpha).toBe(1);
+    expect(emphasized.drawnTexts[1].alpha).toBeLessThan(0.5);
+
+    api.setHoveredNearbyMa(null);
+    expect(getMaInd().extendData.emphasizedSide).toBeNull();
+
+    // 6. disposeChart 清理 onCrosshairChange 订阅
+    api.disposeChart();
+    expect(mocks.chart.unsubscribeAction).toHaveBeenCalledWith(
+      'onCrosshairChange',
+      expect.any(Function),
+    );
   });
 });
 

@@ -60,10 +60,11 @@
   --color-warning-bg: rgba(210, 153, 34, 0.08);
   --color-warning-border: rgba(210, 153, 34, 0.2);
 
-  /* 行情条最近均线本色（与 useChartCore.ts 的 MA5/10/20/60/120 色槽一致） */
+  /* 行情条最近均线本色（与 useChartCore.ts 的 MA5/10/20/30/60/120 色槽一致） */
   --color-ma-5: #f1f1f1;
   --color-ma-10: #ffd302;
   --color-ma-20: #e454ce;
+  --color-ma-30: #4c9aff;
   --color-ma-60: #32cd32;
   --color-ma-120: #01c5c4;
 
@@ -175,6 +176,7 @@
   --color-ma-5: #333333;
   --color-ma-10: #9e6600;
   --color-ma-20: #b8308f;
+  --color-ma-30: #1d6fd8;
   --color-ma-60: #1e8c4a;
   --color-ma-120: #0a8a8a;
 

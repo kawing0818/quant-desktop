@@ -302,13 +302,13 @@ describe('useChart 切股丢弃旧请求', () => {
     }
   });
 
-  it('K 线主图默认叠加 MA5/10/20/60/120 均线', async () => {
+  it('K 线主图默认叠加 MA5/10/20/30/60/120 均线', async () => {
     const { api } = mountChart();
     await api.initChart('daily');
 
     const createIndicator = (mocks.chart as Record<string, ReturnType<typeof vi.fn>>).createIndicator;
     expect(createIndicator).toHaveBeenCalledWith(
-      { name: 'MA', calcParams: [5, 10, 20, 60, 120], paneId: 'candle_pane' },
+      { name: 'MA', calcParams: [5, 10, 20, 30, 60, 120], paneId: 'candle_pane' },
       true,
     );
   });

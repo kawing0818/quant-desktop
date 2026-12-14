@@ -16,6 +16,7 @@ import {
 } from '@/utils/prefs';
 import SparklinePreview from './SparklinePreview.vue';
 import {
+  DAILY_MA_PERIODS,
   evaluateMaProximity,
   type DailyMaLevel,
   type MaProximityInfo,
@@ -154,33 +155,42 @@ interface PreviewRow {
   ma: DailyMaLevel;
 }
 
+function previewMa(period: (typeof DAILY_MA_PERIODS)[number], value: number): DailyMaLevel {
+  return {
+    period,
+    label: `MA${period}`,
+    value,
+    colorIndex: DAILY_MA_PERIODS.indexOf(period),
+  };
+}
+
 /** 预览用的样例自选行。条数上限是 TICKER_ITEMS_MAX，所以这里保留完整样例池。 */
 const PREVIEW_ROWS: PreviewRow[] = [
-  { name: '贵州茅台', price: '1486.20', pct: '+1.24%', delta: '+3.2亿', ma: { period: 20, label: 'MA20', value: 1482.50, colorIndex: 2 } },
-  { name: '宁德时代', price: '268.44', pct: '+0.31%', delta: '-860万', ma: { period: 5, label: 'MA5', value: 272.20, colorIndex: 0 } },
-  { name: '比亚迪', price: '312.60', pct: '+2.31%', delta: '+5.8亿', ma: { period: 60, label: 'MA60', value: 302.10, colorIndex: 3 } },
-  { name: '招商银行', price: '42.18', pct: '-0.52%', delta: '-1.4亿', ma: { period: 10, label: 'MA10', value: 42.36, colorIndex: 1 } },
-  { name: '中国平安', price: '56.72', pct: '+0.88%', delta: '+2.1亿', ma: { period: 120, label: 'MA120', value: 55.80, colorIndex: 4 } },
-  { name: '五粮液', price: '138.90', pct: '-1.07%', delta: '-6200万', ma: { period: 20, label: 'MA20', value: 141.10, colorIndex: 2 } },
-  { name: '隆基绿能', price: '18.63', pct: '+3.42%', delta: '+4.5亿', ma: { period: 5, label: 'MA5', value: 18.50, colorIndex: 0 } },
-  { name: '长江电力', price: '29.15', pct: '+0.14%', delta: '+950万', ma: { period: 60, label: 'MA60', value: 29.38, colorIndex: 3 } },
-  { name: '万华化学', price: '78.06', pct: '-0.76%', delta: '-3100万', ma: { period: 10, label: 'MA10', value: 79.40, colorIndex: 1 } },
-  { name: '紫金矿业', price: '19.84', pct: '+1.95%', delta: '+1.9亿', ma: { period: 20, label: 'MA20', value: 19.20, colorIndex: 2 } },
-  { name: '中芯国际', price: '92.40', pct: '+2.68%', delta: '+6.4亿', ma: { period: 5, label: 'MA5', value: 91.85, colorIndex: 0 } },
-  { name: '美的集团', price: '74.15', pct: '+0.45%', delta: '+8200万', ma: { period: 120, label: 'MA120', value: 74.95, colorIndex: 4 } },
-  { name: '海康威视', price: '31.28', pct: '-0.89%', delta: '-5400万', ma: { period: 20, label: 'MA20', value: 31.42, colorIndex: 2 } },
-  { name: '恒瑞医药', price: '49.60', pct: '+1.12%', delta: '+1.3亿', ma: { period: 60, label: 'MA60', value: 48.20, colorIndex: 3 } },
-  { name: '兴业银行', price: '21.05', pct: '+0.24%', delta: '+4100万', ma: { period: 10, label: 'MA10', value: 20.92, colorIndex: 1 } },
-  { name: '中信证券', price: '28.76', pct: '+1.84%', delta: '+3.9亿', ma: { period: 5, label: 'MA5', value: 29.12, colorIndex: 0 } },
-  { name: '工业富联', price: '23.42', pct: '-1.35%', delta: '-2.2亿', ma: { period: 20, label: 'MA20', value: 24.30, colorIndex: 2 } },
-  { name: '东方财富', price: '24.88', pct: '+2.15%', delta: '+7.1亿', ma: { period: 10, label: 'MA10', value: 24.68, colorIndex: 1 } },
-  { name: '中国神华', price: '41.30', pct: '-0.18%', delta: '-1900万', ma: { period: 120, label: 'MA120', value: 41.95, colorIndex: 4 } },
-  { name: '迈瑞医疗', price: '256.50', pct: '+0.92%', delta: '+1.1亿', ma: { period: 60, label: 'MA60', value: 254.80, colorIndex: 3 } },
+  { name: '贵州茅台', price: '1486.20', pct: '+1.24%', delta: '+3.2亿', ma: previewMa(20, 1482.50) },
+  { name: '宁德时代', price: '268.44', pct: '+0.31%', delta: '-860万', ma: previewMa(5, 272.20) },
+  { name: '比亚迪', price: '312.60', pct: '+2.31%', delta: '+5.8亿', ma: previewMa(30, 309.40) },
+  { name: '招商银行', price: '42.18', pct: '-0.52%', delta: '-1.4亿', ma: previewMa(10, 42.36) },
+  { name: '中国平安', price: '56.72', pct: '+0.88%', delta: '+2.1亿', ma: previewMa(120, 55.80) },
+  { name: '五粮液', price: '138.90', pct: '-1.07%', delta: '-6200万', ma: previewMa(60, 141.10) },
+  { name: '隆基绿能', price: '18.63', pct: '+3.42%', delta: '+4.5亿', ma: previewMa(5, 18.50) },
+  { name: '长江电力', price: '29.15', pct: '+0.14%', delta: '+950万', ma: previewMa(60, 29.38) },
+  { name: '万华化学', price: '78.06', pct: '-0.76%', delta: '-3100万', ma: previewMa(10, 79.40) },
+  { name: '紫金矿业', price: '19.84', pct: '+1.95%', delta: '+1.9亿', ma: previewMa(30, 19.20) },
+  { name: '中芯国际', price: '92.40', pct: '+2.68%', delta: '+6.4亿', ma: previewMa(5, 91.85) },
+  { name: '美的集团', price: '74.15', pct: '+0.45%', delta: '+8200万', ma: previewMa(120, 74.95) },
+  { name: '海康威视', price: '31.28', pct: '-0.89%', delta: '-5400万', ma: previewMa(20, 31.42) },
+  { name: '恒瑞医药', price: '49.60', pct: '+1.12%', delta: '+1.3亿', ma: previewMa(60, 48.20) },
+  { name: '兴业银行', price: '21.05', pct: '+0.24%', delta: '+4100万', ma: previewMa(10, 20.92) },
+  { name: '中信证券', price: '28.76', pct: '+1.84%', delta: '+3.9亿', ma: previewMa(5, 29.12) },
+  { name: '工业富联', price: '23.42', pct: '-1.35%', delta: '-2.2亿', ma: previewMa(30, 24.30) },
+  { name: '东方财富', price: '24.88', pct: '+2.15%', delta: '+7.1亿', ma: previewMa(10, 24.68) },
+  { name: '中国神华', price: '41.30', pct: '-0.18%', delta: '-1900万', ma: previewMa(120, 41.95) },
+  { name: '迈瑞医疗', price: '256.50', pct: '+0.92%', delta: '+1.1亿', ma: previewMa(60, 254.80) },
 ];
 
 const PREVIEW_INDEX_ROWS: PreviewRow[] = [
-  { name: '上证指数', price: '3382.15', pct: '+0.68%', delta: '+420亿', ma: { period: 20, label: 'MA20', value: 3368.40, colorIndex: 2 } },
-  { name: '深证成指', price: '10845.60', pct: '+1.12%', delta: '+680亿', ma: { period: 10, label: 'MA10', value: 10985.00, colorIndex: 1 } },
+  { name: '上证指数', price: '3382.15', pct: '+0.68%', delta: '+420亿', ma: previewMa(20, 3368.40) },
+  { name: '深证成指', price: '10845.60', pct: '+1.12%', delta: '+680亿', ma: previewMa(10, 10985.00) },
 ];
 
 /** 复用与行情条相同的 evaluateMaProximity 规则，让预览随模式与阈值实时联动。 */
@@ -281,7 +291,7 @@ function rowTone(pct: string): 'up' | 'down' {
 
         <SettingsRow
           title="显示最近均线警示"
-          description="在标的下方显示离现价最近的日线均线（个股 MA5/10/20/60/120，指数 MA10/20/60/120），均线沿用主图本色，乖离率以上/下边框标明在线下或线上"
+          description="在标的下方显示离现价最近的日线均线（个股 MA5/10/20/30/60/120，指数 MA10/20/30/60/120），均线沿用主图本色，乖离率以上/下边框标明在线下或线上"
         >
           <SegmentedControl
             :model-value="settings.tickerNearbyMaMode"
@@ -744,8 +754,9 @@ function rowTone(pct: string): 'up' | 'down' {
 .preview-ma-row.ma-c-0 { --ma-color: var(--color-ma-5); }
 .preview-ma-row.ma-c-1 { --ma-color: var(--color-ma-10); }
 .preview-ma-row.ma-c-2 { --ma-color: var(--color-ma-20); }
-.preview-ma-row.ma-c-3 { --ma-color: var(--color-ma-60); }
-.preview-ma-row.ma-c-4 { --ma-color: var(--color-ma-120); }
+.preview-ma-row.ma-c-3 { --ma-color: var(--color-ma-30); }
+.preview-ma-row.ma-c-4 { --ma-color: var(--color-ma-60); }
+.preview-ma-row.ma-c-5 { --ma-color: var(--color-ma-120); }
 .preview-ma-row.ma-resistance { --ma-dist-color: var(--color-down); }
 .preview-ma-row.ma-support { --ma-dist-color: var(--color-up); }
 .preview-ma-row .ma-left {

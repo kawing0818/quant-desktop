@@ -412,8 +412,8 @@ fn parse_user_feed_prefs(payload: Option<&serde_json::Value>) -> ParsedUserFeedP
 
 // ── Nearby MA Computation (mirrors src/utils/nearbyMa.ts) ──
 
-const DAILY_MA_PERIODS: &[u32] = &[5, 10, 20, 60, 120];
-const INDEX_NEARBY_MA_PERIODS: &[u32] = &[10, 20, 60, 120];
+const DAILY_MA_PERIODS: &[u32] = &[5, 10, 20, 30, 60, 120];
+const INDEX_NEARBY_MA_PERIODS: &[u32] = &[10, 20, 30, 60, 120];
 
 fn compute_nearby_ma(
     daily_bars: &[KLineData],

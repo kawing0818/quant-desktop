@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   DAILY_MA_PERIODS,
   INDEX_NEARBY_MA_PERIODS,
+  chooseMiniTagDesiredY,
   computeDailyMAs,
   evaluateMaProximity,
   expandRangeWithNearbyMAs,
   extractPriorClosesForQuote,
   extractPriorDailyCloses,
+  isMaInPriceRange,
+  isPointerNearRect,
   layoutNearbyMaPills,
   nearbyMaPeriodsFor,
   selectClosestMa,
@@ -38,17 +41,18 @@ describe('extractPriorDailyCloses', () => {
 });
 
 describe('computeDailyMAs', () => {
-  it('按最新价动态合成 MA5/10/20/60/120，色槽顺序与周期一致', () => {
+  it('按最新价动态合成 MA5/10/20/30/60/120，色槽顺序与周期一致', () => {
     // 119 个历史交易日收盘价全为 10，现价为 15
     const prior = Array.from({ length: 119 }, () => 10);
     const levels = computeDailyMAs(prior, 15);
 
     expect(levels.map((l) => l.period)).toEqual([...DAILY_MA_PERIODS]);
-    expect(levels.map((l) => l.label)).toEqual(['MA5', 'MA10', 'MA20', 'MA60', 'MA120']);
-    expect(levels.map((l) => l.colorIndex)).toEqual([0, 1, 2, 3, 4]);
+    expect(levels.map((l) => l.label)).toEqual(['MA5', 'MA10', 'MA20', 'MA30', 'MA60', 'MA120']);
+    expect(levels.map((l) => l.colorIndex)).toEqual([0, 1, 2, 3, 4, 5]);
     expect(levels[0].value).toBeCloseTo((40 + 15) / 5, 6);
     expect(levels[1].value).toBeCloseTo((90 + 15) / 10, 6);
-    expect(levels[4].value).toBeCloseTo((1190 + 15) / 120, 6);
+    expect(levels[3].value).toBeCloseTo((290 + 15) / 30, 6);
+    expect(levels[5].value).toBeCloseTo((1190 + 15) / 120, 6);
   });
 
   it('次新股历史不足时自动跳过长周期均线', () => {
@@ -70,8 +74,8 @@ describe('computeDailyMAs', () => {
 
     const prior = Array.from({ length: 119 }, () => 3000);
     const levels = computeDailyMAs(prior, 3050, nearbyMaPeriodsFor('s_sh000001', 'index'));
-    expect(levels.map((l) => l.label)).toEqual(['MA10', 'MA20', 'MA60', 'MA120']);
-    expect(levels.map((l) => l.colorIndex)).toEqual([1, 2, 3, 4]);
+    expect(levels.map((l) => l.label)).toEqual(['MA10', 'MA20', 'MA30', 'MA60', 'MA120']);
+    expect(levels.map((l) => l.colorIndex)).toEqual([1, 2, 3, 4, 5]);
   });
 });
 
@@ -80,8 +84,9 @@ describe('selectNearbyMAs', () => {
     { period: 5, label: 'MA5', value: 10.2, colorIndex: 0 },
     { period: 10, label: 'MA10', value: 10.5, colorIndex: 1 },
     { period: 20, label: 'MA20', value: 9.8, colorIndex: 2 },
-    { period: 60, label: 'MA60', value: 9.2, colorIndex: 3 },
-    { period: 120, label: 'MA120', value: 8.5, colorIndex: 4 },
+    { period: 30, label: 'MA30', value: 9.5, colorIndex: 3 },
+    { period: 60, label: 'MA60', value: 9.2, colorIndex: 4 },
+    { period: 120, label: 'MA120', value: 8.5, colorIndex: 5 },
   ];
 
   it('选取离现价最近的上方与下方两条均线', () => {
@@ -191,6 +196,80 @@ describe('layoutNearbyMaPills', () => {
   });
 });
 
+describe('isMaInPriceRange & chooseMiniTagDesiredY & isPointerNearRect', () => {
+  it('isMaInPriceRange 准确判断均线是否落在扩展后的纵轴区间内', () => {
+    const range = { from: 9.7, to: 10.3 };
+    expect(isMaInPriceRange({ period: 5, label: 'MA5', value: 10.3, colorIndex: 0 }, range)).toBe(true);
+    expect(isMaInPriceRange({ period: 20, label: 'MA20', value: 9.7, colorIndex: 2 }, range)).toBe(true);
+    expect(isMaInPriceRange({ period: 120, label: 'MA120', value: 12.5, colorIndex: 5 }, range)).toBe(false);
+    expect(isMaInPriceRange({ period: 120, label: 'MA120', value: NaN, colorIndex: 5 }, range)).toBe(false);
+  });
+
+  it('无曲线干扰时保持优先侧；优先侧被曲线穿过时自动翻到更空旷的另一侧', () => {
+    // 无曲线采样点：upper 保持在线上方 (100 - 13 - 2 = 85)
+    expect(
+      chooseMiniTagDesiredY({
+        lineY: 100,
+        preferredSide: 'above',
+        tagHeight: 13,
+        lineGap: 2,
+        minY: 20,
+        maxBottomY: 200,
+        curveYs: [],
+      }),
+    ).toBe(85);
+
+    // 线上方 [85..98] 有黄色领先线穿过，线下方 [102..115] 空旷 → 自动翻到下方 102
+    expect(
+      chooseMiniTagDesiredY({
+        lineY: 100,
+        preferredSide: 'above',
+        tagHeight: 13,
+        lineGap: 2,
+        minY: 20,
+        maxBottomY: 200,
+        curveYs: [88, 91, 94],
+      }),
+    ).toBe(102);
+
+    // 优先侧贴近顶部越界时自动翻到下方，不强压顶部 tooltip
+    expect(
+      chooseMiniTagDesiredY({
+        lineY: 26,
+        preferredSide: 'above',
+        tagHeight: 13,
+        lineGap: 2,
+        minY: 20,
+        maxBottomY: 200,
+        curveYs: [],
+      }),
+    ).toBe(28);
+
+    // 优先侧贴近底部越界时自动翻到上方
+    expect(
+      chooseMiniTagDesiredY({
+        lineY: 194,
+        preferredSide: 'below',
+        tagHeight: 13,
+        lineGap: 2,
+        minY: 20,
+        maxBottomY: 200,
+        curveYs: [],
+      }),
+    ).toBe(179);
+  });
+
+  it('isPointerNearRect 正确处理容差边界与空值', () => {
+    const rect = { x: 460, y: 80, width: 32, height: 13 };
+    expect(isPointerNearRect({ x: 470, y: 85 }, rect, 28, 18)).toBe(true);
+    expect(isPointerNearRect({ x: 432, y: 62 }, rect, 28, 18)).toBe(true); // 恰好在左/上外扩边界上
+    expect(isPointerNearRect({ x: 431, y: 85 }, rect, 28, 18)).toBe(false);
+    expect(isPointerNearRect({ x: 470, y: 112 }, rect, 28, 18)).toBe(false);
+    expect(isPointerNearRect(null, rect)).toBe(false);
+    expect(isPointerNearRect({ x: 470, y: 85 }, null)).toBe(false);
+  });
+});
+
 describe('extractPriorClosesForQuote', () => {
   it('交易日内剔除今日 bar，保留严格早于今日的历史收盘价', () => {
     const bars = [
@@ -224,7 +303,7 @@ describe('selectClosestMa & evaluateMaProximity', () => {
   const levels: DailyMaLevel[] = [
     { period: 5, label: 'MA5', value: 10.3, colorIndex: 0 },
     { period: 20, label: 'MA20', value: 9.85, colorIndex: 2 },
-    { period: 60, label: 'MA60', value: 10.15, colorIndex: 3 },
+    { period: 60, label: 'MA60', value: 10.15, colorIndex: 4 },
   ];
 
   it('选出距现价绝对距离最近的一条，等距时优先短周期', () => {
@@ -233,7 +312,7 @@ describe('selectClosestMa & evaluateMaProximity', () => {
   });
 
   it('按阈值区分两级警示（L1 常规 / L2 触线）与 withinThreshold，乖离率现价在均线上方为正、下方为负', () => {
-    const upTouch = evaluateMaProximity({ period: 60, label: 'MA60', value: 10.08, colorIndex: 3 }, 10.0, 2);
+    const upTouch = evaluateMaProximity({ period: 60, label: 'MA60', value: 10.08, colorIndex: 4 }, 10.0, 2);
     expect(upTouch.side).toBe('resistance');
     expect(upTouch.distancePct).toBeLessThan(0);
     expect(upTouch.withinThreshold).toBe(true);
@@ -251,7 +330,7 @@ describe('selectClosestMa & evaluateMaProximity', () => {
     expect(downNear.withinThreshold).toBe(true);
     expect(downNear.level).toBe(1);
 
-    const far = evaluateMaProximity({ period: 120, label: 'MA120', value: 10.25, colorIndex: 4 }, 10.0, 2);
+    const far = evaluateMaProximity({ period: 120, label: 'MA120', value: 10.25, colorIndex: 5 }, 10.0, 2);
     expect(far.distancePct).toBeLessThan(0);
     expect(far.withinThreshold).toBe(false);
     expect(far.level).toBe(1);

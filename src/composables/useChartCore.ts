@@ -49,11 +49,11 @@ export function useChartCore(options: {
     const up = rootStyle.getPropertyValue('--color-up').trim() || '#f85149';
     const down = rootStyle.getPropertyValue('--color-down').trim() || '#3fb950';
     const noChange = '#8b949e';
-    // 多条均线配色。MA5/10/20/60/120 按顺序取前五个；分时均价线固定取第 2 个（与 MA10 同色），
-    // 两张图的黄线含义对得上。
+    // 多条均线配色。MA5/10/20/30/60/120 按顺序取前六个；分时均价线固定取第 2 个（与 MA10 同色），
+    // 两张图的黄线含义对得上。前三个色槽同时服务于 VOL/BOLL/MACD/KDJ/RSI，保持不变。
     const lineColors = isDark
-      ? ['#F1F1F1', '#FFD302', '#E454CE', '#32CD32', '#01C5C4']
-      : ['#333333', '#CC8800', '#B8308F', '#1E8C4A', '#0A8A8A'];
+      ? ['#F1F1F1', '#FFD302', '#E454CE', '#4C9AFF', '#32CD32', '#01C5C4']
+      : ['#333333', '#CC8800', '#B8308F', '#1D6FD8', '#1E8C4A', '#0A8A8A'];
     return {
       up,
       down,

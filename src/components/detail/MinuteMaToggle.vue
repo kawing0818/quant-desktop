@@ -21,7 +21,7 @@ function toggle() {
     class="minute-ma-toggle"
     :class="{ active: settings.minuteShowNearbyMa, compact }"
     :aria-checked="settings.minuteShowNearbyMa"
-    title="在分时图上标出离当前价格最近的上下两条日线均线（MA5/10/20/60/120）"
+    title="在分时图上标出离当前价格最近的上下两条日线均线（MA5/10/20/30/60/120）"
     @click="toggle"
   >
     最近均线

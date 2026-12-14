@@ -1088,12 +1088,13 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   white-space: nowrap;
 }
 
-/* 左侧均线本色槽（与 K 线主图 / 分时图 lineColors 顺序一致：MA5/10/20/60/120） */
+/* 左侧均线本色槽（与 K 线主图 / 分时图 lineColors 顺序一致：MA5/10/20/30/60/120） */
 .ticker-ma-row.ma-c-0 { --ma-color: var(--color-ma-5); }
 .ticker-ma-row.ma-c-1 { --ma-color: var(--color-ma-10); }
 .ticker-ma-row.ma-c-2 { --ma-color: var(--color-ma-20); }
-.ticker-ma-row.ma-c-3 { --ma-color: var(--color-ma-60); }
-.ticker-ma-row.ma-c-4 { --ma-color: var(--color-ma-120); }
+.ticker-ma-row.ma-c-3 { --ma-color: var(--color-ma-30); }
+.ticker-ma-row.ma-c-4 { --ma-color: var(--color-ma-60); }
+.ticker-ma-row.ma-c-5 { --ma-color: var(--color-ma-120); }
 
 /* 右侧乖离率沿用股票涨跌语义色：线上为正（--color-up）、线下为负（--color-down） */
 .ticker-ma-row.ma-resistance {

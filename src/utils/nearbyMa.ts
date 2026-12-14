@@ -1,6 +1,6 @@
 // src/utils/nearbyMa.ts — 分时图「上下最近日线均线」纯逻辑计算
 //
-// 候选均线与 K 线主图保持完全一致（MA5 / MA10 / MA20 / MA60 / MA120）。
+// 候选均线与 K 线主图保持完全一致（MA5 / MA10 / MA20 / MA30 / MA60 / MA120）。
 // 盘中实时的日线均线 = (最近 N-1 个已完成交易日收盘价之和 + 当前最新价) / N，
 // 与前复权日 K 线在当前时刻算出的均线完全同口径，且只需拉一次历史日 K，
 // 5 秒分时轮询时零网络开销重算。
@@ -8,10 +8,10 @@
 import { cnCategory, formatIndexCode } from './format';
 
 /** 日线均线周期集合，与 K 线主图 `MA` 指标及 `lineColors` 色槽一一对应。 */
-export const DAILY_MA_PERIODS = [5, 10, 20, 60, 120] as const;
+export const DAILY_MA_PERIODS = [5, 10, 20, 30, 60, 120] as const;
 
 /** 指数在分时/行情条「最近均线」中的候选周期：指数日常频繁贴着 MA5，剔除 MA5 减少无效提醒。 */
-export const INDEX_NEARBY_MA_PERIODS = [10, 20, 60, 120] as const;
+export const INDEX_NEARBY_MA_PERIODS = [10, 20, 30, 60, 120] as const;
 
 export function isIndexSymbol(code: string, kind?: 'index' | 'stock'): boolean {
   if (kind === 'index') return true;
@@ -32,7 +32,7 @@ export function nearbyMaPeriodsFor(code: string, kind?: 'index' | 'stock'): read
 export const MAX_MA_AXIS_EXPAND_RATE = 0.08;
 
 export interface DailyMaLevel {
-  /** 均线周期（5 / 10 / 20 / 60 / 120） */
+  /** 均线周期（5 / 10 / 20 / 30 / 60 / 120） */
   period: number;
   /** 标签文案，如 `MA5` */
   label: string;
@@ -189,6 +189,129 @@ export function expandRangeWithNearbyMAs(
   }
 
   return { from, to };
+}
+
+/**
+ * 判断某条均线是否落在分时图扩展后的纵轴可视区间内。
+ * 容忍极小浮点误差，与 `expandRangeWithNearbyMAs` 保持严格一致。
+ */
+export function isMaInPriceRange(level: DailyMaLevel, range: PriceRange): boolean {
+  if (!Number.isFinite(level.value) || !Number.isFinite(range.from) || !Number.isFinite(range.to)) {
+    return false;
+  }
+  const eps = 1e-9;
+  return level.value >= range.from - eps && level.value <= range.to + eps;
+}
+
+export interface MiniTagRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface MiniTagPlacementInput {
+  /** 均线水平虚线的像素纵坐标 */
+  lineY: number;
+  /** 默认优先摆放侧：upper 优先上方、lower 优先下方（尽量把两线之间的现价活动区让出来） */
+  preferredSide: 'above' | 'below';
+  /** 短标高度（像素） */
+  tagHeight: number;
+  /** 短标与水平虚线的垂直间距（像素），默认 2 */
+  lineGap?: number;
+  /** 安全区顶边（避开顶部图例） */
+  minY: number;
+  /** 安全区底边（避开底部坐标轴） */
+  maxBottomY: number;
+  /** 短标水平覆盖区间内，所有曲线（价格线 + 均价/领先线）采样点的像素纵坐标 */
+  curveYs: readonly number[];
+}
+
+interface SideScore {
+  top: number;
+  fits: boolean;
+  hits: number;
+  minDist: number;
+}
+
+function scoreMiniTagSide(
+  top: number,
+  tagHeight: number,
+  minY: number,
+  maxBottomY: number,
+  curveYs: readonly number[],
+): SideScore {
+  const bottom = top + tagHeight;
+  const fits = top >= minY && bottom <= maxBottomY;
+  const hitPad = 2;
+  let hits = 0;
+  let minDist = Number.POSITIVE_INFINITY;
+  for (const y of curveYs) {
+    if (!Number.isFinite(y)) continue;
+    if (y >= top - hitPad && y <= bottom + hitPad) {
+      hits += 1;
+    }
+    const dist = y < top ? top - y : y > bottom ? y - bottom : 0;
+    if (dist < minDist) minDist = dist;
+  }
+  return { top, fits, hits, minDist };
+}
+
+/**
+ * 为画布内贴边极简短标（如 `MA10`）选择贴在水平虚线上方还是下方：
+ * 1. 先保证不越出画布安全区；
+ * 2. 若优先侧与当前区间内的分时价线/领先线重叠或紧贴，则自动切到更空旷的另一侧；
+ * 3. 两侧都空旷时坚持优先侧，避免盘中 5 秒刷新时上下频繁跳动。
+ */
+export function chooseMiniTagDesiredY(input: MiniTagPlacementInput): number {
+  const { lineY, preferredSide, tagHeight, lineGap = 2, minY, maxBottomY, curveYs } = input;
+  const above = scoreMiniTagSide(lineY - tagHeight - lineGap, tagHeight, minY, maxBottomY, curveYs);
+  const below = scoreMiniTagSide(lineY + lineGap, tagHeight, minY, maxBottomY, curveYs);
+
+  if (above.fits && !below.fits) return above.top;
+  if (below.fits && !above.fits) return below.top;
+
+  const preferred = preferredSide === 'above' ? above : below;
+  const opposite = preferredSide === 'above' ? below : above;
+
+  if (curveYs.length === 0 || (preferred.hits === 0 && preferred.minDist >= 4)) {
+    return preferred.top;
+  }
+  if (opposite.hits < preferred.hits) {
+    return opposite.top;
+  }
+  if (opposite.hits === preferred.hits && opposite.minDist > preferred.minDist + 2) {
+    return opposite.top;
+  }
+  return preferred.top;
+}
+
+/**
+ * 判断十字光标 / 指针是否靠近某个短标矩形（带外扩容差），用于触发自动淡出避让。
+ */
+export function isPointerNearRect(
+  point: { x: number; y: number } | null,
+  rect: MiniTagRect | null,
+  marginX = 28,
+  marginY = 18,
+): boolean {
+  if (!point || !rect) return false;
+  if (
+    !Number.isFinite(point.x) ||
+    !Number.isFinite(point.y) ||
+    !Number.isFinite(rect.x) ||
+    !Number.isFinite(rect.y) ||
+    !(rect.width > 0) ||
+    !(rect.height > 0)
+  ) {
+    return false;
+  }
+  return (
+    point.x >= rect.x - marginX &&
+    point.x <= rect.x + rect.width + marginX &&
+    point.y >= rect.y - marginY &&
+    point.y <= rect.y + rect.height + marginY
+  );
 }
 
 export interface PillLayoutInput {

@@ -149,7 +149,7 @@ const daySummary = computed(() => {
 
 const sourceBadge = computed(() => (data.value ? formatSourceBadge(data.value) : null));
 
-/** 供分时图「最近均线」使用：将 K 线提供的全量历史日 K 转为 KLineData[]，还原当日的 MA5/10/20/60/120 */
+/** 供分时图「最近均线」使用：将 K 线提供的全量历史日 K 转为 KLineData[]，还原当日的 MA5/10/20/30/60/120 */
 const historicalDailyKlines = computed<KLineData[]>(() =>
   historyDays.value.map((d) => ({
     date: d.date,

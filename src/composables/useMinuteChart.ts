@@ -15,17 +15,21 @@ import type {
 import type { KLineData, MinuteData, VolumeCompareData } from '@/types';
 import { useSettingsStore } from '@/stores/settings';
 import { hexToRgba } from '@/utils/color';
-import { formatCapitalDelta, formatVolumeCompact } from '@/utils/format';
+import { formatCapitalDelta, formatVolumeCompact, getQuotePrecision } from '@/utils/format';
 import { mapMinuteBars, sessionKeyOf, sessionPrevClose, sessionUpdate, visibleMinuteBars } from '@/utils/minuteBars';
 import { adaptiveRange, inferBarMinutes, minuteAxisLayout, percentText, sessionFits, sessionTicks } from '@/utils/minuteAxis';
 import {
+  chooseMiniTagDesiredY,
   computeDailyMAs,
   expandRangeWithNearbyMAs,
   extractPriorDailyCloses,
+  isMaInPriceRange,
+  isPointerNearRect,
   layoutNearbyMaPills,
   nearbyMaPeriodsFor,
   selectNearbyMAs,
   type DailyMaLevel,
+  type MiniTagRect,
   type NearbyMaPair,
 } from '@/utils/nearbyMa';
 import { minuteSubPaneHeights, subPaneHeight } from '@/utils/paneSize';
@@ -69,13 +73,35 @@ function dailyCacheKey(datasource: string, market: string, code: string): string
   return `${datasource}:${market}:${code}`;
 }
 
+export interface NearbyMaDisplayItem {
+  side: 'upper' | 'lower';
+  period: number;
+  label: string;
+  colorIndex: number;
+  value: number;
+  priceText: string;
+  pctText: string;
+  /** 是否在当前分时纵轴可视范围内（false 表示超出扩展上限，不在画布内画线，改由顶部信息条以 ↑/↓ 提示） */
+  inRange: boolean;
+}
+
+export interface NearbyMaDisplay {
+  upper: NearbyMaDisplayItem | null;
+  lower: NearbyMaDisplayItem | null;
+}
+
 interface NearbyMaExtendData {
   upper: DailyMaLevel | null;
   lower: DailyMaLevel | null;
   prevClose: number;
   lineColors: string[];
   isDark: boolean;
-  badgeBg: string;
+  tagBg: string;
+  upperFaded: boolean;
+  lowerFaded: boolean;
+  emphasizedSide: 'upper' | 'lower' | null;
+  /** draw 回调写回本帧实际绘制的极简短标矩形，供十字光标靠近淡出判定使用 */
+  tagRects: { upper: MiniTagRect | null; lower: MiniTagRect | null };
 }
 
 function drawRoundedRect(
@@ -154,10 +180,11 @@ registerIndicator({
 /**
  * 分时图「上下最近日线均线」水平参考线指标（画在 candle pane 上）。
  *
- * 仅在 `settings.minuteShowNearbyMa` 开启时挂载：
- * - 在当前纵轴可视范围内的均线画水平虚线 + 右侧贴近价格轴的胶囊标签；
- * - 偏离过远、未被纳入纵轴的均线不强行压扁分时曲线，改在画布顶/底边缘以
- *   `↑` / `↓` 虚线框标签提示其价位与涨跌幅。
+ * 完整读数（价格 + 涨跌幅 + 超界 ↑/↓ 提示）已移至图表上方独立信息条，画布内只保留极简元素：
+ * - 在当前纵轴可视范围内的均线画全宽水平虚线 + 右侧贴边极简周期短标（如 `MA10`，~28px 宽）；
+ * - 短标按覆盖区间的实际曲线坐标自动选贴在线上或线下，并用轻透明底不糊住曲线；
+ * - 十字光标靠近短标时自动淡出（仅在进出容差区边沿触发重绘），悬停顶部信息条则反向高亮对应虚线；
+ * - 超出纵轴范围的均线不再在画布内贴浮标，避免无虚线时额外遮挡。
  */
 registerIndicator<Record<string, never>, unknown, NearbyMaExtendData>({
   name: NEARBY_MA_INDICATOR,
@@ -172,56 +199,116 @@ registerIndicator<Record<string, never>, unknown, NearbyMaExtendData>({
     legends: [],
   }),
   draw: (params: IndicatorDrawParams<Record<string, never>, unknown, NearbyMaExtendData>) => {
-    const { ctx, chart, bounding, yAxis, indicator } = params;
+    const { ctx, chart, bounding, xAxis, yAxis, indicator } = params;
     const data = indicator.extendData;
-    if (!data || (!data.upper && !data.lower)) return true;
+    if (!data || (!data.upper && !data.lower)) {
+      if (data?.tagRects) {
+        data.tagRects.upper = null;
+        data.tagRects.lower = null;
+      }
+      return true;
+    }
 
     const precision = chart.getSymbol()?.pricePrecision ?? 2;
     const topLineLimit = bounding.top + 4;
     const bottomLineLimit = bounding.top + bounding.height - 4;
     // 顶部避开蜡烛 tooltip 栏（约 18px）
-    const topPillLimit = bounding.top + 20;
-    const bottomPillLimit = bounding.top + bounding.height - 4;
-    const PILL_H = 16;
-    const PILL_PAD_X = 5;
-    const PILL_RADIUS = 3;
+    const topTagLimit = bounding.top + 20;
+    const bottomTagLimit = bounding.top + bounding.height - 4;
+    const TAG_H = 13;
+    const TAG_PAD_X = 4;
+    const TAG_RADIUS = 3;
 
     ctx.save();
-    ctx.font = '10px "JetBrains Mono", "Cascadia Code", Consolas, Menlo, monospace';
+    ctx.font = '600 9.5px "JetBrains Mono", "Cascadia Code", Consolas, Menlo, monospace';
+
+    // 右侧留白避开 inside 价格刻度：优先量真实刻度文本宽度，兜底按样本价估算
+    const ticks = yAxis.getTicks?.() ?? [];
+    let maxTickW = 0;
+    for (const tick of ticks) {
+      if (tick.text) {
+        maxTickW = Math.max(maxTickW, ctx.measureText(tick.text).width);
+      }
+    }
+    if (maxTickW <= 0) {
+      const samplePrice = Math.max(data.prevClose, data.upper?.value ?? 0, data.lower?.value ?? 0);
+      const sampleStr = samplePrice > 0
+        ? samplePrice.toFixed(precision).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+        : '0.00';
+      maxTickW = ctx.measureText(sampleStr).width;
+    }
+    const rightInset = Math.max(36, Math.ceil(maxTickW) + 10);
+
+    // 收集落入短标水平区间的曲线采样点 Y 坐标（价格线 + 均价/领先线），用于避让选择线上/线下
+    const dataList = chart.getDataList?.() ?? [];
+    const collectCurveYs = (xStart: number, xEnd: number): number[] => {
+      if (dataList.length === 0 || !xAxis?.convertFromPixel) return [];
+      const rawStart = xAxis.convertFromPixel(xStart);
+      const rawEnd = xAxis.convertFromPixel(xEnd);
+      if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd)) return [];
+      const lo = Math.max(0, Math.floor(Math.min(rawStart, rawEnd)));
+      const hi = Math.min(dataList.length - 1, Math.ceil(Math.max(rawStart, rawEnd)));
+      if (lo > hi) return [];
+      const ys: number[] = [];
+      for (let i = lo; i <= hi; i++) {
+        const bar = dataList[i];
+        if (!bar) continue;
+        if (Number.isFinite(bar.close)) {
+          const py = yAxis.convertToPixel(bar.close);
+          if (Number.isFinite(py)) ys.push(py);
+        }
+        const avg = (bar as { avgPrice?: unknown }).avgPrice;
+        if (typeof avg === 'number' && Number.isFinite(avg)) {
+          const py = yAxis.convertToPixel(avg);
+          if (Number.isFinite(py)) ys.push(py);
+        }
+      }
+      return ys;
+    };
 
     type PreparedLine = {
       side: 'upper' | 'lower';
       rawY: number;
-      inRange: boolean;
       color: string;
       text: string;
-      desiredY: number;
       width: number;
+      tagX: number;
+      desiredY: number;
     };
 
     const prepare = (level: DailyMaLevel | null, side: 'upper' | 'lower'): PreparedLine | null => {
       if (!level || !Number.isFinite(level.value) || level.value <= 0) return null;
       const rawY = yAxis.convertToPixel(level.value);
       if (!Number.isFinite(rawY)) return null;
-      const inRange = rawY >= topLineLimit && rawY <= bottomLineLimit;
+      // 超出可视纵轴的均线仅在图表上方信息条以 ↑/↓ 展示，画布内不贴浮标
+      if (rawY < topLineLimit || rawY > bottomLineLimit) return null;
+
       const color = data.lineColors[level.colorIndex] ?? '#8b949e';
-      const priceText = level.value.toFixed(precision);
-      const pct = data.prevClose > 0 ? percentText(level.value, data.prevClose, 2) : '';
-      const prefix = inRange ? '' : (side === 'upper' ? '↑ ' : '↓ ');
-      const text = pct
-        ? `${prefix}${level.label} ${priceText} (${pct})`
-        : `${prefix}${level.label} ${priceText}`;
-      const width = Math.ceil(ctx.measureText(text).width) + PILL_PAD_X * 2;
-      // upper 标签贴在均线上方、lower 标签贴在均线下方，把两条均线之间（现价活动区）让出来
-      const desiredY = inRange
-        ? (side === 'upper' ? rawY - PILL_H - 2 : rawY + 2)
-        : (side === 'upper' ? topPillLimit : bottomPillLimit - PILL_H);
-      return { side, rawY, inRange, color, text, desiredY, width };
+      const text = level.label;
+      const width = Math.ceil(ctx.measureText(text).width) + TAG_PAD_X * 2;
+      const tagX = Math.max(
+        bounding.left + 44,
+        Math.round(bounding.left + bounding.width - rightInset - width),
+      );
+      const curveYs = collectCurveYs(tagX - 3, tagX + width + 3);
+      const desiredY = chooseMiniTagDesiredY({
+        lineY: rawY,
+        preferredSide: side === 'upper' ? 'above' : 'below',
+        tagHeight: TAG_H,
+        lineGap: 2,
+        minY: topTagLimit,
+        maxBottomY: bottomTagLimit,
+        curveYs,
+      });
+      return { side, rawY, color, text, width, tagX, desiredY };
     };
 
     const upperItem = prepare(data.upper, 'upper');
     const lowerItem = prepare(data.lower, 'lower');
     const items = [upperItem, lowerItem].filter((it): it is PreparedLine => it !== null);
+    data.tagRects.upper = null;
+    data.tagRects.lower = null;
+
     if (items.length === 0) {
       ctx.restore();
       return true;
@@ -230,27 +317,27 @@ registerIndicator<Record<string, never>, unknown, NearbyMaExtendData>({
     const layout = layoutNearbyMaPills({
       upperDesiredY: upperItem?.desiredY ?? null,
       lowerDesiredY: lowerItem?.desiredY ?? null,
-      pillHeight: PILL_H,
-      minY: topPillLimit,
-      maxBottomY: bottomPillLimit,
+      pillHeight: TAG_H,
+      minY: topTagLimit,
+      maxBottomY: bottomTagLimit,
       gap: 2,
     });
 
-    // 右侧留白避开 inside 价格刻度（如 3,850.25 / 10,500.00）
-    const samplePrice = Math.max(data.prevClose, data.upper?.value ?? 0, data.lower?.value ?? 0);
-    const sampleStr = samplePrice > 0
-      ? samplePrice.toFixed(precision).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
-      : '0.00';
-    const rightInset = Math.max(54, Math.ceil(ctx.measureText(sampleStr).width) + 16);
-
     // 1. 先画水平虚线
     for (const item of items) {
-      if (!item.inRange) continue;
       const lineY = Math.round(item.rawY) + 0.5;
+      const isEmphasized = data.emphasizedSide === item.side;
+      const isDimmed = data.emphasizedSide !== null && !isEmphasized;
+      const lineAlpha = isEmphasized
+        ? 0.98
+        : isDimmed
+          ? (data.isDark ? 0.3 : 0.32)
+          : (data.isDark ? 0.76 : 0.82);
+
       ctx.save();
-      ctx.strokeStyle = hexToRgba(item.color, data.isDark ? 0.78 : 0.85);
-      ctx.lineWidth = 1;
-      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = hexToRgba(item.color, lineAlpha);
+      ctx.lineWidth = isEmphasized ? 1.6 : 1;
+      ctx.setLineDash(isEmphasized ? [5, 3] : [4, 3]);
       ctx.beginPath();
       ctx.moveTo(bounding.left, lineY);
       ctx.lineTo(bounding.left + bounding.width, lineY);
@@ -258,31 +345,33 @@ registerIndicator<Record<string, never>, unknown, NearbyMaExtendData>({
       ctx.restore();
     }
 
-    // 2. 再画标签胶囊（盖在虚线之上，读数清晰）
+    // 2. 再画贴边极简周期短标（仅 MA10 等，轻透明底无重框；十字光标靠近时淡出）
     for (const item of items) {
-      const pillY = item.side === 'upper' ? layout.upperY : layout.lowerY;
-      if (pillY === null) continue;
-      const py = Math.round(pillY);
-      const pillX = Math.max(
-        bounding.left + 50,
-        Math.round(bounding.left + bounding.width - rightInset - item.width),
-      );
+      const tagY = item.side === 'upper' ? layout.upperY : layout.lowerY;
+      if (tagY === null) continue;
+      const py = Math.round(tagY);
+      data.tagRects[item.side] = { x: item.tagX, y: py, width: item.width, height: TAG_H };
+
+      const isFaded = item.side === 'upper' ? data.upperFaded : data.lowerFaded;
+      const isEmphasized = data.emphasizedSide === item.side;
+      const isDimmed = data.emphasizedSide !== null && !isEmphasized;
+      const tagAlpha = isEmphasized ? 1 : isFaded ? 0.14 : isDimmed ? 0.38 : 0.92;
 
       ctx.save();
-      drawRoundedRect(ctx, pillX + 0.5, py + 0.5, item.width - 1, PILL_H - 1, PILL_RADIUS);
-      ctx.fillStyle = data.badgeBg;
+      ctx.globalAlpha = tagAlpha;
+      drawRoundedRect(ctx, item.tagX, py, item.width, TAG_H, TAG_RADIUS);
+      ctx.fillStyle = data.tagBg;
       ctx.fill();
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = hexToRgba(item.color, item.inRange ? (data.isDark ? 0.55 : 0.5) : 0.45);
-      if (!item.inRange) {
-        ctx.setLineDash([2, 2]);
+      if (isEmphasized) {
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = hexToRgba(item.color, 0.75);
+        ctx.stroke();
       }
-      ctx.stroke();
 
       ctx.fillStyle = item.color;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(item.text, pillX + PILL_PAD_X, py + PILL_H / 2 + 0.5);
+      ctx.fillText(item.text, item.tagX + TAG_PAD_X, py + TAG_H / 2 + 0.5);
       ctx.restore();
     }
 
@@ -574,7 +663,7 @@ export function useMinuteChart(options: {
    * 若同时传入 `historicalDailyBars` 或 `volumeCompare`，仍完整展示当日历史「最近均线」「每小时同比」「今昨成交比」。
    */
   historicalBars?: MaybeRef<MinuteData[] | null | undefined>;
-  /** 历史模式下的日 K 线序列（供计算该历史交易日当时的 MA5/10/20/60/120 最近均线） */
+  /** 历史模式下的日 K 线序列（供计算该历史交易日当时的 MA5/10/20/30/60/120 最近均线） */
   historicalDailyBars?: MaybeRef<KLineData[] | null | undefined>;
 }) {
   const settings = useSettingsStore();
@@ -842,9 +931,135 @@ export function useMinuteChart(options: {
   let currentNearbyMAs: NearbyMaPair = { upper: null, lower: null };
   let lastRenderedMaSig = '';
 
+  const nearbyMaDisplay = ref<NearbyMaDisplay>({ upper: null, lower: null });
+  const miniTagRects: { upper: MiniTagRect | null; lower: MiniTagRect | null } = {
+    upper: null,
+    lower: null,
+  };
+  let upperTagFaded = false;
+  let lowerTagFaded = false;
+  let emphasizedMaSide: 'upper' | 'lower' | null = null;
+  let crosshairSubscribed = false;
+  let hoverBoundEl: HTMLElement | null = null;
+
   function prevCloseValue(): number {
     const value = dataPrevClose ?? Number(unref(options.prevClose ?? 0));
     return value > 0 ? value : 0;
+  }
+
+  function resolvePricePrecision(): number {
+    const fromChart = chart.value?.getSymbol()?.pricePrecision;
+    if (typeof fromChart === 'number' && Number.isFinite(fromChart)) return fromChart;
+    const lastClose = rawBars[rawBars.length - 1]?.close;
+    return getQuotePrecision(unref(options.code), lastClose);
+  }
+
+  function clearNearbyMaInteraction() {
+    miniTagRects.upper = null;
+    miniTagRects.lower = null;
+    upperTagFaded = false;
+    lowerTagFaded = false;
+    emphasizedMaSide = null;
+  }
+
+  function updateNearbyMaDisplay() {
+    if (!settings.minuteShowNearbyMa || (!currentNearbyMAs.upper && !currentNearbyMAs.lower)) {
+      if (nearbyMaDisplay.value.upper !== null || nearbyMaDisplay.value.lower !== null) {
+        nearbyMaDisplay.value = { upper: null, lower: null };
+      }
+      return;
+    }
+
+    const prev = prevCloseValue();
+    const precision = resolvePricePrecision();
+    const expandedRange = prev > 0 && klineData.value.length > 0
+      ? expandRangeWithNearbyMAs(adaptiveRange(klineData.value, prev), prev, currentNearbyMAs)
+      : null;
+
+    const toDisplay = (
+      level: DailyMaLevel | null,
+      side: 'upper' | 'lower',
+    ): NearbyMaDisplayItem | null => {
+      if (!level || !Number.isFinite(level.value) || level.value <= 0) return null;
+      return {
+        side,
+        period: level.period,
+        label: level.label,
+        colorIndex: level.colorIndex,
+        value: level.value,
+        priceText: level.value.toFixed(precision),
+        pctText: prev > 0 ? percentText(level.value, prev, 2) : '',
+        inRange: expandedRange ? isMaInPriceRange(level, expandedRange) : true,
+      };
+    };
+
+    nearbyMaDisplay.value = {
+      upper: toDisplay(currentNearbyMAs.upper, 'upper'),
+      lower: toDisplay(currentNearbyMAs.lower, 'lower'),
+    };
+  }
+
+  function updateTagFade(nextUpper: boolean, nextLower: boolean) {
+    if (nextUpper === upperTagFaded && nextLower === lowerTagFaded) return;
+    upperTagFaded = nextUpper;
+    lowerTagFaded = nextLower;
+    if (settings.minuteShowNearbyMa && (currentNearbyMAs.upper || currentNearbyMAs.lower)) {
+      syncNearbyMaIndicator();
+    }
+  }
+
+  function handleCrosshairChange(payload: unknown) {
+    if (!settings.minuteShowNearbyMa) {
+      updateTagFade(false, false);
+      return;
+    }
+    const cr = payload as { x?: number; y?: number; paneId?: string } | null | undefined;
+    if (!cr || cr.paneId !== CANDLE_PANE || typeof cr.x !== 'number' || typeof cr.y !== 'number') {
+      updateTagFade(false, false);
+      return;
+    }
+    const pt = { x: cr.x, y: cr.y };
+    updateTagFade(
+      isPointerNearRect(pt, miniTagRects.upper),
+      isPointerNearRect(pt, miniTagRects.lower),
+    );
+  }
+
+  function handleChartMouseLeave() {
+    updateTagFade(false, false);
+  }
+
+  function setHoveredNearbyMa(side: 'upper' | 'lower' | null) {
+    if (emphasizedMaSide === side) return;
+    emphasizedMaSide = side;
+    if (settings.minuteShowNearbyMa && (currentNearbyMAs.upper || currentNearbyMAs.lower)) {
+      syncNearbyMaIndicator();
+    }
+  }
+
+  function attachNearbyMaHoverListeners() {
+    if (chart.value && !crosshairSubscribed) {
+      chart.value.subscribeAction('onCrosshairChange', handleCrosshairChange);
+      crosshairSubscribed = true;
+    }
+    const el = options.chartRef.value;
+    if (el && hoverBoundEl !== el) {
+      hoverBoundEl?.removeEventListener('mouseleave', handleChartMouseLeave);
+      el.addEventListener('mouseleave', handleChartMouseLeave);
+      hoverBoundEl = el;
+    }
+  }
+
+  function detachNearbyMaHoverListeners() {
+    if (crosshairSubscribed && chart.value) {
+      chart.value.unsubscribeAction('onCrosshairChange', handleCrosshairChange);
+      crosshairSubscribed = false;
+    }
+    if (hoverBoundEl) {
+      hoverBoundEl.removeEventListener('mouseleave', handleChartMouseLeave);
+      hoverBoundEl = null;
+    }
+    clearNearbyMaInteraction();
   }
 
   function recomputeNearbyMAs() {
@@ -870,10 +1085,12 @@ export function useMinuteChart(options: {
     const l = currentNearbyMAs.lower
       ? `${currentNearbyMAs.lower.period}:${currentNearbyMAs.lower.value.toFixed(4)}`
       : '-';
-    return `${u}|${l}|${prevCloseValue().toFixed(4)}|${settings.theme}|${settings.colorScheme}`;
+    return `${u}|${l}|${prevCloseValue().toFixed(4)}|${settings.theme}|${settings.colorScheme}|${upperTagFaded ? 1 : 0}${lowerTagFaded ? 1 : 0}|${emphasizedMaSide ?? '-'}`;
   }
 
   function syncNearbyMaIndicator(forceAxisRefresh = false) {
+    updateNearbyMaDisplay();
+
     const c = chart.value;
     if (!c) return;
     const hasLevels = currentNearbyMAs.upper !== null || currentNearbyMAs.lower !== null;
@@ -882,6 +1099,7 @@ export function useMinuteChart(options: {
 
     if (!shouldShow) {
       lastRenderedMaSig = '';
+      clearNearbyMaInteraction();
       if (existing.length > 0) {
         c.removeIndicator({ paneId: CANDLE_PANE, name: NEARBY_MA_INDICATOR });
       }
@@ -905,7 +1123,11 @@ export function useMinuteChart(options: {
       prevClose: prevCloseValue(),
       lineColors: colors.lineColors,
       isDark,
-      badgeBg: isDark ? 'rgba(22, 27, 34, 0.88)' : 'rgba(255, 255, 255, 0.92)',
+      tagBg: isDark ? 'rgba(22, 27, 34, 0.62)' : 'rgba(255, 255, 255, 0.68)',
+      upperFaded: upperTagFaded,
+      lowerFaded: lowerTagFaded,
+      emphasizedSide: emphasizedMaSide,
+      tagRects: miniTagRects,
     };
 
     if (existing.length === 0) {
@@ -1353,6 +1575,8 @@ export function useMinuteChart(options: {
     dailyBarsForCurrent = histDaily && histDaily.length > 0 ? histDaily : [];
     dailyBarsLoadedKey = '';
     currentNearbyMAs = { upper: null, lower: null };
+    clearNearbyMaInteraction();
+    nearbyMaDisplay.value = { upper: null, lower: null };
     lastRenderedMaSig = '';
     lastRenderedHourlySig = '';
     if (settings.minuteShowNearbyMa && rawBars.length > 0 && dailyBarsForCurrent.length > 0) {
@@ -1401,6 +1625,8 @@ export function useMinuteChart(options: {
     dailyBarsForCurrent = [];
     dailyBarsLoadedKey = '';
     currentNearbyMAs = { upper: null, lower: null };
+    clearNearbyMaInteraction();
+    nearbyMaDisplay.value = { upper: null, lower: null };
     lastRenderedMaSig = '';
     lastRenderedHourlySig = '';
 
@@ -1487,6 +1713,7 @@ export function useMinuteChart(options: {
     syncMinuteIndicators();
     applyMinuteLineStyle(true);
     applyPriceScale();
+    attachNearbyMaHoverListeners();
     observeResize();
   }
 
@@ -1495,6 +1722,8 @@ export function useMinuteChart(options: {
     barSubscriber = null;
     lastRenderedMaSig = '';
     lastRenderedHourlySig = '';
+    detachNearbyMaHoverListeners();
+    nearbyMaDisplay.value = { upper: null, lower: null };
     resizeObserver?.disconnect();
     resizeObserver = null;
     if (abortController) {
@@ -1509,6 +1738,8 @@ export function useMinuteChart(options: {
   return {
     loading,
     error,
+    nearbyMaDisplay,
+    setHoveredNearbyMa,
     initChart,
     loadData,
     disposeChart,
