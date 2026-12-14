@@ -261,7 +261,7 @@ export function useTickerSparkline(options: TickerSparklineOptions) {
 
     const task = (async (): Promise<boolean> => {
       try {
-        const data = await invoke<MinuteData[]>('get_intraday', { code, market });
+        const data = await invoke<MinuteData[]>('get_intraday', { code, market, includeLeading: false });
         // 切源后旧请求才回来：不回写缓存，否则会把旧源口径的数据塞进新源。
         if (source !== settings.activeDatasource) return false;
         const all = mapMinuteBars(data);

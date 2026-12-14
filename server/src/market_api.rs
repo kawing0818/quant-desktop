@@ -567,32 +567,56 @@ async fn fetch_intraday_cached(
     code: &str,
     market: &str,
     session: MarketSession,
+    include_leading: bool,
 ) -> Vec<MinuteData> {
-    let key = format!("intraday:{}:{}", market, code);
+    let want_leading = include_leading && quant_core::datasource::leading::is_cn_index(code, market);
+    let key = if want_leading {
+        format!("intraday_lead:{}:{}", market, code)
+    } else {
+        format!("intraday:{}:{}", market, code)
+    };
     if let Some(cached) = state.market_cache.get::<Vec<MinuteData>>(&key) {
         return cached;
     }
-    let active_name = state.ds_manager.active_name();
-    if let Some(source) = state.ds_manager.get_source(&active_name) {
-        if let Ok(data) = source.fetch_minute_data(code, market).await {
-            if !data.is_empty() {
-                state.market_cache.set(key, intraday_ttl(session), &data);
-                return data;
+
+    let fetch_bars = async {
+        let active_name = state.ds_manager.active_name();
+        if let Some(source) = state.ds_manager.get_source(&active_name) {
+            if let Ok(data) = source.fetch_minute_data(code, market).await {
+                if !data.is_empty() {
+                    return data;
+                }
             }
         }
-    }
-    for (name, source) in state.ds_manager.all_sources() {
-        if name == active_name {
-            continue;
-        }
-        if let Ok(data) = source.fetch_minute_data(code, market).await {
-            if !data.is_empty() {
-                state.market_cache.set(key, intraday_ttl(session), &data);
-                return data;
+        for (name, source) in state.ds_manager.all_sources() {
+            if name == active_name {
+                continue;
+            }
+            if let Ok(data) = source.fetch_minute_data(code, market).await {
+                if !data.is_empty() {
+                    return data;
+                }
             }
         }
+        Vec::new()
+    };
+
+    let fetch_leading = async {
+        if !want_leading {
+            return None;
+        }
+        state.leading_client.fetch_leading(code, market).await.ok().flatten()
+    };
+
+    let (mut data, leading_curve) = tokio::join!(fetch_bars, fetch_leading);
+    if data.is_empty() {
+        return data;
     }
-    Vec::new()
+    if let Some(curve) = leading_curve {
+        quant_core::datasource::leading::attach_leading_prices(&mut data, &curve);
+    }
+    state.market_cache.set(key, intraday_ttl(session), &data);
+    data
 }
 
 async fn fetch_kline_cached(
@@ -918,7 +942,7 @@ pub async fn market_sparkline(
     Query(q): Query<SymbolQuery>,
 ) -> Response {
     let session = MarketSession::current();
-    let bars = fetch_intraday_cached(&state, &q.code, &q.market, session).await;
+    let bars = fetch_intraday_cached(&state, &q.code, &q.market, session, false).await;
     (StatusCode::OK, Json(bars)).into_response()
 }
 
@@ -928,7 +952,7 @@ pub async fn market_intraday(
     Query(q): Query<SymbolQuery>,
 ) -> Response {
     let session = MarketSession::current();
-    let bars = fetch_intraday_cached(&state, &q.code, &q.market, session).await;
+    let bars = fetch_intraday_cached(&state, &q.code, &q.market, session, true).await;
     (StatusCode::OK, Json(bars)).into_response()
 }
 

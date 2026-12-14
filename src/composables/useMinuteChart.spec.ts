@@ -167,11 +167,12 @@ async function flushMicrotasks() {
 let teardown: (() => void) | null = null;
 
 function mountMinuteChart(opts?: {
+  code?: Ref<string>;
   volumeCompare?: Ref<VolumeCompareData | null>;
   historicalBars?: Ref<MinuteData[] | null>;
   prevClose?: Ref<number | undefined>;
 }) {
-  const code = ref('sh600000');
+  const code = opts?.code ?? ref('sh600000');
   const market = ref('CN');
   const name = ref('浦发银行');
   const chartRef = ref<HTMLElement | null>(document.createElement('div'));
@@ -796,5 +797,103 @@ describe('useMinuteChart 历史只读模式', () => {
 
     const percentAxis = mocks.yAxes.find((a) => a.id === 'minute_percent')!;
     expect(percentAxis.displayValueToText(10.4)).toBe('0.00%');
+  });
+});
+
+describe('useMinuteChart 指数领先指标（黄线）', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    clearMinuteNearbyMaCache();
+    mocks.createdIndicators.length = 0;
+    mocks.yAxes.length = 0;
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    teardown?.();
+    teardown = null;
+  });
+
+  async function readLoadedBars(): Promise<any[]> {
+    const loader = mocks.chart.setDataLoader.mock.calls.at(-1)![0];
+    let loaded: any[] = [];
+    await loader.getBars({
+      type: 'init',
+      callback: (bars: any[]) => {
+        loaded = bars;
+      },
+    });
+    return loaded;
+  }
+
+  it('bar 带 leading_price 时图例显示「领先」与相对昨收涨跌幅，无 leading_price 时显示「均价」', async () => {
+    const indexBars: MinuteData[] = [
+      { time: '2025-12-10 15:00', price: 3600.0, open: 3600.0, high: 3600.0, low: 3600.0, volume: 100, avg_price: 3600.0 },
+      { time: '2025-12-11 09:31', price: 3610.0, open: 3605.0, high: 3612.0, low: 3604.0, volume: 100, avg_price: 3605.0, leading_price: 3636.0 },
+    ];
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_intraday') return indexBars;
+      return [];
+    });
+
+    const { api } = mountMinuteChart({ code: ref('s_sh000001') });
+    api.initChart();
+    await api.loadData();
+
+    const loaded = await readLoadedBars();
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0].avgPrice).toBe(3636.0);
+    expect((loaded[0] as { leadingPrice?: number }).leadingPrice).toBe(3636.0);
+
+    // 读取注册给 klinecharts 的 tooltip legend template
+    const setStylesMock = (mocks.chart as Record<string, any>).setStyles;
+    const styleCall = [...setStylesMock.mock.calls]
+      .reverse()
+      .find((args: any[]) => args[0]?.candle?.tooltip?.legend?.template);
+    expect(styleCall).toBeDefined();
+    const template = styleCall![0].candle.tooltip.legend.template as (data: any) => any[];
+
+    const leadingLegends = template({ current: loaded[0] });
+    const yellowLegend = leadingLegends[leadingLegends.length - 1];
+    expect(yellowLegend.title.text).toBe('领先');
+    expect(yellowLegend.value.text).toBe('3,636.00 (+1.00%)');
+
+    // 无 leadingPrice（个股/降级/历史）退回「均价」
+    const vwapLegends = template({ current: { close: 10.5, avgPrice: 10.25 } });
+    const vwapLegend = vwapLegends[vwapLegends.length - 1];
+    expect(vwapLegend.title.text).toBe('均价');
+    expect(vwapLegend.value.text).toBe('10.25');
+  });
+
+  it('5 秒轮询从无领先指标恢复为有领先指标时触发全量 setDataLoader 重挂', async () => {
+    vi.useFakeTimers();
+    let tick = 0;
+    const baseBars: MinuteData[] = [
+      { time: '2025-12-10 15:00', price: 3600.0, open: 3600.0, high: 3600.0, low: 3600.0, volume: 100, avg_price: 3600.0 },
+      { time: '2025-12-11 09:31', price: 3610.0, open: 3605.0, high: 3612.0, low: 3604.0, volume: 100, avg_price: 3605.0 },
+    ];
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd !== 'get_intraday') return [];
+      tick += 1;
+      if (tick === 1) return baseBars;
+      return [
+        baseBars[0],
+        { ...baseBars[1], leading_price: 3640.0 },
+        { time: '2025-12-11 09:32', price: 3615.0, open: 3610.0, high: 3616.0, low: 3609.0, volume: 120, avg_price: 3610.0, leading_price: 3645.0 },
+      ];
+    });
+
+    const { api } = mountMinuteChart({ code: ref('s_sh000001') });
+    api.initChart();
+    await api.loadData();
+
+    const initialLoads = mocks.chart.setDataLoader.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5000);
+
+    // 从无领先切换为有领先必须重挂全量数据，避免历史段保留 VWAP
+    expect(mocks.chart.setDataLoader.mock.calls.length).toBeGreaterThan(initialLoads);
+    const loaded = await readLoadedBars();
+    expect(loaded.map((b: any) => b.avgPrice)).toEqual([3640.0, 3645.0]);
   });
 });

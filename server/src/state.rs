@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use quant_core::datasource::hist_minute::PaidHistConfig;
+use quant_core::datasource::leading::IndexLeadingClient;
 use quant_core::datasource::market::MarketOverviewClient;
 use quant_core::datasource::sina::SinaAdapter;
 use quant_core::datasource::tencent::TencentAdapter;
@@ -62,6 +63,7 @@ pub struct AppState {
     pub ds_manager: Arc<DataSourceManager>,
     pub overview_client: Arc<MarketOverviewClient>,
     pub volume_compare_client: Arc<VolumeCompareClient>,
+    pub leading_client: Arc<IndexLeadingClient>,
     pub market_cache: Arc<MarketCache>,
 }
 
@@ -84,6 +86,7 @@ impl AppState {
             ds_manager: Arc::new(ds_manager),
             overview_client: Arc::new(MarketOverviewClient::new()),
             volume_compare_client: Arc::new(VolumeCompareClient::new()),
+            leading_client: Arc::new(IndexLeadingClient::new()),
             market_cache: Arc::new(MarketCache::new()),
         }
     }

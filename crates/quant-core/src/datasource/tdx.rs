@@ -352,6 +352,7 @@ pub fn parse_history_minute_payload(
             low: price,
             volume,
             avg_price: price,
+            leading_price: None,
         });
     }
 
@@ -596,6 +597,7 @@ impl TdxConn {
                 low: b.low,
                 volume: b.volume,
                 avg_price: b.close,
+                leading_price: None,
             })
             .collect();
 

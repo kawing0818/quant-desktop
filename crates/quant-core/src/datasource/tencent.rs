@@ -462,6 +462,7 @@ impl DataSource for TencentAdapter {
                     low,
                     volume,
                     avg_price: open,
+                    leading_price: None,
                 })
             })
             .collect();

@@ -411,6 +411,7 @@ mod tests {
                 low: 1505.0,
                 volume: 1000,
                 avg_price: 1505.0,
+                leading_price: None,
             }],
             volume_compare: None,
         };

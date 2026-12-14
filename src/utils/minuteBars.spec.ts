@@ -174,6 +174,21 @@ describe('mapMinuteBars 的均价字段', () => {
     ]);
 
     expect(bars.map((b) => b.avgPrice)).toEqual([10, 11]);
+    expect(bars.every((b) => (b as { leadingPrice?: number }).leadingPrice === undefined)).toBe(true);
+  });
+
+  it('存在 leading_price 时整条黄线使用领先指标并补齐偶发缺口，不与 VWAP 混拼', () => {
+    const bars = mapMinuteBars([
+      { time: '2026-12-11 15:00', price: 3629.1, open: 3629.1, high: 3629.1, low: 3629.1, volume: 1000, avg_price: 3629.1, leading_price: 3600.0 },
+      { time: '2026-12-14 09:30', price: 3630.0, open: 3630.0, high: 3630.0, low: 3630.0, volume: 1000, avg_price: 3630.0 },
+      { time: '2026-12-14 09:31', price: 3634.5, open: 3631.0, high: 3635.0, low: 3630.5, volume: 2000, avg_price: 3631.0, leading_price: 3660.68 },
+      { time: '2026-12-14 09:32', price: 3633.9, open: 3634.7, high: 3637.5, low: 3633.6, volume: 1500, avg_price: 3634.7 },
+    ]);
+
+    expect(bars).toHaveLength(3);
+    // 首根缺口回填首个有效领先值，末根缺口沿用前序领先值
+    expect(bars.map((b) => b.avgPrice)).toEqual([3660.68, 3660.68, 3660.68]);
+    expect(bars.map((b) => (b as { leadingPrice?: number }).leadingPrice)).toEqual([3660.68, 3660.68, 3660.68]);
   });
 });
 

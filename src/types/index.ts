@@ -139,6 +139,8 @@ export interface MinuteData {
   low: number;
   volume: number;
   avg_price: number;
+  /** 指数领先指标（不含加权等权黄线）；仅 A 股指数实时分时在数据源可用时填充 */
+  leading_price?: number | null;
 }
 
 /** 历史单日分时图数据（由 `get_historical_intraday` 返回） */

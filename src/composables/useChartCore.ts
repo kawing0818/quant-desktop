@@ -5,6 +5,7 @@ import type { PeriodType } from '@/types';
 import { useSettingsStore } from '@/stores/settings';
 import { getPricePrecision } from '@/utils/format';
 import { hexToRgba } from '@/utils/color';
+import { percentText } from '@/utils/minuteAxis';
 import { isMinuteK, minuteKSpan } from './minutePeriod';
 
 /**
@@ -26,6 +27,8 @@ export function useChartCore(options: {
   code: MaybeRef<string>;
   market: MaybeRef<string>;
   name?: MaybeRef<string>;
+  /** 可选昨收读取器（分时图用于给指数领先指标附带涨跌幅%） */
+  getPrevClose?: () => number;
 }) {
   const settings = useSettingsStore();
 
@@ -121,10 +124,17 @@ export function useChartCore(options: {
           // 指标自身的那行图例在 useMinuteChart 里通过「空短名 + 无 title 的 figure」关掉。
           legend: {
             template: ((data) => {
-              const current = data.current;
+              const current = data.current as (KCLineData & { leadingPrice?: number }) | undefined;
               const precision = chart.value?.getSymbol()?.pricePrecision ?? 2;
+              const isLeading =
+                typeof current?.leadingPrice === 'number' && Number.isFinite(current.leadingPrice);
               const avgValue = current?.avgPrice;
-              const avg = typeof avgValue === 'number' ? tooltipPriceText(avgValue, precision) : '--';
+              let avg = typeof avgValue === 'number' ? tooltipPriceText(avgValue, precision) : '--';
+              if (isLeading && typeof avgValue === 'number') {
+                const prev = options.getPrevClose?.() ?? 0;
+                const pct = prev > 0 ? percentText(avgValue, prev) : '';
+                if (pct) avg = `${avg} (${pct})`;
+              }
               return [
                 { title: '时间', value: '{time}' },
                 { title: '开', value: '{open}' },
@@ -133,7 +143,7 @@ export function useChartCore(options: {
                 { title: '收', value: '{close}' },
                 { title: '量', value: '{volume}' },
                 {
-                  title: { text: '均价', color: c.avgLineColor },
+                  title: { text: isLeading ? '领先' : '均价', color: c.avgLineColor },
                   value: { text: avg, color: c.avgLineColor },
                 },
               ];

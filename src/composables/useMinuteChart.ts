@@ -578,7 +578,10 @@ export function useMinuteChart(options: {
   historicalDailyBars?: MaybeRef<KLineData[] | null | undefined>;
 }) {
   const settings = useSettingsStore();
-  const { chart, loading, error, periodToKlinecharts, syncPrecision, themeColors, volIndicatorConfig, initChartCore, disposeChart: coreDispose } = useChartCore(options);
+  const { chart, loading, error, periodToKlinecharts, syncPrecision, themeColors, volIndicatorConfig, initChartCore, disposeChart: coreDispose } = useChartCore({
+    ...options,
+    getPrevClose: () => prevCloseValue(),
+  });
 
   const isHistoricalMode = () =>
     options.historicalBars !== undefined && unref(options.historicalBars) !== undefined;
@@ -1275,13 +1278,25 @@ export function useMinuteChart(options: {
         if (validBars.length === 0) return;
 
         const reset = sessionUpdate(renderedSession, validBars) === 'reset';
+        const hasLeading = (bars: readonly KCLineData[]) =>
+          bars.some((b) => typeof (b as KCLineData & { leadingPrice?: number }).leadingPrice === 'number');
+        const prevLeadingAttached = hasLeading(rawBars);
+        const nextLeadingAttached = hasLeading(validBars);
+        const prevLast = rawBars[rawBars.length - 1];
+        const prevLastLeadingCorrected =
+          nextLeadingAttached &&
+          prevLast !== undefined &&
+          validBars.length > rawBars.length &&
+          validBars.find((b) => b.timestamp === prevLast.timestamp)?.avgPrice !== prevLast.avgPrice;
+        const leadingReload = nextLeadingAttached !== prevLeadingAttached || prevLastLeadingCorrected;
+
         rawBars = validBars;
         const prevCompareAttached = compareAttached;
         rebuildAttachedBars();
         dataPrevClose = sessionPrevClose(data);
 
         const newLast = klineData.value[klineData.value.length - 1];
-        if (chart.value && (reset || !barSubscriber || compareAttached !== prevCompareAttached)) {
+        if (chart.value && (reset || !barSubscriber || compareAttached !== prevCompareAttached || leadingReload)) {
           syncComparePane();
           chart.value.setDataLoader(dataLoader);
           markRenderedSession();

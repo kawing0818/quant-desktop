@@ -146,6 +146,7 @@ pub async fn fetch_mairui_minute(
             low,
             volume: vol,
             avg_price: close,
+            leading_price: None,
         });
     }
 
@@ -269,6 +270,7 @@ pub async fn fetch_tushare_minute(
             low,
             volume: vol,
             avg_price: close,
+            leading_price: None,
         });
     }
 

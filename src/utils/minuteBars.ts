@@ -32,6 +32,8 @@ interface Stamped {
   bar: KCLineData;
   /** 所属交易日 `YYYY-MM-DD`，用于切分交易日 */
   day: string;
+  /** 指数领先指标点位（仅 CN 指数实时分时在数据源可用时有值） */
+  leadingPrice?: number;
 }
 
 function pad(n: number): string {
@@ -58,8 +60,13 @@ function stamp(d: MinuteData, base: Date): Stamped | null {
   }
 
   const price = d.price;
+  const leadingPrice =
+    typeof d.leading_price === 'number' && Number.isFinite(d.leading_price) && d.leading_price > 0
+      ? d.leading_price
+      : undefined;
   return {
     day: `${y}-${pad(mo)}-${pad(day)}`,
+    leadingPrice,
     bar: {
       timestamp: new Date(y, mo - 1, day, h, mi).getTime(),
       open: d.open ?? price,
@@ -128,12 +135,31 @@ export function mapMinuteBars(data: MinuteData[], base: Date = new Date()): KCLi
   const session = lastSessionDay(stamped);
 
   // 同一分钟在两日窗口重叠时可能出现重复，按时间戳去重（保后者）
-  const byTimestamp = new Map<number, KCLineData>();
+  const byTimestamp = new Map<number, Stamped>();
   for (const s of stamped) {
-    if (s.day === session) byTimestamp.set(s.bar.timestamp, s.bar);
+    if (s.day === session) byTimestamp.set(s.bar.timestamp, s);
   }
 
-  const bars = [...byTimestamp.values()].sort((a, b) => a.timestamp - b.timestamp);
+  const ordered = [...byTimestamp.values()].sort((a, b) => a.bar.timestamp - b.bar.timestamp);
+  const bars = ordered.map((s) => s.bar);
+
+  // 若当日存在有效的指数领先指标（不含加权黄线），整条黄线统一使用领先指标并补齐偶发缺口，
+  // 绝不与 VWAP 混拼；否则沿用成交量加权累计均价。
+  const firstValidLeading = ordered.find((s) => s.leadingPrice !== undefined)?.leadingPrice;
+  if (firstValidLeading !== undefined) {
+    let lastLeading = firstValidLeading;
+    return ordered.map((s) => {
+      if (s.leadingPrice !== undefined) {
+        lastLeading = s.leadingPrice;
+      }
+      return {
+        ...s.bar,
+        avgPrice: lastLeading,
+        leadingPrice: lastLeading,
+      };
+    });
+  }
+
   const avgPrices = cumulativeAvgPrices(bars);
   return bars.map((bar, i) => ({ ...bar, avgPrice: avgPrices[i] }));
 }

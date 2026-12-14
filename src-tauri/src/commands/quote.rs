@@ -4,6 +4,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use tauri::State;
 use crate::cache::QuoteCache;
+use crate::datasource::leading::{self, IndexLeadingClient};
 use crate::datasource::volume_compare::VolumeCompareClient;
 use crate::datasource::DataSourceManager;
 use crate::db::Database;
@@ -48,44 +49,72 @@ pub async fn get_depth(
 pub async fn get_intraday(
     code: String,
     market: String,
+    include_leading: Option<bool>,
     manager: State<'_, Arc<DataSourceManager>>,
+    leading_client: State<'_, Arc<IndexLeadingClient>>,
 ) -> Result<Vec<MinuteData>, String> {
-    // 优先用活跃源；返回空时回退到备用源（如腾讯对北交所 bj 代码无分时数据）。
-    let active_name = manager.active_name();
-    if let Some(source) = manager.get_source(&active_name) {
-        match source.fetch_minute_data(&code, &market).await {
-            Ok(data) if !data.is_empty() => return Ok(data),
-            Ok(_) => log::debug!(
-                "Intraday empty from active source {} for {}:{}",
-                active_name, market, code
-            ),
-            Err(e) => {
-                // 活跃源报错以前被 `if let Ok` 吞掉，图表空白时日志里什么都没有
-                crate::logging::warn_throttled(
-                    &format!("quote.intraday:{}:{}", market, code),
-                    || format!(
-                        "Intraday fetch failed on active source {} ({}:{}): {}",
-                        active_name, market, code, e
-                    ),
-                );
+    let want_leading = include_leading.unwrap_or(true) && leading::is_cn_index(&code, &market);
+
+    let fetch_bars = async {
+        // 优先用活跃源；返回空时回退到备用源（如腾讯对北交所 bj 代码无分时数据）。
+        let active_name = manager.active_name();
+        if let Some(source) = manager.get_source(&active_name) {
+            match source.fetch_minute_data(&code, &market).await {
+                Ok(data) if !data.is_empty() => return data,
+                Ok(_) => log::debug!(
+                    "Intraday empty from active source {} for {}:{}",
+                    active_name, market, code
+                ),
+                Err(e) => {
+                    // 活跃源报错以前被 `if let Ok` 吞掉，图表空白时日志里什么都没有
+                    crate::logging::warn_throttled(
+                        &format!("quote.intraday:{}:{}", market, code),
+                        || format!(
+                            "Intraday fetch failed on active source {} ({}:{}): {}",
+                            active_name, market, code, e
+                        ),
+                    );
+                }
             }
         }
-    }
-    for (name, source) in manager.all_sources() {
-        if name == active_name {
-            continue;
+        for (name, source) in manager.all_sources() {
+            if name == active_name {
+                continue;
+            }
+            match source.fetch_minute_data(&code, &market).await {
+                Ok(data) if !data.is_empty() => return data,
+                Ok(_) => {}
+                Err(e) => crate::logging::warn_throttled(
+                    &format!("quote.intraday-fallback:{}:{}:{}", name, market, code),
+                    || format!("分时回退数据源 {} 失败: {}", name, e),
+                ),
+            }
         }
-        match source.fetch_minute_data(&code, &market).await {
-            Ok(data) if !data.is_empty() => return Ok(data),
-            Ok(_) => {}
-            Err(e) => crate::logging::warn_throttled(
-                &format!("quote.intraday-fallback:{}:{}:{}", name, market, code),
-                || format!("分时回退数据源 {} 失败: {}", name, e),
-            ),
+        log::debug!("No intraday data for {}:{} from any source", market, code);
+        vec![]
+    };
+
+    let fetch_leading = async {
+        if !want_leading {
+            return None;
         }
+        match leading_client.fetch_leading(&code, &market).await {
+            Ok(curve) => curve,
+            Err(e) => {
+                crate::logging::warn_throttled(
+                    &format!("quote.leading:{}:{}", market, code),
+                    || format!("Index leading indicator fetch failed ({}:{}): {}", market, code, e),
+                );
+                None
+            }
+        }
+    };
+
+    let (mut data, leading_curve) = tokio::join!(fetch_bars, fetch_leading);
+    if let Some(curve) = leading_curve {
+        leading::attach_leading_prices(&mut data, &curve);
     }
-    log::debug!("No intraday data for {}:{} from any source", market, code);
-    Ok(vec![])
+    Ok(data)
 }
 
 #[tauri::command]

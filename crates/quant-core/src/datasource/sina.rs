@@ -536,6 +536,7 @@ impl DataSource for SinaAdapter {
                     // We fall back to the bar open price as a best-effort approximation
                     // so the chart has a non-zero value for rendering.
                     avg_price: open,
+                    leading_price: None,
                 })
             })
             .collect();

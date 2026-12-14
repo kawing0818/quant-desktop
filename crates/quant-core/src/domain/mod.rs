@@ -56,6 +56,9 @@ pub struct MinuteData {
     pub low: f64,
     pub volume: u64,
     pub avg_price: f64,
+    /// 指数领先指标（不含加权等权黄线）；仅 A 股指数实时分时在数据源可用时填充。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leading_price: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

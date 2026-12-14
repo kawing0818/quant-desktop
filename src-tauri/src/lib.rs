@@ -985,6 +985,9 @@ pub fn run() {
             app.manage(Arc::new(
                 crate::datasource::volume_compare::VolumeCompareClient::new(),
             ));
+            app.manage(Arc::new(
+                crate::datasource::leading::IndexLeadingClient::new(),
+            ));
             app.manage(Arc::new(TickerDetailState::new()));
             app.manage(MainWindowState::new());
             app.manage(PortableMode(is_portable));

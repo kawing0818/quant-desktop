@@ -464,6 +464,7 @@ pub(crate) fn parse_day_query_for_date(
             low: price,
             volume: delta_vol,
             avg_price: price,
+            leading_price: None,
         });
     }
 
@@ -980,6 +981,7 @@ mod tests {
                     low: price,
                     volume: v1,
                     avg_price: price,
+                    leading_price: None,
                 },
                 MinuteData {
                     time: format!("{} 09:31", date),
@@ -989,6 +991,7 @@ mod tests {
                     low: price,
                     volume: v2,
                     avg_price: price,
+                    leading_price: None,
                 },
             ]
         };
