@@ -60,6 +60,12 @@ fn parse_kline_bar(
     // 分钟K 的 turnover 位置随腾讯接口版本变化: index 6 可能是 JSON 空对象 {}、金额字符串或缺失,
     // index 7 也可能是金额字符串或缺失。因此扫描 index 6 与 7, 取首个 as_str 非空且可解析为 f64 的字符串。
     // (扫描范围基于实际观察到的 m1/m5/m15/m30/m60 响应, 非接口文档, 详见函数上方注释。)
+    //
+    // 日/周/月 K：
+    // - `newfqkline`（proxy.finance.qq.com）格式为：
+    //   `[date, open, close, high, low, volume, ex_div_obj, turnover_rate, turnover_wan, ...]`
+    //   index 6 是分红除权对象（通常为 `{}`），index 7 是换手率（%），index 8 是成交额（万元）。
+    // - 旧 `fqkline`（ifzq.gtimg.cn）为 6 元素无成交额，或 7 元素时 index 6 直接为成交额字符串。
     let turnover: f64 = if span_minutes.is_some() {
         (6..=7)
             .filter_map(|i| arr.get(i))
@@ -67,11 +73,20 @@ fn parse_kline_bar(
             .filter_map(|s| s.parse::<f64>().ok())
             .next()
             .unwrap_or(0.0)
+    } else if let Some(v) = arr
+        .get(6)
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<f64>().ok())
+    {
+        v
+    } else if let Some(wan) = arr
+        .get(8)
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<f64>().ok())
+    {
+        (super::normalize_turnover(wan) * 100.0).round() / 100.0
     } else {
-        arr.get(6)
-            .and_then(|v| v.as_str())
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0.0)
+        0.0
     };
     Some(crate::domain::KLineData {
         date,
@@ -221,6 +236,55 @@ impl TencentAdapter {
             turnover: super::normalize_turnover(turnover),
         })
     }
+
+    async fn fetch_fqkline_from_url(
+        url: &str,
+        tc_code: &str,
+        period_param: &str,
+    ) -> Result<Vec<crate::domain::KLineData>, AppError> {
+        let resp = headers::with_browser_headers(
+            super::shared_client().get(url),
+            "https://gu.qq.com",
+        )
+            .send()
+            .await
+            .map_err(|e| AppError::network("tencent", format!("K线请求失败: {}", e)))?;
+
+        if !resp.status().is_success() {
+            return Err(AppError::network(
+                "tencent",
+                format!("K线 HTTP {}", resp.status()),
+            ));
+        }
+
+        let body: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| AppError::network("tencent", format!("K线解析失败: {}", e)))?;
+
+        let stock_data = body
+            .pointer("/data")
+            .and_then(|d| d.as_object())
+            .and_then(|obj| obj.values().next());
+
+        let klines = stock_data
+            .and_then(|stock| {
+                stock
+                    .get(&format!("qfq{}", period_param))
+                    .or_else(|| stock.get(period_param))
+            })
+            .and_then(|arr| arr.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        let in_shares = volume_in_shares(tc_code);
+        let data: Vec<crate::domain::KLineData> = klines
+            .iter()
+            .filter_map(|pt| parse_kline_bar(pt.as_array()?, None, in_shares))
+            .collect();
+
+        Ok(data)
+    }
 }
 
 #[async_trait]
@@ -339,7 +403,7 @@ impl DataSource for TencentAdapter {
         // 末尾的 242 是「最近 242 根」而非「当日 240 分钟」：盘中拉取时窗口会跨到上一个
         // 交易日（例如 09:56 拉到 9-23 的 213 根 + 9-24 的 29 根），日期由响应里的
         // 时间戳带回，由前端切出当前交易日。
-        let url = format!("http://ifzq.gtimg.cn/appstock/app/kline/mkline?param={},m1,,242", tc_code);
+        let url = format!("https://ifzq.gtimg.cn/appstock/app/kline/mkline?param={},m1,,242", tc_code);
 
         let resp = headers::with_browser_headers(
             super::shared_client().get(&url),
@@ -431,7 +495,7 @@ impl DataSource for TencentAdapter {
             let end_date_str = end_date.map(|d| d.replace('-', "")).unwrap_or_default();
             let cnt = count.unwrap_or(320);
             let url = format!(
-                "http://ifzq.gtimg.cn/appstock/app/kline/mkline?param={},m{},{},{},{}",
+                "https://ifzq.gtimg.cn/appstock/app/kline/mkline?param={},m{},{},{},{}",
                 tc_code, span, "", end_date_str, cnt
             );
             log::debug!("Tencent mkline URL: {}", url);
@@ -465,8 +529,13 @@ impl DataSource for TencentAdapter {
                 .collect());
         }
 
-        // ── 日/周/月 K：走 fqkline 端点 ──
-        // fqkline 支持完整的 end_date 翻页，历史数据可无限向左拖动
+        // ── 日/周/月 K：走腾讯新版前复权端点（带主/备双入口） ──
+        // 原 `web.ifzq.gtimg.cn` 已触发腾讯 WAF（返回 HTTP 501 HTML 页），会导致整条 K 线静默
+        // 退回新浪（新浪盘中不含当日 K 线且为不复权）。
+        // 优先走 `proxy.finance.qq.com/.../newfqkline/get`：
+        // - 盘中实时包含当日在途 K 线（OHLCV 与 qt 实时报价一致）
+        // - ETF 当日价格保留 3 位小数、北交所历史完整、含成交额且支持 end_date 无限前向翻页
+        // 若主入口异常或返回空，自动回退 `https://ifzq.gtimg.cn/appstock/app/fqkline/get`。
         let period_param = match period {
             "weekly" => "week",
             "monthly" => "month",
@@ -476,50 +545,42 @@ impl DataSource for TencentAdapter {
         let cnt = count.unwrap_or(200);
         let end_date_str = end_date.unwrap_or("");
 
-        let url = format!(
-            "http://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={},{},,{},{},qfq",
-            tc_code, period_param, end_date_str, cnt
-        );
+        let urls = [
+            format!(
+                "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get?param={},{},,{},{},qfq",
+                tc_code, period_param, end_date_str, cnt
+            ),
+            format!(
+                "https://ifzq.gtimg.cn/appstock/app/fqkline/get?param={},{},,{},{},qfq",
+                tc_code, period_param, end_date_str, cnt
+            ),
+        ];
 
-        let resp = headers::with_browser_headers(
-            super::shared_client().get(&url),
-            "https://gu.qq.com",
-        )
-            .send()
-            .await
-            .map_err(|e| AppError::network("tencent", format!("K线请求失败: {}", e)))?;
-
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| AppError::network("tencent", format!("K线解析失败: {}", e)))?;
-
-        let stock_data = body
-            .pointer("/data")
-            .and_then(|d| d.as_object())
-            .and_then(|obj| obj.values().next());
-
-        let klines = stock_data
-            .and_then(|stock| {
-                stock.get(period_param)
-                    .or_else(|| stock.get(&format!("qfq{}", period_param)))
-            })
-            .and_then(|arr| arr.as_array())
-            .cloned()
-            .unwrap_or_default();
-
-        if klines.is_empty() {
-            log::warn!("Tencent kline empty for code={} period={}", tc_code, period_param);
+        let mut last_err: Option<AppError> = None;
+        for (idx, url) in urls.iter().enumerate() {
+            match Self::fetch_fqkline_from_url(url, &tc_code, period_param).await {
+                Ok(bars) if !bars.is_empty() => return Ok(bars),
+                Ok(_) => {
+                    log::debug!(
+                        "Tencent kline endpoint #{} returned empty for code={} period={}",
+                        idx, tc_code, period_param
+                    );
+                }
+                Err(e) => {
+                    log::debug!(
+                        "Tencent kline endpoint #{} failed for code={} period={}: {}",
+                        idx, tc_code, period_param, e
+                    );
+                    last_err = Some(e);
+                }
+            }
         }
 
-        let data: Vec<crate::domain::KLineData> = klines
-            .iter()
-            .filter_map(|pt| {
-                parse_kline_bar(pt.as_array()?, None, volume_in_shares(&tc_code))
-            })
-            .collect();
-
-        Ok(data)
+        if let Some(err) = last_err {
+            return Err(err);
+        }
+        log::warn!("Tencent kline empty for code={} period={}", tc_code, period_param);
+        Ok(vec![])
     }
 
     async fn fetch_depth(
@@ -758,5 +819,44 @@ mod tests {
         .unwrap();
         let out = parse_kline_bar(val.as_array().unwrap(), None, true).unwrap();
         assert_eq!(out.volume, 22_573_753);
+    }
+
+    #[test]
+    fn parses_newfqkline_bar_with_turnover_at_index8() {
+        // proxy.finance.qq.com newfqkline 标准格式：[date, open, close, high, low, vol(手), {}, rate%, turnover(万元), ""]
+        let val: serde_json::Value = serde_json::from_str(
+            r#"["2026-12-14","27.18","26.26","27.68","26.00","340472",{},"7.10","91066",""]"#,
+        )
+        .unwrap();
+        let out = parse_kline_bar(val.as_array().unwrap(), None, false).unwrap();
+        assert_eq!(out.date, "2026-12-14");
+        assert_eq!(out.open, 27.18);
+        assert_eq!(out.close, 26.26);
+        assert_eq!(out.high, 27.68);
+        assert_eq!(out.low, 26.00);
+        assert_eq!(out.volume, 34_047_200);
+        assert_eq!(out.turnover, 910_660_000.0);
+    }
+
+    #[test]
+    fn parses_newfqkline_bar_with_ex_dividend_object_and_etf_precision() {
+        // 除权日 index 6 为分红对象，不应影响 index 8 成交额解析
+        let ex_div: serde_json::Value = serde_json::from_str(
+            r#"["2025-12-19","1381.98","1381.98","1384.43","1372.99","26509.00",{"nd":"2025","fh_sh":"239.57"},"0.21","373302.84",""]"#,
+        )
+        .unwrap();
+        let out = parse_kline_bar(ex_div.as_array().unwrap(), None, false).unwrap();
+        assert_eq!(out.date, "2025-12-19");
+        assert_eq!(out.volume, 2_650_900);
+        assert!((out.turnover - 3_733_028_400.0).abs() < 1e-2);
+
+        // ETF 在 newfqkline 中当日保留 3 位小数精度
+        let etf: serde_json::Value = serde_json::from_str(
+            r#"["2026-12-14","4.070","4.083","4.100","4.070","2741858",{},"0.46","112019",""]"#,
+        )
+        .unwrap();
+        let out_etf = parse_kline_bar(etf.as_array().unwrap(), None, false).unwrap();
+        assert_eq!(out_etf.close, 4.083);
+        assert_eq!(out_etf.turnover, 1_120_190_000.0);
     }
 }

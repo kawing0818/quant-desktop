@@ -269,6 +269,75 @@ impl SinaAdapter {
 
         Ok(data)
     }
+
+    /// 从新浪实时报价行解析当日在途日 K 柱（新浪 `getKLineData?scale=240` 盘中不含当日 bar）。
+    ///
+    /// 字段布局与 `parse_sina_line` / `parse_sina_index` 一致：
+    /// `[1]=open, [3]=price(close), [4]=high, [5]=low, [8]=volume(股; 上证指数为 1/100 需 ×100),
+    /// [9]=turnover(元), [30]=交易日期("YYYY-MM-DD")`。
+    fn parse_sina_daily_live_bar(line: &str) -> Option<crate::domain::KLineData> {
+        let eq_pos = line.find('=')?;
+        let var_part = &line[..eq_pos];
+        let code_raw = var_part.strip_prefix("var hq_str_")?;
+
+        let quote_start = line[eq_pos + 1..].find('"')? + eq_pos + 2;
+        let quote_end = line[quote_start..].find('"')?;
+        let data = &line[quote_start..quote_start + quote_end];
+        let fields: Vec<&str> = data.split(',').collect();
+        if fields.len() < 31 {
+            return None;
+        }
+
+        let date = fields[30].trim();
+        // 严格要求 "YYYY-MM-DD" 格式
+        if date.len() != 10 || date.as_bytes()[4] != b'-' || date.as_bytes()[7] != b'-' {
+            return None;
+        }
+
+        let open: f64 = fields[1].parse().ok()?;
+        let close: f64 = fields[3].parse().ok()?;
+        let high: f64 = fields[4].parse().ok()?;
+        let low: f64 = fields[5].parse().ok()?;
+        if !(open > 0.0 && close > 0.0 && high > 0.0 && low > 0.0) {
+            return None;
+        }
+
+        let raw_volume: u64 = fields[8].parse().unwrap_or(0);
+        let is_sh_index = code_raw.starts_with("sh") && super::cn_category(code_raw) == "ZS";
+        let volume = if is_sh_index {
+            raw_volume.saturating_mul(100)
+        } else {
+            raw_volume
+        };
+        let turnover: f64 = fields[9].parse().unwrap_or(0.0);
+
+        Some(crate::domain::KLineData {
+            date: date.to_string(),
+            open,
+            high,
+            low,
+            close,
+            volume,
+            turnover,
+        })
+    }
+
+    async fn fetch_today_live_bar(&self, symbol: &str) -> Option<crate::domain::KLineData> {
+        let url = format!("{}{}", SINA_URL, symbol);
+        let resp = headers::with_browser_headers(
+            super::shared_client().get(&url),
+            "https://finance.sina.com.cn",
+        )
+        .send()
+        .await
+        .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let body_bytes = resp.bytes().await.ok()?;
+        let (body, _, _) = GBK.decode(&body_bytes);
+        body.lines().find_map(Self::parse_sina_daily_live_bar)
+    }
 }
 
 #[async_trait]
@@ -493,7 +562,20 @@ impl DataSource for SinaAdapter {
         }
 
         let scale = sina_scale(period)?;
-        self.fetch_raw_kline(&symbol, scale).await
+        let mut bars = self.fetch_raw_kline(&symbol, scale).await?;
+        // 新浪日 K 接口盘中不含当日在途柱，补拉一次实时报价按交易日期（fields[30]）合并当日柱
+        if period == "daily" && !bars.is_empty() {
+            if let Some(live_bar) = self.fetch_today_live_bar(&symbol).await {
+                if let Some(last) = bars.last_mut() {
+                    if live_bar.date > last.date {
+                        bars.push(live_bar);
+                    } else if live_bar.date == last.date {
+                        *last = live_bar;
+                    }
+                }
+            }
+        }
+        Ok(bars)
     }
 
     async fn fetch_depth(
@@ -606,5 +688,27 @@ mod tests {
     #[test]
     fn sina_scale_rejects_unsupported_periods() {
         assert!(sina_scale("1min").is_err());
+    }
+
+    #[test]
+    fn parse_sina_daily_live_bar_handles_stock_sh_index_and_closed_guard() {
+        let stock_line = "var hq_str_sz002164=\"宁波东力,27.180,27.050,25.720,27.680,25.700,25.720,25.750,37668335,1004430944.370,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2026-12-14,10:08:21,00\";";
+        let bar = SinaAdapter::parse_sina_daily_live_bar(stock_line).unwrap();
+        assert_eq!(bar.date, "2026-12-14");
+        assert_eq!(bar.open, 27.18);
+        assert_eq!(bar.close, 25.72);
+        assert_eq!(bar.high, 27.68);
+        assert_eq!(bar.low, 25.70);
+        assert_eq!(bar.volume, 37_668_335);
+
+        // 上证指数成交量需 ×100 与日 K 历史股数对齐
+        let sh_idx = "var hq_str_sh000001=\"上证指数,3630.0644,3629.0979,3636.2769,3648.4103,3630.0644,0,0,203779843,284588127162,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2026-12-14,10:08:20,00,\";";
+        let idx_bar = SinaAdapter::parse_sina_daily_live_bar(sh_idx).unwrap();
+        assert_eq!(idx_bar.date, "2026-12-14");
+        assert_eq!(idx_bar.volume, 20_377_984_300);
+
+        // 停牌/盘前未开盘（open=0 或 price=0）返回 None，不拼假柱
+        let halted = "var hq_str_sz002164=\"宁波东力,0.000,27.050,0.000,0.000,0.000,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2026-12-14,09:15:00,00\";";
+        assert!(SinaAdapter::parse_sina_daily_live_bar(halted).is_none());
     }
 }

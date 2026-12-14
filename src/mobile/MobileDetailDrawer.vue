@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
-import { History, X } from '@lucide/vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { ChevronLeft, ChevronRight, History, X } from '@lucide/vue';
 import type {
   DailyBarItem,
   DailyBarSelection,
@@ -24,14 +24,21 @@ import HistoricalMinuteDialog from '@/components/detail/HistoricalMinuteDialog.v
 import MainOverlaySwitcher from '@/components/detail/MainOverlaySwitcher.vue';
 import MinuteMaToggle from '@/components/detail/MinuteMaToggle.vue';
 import CompareAvg5Toggle from '@/components/detail/CompareAvg5Toggle.vue';
+import {
+  createHorizontalSwipeTracker,
+  resolveSwipeNeighbors,
+  type SwipeDirection,
+} from './detailSwipe';
 import type { MobileTickerItem } from './types';
 
 const props = defineProps<{
   item: MobileTickerItem | null;
+  items?: MobileTickerItem[];
 }>();
 
 const emit = defineEmits<{
   close: [];
+  select: [key: string];
 }>();
 
 const PERIOD_TABS: { key: PeriodType; label: string }[] = [
@@ -60,6 +67,190 @@ const hoveredDailyBar = ref<DailyBarItem | null>(null);
 const historicalSelection = ref<DailyBarSelection | null>(null);
 const klineChartRef = ref<InstanceType<typeof KLineChart> | null>(null);
 
+// ── 左右滑动 / 按钮切换上一个、下一个标的 ──
+const neighbors = computed(() =>
+  resolveSwipeNeighbors(props.items ?? [], props.item?.key ?? null),
+);
+
+const swipeTracker = createHorizontalSwipeTracker();
+const swipeOffsetX = ref(0);
+const swipeDragging = ref(false);
+const swipeDirection = ref<SwipeDirection | null>(null);
+const swipeReady = ref(false);
+const switchAnim = ref<'from-left' | 'from-right' | ''>('');
+let switchAnimTimer: ReturnType<typeof setTimeout> | null = null;
+
+function resetSwipeVisual() {
+  swipeOffsetX.value = 0;
+  swipeDragging.value = false;
+  swipeDirection.value = null;
+  swipeReady.value = false;
+}
+
+function triggerSwitchAnim(dir: SwipeDirection) {
+  if (switchAnimTimer !== null) clearTimeout(switchAnimTimer);
+  switchAnim.value = dir === 'next' ? 'from-right' : 'from-left';
+  switchAnimTimer = setTimeout(() => {
+    switchAnim.value = '';
+    switchAnimTimer = null;
+  }, 190);
+}
+
+function goPrev() {
+  const target = neighbors.value.prev;
+  if (!target) return;
+  triggerSwitchAnim('prev');
+  emit('select', target.key);
+}
+
+function goNext() {
+  const target = neighbors.value.next;
+  if (!target) return;
+  triggerSwitchAnim('next');
+  emit('select', target.key);
+}
+
+function shouldIgnoreSwipeTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  // 横向可滚动的周期栏本身处于溢出态时，优先让用户滑动周期 tab
+  const scrollStrip = target.closest('[data-swipe-ignore]');
+  if (scrollStrip && scrollStrip.scrollWidth > scrollStrip.clientWidth + 1) {
+    return true;
+  }
+  // K 线周期下，图区内部保留给 klinecharts 横向拖动浏览历史 K 线；
+  // 标题栏、工具栏与底部切股栏始终支持左右滑动；分时图无横向滚动，全屏均可左右滑切股。
+  if (activePeriod.value !== 'minute' && target.closest('[data-chart-pan]')) {
+    return true;
+  }
+  return false;
+}
+
+function onTouchStart(e: TouchEvent) {
+  resetSwipeVisual();
+  if (!props.item || historicalSelection.value !== null || neighbors.value.total <= 1) {
+    swipeTracker.cancel();
+    return;
+  }
+  if (e.touches.length !== 1) {
+    swipeTracker.cancel();
+    return;
+  }
+  if (shouldIgnoreSwipeTarget(e.target)) {
+    swipeTracker.cancel();
+    return;
+  }
+  const t = e.touches[0];
+  swipeTracker.start(t.clientX, t.clientY, Date.now());
+}
+
+function onTouchMove(e: TouchEvent) {
+  if (e.touches.length !== 1) {
+    swipeTracker.cancel();
+    resetSwipeVisual();
+    return;
+  }
+  const t = e.touches[0];
+  const res = swipeTracker.move(t.clientX, t.clientY, Date.now(), {
+    hasPrev: Boolean(neighbors.value.prev),
+    hasNext: Boolean(neighbors.value.next),
+  });
+  if (res.locked) {
+    if (e.cancelable) e.preventDefault();
+    swipeDragging.value = true;
+    swipeOffsetX.value = res.offsetX;
+    swipeDirection.value = res.direction;
+    swipeReady.value = res.ready;
+  }
+}
+
+function onTouchEnd(e: TouchEvent) {
+  const t = e.changedTouches[0];
+  const dir = t
+    ? swipeTracker.end(t.clientX, t.clientY, Date.now(), {
+        hasPrev: Boolean(neighbors.value.prev),
+        hasNext: Boolean(neighbors.value.next),
+      })
+    : (swipeTracker.cancel(), null);
+  resetSwipeVisual();
+  if (dir === 'prev') goPrev();
+  else if (dir === 'next') goNext();
+}
+
+function onTouchCancel() {
+  swipeTracker.cancel();
+  resetSwipeVisual();
+}
+
+const swipeBodyStyle = computed(() => {
+  if (!swipeDragging.value && swipeOffsetX.value === 0) return undefined;
+  return {
+    transform: `translate3d(${Math.round(swipeOffsetX.value * 0.45)}px, 0, 0)`,
+    transition: swipeDragging.value ? 'none' : 'transform 160ms ease-out',
+  };
+});
+
+const swipeHint = computed<{ label: string; edge: boolean; ready: boolean; side: 'left' | 'right' } | null>(() => {
+  if (!swipeDragging.value || !swipeDirection.value || Math.abs(swipeOffsetX.value) < 18) {
+    return null;
+  }
+  if (swipeDirection.value === 'prev') {
+    const prev = neighbors.value.prev;
+    return prev
+      ? { label: `上一只 · ${prev.name}`, edge: false, ready: swipeReady.value, side: 'left' }
+      : { label: '已是第一只', edge: true, ready: false, side: 'left' };
+  }
+  const next = neighbors.value.next;
+  return next
+    ? { label: `下一只 · ${next.name}`, edge: false, ready: swipeReady.value, side: 'right' }
+    : { label: '已是最后一只', edge: true, ready: false, side: 'right' };
+});
+
+// 键盘左右方向键 / Esc 辅助切换与关闭（历史分时弹窗打开时让位给它自身监听）
+let keyListenerAttached = false;
+function onKeydown(e: KeyboardEvent) {
+  if (!props.item || historicalSelection.value !== null) return;
+  if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    emit('close');
+  } else if (e.key === 'ArrowLeft') {
+    if (neighbors.value.prev) {
+      e.preventDefault();
+      goPrev();
+    }
+  } else if (e.key === 'ArrowRight') {
+    if (neighbors.value.next) {
+      e.preventDefault();
+      goNext();
+    }
+  }
+}
+
+function setKeyListener(active: boolean) {
+  if (typeof window === 'undefined') return;
+  if (active && !keyListenerAttached) {
+    window.addEventListener('keydown', onKeydown);
+    keyListenerAttached = true;
+  } else if (!active && keyListenerAttached) {
+    window.removeEventListener('keydown', onKeydown);
+    keyListenerAttached = false;
+  }
+}
+
+watch(
+  () => Boolean(props.item),
+  (open) => setKeyListener(open),
+  { immediate: true },
+);
+
+onBeforeUnmount(() => {
+  setKeyListener(false);
+  if (switchAnimTimer !== null) {
+    clearTimeout(switchAnimTimer);
+    switchAnimTimer = null;
+  }
+});
+
 // 切标的或关抽屉时重置历史分时弹窗与悬停日
 watch(
   () => props.item?.key,
@@ -67,6 +258,8 @@ watch(
     if (next !== prev) {
       historicalSelection.value = null;
       hoveredDailyBar.value = null;
+      swipeTracker.cancel();
+      resetSwipeVisual();
     }
     if (!next) {
       activePeriod.value = 'minute';
@@ -118,6 +311,11 @@ const pctClass = computed(() => {
   return pct > 0 ? 'up' : 'down';
 });
 
+const liveKlineQuote = computed(() => {
+  const price = props.item?.price;
+  return price != null && Number.isFinite(price) && price > 0 ? { price } : null;
+});
+
 const compareBadge = computed<{ text: string; dir: 'up' | 'down' | '' } | null>(() => {
   const vc = volumeCompare.value;
   if (!vc) return null;
@@ -161,121 +359,184 @@ function openHoveredDayMinute() {
   <Teleport to="body">
     <Transition name="drawer-fade">
       <div v-if="item" class="drawer-backdrop" @click.self="emit('close')">
-        <div class="drawer-sheet" role="dialog" aria-modal="true" :aria-label="item.name">
+        <div
+          class="drawer-sheet"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="item.name"
+          @touchstart.passive="onTouchStart"
+          @touchmove="onTouchMove"
+          @touchend="onTouchEnd"
+          @touchcancel="onTouchCancel"
+        >
           <div class="drawer-handle" aria-hidden="true" />
 
-          <header class="drawer-header">
-            <div class="drawer-title-block">
-              <div class="drawer-name-row">
-                <span class="drawer-badge" :class="{ 'is-index': item.kind === 'index' }">
-                  {{ badgeText }}
-                </span>
-                <h2 class="drawer-name">{{ item.name }}</h2>
-                <span class="drawer-code tabular-nums">{{ displayCode }}</span>
-              </div>
-              <div class="drawer-quote-row tabular-nums">
-                <span class="drawer-price" :class="pctClass">{{ priceText }}</span>
-                <span class="drawer-change" :class="pctClass">{{ changeText }}</span>
-                <span
-                  v-if="compareBadge"
-                  class="compare-badge"
-                  :class="compareBadge.dir"
-                >
-                  {{ compareBadge.text }}
-                </span>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              class="drawer-close"
-              aria-label="关闭详情"
-              @click="emit('close')"
-            >
-              <X :size="18" />
-            </button>
-          </header>
-
-          <!-- 周期切换栏：与桌面端完整一致（分时 + 日/周/月K + 1/5/15/30/60分K） -->
-          <div class="period-bar" role="tablist" aria-label="周期切换">
-            <button
-              v-for="tab in PERIOD_TABS"
-              :key="tab.key"
-              type="button"
-              role="tab"
-              class="period-tab"
-              :class="{ active: activePeriod === tab.key }"
-              :aria-selected="activePeriod === tab.key"
-              @click="activePeriod = tab.key"
-            >
-              {{ tab.label }}
-            </button>
-          </div>
-
-          <!-- 指标与功能工具栏：完全复用桌面端开关 + 日K查当日分时按钮 -->
-          <div class="tool-bar">
-            <template v-if="activePeriod === 'minute'">
-              <div class="tool-group">
-                <MinuteMaToggle compact />
-                <CompareAvg5Toggle compact />
-              </div>
-            </template>
-            <template v-else>
-              <div class="tool-group">
-                <MainOverlaySwitcher v-model="activeMainOverlay" compact />
-                <div class="sub-switcher" role="tablist" aria-label="副图指标">
-                  <button
-                    v-for="sub in SUB_INDICATORS"
-                    :key="sub.key"
-                    type="button"
-                    role="tab"
-                    class="sub-tab"
-                    :class="{ active: activeSubIndicator === sub.key }"
-                    :aria-selected="activeSubIndicator === sub.key"
-                    @click="activeSubIndicator = sub.key"
+          <div
+            class="drawer-swipe-body"
+            :class="switchAnim ? `switch-${switchAnim}` : ''"
+            :style="swipeBodyStyle"
+          >
+            <header class="drawer-header">
+              <div class="drawer-title-block">
+                <div class="drawer-name-row">
+                  <span class="drawer-badge" :class="{ 'is-index': item.kind === 'index' }">
+                    {{ badgeText }}
+                  </span>
+                  <h2 class="drawer-name">{{ item.name }}</h2>
+                  <span class="drawer-code tabular-nums">{{ displayCode }}</span>
+                </div>
+                <div class="drawer-quote-row tabular-nums">
+                  <span class="drawer-price" :class="pctClass">{{ priceText }}</span>
+                  <span class="drawer-change" :class="pctClass">{{ changeText }}</span>
+                  <span
+                    v-if="compareBadge"
+                    class="compare-badge"
+                    :class="compareBadge.dir"
                   >
-                    {{ sub.label }}
-                  </button>
+                    {{ compareBadge.text }}
+                  </span>
                 </div>
               </div>
 
               <button
-                v-if="activePeriod === 'daily'"
                 type="button"
-                class="hist-btn tabular-nums"
-                :disabled="!hoveredDailyBar"
-                title="查看该交易日历史分时图（也可双击K线）"
-                @click="openHoveredDayMinute"
+                class="drawer-close"
+                aria-label="关闭详情"
+                @click="emit('close')"
               >
-                <History :size="12" aria-hidden="true" />
-                <span>{{ hoveredShortDate ? `${hoveredShortDate}分时` : '查分时' }}</span>
+                <X :size="18" />
               </button>
-            </template>
+            </header>
+
+            <!-- 周期切换栏：与桌面端完整一致（分时 + 日/周/月K + 1/5/15/30/60分K） -->
+            <div class="period-bar" data-swipe-ignore role="tablist" aria-label="周期切换">
+              <button
+                v-for="tab in PERIOD_TABS"
+                :key="tab.key"
+                type="button"
+                role="tab"
+                class="period-tab"
+                :class="{ active: activePeriod === tab.key }"
+                :aria-selected="activePeriod === tab.key"
+                @click="activePeriod = tab.key"
+              >
+                {{ tab.label }}
+              </button>
+            </div>
+
+            <!-- 指标与功能工具栏：完全复用桌面端开关 + 日K查当日分时按钮 -->
+            <div class="tool-bar">
+              <template v-if="activePeriod === 'minute'">
+                <div class="tool-group">
+                  <MinuteMaToggle compact />
+                  <CompareAvg5Toggle compact />
+                </div>
+              </template>
+              <template v-else>
+                <div class="tool-group">
+                  <MainOverlaySwitcher v-model="activeMainOverlay" compact />
+                  <div class="sub-switcher" role="tablist" aria-label="副图指标">
+                    <button
+                      v-for="sub in SUB_INDICATORS"
+                      :key="sub.key"
+                      type="button"
+                      role="tab"
+                      class="sub-tab"
+                      :class="{ active: activeSubIndicator === sub.key }"
+                      :aria-selected="activeSubIndicator === sub.key"
+                      @click="activeSubIndicator = sub.key"
+                    >
+                      {{ sub.label }}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  v-if="activePeriod === 'daily'"
+                  type="button"
+                  class="hist-btn tabular-nums"
+                  :disabled="!hoveredDailyBar"
+                  title="查看该交易日历史分时图（也可双击K线）"
+                  @click="openHoveredDayMinute"
+                >
+                  <History :size="12" aria-hidden="true" />
+                  <span>{{ hoveredShortDate ? `${hoveredShortDate}分时` : '查分时' }}</span>
+                </button>
+              </template>
+            </div>
+
+            <!-- 图表画布：直接挂载桌面端 MinuteChart / KLineChart，零功能阉割 -->
+            <div class="drawer-chart-wrap" data-chart-pan>
+              <MinuteChart
+                v-if="activePeriod === 'minute'"
+                :code="item.code"
+                :market="item.market"
+                :name="item.name"
+                :prev-close="item.prev_close ?? undefined"
+                :volume-compare="volumeCompare"
+              />
+              <KLineChart
+                v-else
+                ref="klineChartRef"
+                :code="item.code"
+                :market="item.market"
+                :name="item.name"
+                :period="activePeriod"
+                :sub-indicator="activeSubIndicator"
+                :main-overlay="activeMainOverlay"
+                :live-quote="liveKlineQuote"
+                @select-day="historicalSelection = $event"
+                @hover-day="hoveredDailyBar = $event"
+              />
+
+              <div
+                v-if="swipeHint"
+                class="swipe-hint-pill"
+                :class="[
+                  `side-${swipeHint.side}`,
+                  { 'is-ready': swipeHint.ready, 'is-edge': swipeHint.edge },
+                ]"
+                aria-live="polite"
+              >
+                <ChevronLeft v-if="swipeHint.side === 'left' && !swipeHint.edge" :size="13" aria-hidden="true" />
+                <span>{{ swipeHint.label }}</span>
+                <ChevronRight v-if="swipeHint.side === 'right' && !swipeHint.edge" :size="13" aria-hidden="true" />
+              </div>
+            </div>
           </div>
 
-          <!-- 图表画布：直接挂载桌面端 MinuteChart / KLineChart，零功能阉割 -->
-          <div class="drawer-chart-wrap">
-            <MinuteChart
-              v-if="activePeriod === 'minute'"
-              :code="item.code"
-              :market="item.market"
-              :name="item.name"
-              :prev-close="item.prev_close ?? undefined"
-              :volume-compare="volumeCompare"
-            />
-            <KLineChart
-              v-else
-              ref="klineChartRef"
-              :code="item.code"
-              :market="item.market"
-              :name="item.name"
-              :period="activePeriod"
-              :sub-indicator="activeSubIndicator"
-              :main-overlay="activeMainOverlay"
-              @select-day="historicalSelection = $event"
-              @hover-day="hoveredDailyBar = $event"
-            />
-          </div>
+          <!-- 底部切股导航栏：单手拇指一键切上一只/下一只，同时本身也是全周期可用的左右滑区域 -->
+          <nav
+            v-if="neighbors.total > 1"
+            class="drawer-nav-bar"
+            aria-label="切换上一个或下一个标的"
+          >
+            <button
+              type="button"
+              class="drawer-nav-btn is-prev"
+              :disabled="!neighbors.prev"
+              :aria-label="neighbors.prev ? `上一个：${neighbors.prev.name}` : '已是第一只'"
+              @click="goPrev"
+            >
+              <ChevronLeft :size="15" aria-hidden="true" />
+              <span class="nav-stock-name">{{ neighbors.prev ? neighbors.prev.name : '已是首只' }}</span>
+            </button>
+
+            <span class="drawer-nav-pos tabular-nums">
+              {{ neighbors.index + 1 }} / {{ neighbors.total }}
+            </span>
+
+            <button
+              type="button"
+              class="drawer-nav-btn is-next"
+              :disabled="!neighbors.next"
+              :aria-label="neighbors.next ? `下一个：${neighbors.next.name}` : '已是最后一只'"
+              @click="goNext"
+            >
+              <span class="nav-stock-name">{{ neighbors.next ? neighbors.next.name : '已是末只' }}</span>
+              <ChevronRight :size="15" aria-hidden="true" />
+            </button>
+          </nav>
         </div>
       </div>
     </Transition>
@@ -314,6 +575,46 @@ function openHoveredDayMinute() {
   flex-direction: column;
   gap: 8px;
   box-shadow: var(--shadow-md);
+  overflow: hidden;
+}
+
+.drawer-swipe-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  will-change: transform;
+}
+
+.drawer-swipe-body.switch-from-right {
+  animation: slide-from-right 180ms ease-out;
+}
+
+.drawer-swipe-body.switch-from-left {
+  animation: slide-from-left 180ms ease-out;
+}
+
+@keyframes slide-from-right {
+  from {
+    opacity: 0.72;
+    transform: translate3d(24px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes slide-from-left {
+  from {
+    opacity: 0.72;
+    transform: translate3d(-24px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
 }
 
 .drawer-handle {
@@ -534,8 +835,9 @@ function openHoveredDayMinute() {
 
 /* ── 图表容器（由 flex 填满剩余空间，确保分时双副图/K线副图全部清晰可见） ── */
 .drawer-chart-wrap {
+  position: relative;
   flex: 1;
-  min-height: 280px;
+  min-height: 260px;
   width: 100%;
   display: flex;
   flex-direction: column;
@@ -543,6 +845,108 @@ function openHoveredDayMinute() {
   border: 1px solid var(--color-border-0);
   border-radius: var(--radius-md);
   overflow: hidden;
+}
+
+/* ── 滑动切换浮标反馈 ── */
+.swipe-hint-pill {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 6;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 72%;
+  padding: 6px 11px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-1);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: var(--shadow-md);
+  opacity: 0.92;
+}
+
+.swipe-hint-pill.side-left {
+  left: 10px;
+}
+
+.swipe-hint-pill.side-right {
+  right: 10px;
+}
+
+.swipe-hint-pill.is-ready {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: #ffffff;
+  opacity: 1;
+}
+
+.swipe-hint-pill.is-edge {
+  color: var(--color-text-tertiary);
+}
+
+/* ── 底部上一个/下一个标的切换栏 ── */
+.drawer-nav-bar {
+  flex-shrink: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.drawer-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-0);
+  background: var(--color-surface-2);
+  color: var(--color-text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  min-width: 0;
+  cursor: pointer;
+  transition: background var(--transition-fast), opacity var(--transition-fast);
+}
+
+.drawer-nav-btn.is-prev {
+  justify-content: flex-start;
+}
+
+.drawer-nav-btn.is-next {
+  justify-content: flex-end;
+}
+
+.drawer-nav-btn:active:not(:disabled) {
+  background: var(--color-surface-3, var(--color-border-0));
+}
+
+.drawer-nav-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.nav-stock-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawer-nav-pos {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+  padding: 0 4px;
 }
 
 .up { color: var(--color-up); }

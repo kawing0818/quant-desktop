@@ -181,6 +181,7 @@ const statCards = computed(() => {
           :period="activePeriod"
           :sub-indicator="activeSubIndicator"
           :main-overlay="activeMainOverlay"
+          :live-quote="{ price: index.price, volume: index.volume }"
           @select-day="historicalSelection = $event"
         />
       </div>

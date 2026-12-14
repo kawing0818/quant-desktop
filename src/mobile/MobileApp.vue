@@ -11,6 +11,7 @@ import { formatIndexCode } from '@/utils/format';
 import { syncMobileChartSettings } from './mobileSettingsStore';
 import { createVisibilityPoller, type VisibilityPoller } from './polling';
 import { clearSparklineCache } from './sparklineCache';
+import { resolveNavigableItems } from './detailSwipe';
 import MobileDetailDrawer from './MobileDetailDrawer.vue';
 import MobileOverviewDrawer from './MobileOverviewDrawer.vue';
 import MobileOverviewStrip from './MobileOverviewStrip.vue';
@@ -237,6 +238,15 @@ const activeGroup = computed<MobileWatchGroup | null>(() =>
 
 const activeGroupStocks = computed<MobileTickerItem[]>(() =>
   activeGroup.value ? resolveGroupStocks(activeGroup.value) : [],
+);
+
+const detailNavItems = computed<MobileTickerItem[]>(() =>
+  resolveNavigableItems(
+    selectedItem.value,
+    indexItems.value,
+    activeGroupStocks.value,
+    feed.value?.items ?? [],
+  ),
 );
 
 // ── Polling ──
@@ -596,6 +606,8 @@ onBeforeUnmount(() => {
 
       <MobileDetailDrawer
         :item="selectedItem"
+        :items="detailNavItems"
+        @select="selectedKey = $event"
         @close="selectedKey = null"
       />
 

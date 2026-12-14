@@ -13,10 +13,11 @@ import { useSettingsStore } from '@/stores/settings';
 import { subPaneHeight } from '@/utils/paneSize';
 import { DAILY_MA_PERIODS } from '@/utils/nearbyMa';
 import { fetchDailyKlineFresh } from '@/utils/dailyKlineCache';
+import { formatBeijingDate, mergeLiveQuoteIntoLastBar, type LiveKlineQuote } from '@/utils/klineLive';
 import { minuteKSpan } from './minutePeriod';
 import { useChartCore } from './useChartCore';
 
-export type { DailyBarItem, DailyBarSelection };
+export type { DailyBarItem, DailyBarSelection, LiveKlineQuote };
 
 /** 固定副图 pane ID — 切换指标时复用同一个子窗格 */
 const SUB_PANE_ID = 'sub_indicator_pane';
@@ -32,6 +33,8 @@ export function useChart(options: {
   name?: MaybeRef<string>;
   subIndicator?: MaybeRef<SubIndicatorType>;
   mainOverlay?: MaybeRef<MainOverlayType>;
+  /** 盘中实时报价快照：实时刷新日/周/月 K 今日在途最后一根柱子，与分时图保持同频 */
+  liveQuote?: MaybeRef<LiveKlineQuote | null | undefined>;
   /** 日 K 模式下双击 K 线柱时回调，用于打开该交易日的历史分时图 */
   onSelectDailyBar?: (sel: DailyBarSelection) => void;
 }) {
@@ -77,14 +80,6 @@ export function useChart(options: {
   let lastTapTime = 0;
   let lastTapX = 0;
   let lastTapY = 0;
-
-  function formatBeijingDate(ts: number): string {
-    const bj = new Date(ts + 8 * 60 * 60 * 1000);
-    const y = bj.getUTCFullYear();
-    const m = String(bj.getUTCMonth() + 1).padStart(2, '0');
-    const day = String(bj.getUTCDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-  }
 
   function buildHistoryDays(list: KCLineData[]): DailyBarItem[] {
     return list.map((b, i) => ({
@@ -470,14 +465,24 @@ export function useChart(options: {
         if (epoch !== dataEpoch || period !== currentPeriod.value) return;
         const newBars = mapKLineToChart(data);
         if (newBars.length > 0) {
+          const prevLastTs = allData.value.length > 0
+            ? allData.value[allData.value.length - 1].timestamp
+            : Number.NEGATIVE_INFINITY;
           const map = new Map(allData.value.map((d) => [d.timestamp, d]));
           for (const bar of newBars) {
             map.set(bar.timestamp, bar);
           }
-          allData.value = [...map.values()].sort((a, b) => a.timestamp - b.timestamp);
+          const sorted = [...map.values()].sort((a, b) => a.timestamp - b.timestamp);
+          const liveMerged = mergeLiveQuoteIntoLastBar(sorted, period, unref(options.liveQuote));
+          if (liveMerged) {
+            sorted[sorted.length - 1] = liveMerged;
+          }
+          allData.value = sorted;
           klineData.value = allData.value;
+          syncHoveredDay();
           if (barSubscriber) {
-            for (const bar of newBars) {
+            const tailBars = sorted.filter((b) => b.timestamp >= prevLastTs);
+            for (const bar of tailBars) {
               barSubscriber(bar);
             }
           } else if (chart.value) {
@@ -608,8 +613,12 @@ export function useChart(options: {
       if (signal.aborted) return;
 
       if (data.length) {
-        const mapped = mapKLineToChart(data);
-        allData.value = mapped.sort((a, b) => a.timestamp - b.timestamp);
+        const mapped = mapKLineToChart(data).sort((a, b) => a.timestamp - b.timestamp);
+        const liveMerged = mergeLiveQuoteIntoLastBar(mapped, period, unref(options.liveQuote));
+        if (liveMerged) {
+          mapped[mapped.length - 1] = liveMerged;
+        }
+        allData.value = mapped;
         const isSina = settings.activeDatasource === 'sina';
         // 分钟 K 不做前向加载：mkline 不按 end_date 翻页，见 loadMoreHistory。
         hasMoreForward.value = !isSina && minuteKSpan(period) === null;
@@ -720,6 +729,30 @@ export function useChart(options: {
     watch(() => unref(options.mainOverlay)!, (newVal) => {
       syncMainOverlay(newVal);
     });
+  }
+
+  if (options.liveQuote) {
+    watch(
+      () => {
+        const q = unref(options.liveQuote);
+        return q ? `${q.price}|${q.open ?? ''}|${q.high ?? ''}|${q.low ?? ''}|${q.volume ?? ''}` : '';
+      },
+      () => {
+        if (loading.value || allData.value.length === 0) return;
+        const updated = mergeLiveQuoteIntoLastBar(
+          allData.value,
+          currentPeriod.value,
+          unref(options.liveQuote),
+        );
+        if (!updated) return;
+        allData.value = [...allData.value.slice(0, -1), updated];
+        klineData.value = allData.value;
+        syncHoveredDay();
+        if (barSubscriber) {
+          barSubscriber(updated);
+        }
+      },
+    );
   }
 
   return {

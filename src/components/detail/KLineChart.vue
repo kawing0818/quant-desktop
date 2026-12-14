@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, nextTick } from 'vue';
-import { useChart, type DailyBarItem, type DailyBarSelection } from '@/composables/useChart';
+import { useChart, type DailyBarItem, type DailyBarSelection, type LiveKlineQuote } from '@/composables/useChart';
 import type { PeriodType, SubIndicatorType, MainOverlayType } from '@/types';
 import { CircleAlert } from '@lucide/vue';
 
@@ -11,6 +11,7 @@ const props = defineProps<{
   period: PeriodType;
   subIndicator: SubIndicatorType;
   mainOverlay: MainOverlayType;
+  liveQuote?: LiveKlineQuote | null;
 }>();
 
 const emit = defineEmits<{
@@ -27,6 +28,7 @@ const { loading, error, hoveredDay, selectDailyBar, initChart, loadData } = useC
   name: computed(() => props.name ?? ''),
   subIndicator: computed(() => props.subIndicator),
   mainOverlay: computed(() => props.mainOverlay),
+  liveQuote: computed(() => props.liveQuote ?? null),
   onSelectDailyBar: (sel) => {
     if (props.period === 'daily') {
       emit('selectDay', sel);

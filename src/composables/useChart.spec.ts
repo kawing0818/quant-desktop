@@ -56,7 +56,8 @@ const { invokeMock } = vi.hoisted(() => ({
 }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }));
 
-import { useChart, type DailyBarSelection } from './useChart';
+import { useChart, type DailyBarSelection, type LiveKlineQuote } from './useChart';
+import { beijingTodayString } from '@/utils/klineLive';
 import type { MainOverlayType, SubIndicatorType } from '@/types';
 
 function bar(date: string, close: number) {
@@ -69,7 +70,10 @@ const B_MAIN = [bar('2010-01-04', 20), bar('2026-01-02', 21)];
 
 let teardown: (() => void) | null = null;
 
-function mountChart(opts?: { onSelectDailyBar?: (sel: DailyBarSelection) => void }) {
+function mountChart(opts?: {
+  onSelectDailyBar?: (sel: DailyBarSelection) => void;
+  liveQuote?: ReturnType<typeof ref<LiveKlineQuote | null>>;
+}) {
   const code = ref('sh600000');
   const market = ref('cn');
   const name = ref('A');
@@ -86,6 +90,7 @@ function mountChart(opts?: { onSelectDailyBar?: (sel: DailyBarSelection) => void
         name,
         subIndicator: ref<SubIndicatorType>('VOL'),
         mainOverlay: ref<MainOverlayType>('MA'),
+        liveQuote: opts?.liveQuote,
         onSelectDailyBar: opts?.onSelectDailyBar,
       });
       return () => null;
@@ -453,5 +458,53 @@ describe('useChart 日 K 双击选日', () => {
 
     delete (mocks.chart as Record<string, unknown>).convertFromPixel;
     delete (mocks.chart as Record<string, unknown>).getDom;
+  });
+
+  it('日 K 加载今日在途柱后，liveQuote 变化实时推送 barSubscriber 并同步 hoveredDay', async () => {
+    const today = beijingTodayString();
+    const dailyBars = [
+      { date: '2026-01-02', open: 26.4, high: 27.9, low: 25.09, close: 27.05, volume: 95_090_000 },
+      { date: today, open: 27.18, high: 27.68, low: 26.0, close: 26.26, volume: 34_047_200 },
+    ];
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_kline') return dailyBars;
+      return undefined;
+    });
+
+    const liveQuote = ref<LiveKlineQuote | null>({
+      price: 26.26,
+      open: 27.18,
+      high: 27.68,
+      low: 26.0,
+      volume: 34_047_200,
+    });
+    const { api } = mountChart({ liveQuote });
+    await api.initChart('daily');
+    await api.loadData('daily');
+
+    const pushed: unknown[] = [];
+    const loader = mocks.state.loader as unknown as {
+      subscribeBar?: (args: { callback: (b: unknown) => void }) => void;
+    };
+    loader.subscribeBar?.({ callback: (b) => pushed.push(b) });
+
+    liveQuote.value = {
+      price: 25.80,
+      open: 27.18,
+      high: 27.68,
+      low: 25.75,
+      volume: 38_000_000,
+    };
+    await Promise.resolve();
+
+    expect(pushed).toHaveLength(1);
+    expect(pushed[0]).toMatchObject({
+      open: 27.18,
+      high: 27.68,
+      low: 25.75,
+      close: 25.80,
+      volume: 38_000_000,
+    });
+    expect(api.hoveredDay.value?.close).toBe(25.80);
   });
 });

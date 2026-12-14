@@ -118,6 +118,10 @@ const liveInfo = computed(() => {
       changePct: idx.change_pct,
       prevClose: idx.price - idx.change,
       precision: 2,
+      klineQuote: {
+        price: idx.price,
+        volume: idx.volume,
+      },
     };
   }
   const q = quoteStore.getQuote(t.code, t.market);
@@ -128,6 +132,13 @@ const liveInfo = computed(() => {
     changePct: q.change_pct,
     prevClose: q.price - q.change,
     precision: getQuotePrecision(t.code, q.price),
+    klineQuote: {
+      price: q.price,
+      open: q.open,
+      high: q.high,
+      low: q.low,
+      volume: q.volume,
+    },
   };
 });
 
@@ -391,6 +402,7 @@ onUnmounted(() => {
                 :period="klinePeriod"
                 :sub-indicator="activeSubIndicator"
                 :main-overlay="activeMainOverlay"
+                :live-quote="liveInfo?.klineQuote ?? null"
                 @select-day="historicalSelection = $event"
               />
             </div>
@@ -470,6 +482,7 @@ onUnmounted(() => {
               :period="singlePeriod"
               :sub-indicator="activeSubIndicator"
               :main-overlay="activeMainOverlay"
+              :live-quote="liveInfo?.klineQuote ?? null"
               @select-day="historicalSelection = $event"
             />
           </div>

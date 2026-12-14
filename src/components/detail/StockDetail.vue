@@ -102,6 +102,7 @@ useEscapeKey(() => emit('close'));
           :period="activePeriod"
           :sub-indicator="activeSubIndicator"
           :main-overlay="activeMainOverlay"
+          :live-quote="quote ? { price: quote.price, open: quote.open, high: quote.high, low: quote.low, volume: quote.volume } : null"
           @select-day="historicalSelection = $event"
         />
       </div>
