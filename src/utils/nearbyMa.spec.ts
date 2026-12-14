@@ -127,13 +127,14 @@ describe('expandRangeWithNearbyMAs', () => {
     colorIndex: 0,
   });
 
-  it('均线在合理扩展幅度（默认 8%）内时纳入纵轴区间', () => {
+  it('均线在合理扩展幅度（默认 8%）内时以昨收为中心对称扩展并留少量呼吸余量', () => {
     const res = expandRangeWithNearbyMAs(
       { from: 9.9, to: 10.1 },
       10.0,
-      { upper: mk('MA5', 10.4), lower: mk('MA20', 9.6) },
+      { upper: mk('MA5', 10.4), lower: mk('MA20', 9.9) },
     );
-    expect(res).toEqual({ from: 9.6, to: 10.4 });
+    expect(res.to).toBeCloseTo(10.0 + 0.4 * 1.06, 6);
+    expect(res.from).toBeCloseTo(10.0 - 0.4 * 1.06, 6);
   });
 
   it('极远端均线超出扩展上限时不撑爆纵轴，避免压扁分时曲线', () => {
@@ -142,16 +143,60 @@ describe('expandRangeWithNearbyMAs', () => {
       10.0,
       { upper: mk('MA120', 13.5), lower: mk('MA5', 9.7) },
     );
-    expect(res).toEqual({ from: 9.7, to: 10.1 });
+    expect(res.to).toBeCloseTo(10.0 + 0.3 * 1.06, 6);
+    expect(res.from).toBeCloseTo(10.0 - 0.3 * 1.06, 6);
   });
 
   it('已在基础区间内的均线不收缩纵轴', () => {
     const res = expandRangeWithNearbyMAs(
-      { from: 9.5, to: 10.8 },
+      { from: 9.2, to: 10.8 },
       10.0,
       { upper: mk('MA5', 10.2), lower: mk('MA10', 9.9) },
     );
-    expect(res).toEqual({ from: 9.5, to: 10.8 });
+    expect(res).toEqual({ from: 9.2, to: 10.8 });
+  });
+
+  it('传入 limitRate 时：已吸附涨跌停不因板外均线撑破 ±涨跌停；板内接近涨跌停的余量亦封顶于涨跌停', () => {
+    const snapped = expandRangeWithNearbyMAs(
+      { from: 9.0, to: 11.0 },
+      10.0,
+      { upper: mk('MA60', 11.3), lower: mk('MA20', 10.7) },
+      { limitRate: 0.1 },
+    );
+    expect(snapped).toEqual({ from: 9.0, to: 11.0 });
+
+    // 5% ST 股：+6% 均线在板外，不纳入
+    const stBlocked = expandRangeWithNearbyMAs(
+      { from: 9.9, to: 10.1 },
+      10.0,
+      { upper: mk('MA10', 10.6), lower: null },
+      { limitRate: 0.05 },
+    );
+    expect(stBlocked).toEqual({ from: 9.9, to: 10.1 });
+
+    // 10% 票基础区间 ±2%，MA 在 +9.8%（板内）：扩展带余量但不超过 ±10%
+    const nearLimit = expandRangeWithNearbyMAs(
+      { from: 9.8, to: 10.2 },
+      10.0,
+      { upper: mk('MA20', 10.98), lower: null },
+      { limitRate: 0.1 },
+    );
+    expect(nearLimit).toEqual({ from: 9.0, to: 11.0 });
+  });
+
+  it('上下均线求扩展区间与顺序无关', () => {
+    const a = expandRangeWithNearbyMAs(
+      { from: 9.9, to: 10.1 },
+      10.0,
+      { upper: mk('MA5', 10.5), lower: mk('MA20', 9.49) },
+    );
+    const b = expandRangeWithNearbyMAs(
+      { from: 9.9, to: 10.1 },
+      10.0,
+      { upper: mk('MA5', 10.51), lower: mk('MA20', 9.5) },
+    );
+    expect(a.to - 10).toBeCloseTo(b.to - 10, 6);
+    expect(10 - a.from).toBeCloseTo(10 - b.from, 6);
   });
 });
 

@@ -155,40 +155,69 @@ export function selectNearbyMAs(
   return { upper, lower };
 }
 
+/** 均线撑轴时在均线偏离外预留的呼吸余量倍数，避免均线虚线与最顶/最底刻度线重合 */
+export const MA_AXIS_HEADROOM_FACTOR = 1.06;
+
+export interface ExpandNearbyMaOptions {
+  /** 单侧最大允许额外扩展幅度（占昨收比例），默认 `MAX_MA_AXIS_EXPAND_RATE`（8%） */
+  maxExpandRate?: number;
+  /**
+   * 证券当日涨跌停比例（如 0.1 / 0.2 / 0.3 / 0.05）。
+   * 当基础区间本身未超过涨跌停时，均线扩展也不撑破 ±涨跌停，超界均线由顶部信息条提示。
+   */
+  limitRate?: number | null;
+  /** 纳入均线后预留的呼吸余量倍数，默认 `MA_AXIS_HEADROOM_FACTOR`（1.06） */
+  headroomFactor?: number;
+}
+
 /**
- * 在基础分时纵轴区间上，适度扩展以容纳附近的上下均线。
- * 偏离超出 `baseRange` 之外 `prevClose * maxExpandRate` 的远端均线不参与撑轴。
+ * 在基础分时对称纵轴区间上，适度对称扩展以容纳附近的上下均线。
+ *
+ * - 始终保持以 `prevClose`（0.00%）为中心对称，不破坏分时对称刻度；
+ * - 偏离超出 `baseHalf + prevClose * maxExpandRate` 的远端均线不参与撑轴；
+ * - 传入 `limitRate` 且基础区间未超过涨跌停时，扩展封顶在 ±涨跌停（当日不可能触及板外均线）。
  */
 export function expandRangeWithNearbyMAs(
   baseRange: PriceRange,
   prevClose: number,
   nearby: NearbyMaPair,
-  maxExpandRate = MAX_MA_AXIS_EXPAND_RATE,
+  options?: ExpandNearbyMaOptions,
 ): PriceRange {
   if (!(prevClose > 0) || !Number.isFinite(prevClose)) return baseRange;
+
+  const maxExpandRate = options?.maxExpandRate ?? MAX_MA_AXIS_EXPAND_RATE;
+  const headroomFactor = options?.headroomFactor ?? MA_AXIS_HEADROOM_FACTOR;
+  const validLimit =
+    typeof options?.limitRate === 'number' &&
+    Number.isFinite(options.limitRate) &&
+    options.limitRate > 0
+      ? options.limitRate
+      : null;
+
+  const baseHalf = Math.max(baseRange.to - prevClose, prevClose - baseRange.from, 0);
   const margin = Math.abs(prevClose) * maxExpandRate;
-  let from = baseRange.from;
-  let to = baseRange.to;
+  const eps = 1e-9 * Math.abs(prevClose);
 
-  if (
-    nearby.upper &&
-    Number.isFinite(nearby.upper.value) &&
-    nearby.upper.value > to &&
-    nearby.upper.value <= baseRange.to + margin
-  ) {
-    to = nearby.upper.value;
+  const limitHalf = validLimit !== null ? Math.abs(prevClose) * validLimit : null;
+  const capByLimit = limitHalf !== null && baseHalf <= limitHalf + eps;
+  const maxAllowedHalf = capByLimit
+    ? Math.min(baseHalf + margin, limitHalf)
+    : baseHalf + margin;
+
+  let targetDev = 0;
+  for (const level of [nearby.upper, nearby.lower]) {
+    if (!level || !Number.isFinite(level.value) || level.value <= 0) continue;
+    const dev = Math.abs(level.value - prevClose);
+    if (dev > baseHalf + eps && dev <= maxAllowedHalf + eps && dev > targetDev) {
+      targetDev = dev;
+    }
   }
 
-  if (
-    nearby.lower &&
-    Number.isFinite(nearby.lower.value) &&
-    nearby.lower.value < from &&
-    nearby.lower.value >= baseRange.from - margin
-  ) {
-    from = nearby.lower.value;
-  }
+  if (targetDev === 0) return baseRange;
 
-  return { from, to };
+  const expanded = targetDev * headroomFactor;
+  const half = Math.max(baseHalf, capByLimit ? Math.min(expanded, limitHalf) : expanded);
+  return { from: prevClose - half, to: prevClose + half };
 }
 
 /**

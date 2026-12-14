@@ -177,13 +177,14 @@ let teardown: (() => void) | null = null;
 
 function mountMinuteChart(opts?: {
   code?: Ref<string>;
+  name?: Ref<string>;
   volumeCompare?: Ref<VolumeCompareData | null>;
   historicalBars?: Ref<MinuteData[] | null>;
   prevClose?: Ref<number | undefined>;
 }) {
   const code = opts?.code ?? ref('sh600000');
   const market = ref('CN');
-  const name = ref('浦发银行');
+  const name = opts?.name ?? ref('浦发银行');
   const chartRef = ref<HTMLElement | null>(document.createElement('div'));
   let api!: ReturnType<typeof useMinuteChart>;
   const host = document.createElement('div');
@@ -1089,5 +1090,106 @@ describe('useMinuteChart 指数领先指标（黄线）', () => {
     expect(mocks.chart.setDataLoader.mock.calls.length).toBeGreaterThan(initialLoads);
     const loaded = await readLoadedBars();
     expect(loaded.map((b: any) => b.avgPrice)).toEqual([3640.0, 3645.0]);
+  });
+});
+
+describe('useMinuteChart 纵轴对称缩放、涨跌停吸附与 0% 锚定刻度', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    clearMinuteNearbyMaCache();
+    mocks.createdIndicators.length = 0;
+    mocks.yAxes.length = 0;
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    teardown?.();
+    teardown = null;
+  });
+
+  function applyPixelGap(range: { from: number; to: number }, gap: { top: number; bottom: number }, height: number) {
+    const span = range.to - range.from;
+    const realFrom = range.from - span * (gap.bottom / height);
+    const realTo = range.to + span * (gap.top / height);
+    return { realFrom, realTo, realRange: realTo - realFrom };
+  }
+
+  it('主板 10% 股涨至 +6.74%（≥6%）自动吸附到 ±10% 涨跌停，左右双轴按 0.00% 锚定且逐像素对齐', async () => {
+    const bars: MinuteData[] = [
+      { time: '2025-12-10 15:00', price: 76.81, open: 76.81, high: 76.81, low: 76.81, volume: 100, avg_price: 76.81 },
+      { time: '2025-12-11 09:31', price: 76.93, open: 76.93, high: 76.93, low: 76.93, volume: 100, avg_price: 76.93 },
+      { time: '2025-12-11 14:55', price: 81.99, open: 81.90, high: 81.99, low: 81.90, volume: 200, avg_price: 81.90 },
+      { time: '2025-12-11 15:00', price: 81.94, open: 81.93, high: 81.94, low: 81.93, volume: 300, avg_price: 81.93 },
+    ];
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_intraday') return bars;
+      return [];
+    });
+
+    const { api } = mountMinuteChart({
+      code: ref('sh603236'),
+      name: ref('移远通信'),
+    });
+    api.initChart();
+    await api.loadData();
+
+    const candleAxes = mocks.yAxes.filter((a) => a.paneId === 'candle_pane');
+    const percentAxis = candleAxes.find((a) => a.id === 'minute_percent')!;
+    const priceAxis = candleAxes.find((a) => a.id !== 'minute_percent')!;
+    expect(percentAxis).toBeDefined();
+    expect(priceAxis).toBeDefined();
+
+    // 顶部留足像素安全区避开 tooltip
+    expect(priceAxis.gap).toEqual({ top: 34, bottom: 12 });
+    expect(percentAxis.gap).toEqual({ top: 34, bottom: 12 });
+
+    const range = priceAxis.createRange({ defaultRange: {} });
+    expect(range.from).toBeCloseTo(76.81 * 0.9, 6);
+    expect(range.to).toBeCloseTo(76.81 * 1.1, 6);
+
+    const postGap = applyPixelGap(range, priceAxis.gap, 200);
+    const tickParams = {
+      range: { ...range, ...postGap },
+      bounding: { width: 520, height: 200 },
+      defaultTicks: [],
+    };
+    const rightTicks = priceAxis.createTicks(tickParams);
+    const leftTicks = percentAxis.createTicks(tickParams);
+
+    expect(rightTicks.map((t: any) => t.text)).toEqual(['69.13', '72.97', '76.81', '80.65', '84.49']);
+    expect(leftTicks.map((t: any) => t.text)).toEqual(['-10.00%', '-5.00%', '0.00%', '+5.00%', '+10.00%']);
+    expect(rightTicks.map((t: any) => t.coord)).toEqual(leftTicks.map((t: any) => t.coord));
+  });
+
+  it('指数无涨跌停限制：不吸附，对称带 15% 呼吸余量且右轴价格带千分位分隔符', async () => {
+    const indexBars: MinuteData[] = [
+      { time: '2025-12-10 15:00', price: 3600.0, open: 3600.0, high: 3600.0, low: 3600.0, volume: 100, avg_price: 3600.0 },
+      { time: '2025-12-11 09:31', price: 3852.0, open: 3852.0, high: 3852.0, low: 3852.0, volume: 100, avg_price: 3852.0 }, // +7%
+    ];
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_intraday') return indexBars;
+      return [];
+    });
+
+    const { api } = mountMinuteChart({
+      code: ref('s_sh000001'),
+      name: ref('上证指数'),
+    });
+    api.initChart();
+    await api.loadData();
+
+    const priceAxis = mocks.yAxes.find((a) => a.paneId === 'candle_pane' && a.id !== 'minute_percent')!;
+    const range = priceAxis.createRange({ defaultRange: {} });
+    // 7% * 1.15 = 8.05%，不会被主板 10% 规则吸附
+    expect(range.to).toBeCloseTo(3600 + 252 * 1.15, 4);
+    expect(range.from).toBeCloseTo(3600 - 252 * 1.15, 4);
+
+    const postGap = applyPixelGap(range, priceAxis.gap, 200);
+    const rightTicks = priceAxis.createTicks({
+      range: { ...range, ...postGap },
+      bounding: { width: 520, height: 200 },
+      defaultTicks: [],
+    });
+    expect(rightTicks[2].text).toBe('3,600.00');
   });
 });

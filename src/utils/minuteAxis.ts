@@ -1,5 +1,7 @@
 // src/utils/minuteAxis.ts
 
+import { cnCategory, formatIndexCode } from './format';
+
 /**
  * 分时图横轴 —— 固定一个交易日。
  *
@@ -128,51 +130,234 @@ export function sessionTicks(plotWidth: number, barSpace: number, barMinutes: nu
   }));
 }
 
-// ---- 纵轴：自适应区间 ----
+// ---- 纵轴：0% 居中对称 + 逼近涨跌停吸附 + 0% 锚定刻度 ----
 
 /**
- * 0% 两侧的保底幅度（昨收的 1%）。开盘头一分钟涨跌往往不到 0.05%，
- * 不兜底的话纵轴会被放大到看不出任何幅度；单边行情下也靠它把 0% 线留在图内。
+ * 0% 两侧的保底半幅（昨收的 1%）。开盘头一分钟涨跌往往不到 0.05%，
+ * 不兜底的话纵轴会被放大到看不出任何幅度。行情条迷你分时共用此常量。
  */
 export const MIN_RANGE_RATE = 0.01;
 
+/** 常规波动（未吸附到涨跌停）时在最大偏离之外预留的呼吸余量倍数，避免曲线贴边 */
+export const RANGE_HEADROOM_FACTOR = 1.15;
+
+/** 当日波动达到涨跌停幅度的该比例时，纵轴直接吸附到 ±涨跌停（如 10% 票 ≥ 6%、20% 票 ≥ 12%） */
+export const LIMIT_SNAP_RATIO = 0.6;
+
 /**
- * 分时图纵轴区间：覆盖价格线与均价线，但不强制以昨收为中心对称。
- *
- * 早先是上下完全均分（0.00% 在正中），单边行情（尤其接近涨跌停）下曲线会整段压在
- * 上半区或下半区，浪费一半画布。这里改成自适应：
- * - 上沿取数据相对昨收的最大正偏离，下沿取最大负偏离；
- * - 两侧各保底 MIN_RANGE_RATE（昨收的 1%）：0% 线仍有可见空间，全天走平时也不会被放大。
- *
- * 收盘价与均价一起参与取幅：均价由典型价累计，可能略微超出收盘价范围，不一起算会被
- * 裁到图外。
+ * 分时图主图纵轴留白（像素，klinecharts 对 >= 1 的 gap 自动按 px / height 折算）：
+ * - top 34px：避开顶部约 20px 的蜡烛 tooltip 栏 + 顶刻度半字高（5px），矮浮窗也不压字；
+ * - bottom 12px：给最底刻度留出半字高（5px）与底边余量。
  */
-export function adaptiveRange(
+export const MINUTE_Y_AXIS_GAP = { top: 34, bottom: 12 } as const;
+
+/** A 股首日/注册制前 5 日无涨跌幅限制的新股名称前缀（如 `N影石`、`C强邦`） */
+const IPO_NO_LIMIT_PREFIX = /^[NC]\s*[\u4e00-\u9fa5]/;
+/** A 股风险警示股票名称前缀（`ST` / `*ST` / `SST` / `S*ST`） */
+const ST_NAME_PREFIX = /^(?:\*?S?ST)/i;
+/** 深市/沪市跟踪双创或北证的 20% 涨跌幅 ETF/LOF 名称特征 */
+const WIDE_FUND_NAME = /科创|创业板|双创|北证/;
+
+/**
+ * 根据证券代码、市场与名称推断当日涨跌停幅度（相对昨收比例）。
+ * 无涨跌停限制（指数、港美股、N/C 无涨跌幅新股）或无法识别时返回 `null`。
+ *
+ * 规则：
+ * - 北交所 A 股（`bj`）：±30%
+ * - 科创板（`sh688` / `sh689`）、创业板（`sz300` / `sz301`），含双创 ST：±20%
+ * - 科创/创业/双创 ETF（`sh588` 或名称含科创/创业板/双创/北证）：±20%
+ * - 主板 / B 股 ST：±5%
+ * - 主板普通 A 股 / 其余 ETF / LOF / B 股：±10%
+ */
+export function cnPriceLimitRate(
+  code: string,
+  market = 'CN',
+  name = '',
+): number | null {
+  if (market && market.toUpperCase() !== 'CN') return null;
+  const normalized = formatIndexCode(code.trim()).toLowerCase();
+  if (!normalized) return null;
+
+  const category = cnCategory(normalized);
+  if (!category || category === 'ZS') return null;
+
+  const trimmedName = name.trim();
+  if (trimmedName && IPO_NO_LIMIT_PREFIX.test(trimmedName)) return null;
+
+  if (normalized.startsWith('bj')) return 0.3;
+
+  if (
+    normalized.startsWith('sh688') ||
+    normalized.startsWith('sh689') ||
+    normalized.startsWith('sz300') ||
+    normalized.startsWith('sz301')
+  ) {
+    return 0.2;
+  }
+
+  if (category === 'ETF' || category === 'LOF') {
+    if (normalized.startsWith('sh588') || (trimmedName && WIDE_FUND_NAME.test(trimmedName))) {
+      return 0.2;
+    }
+    return 0.1;
+  }
+
+  if (trimmedName && ST_NAME_PREFIX.test(trimmedName)) return 0.05;
+
+  return 0.1;
+}
+
+export interface MinutePriceRange {
+  from: number;
+  to: number;
+  /** 相对昨收的对称半幅（价格） */
+  halfSpan: number;
+  /** 本次区间是否已吸附到 ±涨跌停 */
+  snappedToLimit: boolean;
+  /** 参与计算的有效涨跌停比例（无涨跌停标的为 null） */
+  limitRate: number | null;
+}
+
+export interface MinutePriceRangeOptions {
+  /** 涨跌停比例（由 `cnPriceLimitRate` 推导）；null/undefined 表示无涨跌停限制 */
+  limitRate?: number | null;
+  /** 0% 两侧保底半幅比例，默认 `MIN_RANGE_RATE`（1%） */
+  minRate?: number;
+  /** 未吸附到涨跌停时的呼吸余量倍数，默认 `RANGE_HEADROOM_FACTOR`（1.15） */
+  headroomFactor?: number;
+  /** 触发吸附到涨跌停的偏离占涨跌停比例，默认 `LIMIT_SNAP_RATIO`（0.6） */
+  snapRatio?: number;
+}
+
+/**
+ * 分时图纵轴对称区间：以昨收（0.00%）为中心，小中幅波动带呼吸余量自适应，
+ * 逼近涨跌停（默认达涨跌停幅度的 60%）时直接吸附到 ±涨跌停。
+ *
+ * - 价格与均价（或指数领先线）共同参与取最大偏离，确保两条曲线都不被裁切；
+ * - 若实际成交突破推断的涨跌停（如特殊规则或未识别的 20% ETF 涨超 10%），
+ *   按实际最大偏离外扩，绝不裁切曲线。
+ */
+export function symmetricMinuteRange(
   bars: readonly { close: number; avgPrice?: unknown }[],
   prevClose: number,
-  minSideRate = MIN_RANGE_RATE,
-): { from: number; to: number } {
-  let up = 0;
-  let down = 0;
+  options?: MinutePriceRangeOptions,
+): MinutePriceRange {
+  const validLimit =
+    typeof options?.limitRate === 'number' &&
+    Number.isFinite(options.limitRate) &&
+    options.limitRate > 0
+      ? options.limitRate
+      : null;
+
+  if (!(prevClose > 0) || !Number.isFinite(prevClose)) {
+    return { from: 0, to: 0, halfSpan: 0, snappedToLimit: false, limitRate: validLimit };
+  }
+
+  const minRate = options?.minRate ?? MIN_RANGE_RATE;
+  const headroomFactor = options?.headroomFactor ?? RANGE_HEADROOM_FACTOR;
+  const snapRatio = options?.snapRatio ?? LIMIT_SNAP_RATIO;
+
+  let maxDev = 0;
   const consider = (value: unknown) => {
     if (typeof value !== 'number' || !Number.isFinite(value)) return;
-    const diff = value - prevClose;
-    if (diff > up) up = diff;
-    if (-diff > down) down = -diff;
+    const dev = Math.abs(value - prevClose);
+    if (dev > maxDev) maxDev = dev;
   };
   for (const bar of bars) {
     consider(bar.close);
     consider(bar.avgPrice);
   }
-  const floor = Math.abs(prevClose) * minSideRate;
-  up = Math.max(up, floor);
-  down = Math.max(down, floor);
-  return { from: prevClose - down, to: prevClose + up };
+
+  const floor = Math.abs(prevClose) * minRate;
+  let halfSpan: number;
+  let snappedToLimit = false;
+
+  if (validLimit !== null) {
+    const limitHalf = Math.abs(prevClose) * validLimit;
+    const snapThreshold = limitHalf * snapRatio;
+    const eps = 1e-9 * Math.abs(prevClose);
+
+    if (maxDev > limitHalf + eps) {
+      // 实际价格超出推断涨跌停：放宽跟随真实数据，绝不裁切
+      halfSpan = Math.max(maxDev * headroomFactor, floor);
+    } else if (maxDev >= snapThreshold - eps) {
+      halfSpan = Math.max(limitHalf, floor);
+      snappedToLimit = true;
+    } else {
+      halfSpan = Math.min(Math.max(maxDev * headroomFactor, floor), Math.max(limitHalf, floor));
+    }
+  } else {
+    halfSpan = Math.max(maxDev * headroomFactor, floor);
+  }
+
+  return {
+    from: prevClose - halfSpan,
+    to: prevClose + halfSpan,
+    halfSpan,
+    snappedToLimit,
+    limitRate: validLimit,
+  };
 }
 
-/** 价格相对昨收的涨跌幅文本，如 `+1.23%` / `-0.45%` */
+export interface MinutePriceTicksParams {
+  prevClose: number;
+  halfSpan: number;
+  /** klinecharts 应用 gap 之后的真实纵轴下界 */
+  realFrom: number;
+  /** klinecharts 应用 gap 之后的真实纵轴跨度 */
+  realRange: number;
+  /** 主图纵轴像素高度 */
+  height: number;
+  formatValue: (value: number) => string;
+}
+
+/**
+ * 生成以昨收（0.00%）为锚点的对称等分纵轴刻度。
+ *
+ * - 常规/矮主图（可用高 96–239px）出 5 档（`+100% / +50% / 0% / -50% / -100%` 半幅），
+ *   吸附到 ±10% 涨跌停时即为 `+10.00% / +5.00% / 0.00% / -5.00% / -10.00%`；
+ * - 高主图（可用高 ≥ 240px）出 9 档（四等分半幅）；极矮视口退到 3 档；
+ * - 像素坐标采用与 klinecharts `YAxisImp.convertToPixel` 一致的公式，保证左右双轴、
+ *   水平网格线与 0.00% 昨收虚线逐像素对齐。
+ */
+export function symmetricPriceTicks(params: MinutePriceTicksParams): MinuteTick[] {
+  const { prevClose, halfSpan, realFrom, realRange, height, formatValue } = params;
+  if (
+    !(prevClose > 0) ||
+    !Number.isFinite(prevClose) ||
+    !(halfSpan > 0) ||
+    !Number.isFinite(halfSpan) ||
+    !(realRange > 0) ||
+    !Number.isFinite(realRange) ||
+    !(height > 0) ||
+    !Number.isFinite(height)
+  ) {
+    return [];
+  }
+
+  const toCoord = (value: number) =>
+    Math.round((1 - (value - realFrom) / realRange) * height);
+
+  const usableHeight = toCoord(prevClose - halfSpan) - toCoord(prevClose + halfSpan);
+  const halfSteps = usableHeight >= 240 ? 4 : usableHeight >= 96 ? 2 : 1;
+
+  const ticks: MinuteTick[] = [];
+  for (let k = -halfSteps; k <= halfSteps; k++) {
+    const value = k === 0 ? prevClose : prevClose + (halfSpan * k) / halfSteps;
+    ticks.push({
+      coord: toCoord(value),
+      value,
+      text: formatValue(value),
+    });
+  }
+  return ticks;
+}
+
+/** 价格相对昨收的涨跌幅文本，如 `+1.23%` / `-0.45%` / `0.00%` */
 export function percentText(price: number, prevClose: number, digits = 2): string {
   if (!(prevClose > 0)) return '';
-  const rounded = (((price - prevClose) / prevClose) * 100).toFixed(digits);
-  return `${Number(rounded) > 0 ? '+' : ''}${rounded}%`;
+  const raw = (((price - prevClose) / prevClose) * 100).toFixed(digits);
+  const num = Number(raw);
+  if (num === 0) return `${(0).toFixed(digits)}%`;
+  return `${num > 0 ? '+' : ''}${raw}%`;
 }

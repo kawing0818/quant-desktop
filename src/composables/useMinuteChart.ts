@@ -17,7 +17,18 @@ import { useSettingsStore } from '@/stores/settings';
 import { hexToRgba } from '@/utils/color';
 import { formatCapitalDelta, formatVolumeCompact, getQuotePrecision } from '@/utils/format';
 import { mapMinuteBars, sessionKeyOf, sessionPrevClose, sessionUpdate, visibleMinuteBars } from '@/utils/minuteBars';
-import { adaptiveRange, inferBarMinutes, minuteAxisLayout, percentText, sessionFits, sessionTicks } from '@/utils/minuteAxis';
+import {
+  MINUTE_Y_AXIS_GAP,
+  cnPriceLimitRate,
+  inferBarMinutes,
+  minuteAxisLayout,
+  percentText,
+  sessionFits,
+  sessionTicks,
+  symmetricMinuteRange,
+  symmetricPriceTicks,
+  type MinutePriceRange,
+} from '@/utils/minuteAxis';
 import {
   chooseMiniTagDesiredY,
   computeDailyMAs,
@@ -210,9 +221,9 @@ registerIndicator<Record<string, never>, unknown, NearbyMaExtendData>({
     }
 
     const precision = chart.getSymbol()?.pricePrecision ?? 2;
-    const topLineLimit = bounding.top + 4;
+    // 顶部避开蜡烛 tooltip 栏（约 20px），虚线与短标都不穿字
+    const topLineLimit = bounding.top + 20;
     const bottomLineLimit = bounding.top + bounding.height - 4;
-    // 顶部避开蜡烛 tooltip 栏（约 18px）
     const topTagLimit = bounding.top + 20;
     const bottomTagLimit = bounding.top + bounding.height - 4;
     const TAG_H = 13;
@@ -642,7 +653,7 @@ registerIndicator<Record<string, never>, unknown, HourlyVolExtendData>({
  * 分时图 composable — 仅用于 MinuteChart 组件。
  * 不含 K 线副图指标、K 线懒加载等逻辑，与 K 线图表完全隔离。
  * 数据映射（bar 构造 + 只取当前交易日）见 @/utils/minuteBars；
- * 坐标轴（横轴固定一个交易日、纵轴自适应但保留 0% 基准）见 @/utils/minuteAxis；
+ * 坐标轴（横轴固定一个交易日、纵轴 0% 居中对称 + 逼近涨跌停吸附 + 0% 锚定刻度）见 @/utils/minuteAxis；
  * 今昨成交比副图对齐与双轴上界见 @/utils/volumeCompare。
  */
 export function useMinuteChart(options: {
@@ -962,6 +973,34 @@ export function useMinuteChart(options: {
     emphasizedMaSide = null;
   }
 
+  function formatAxisPrice(value: number, precision: number): string {
+    return value.toFixed(precision).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+
+  /**
+   * 单点计算分时主图纵轴区间（createRange、createTicks 与顶部最近均线 inRange 共用，
+   * 保证左右刻度、水平网格与画布内虚线/超界提示口径严格一致）。
+   */
+  function resolveMinutePriceRange(prev: number): MinutePriceRange {
+    const limitRate = cnPriceLimitRate(
+      unref(options.code),
+      unref(options.market),
+      unref(options.name),
+    );
+    const baseRange = symmetricMinuteRange(klineData.value, prev, { limitRate });
+    if (!settings.minuteShowNearbyMa) return baseRange;
+    const expanded = expandRangeWithNearbyMAs(baseRange, prev, currentNearbyMAs, {
+      limitRate: baseRange.limitRate,
+    });
+    const halfSpan = Math.max(expanded.to - prev, prev - expanded.from, baseRange.halfSpan);
+    return {
+      ...baseRange,
+      from: expanded.from,
+      to: expanded.to,
+      halfSpan,
+    };
+  }
+
   function updateNearbyMaDisplay() {
     if (!settings.minuteShowNearbyMa || (!currentNearbyMAs.upper && !currentNearbyMAs.lower)) {
       if (nearbyMaDisplay.value.upper !== null || nearbyMaDisplay.value.lower !== null) {
@@ -973,7 +1012,7 @@ export function useMinuteChart(options: {
     const prev = prevCloseValue();
     const precision = resolvePricePrecision();
     const expandedRange = prev > 0 && klineData.value.length > 0
-      ? expandRangeWithNearbyMAs(adaptiveRange(klineData.value, prev), prev, currentNearbyMAs)
+      ? resolveMinutePriceRange(prev)
       : null;
 
     const toDisplay = (
@@ -1206,22 +1245,53 @@ export function useMinuteChart(options: {
     };
     c.createYAxis(percentAxis);
 
+    const buildAnchoredTicks = (
+      params: AxisCreateTicksParams,
+      formatValue: (value: number) => string,
+    ): AxisTick[] => {
+      const base = prevCloseValue();
+      if (base <= 0) return params.defaultTicks;
+      const { halfSpan } = resolveMinutePriceRange(base);
+      const ticks = symmetricPriceTicks({
+        prevClose: base,
+        halfSpan,
+        realFrom: params.range.realFrom,
+        realRange: params.range.realRange,
+        height: params.bounding.height,
+        formatValue,
+      });
+      return ticks.length > 0 ? ticks : params.defaultTicks;
+    };
+
+    const minutePriceTicks = (params: AxisCreateTicksParams): AxisTick[] => {
+      const precision = resolvePricePrecision();
+      return buildAnchoredTicks(params, (v) => formatAxisPrice(v, precision));
+    };
+
+    const minutePercentTicks = (params: AxisCreateTicksParams): AxisTick[] =>
+      buildAnchoredTicks(params, (v) => percentText(v, prevCloseValue()));
+
     c.overrideYAxis({
       paneId: CANDLE_PANE,
-      gap: { top: 0.05, bottom: 0.05 },
+      gap: { top: MINUTE_Y_AXIS_GAP.top, bottom: MINUTE_Y_AXIS_GAP.bottom },
       createRange: (params: AxisCreateRangeParams): AxisRange => {
         const base = prevCloseValue();
         if (base <= 0) return params.defaultRange;
-        const baseRange = adaptiveRange(klineData.value, base);
-        const { from, to } = settings.minuteShowNearbyMa
-          ? expandRangeWithNearbyMAs(baseRange, base, currentNearbyMAs)
-          : baseRange;
+        const { from, to } = resolveMinutePriceRange(base);
         return {
           from, to, range: to - from,
           realFrom: from, realTo: to, realRange: to - from,
           displayFrom: from, displayTo: to, displayRange: to - from,
         };
       },
+      createTicks: minutePriceTicks,
+    });
+
+    // 显式指定 id 覆盖左轴刻度文本为涨跌幅%，保留上面同步写入的 gap 与 createRange
+    c.overrideYAxis({
+      id: PERCENT_AXIS_ID,
+      paneId: CANDLE_PANE,
+      createTicks: minutePercentTicks,
     });
 
     c.removeOverlay({ id: BASELINE_OVERLAY_ID });
@@ -1516,6 +1586,10 @@ export function useMinuteChart(options: {
         const prevCompareAttached = compareAttached;
         rebuildAttachedBars();
         dataPrevClose = sessionPrevClose(data);
+        // 在推入新 bar 触发纵轴重算之前先更新最近均线，保证 createRange/createTicks 首帧即看到最新均线
+        if (settings.minuteShowNearbyMa && !reset && dailyBarsForCurrent.length > 0) {
+          recomputeNearbyMAs();
+        }
 
         const newLast = klineData.value[klineData.value.length - 1];
         if (chart.value && (reset || !barSubscriber || compareAttached !== prevCompareAttached || leadingReload)) {
@@ -1534,7 +1608,6 @@ export function useMinuteChart(options: {
           if (reset) {
             void ensureDailyBarsLoaded(epoch, true);
           } else if (dailyBarsForCurrent.length > 0) {
-            recomputeNearbyMAs();
             syncNearbyMaIndicator();
           } else {
             void ensureDailyBarsLoaded(epoch);
