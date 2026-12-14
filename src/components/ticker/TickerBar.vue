@@ -7,11 +7,13 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useQuoteStore } from '@/stores/quote';
 import { useWatchlistStore } from '@/stores/watchlist';
 import { useSettingsStore } from '@/stores/settings';
+import { useStrategyStore } from '@/stores/strategy';
 import { useTickerWindowHeight } from '@/composables/useTickerWindowHeight';
 import { useTickerOverview } from '@/composables/useTickerOverview';
 import { useTickerTurnoverDelta } from '@/composables/useTickerTurnoverDelta';
 import { useTickerNearbyMa } from '@/composables/useTickerNearbyMa';
 import { formatPrice, getQuotePrecision } from '@/utils/format';
+import { formatTickerSignal, type TickerSignalDisplay } from '@/utils/strategyFormat';
 import {
   buildTickerIndexEntries,
   buildTickerStockEntries,
@@ -25,6 +27,7 @@ import TickerOverviewStrip from './TickerOverviewStrip.vue';
 const quoteStore = useQuoteStore();
 const watchlist = useWatchlistStore();
 const settings = useSettingsStore();
+const strategyStore = useStrategyStore();
 
 // 行情条窗口高度跟着内容走（见 composable 注释），避免系统缩放切换后高度不匹配。
 // 初始加载完成（或失败）前内容是「暂无自选」占位行，量它会把窗口先压扁再
@@ -318,12 +321,26 @@ const { getNearbyMa } = useTickerNearbyMa({
   visibleItems: activeEntries,
 });
 
+const signalMode = computed(() =>
+  heightReady.value && !initFailed.value && !retryHintVisible.value && !openError.value
+    ? settings.tickerSignalMode
+    : 'off',
+);
+
+function getTickerSignal(item: TickerEntry): TickerSignalDisplay | null {
+  if (item.kind !== 'stock' || signalMode.value === 'off') return null;
+  const sig = strategyStore.getSignal(item.code, item.market);
+  return formatTickerSignal(sig, signalMode.value);
+}
+
 watch(
   [
     () => stockEntries.value.map((e) => e.key).join(','),
     maxVisibleStocks,
     showChart,
     nearbyMaMode,
+    signalMode,
+    () => strategyStore.liveSignals,
     showTurnoverDelta,
     heightReady,
   ],
@@ -371,6 +388,7 @@ onMounted(async () => {
     await watchlist.fetchWatchlist();
     activeGroupId.value = resolveInitialGroupId();
     await quoteStore.startListening();
+    await strategyStore.startListening({ full: false });
     startDatasourceListen();
     startWatchlistListener();
     startSettingsListen();
@@ -396,6 +414,7 @@ onUnmounted(() => {
   visibilityObserver?.disconnect();
   visibilityObserver = null;
   quoteStore.stopListening();
+  strategyStore.stopListening();
   if (unlistenDatasource) unlistenDatasource();
   if (unlistenWatchlist) unlistenWatchlist();
   if (unlistenSettings) unlistenSettings();
@@ -604,6 +623,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
     if (unlistenSettings) { unlistenSettings(); unlistenSettings = null; }
     if (unlistenDetailVis) { unlistenDetailVis(); unlistenDetailVis = null; }
     quoteStore.stopListening();
+    strategyStore.stopListening();
 
     initFailed.value = false;
     retryHintVisible.value = true;
@@ -614,6 +634,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
       await watchlist.fetchWatchlist();
       activeGroupId.value = resolveInitialGroupId();
       await quoteStore.startListening();
+      await strategyStore.startListening({ full: false });
       startDatasourceListen();
       startWatchlistListener();
       startSettingsListen();
@@ -819,7 +840,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
               class="ticker-item"
               :class="{
                 'with-chart': showChart,
-                'with-ma': Boolean(getNearbyMa(item)),
+                'with-ma': Boolean(getNearbyMa(item) || getTickerSignal(item)),
                 'is-transparent': settings.tickerTransparent,
               }"
               @mouseenter="onRowEnter(item)"
@@ -889,6 +910,25 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
                 </span>
                 <span class="ma-pill">
                   <span class="ma-dist">{{ formatMaDistance(getNearbyMa(item)!.distancePct) }}</span>
+                </span>
+              </div>
+
+              <div
+                v-if="getTickerSignal(item)"
+                class="ticker-signal-row tabular-nums"
+                :class="[
+                  `sig-${getTickerSignal(item)!.tone}`,
+                  { 'sig-strong': getTickerSignal(item)!.strong },
+                ]"
+                :title="getTickerSignal(item)!.title"
+              >
+                <span class="sig-left">
+                  <span class="sig-dot" aria-hidden="true" />
+                  <span class="sig-badge">{{ getTickerSignal(item)!.badge }}</span>
+                  <span v-if="getTickerSignal(item)!.meta" class="sig-meta">{{ getTickerSignal(item)!.meta }}</span>
+                </span>
+                <span v-if="getTickerSignal(item)!.rightText" class="sig-right">
+                  {{ getTickerSignal(item)!.rightText }}
                 </span>
               </div>
             </div>
@@ -1173,6 +1213,78 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
 .ticker-ma-row.ma-lv-2.ma-support .ma-pill {
   padding: 0 2px 1px;
   border-bottom: 2px solid var(--ma-dist-color);
+}
+
+/* ── 实时买卖点信号副行（仅 A 股个股，220px 宽紧凑排版） ── */
+.ticker-signal-row {
+  --sig-color: var(--color-text-tertiary);
+  --sig-bg: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 1px;
+  padding: 1px 3px;
+  border-radius: 3px;
+  background: var(--sig-bg);
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.ticker-signal-row.sig-buy {
+  --sig-color: var(--color-up);
+}
+.ticker-signal-row.sig-buy.sig-strong {
+  --sig-bg: var(--color-up-bg);
+}
+.ticker-signal-row.sig-watch {
+  --sig-color: var(--color-warning);
+}
+.ticker-signal-row.sig-sell,
+.ticker-signal-row.sig-stop {
+  --sig-color: var(--color-down);
+}
+.ticker-signal-row.sig-sell.sig-strong,
+.ticker-signal-row.sig-stop.sig-strong {
+  --sig-bg: var(--color-down-bg);
+}
+.ticker-signal-row.sig-hold {
+  --sig-color: var(--color-accent);
+}
+.ticker-signal-row.sig-neutral {
+  --sig-color: var(--color-text-tertiary);
+}
+.sig-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.sig-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--sig-color);
+  flex-shrink: 0;
+}
+.sig-badge {
+  color: var(--sig-color);
+  font-family: var(--font-sans);
+  font-weight: var(--font-weight-semibold);
+}
+.sig-meta {
+  color: var(--color-text-secondary);
+  font-size: 9px;
+}
+.sig-right {
+  flex-shrink: 0;
+  color: var(--color-text-secondary);
+  font-size: 9px;
+}
+.ticker-signal-row.sig-strong .sig-right {
+  color: var(--sig-color);
+  font-weight: var(--font-weight-semibold);
 }
 .ticker-text {
   display: contents;

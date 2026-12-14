@@ -1,10 +1,16 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useSettingsStore } from '@/stores/settings';
+import { useStrategyStore } from '@/stores/strategy';
 import { NDropdown } from 'naive-ui';
-import { RefreshCw } from '@lucide/vue';
+import { Activity, RefreshCw } from '@lucide/vue';
+
+const emit = defineEmits<{
+  openStrategy: [];
+}>();
 
 const settings = useSettingsStore();
+const strategy = useStrategyStore();
 
 const dsDisplayName = computed(() => {
   const found = settings.datasources.find(([id]) => id === settings.activeDatasource);
@@ -28,17 +34,43 @@ function handleDsSelect(key: string) {
     <!-- Slogan -->
     <span class="brand-slogan">实时行情 · 多源切换 · 免费高效</span>
 
-    <!-- Right: Data source switcher -->
-    <n-dropdown
-      trigger="click"
-      :options="dsOptions"
-      @select="handleDsSelect"
-    >
-      <span class="ds-tag" title="点击切换数据源">
-        <span class="ds-label">{{ dsDisplayName }}</span>
-        <RefreshCw :size="12" class="ds-swap-icon" aria-hidden="true" />
-      </span>
-    </n-dropdown>
+    <!-- Right: Strategy workbench entry + Data source switcher -->
+    <div class="top-bar-right">
+      <button
+        type="button"
+        class="strategy-entry-btn"
+        title="打开 A 股波段策略回测与实时买卖点工作台"
+        @click="emit('openStrategy')"
+      >
+        <Activity :size="12" aria-hidden="true" />
+        <span>波段策略</span>
+        <span
+          v-if="strategy.strongSignalCount > 0"
+          class="strategy-badge strong tabular-nums"
+          :title="`当前 ${strategy.strongSignalCount} 只自选触发强买/卖/止损信号`"
+        >
+          {{ strategy.strongSignalCount }}
+        </span>
+        <span
+          v-else-if="strategy.actionableSignalCount > 0"
+          class="strategy-badge watch tabular-nums"
+          :title="`当前 ${strategy.actionableSignalCount} 只自选临近买点`"
+        >
+          {{ strategy.actionableSignalCount }}
+        </span>
+      </button>
+
+      <n-dropdown
+        trigger="click"
+        :options="dsOptions"
+        @select="handleDsSelect"
+      >
+        <span class="ds-tag" title="点击切换数据源">
+          <span class="ds-label">{{ dsDisplayName }}</span>
+          <RefreshCw :size="12" class="ds-swap-icon" aria-hidden="true" />
+        </span>
+      </n-dropdown>
+    </div>
   </header>
 </template>
 
@@ -61,6 +93,57 @@ function handleDsSelect(key: string) {
   color: var(--color-text-tertiary);
   white-space: nowrap;
   letter-spacing: 0.02em;
+}
+
+/* ── Right group ── */
+.top-bar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  -webkit-app-region: no-drag;
+}
+
+.strategy-entry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-border-1);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  font-family: var(--font-sans);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
+}
+.strategy-entry-btn:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-accent-dim);
+}
+.strategy-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 4px;
+  border-radius: 9999px;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1;
+}
+.strategy-badge.strong {
+  background: var(--color-up);
+  color: #fff;
+}
+.strategy-badge.watch {
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
 }
 
 /* ── Data source tag ── */

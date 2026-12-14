@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use crate::domain::{Quote, IndexQuote};
 use crate::datasource::market_clock::MarketSession;
 
@@ -383,6 +383,11 @@ impl Scheduler {
                         cache.update_quotes_memory(&quotes);
                         if let Err(e) = app_handle.emit("quotes-updated", &quotes) {
                             log::warn!("Failed to emit quotes-updated: {}", e);
+                        }
+                        if let Some(engine) =
+                            app_handle.try_state::<Arc<crate::strategy::StrategyEngine>>()
+                        {
+                            engine.inner().clone().on_quotes_updated(app_handle, false);
                         }
                         let cache_for_persist = cache.clone();
                         let quotes_for_db = quotes.to_vec();

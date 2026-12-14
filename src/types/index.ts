@@ -236,3 +236,144 @@ export interface UpdateInfo {
   release_url: string;
   download_size: number | null;
 }
+
+// ── 短线波段策略分析与实时买卖点 ──
+
+export type StrategyId = 'trend_pullback' | 'volume_breakout' | 'oversold_rebound';
+
+export type ConfidenceLevel = 'high' | 'medium' | 'low';
+
+export type MarketRegime = 'bullish' | 'neutral' | 'bearish';
+
+export type SignalKind = 'buy' | 'watch_buy' | 'sell' | 'stop_loss' | 'hold' | 'neutral';
+
+export type ExitReason =
+  | 'stop_loss'
+  | 'take_profit'
+  | 'trailing_stop'
+  | 'volume_stall'
+  | 'time_stop';
+
+export interface StrategyTradeRecord {
+  strategy: StrategyId;
+  entry_date: string;
+  entry_price: number;
+  exit_date: string;
+  exit_price: number;
+  holding_days: number;
+  return_pct: number;
+  exit_reason: ExitReason;
+  entry_reason: string;
+  exit_note: string;
+  is_oos: boolean;
+}
+
+export interface ActiveOpenTradeSnapshot {
+  strategy: StrategyId;
+  entry_date: string;
+  entry_price: number;
+  stop_loss: number;
+  target_price: number;
+  breakout_level: number | null;
+  peak_high: number;
+  entry_atr: number;
+  holding_days: number;
+}
+
+export interface StrategyEvalResult {
+  strategy: StrategyId;
+  strategy_name: string;
+  confidence: ConfidenceLevel;
+  trade_count: number;
+  win_count: number;
+  win_rate: number;
+  avg_win_pct: number;
+  avg_loss_pct: number;
+  profit_factor: number;
+  expectancy_pct: number;
+  total_return_pct: number;
+  max_drawdown_pct: number;
+  avg_holding_days: number;
+  oos_trade_count: number;
+  oos_win_rate: number;
+  oos_expectancy_pct: number;
+  oos_total_return_pct: number;
+  trades: StrategyTradeRecord[];
+  active_open_trade?: ActiveOpenTradeSnapshot | null;
+}
+
+export interface StockStrategyProfile {
+  code: string;
+  market: string;
+  name: string;
+  benchmark_code: string;
+  best_strategy: StrategyId;
+  best_strategy_name: string;
+  confidence: ConfidenceLevel;
+  win_rate: number;
+  oos_win_rate: number;
+  profit_factor: number;
+  expectancy_pct: number;
+  total_return_pct: number;
+  max_drawdown_pct: number;
+  trade_count: number;
+  oos_trade_count: number;
+  avg_holding_days: number;
+  bar_count: number;
+  last_bar_date: string;
+  updated_at: string;
+  all_strategies: StrategyEvalResult[];
+}
+
+export interface StrategyOverviewResponse {
+  profiles: StockStrategyProfile[];
+  eligible_count: number;
+  skipped_non_a_count: number;
+  high_confidence_count: number;
+  medium_confidence_count: number;
+  benchmark_regimes: Record<string, MarketRegime>;
+  analyzing: boolean;
+  progress_done: number;
+  progress_total: number;
+}
+
+export interface StockPosition {
+  code: string;
+  market: string;
+  cost_price: number;
+  quantity?: number | null;
+  stop_loss_pct?: number | null;
+  take_profit_pct?: number | null;
+  updated_at: string;
+}
+
+export interface LiveSignal {
+  code: string;
+  market: string;
+  name: string;
+  kind: SignalKind;
+  strategy: StrategyId;
+  strategy_name: string;
+  confidence: ConfidenceLevel;
+  win_rate: number;
+  oos_win_rate: number;
+  score: number;
+  current_price: number;
+  reference_price?: number | null;
+  stop_loss_price?: number | null;
+  target_price?: number | null;
+  volume_ratio?: number | null;
+  vwap_diff_pct?: number | null;
+  market_regime: MarketRegime;
+  position_pnl_pct?: number | null;
+  has_position: boolean;
+  reason: string;
+  badge_text: string;
+  updated_at: number;
+}
+
+export interface StrategyProgressEvent {
+  analyzing: boolean;
+  done: number;
+  total: number;
+}

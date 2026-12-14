@@ -38,6 +38,7 @@ pub fn add_watch(
     db.add_watch(&code, &market, &name, groups)
         .map_err(|e| db_error("add_watch", e))?;
     emit_or_warn(&app_handle, "watchlist-changed", ());
+    crate::strategy::notify_watchlist_changed(&app_handle);
     log::info!(
         "[watchlist] added {}:{} ({}) groups={:?}",
         market, code, name, groups
@@ -56,6 +57,7 @@ pub fn remove_watch(
     db.remove_watch(&code, &market)
         .map_err(|e| db_error("remove_watch", e))?;
     emit_or_warn(&app_handle, "watchlist-changed", ());
+    crate::strategy::notify_watchlist_changed(&app_handle);
     log::info!("[watchlist] removed {}:{} from all groups", market, code);
     Ok(())
 }
@@ -74,6 +76,7 @@ pub fn remove_watch_from_group(
         .map_err(|e| db_error("remove_watch_from_group", e))?;
     emit_or_warn(&app_handle, "watchlist-changed", ());
     if deleted {
+        crate::strategy::notify_watchlist_changed(&app_handle);
         log::info!(
             "[watchlist] removed watch {} from its last group {} — watch deleted",
             watch_id, group_id

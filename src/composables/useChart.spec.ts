@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => {
       getBars: (params: any) => Promise<void>;
     } | null,
     actionListeners: new Map<string, Set<(data: unknown) => void>>(),
+    overlays: new Map<string, any>(),
   };
   const chart = new Proxy(
     {
@@ -49,6 +50,9 @@ const mocks = vi.hoisted(() => {
 vi.mock('klinecharts', () => ({
   init: vi.fn(() => mocks.chart),
   dispose: vi.fn(),
+  registerOverlay: vi.fn((tpl: { name: string }) => {
+    mocks.state.overlays.set(tpl.name, tpl);
+  }),
 }));
 
 const { invokeMock } = vi.hoisted(() => ({
@@ -59,7 +63,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }));
 import { useChart, type DailyBarSelection, type LiveKlineQuote } from './useChart';
 import { resolveCandleColor, type CandlePalette } from './useChartCore';
 import { beijingTodayString } from '@/utils/klineLive';
-import type { MainOverlayType, SubIndicatorType } from '@/types';
+import type { LiveSignal, MainOverlayType, StrategyTradeRecord, SubIndicatorType } from '@/types';
 
 function bar(date: string, close: number) {
   return { date, open: close, high: close, low: close, close, volume: 100 };
@@ -74,6 +78,10 @@ let teardown: (() => void) | null = null;
 function mountChart(opts?: {
   onSelectDailyBar?: (sel: DailyBarSelection) => void;
   liveQuote?: ReturnType<typeof ref<LiveKlineQuote | null>>;
+  strategyTrades?: ReturnType<typeof ref<StrategyTradeRecord[]>>;
+  liveSignal?: ReturnType<typeof ref<LiveSignal | null>>;
+  positionCost?: ReturnType<typeof ref<number | null>>;
+  showSignals?: ReturnType<typeof ref<boolean>>;
 }) {
   const code = ref('sh600000');
   const market = ref('cn');
@@ -92,6 +100,10 @@ function mountChart(opts?: {
         subIndicator: ref<SubIndicatorType>('VOL'),
         mainOverlay: ref<MainOverlayType>('MA'),
         liveQuote: opts?.liveQuote,
+        strategyTrades: opts?.strategyTrades,
+        liveSignal: opts?.liveSignal,
+        positionCost: opts?.positionCost,
+        showSignals: opts?.showSignals,
         onSelectDailyBar: opts?.onSelectDailyBar,
       });
       return () => null;
@@ -581,5 +593,164 @@ describe('K 线蜡烛涨跌色（resolveCandleColor）', () => {
     expect(upStyle.borderColor).toBe(upStyle.color);
     expect(upStyle.wickColor).toBe(upStyle.color);
     expect(lastOhlc(limitUp)).toBe('#f85149');
+  });
+
+  it('日 K 开启 showSignals 时叠加历史 B/S 标注与止损/目标线，切周 K 或关闭时清空', async () => {
+    setActivePinia(createPinia());
+    mocks.state.loader = null;
+    mocks.state.actionListeners.clear();
+    vi.clearAllMocks();
+
+    const dailyBars = [
+      { date: '2026-12-07', open: 10.0, high: 10.5, low: 9.8, close: 10.2, volume: 1000 },
+      { date: '2026-12-08', open: 10.2, high: 11.0, low: 10.1, close: 10.8, volume: 1500 },
+      { date: '2026-12-09', open: 10.8, high: 11.3, low: 10.6, close: 11.1, volume: 1800 },
+    ];
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_kline') return dailyBars;
+      return undefined;
+    });
+
+    const strategyTrades = ref<StrategyTradeRecord[]>([
+      {
+        strategy: 'trend_pullback',
+        entry_date: '2026-12-07',
+        entry_price: 10.2,
+        exit_date: '2026-12-09',
+        exit_price: 11.1,
+        holding_days: 2,
+        return_pct: 8.5,
+        exit_reason: 'take_profit',
+        entry_reason: '回踩企稳',
+        exit_note: '止盈',
+        is_oos: true,
+      },
+    ]);
+    const liveSignal = ref<LiveSignal | null>({
+      code: 'sh600000',
+      market: 'cn',
+      name: 'A',
+      kind: 'buy',
+      strategy: 'trend_pullback',
+      strategy_name: '顺势回踩低吸',
+      confidence: 'high',
+      win_rate: 68,
+      oos_win_rate: 62,
+      score: 85,
+      current_price: 11.1,
+      reference_price: 11.0,
+      stop_loss_price: 10.3,
+      target_price: 12.2,
+      volume_ratio: 0.9,
+      vwap_diff_pct: 0.4,
+      market_regime: 'bullish',
+      position_pnl_pct: null,
+      has_position: false,
+      reason: '回踩企稳',
+      badge_text: '买·回踩',
+      updated_at: 1733711400,
+    });
+    const showSignals = ref(true);
+
+    const { api } = mountChart({ strategyTrades, liveSignal, showSignals });
+    await api.initChart('daily');
+    await api.loadData('daily');
+
+    const createOverlay = (mocks.chart as Record<string, ReturnType<typeof vi.fn>>).createOverlay;
+    const removeOverlay = (mocks.chart as Record<string, ReturnType<typeof vi.fn>>).removeOverlay;
+    expect(createOverlay).toHaveBeenCalled();
+    const lastOverlays = createOverlay.mock.calls[createOverlay.mock.calls.length - 1][0] as Array<{ name: string }>;
+    // 1 B + 1 S + 止损线 + 目标线 = 4
+    expect(lastOverlays).toHaveLength(4);
+    expect(lastOverlays.filter((o) => o.name === 'quantSignalMarker')).toHaveLength(2);
+    expect(lastOverlays.filter((o) => o.name === 'quantPriceLevel')).toHaveLength(2);
+
+    // 关闭开关后清空，不再创建
+    createOverlay.mockClear();
+    removeOverlay.mockClear();
+    showSignals.value = false;
+    await Promise.resolve();
+    expect(removeOverlay).toHaveBeenCalledWith({ groupId: 'quant_strategy_overlay' });
+    expect(createOverlay).not.toHaveBeenCalled();
+
+    // 重新打开后切到周 K：清空且不绘制
+    showSignals.value = true;
+    await Promise.resolve();
+    createOverlay.mockClear();
+    removeOverlay.mockClear();
+    await api.initChart('weekly');
+    await api.loadData('weekly');
+    expect(removeOverlay).toHaveBeenCalledWith({ groupId: 'quant_strategy_overlay' });
+    expect(createOverlay).not.toHaveBeenCalled();
+
+    // 验证 overlay 视口裁剪：滚出可视区域的 B/S 与超出价格区间的止损线不得贴边错乱绘制
+    const markerTpl = mocks.state.overlays.get('quantSignalMarker');
+    const levelTpl = mocks.state.overlays.get('quantPriceLevel');
+    expect(markerTpl).toBeDefined();
+    expect(levelTpl).toBeDefined();
+    const bounding = { width: 600, height: 300 };
+    expect(
+      markerTpl.createPointFigures({
+        coordinates: [{ x: -40, y: 120 }],
+        bounding,
+        overlay: { extendData: { side: 'sell', label: 'S +9.8%', color: '#2f81f7', textColor: '#fff', stagger: 0 } },
+      }),
+    ).toEqual([]);
+    const visibleFigs = markerTpl.createPointFigures({
+      coordinates: [{ x: 260, y: 140 }],
+      bounding,
+      overlay: { extendData: { side: 'buy', label: 'B', color: '#f85149', textColor: '#fff', stagger: 0 } },
+    });
+    expect(visibleFigs).toHaveLength(2);
+    expect(visibleFigs[1].attrs.x).toBe(260);
+    expect(
+      levelTpl.createPointFigures({
+        coordinates: [{ x: 500, y: -10 }],
+        bounding,
+        overlay: { extendData: { label: '目标 30.00', color: '#f85149' } },
+      }),
+    ).toEqual([]);
+    const levelFigs = levelTpl.createPointFigures({
+      coordinates: [{ x: 500, y: 100 }],
+      bounding,
+      overlay: { extendData: { label: '止损 20.58', color: '#3fb950' } },
+    });
+    expect(levelFigs).toHaveLength(2);
+    expect(levelFigs[1].attrs.x).toBe(6);
+    expect(levelFigs[1].attrs.align).toBe('left');
+  });
+
+  it('scrollToDate 将目标交易（起止中点）居中定位到视口中间而非最右侧', async () => {
+    setActivePinia(createPinia());
+    mocks.state.loader = null;
+    mocks.state.actionListeners.clear();
+    vi.clearAllMocks();
+
+    const dailyBars = Array.from({ length: 120 }, (_, i) => {
+      const d = new Date(Date.UTC(2026, 0, 1 + i));
+      const yyyy = d.getUTCFullYear();
+      const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+      const dd = String(d.getUTCDate()).padStart(2, '0');
+      return { date: `${yyyy}-${mm}-${dd}`, open: 10, high: 11, low: 9.5, close: 10.5, volume: 1000 };
+    });
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_kline') return dailyBars;
+      return undefined;
+    });
+
+    const scrollToDataIndex = vi.fn();
+    (mocks.chart as Record<string, unknown>).getVisibleRange = vi.fn(() => ({ from: 80, to: 120 }));
+    (mocks.chart as Record<string, unknown>).scrollToDataIndex = scrollToDataIndex;
+
+    const { api } = mountChart();
+    await api.initChart('daily');
+    await api.loadData('daily');
+
+    // 第 30 根到第 34 根（中点 32），可见宽度 40 根 → 右边界索引应为 32 + 20 = 52
+    expect(api.scrollToDate(dailyBars[30].date, dailyBars[34].date)).toBe(true);
+    expect(scrollToDataIndex).toHaveBeenCalledWith(52, 240);
+
+    delete (mocks.chart as Record<string, unknown>).getVisibleRange;
+    delete (mocks.chart as Record<string, unknown>).scrollToDataIndex;
   });
 });

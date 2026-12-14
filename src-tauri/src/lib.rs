@@ -11,6 +11,7 @@ pub mod import;
 pub mod events;
 pub mod logging;
 pub mod sync;
+pub mod strategy;
 mod window_bounds;
 
 use std::sync::Arc;
@@ -975,16 +976,28 @@ pub fn run() {
             cache.restore_from_db();
             log::info!("Quote cache initialized");
 
+            let market_client = Arc::new(
+                crate::datasource::market::MarketOverviewClient::new(),
+            );
+            let volume_client = Arc::new(
+                crate::datasource::volume_compare::VolumeCompareClient::new(),
+            );
+            let strategy_engine = Arc::new(crate::strategy::StrategyEngine::new(
+                db.clone(),
+                ds_manager.clone(),
+                cache.clone(),
+                market_client.clone(),
+                volume_client.clone(),
+            ));
+            strategy_engine.restore_from_db();
+
             // Manage state
             app.manage(db.clone());
             app.manage(ds_manager.clone());
             app.manage(cache.clone());
-            app.manage(Arc::new(
-                crate::datasource::market::MarketOverviewClient::new(),
-            ));
-            app.manage(Arc::new(
-                crate::datasource::volume_compare::VolumeCompareClient::new(),
-            ));
+            app.manage(market_client);
+            app.manage(volume_client);
+            app.manage(strategy_engine.clone());
             app.manage(Arc::new(
                 crate::datasource::leading::IndexLeadingClient::new(),
             ));
@@ -1217,6 +1230,9 @@ pub fn run() {
                 app.handle().clone(),
             );
 
+            // 启动策略回测增量同步与盘中辅助上下文刷新（延迟 1.5s，不阻塞首屏与首次行情）
+            strategy_engine.spawn_background_tasks(app.handle().clone());
+
             // Ticker window: save position on move (clamped), restore on startup
             if let Some(ticker) = app.get_webview_window("ticker") {
                 let _ = ticker.set_always_on_top(true);
@@ -1372,6 +1388,13 @@ pub fn run() {
             commands::sync::sync_now,
             commands::sync::sync_pull_overwrite,
             commands::sync::sync_push_overwrite,
+            commands::strategy::get_strategy_profiles,
+            commands::strategy::refresh_strategy_analysis,
+            commands::strategy::get_live_signals,
+            commands::strategy::get_stock_strategy_detail,
+            commands::strategy::get_positions,
+            commands::strategy::upsert_position,
+            commands::strategy::delete_position,
         ])
         .run(tauri::generate_context!())
         .expect("Failed to start application");

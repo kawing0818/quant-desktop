@@ -6,6 +6,7 @@ import { buildNaiveThemeOverrides } from '@/utils/naiveTheme';
 import { useSettingsStore } from '@/stores/settings';
 import { useWatchlistStore } from '@/stores/watchlist';
 import { useQuoteStore } from '@/stores/quote';
+import { useStrategyStore } from '@/stores/strategy';
 import { useUpdaterStore } from '@/stores/updater';
 import { useSyncStore } from '@/stores/sync';
 import AppLayout from '@/components/layout/AppLayout.vue';
@@ -15,6 +16,7 @@ import { useUpdateCheck } from '@/composables/useUpdateCheck';
 const settings = useSettingsStore();
 const watchlist = useWatchlistStore();
 const quote = useQuoteStore();
+const strategy = useStrategyStore();
 const sync = useSyncStore();
 // Initialize updater event listeners early so backend events during
 // startup are not missed (Pinia stores are lazy-initialized).
@@ -74,6 +76,7 @@ onMounted(async () => {
     settings.applyColorScheme(settings.colorScheme);
     await watchlist.fetchWatchlist();
     await quote.startListening();
+    void strategy.startListening({ full: true });
     unlistenTickerVis = await listen<boolean>('ticker-visibility-changed', (event) => {
       settings.applyRemoteSetting('ticker_visible', event.payload ? '1' : '0');
     });
@@ -105,6 +108,7 @@ onUnmounted(() => {
   unlistenSettings?.();
   unlistenSettings = null;
   quote.stopListening();
+  strategy.stopListening();
 });
 
 function handleRetry() {

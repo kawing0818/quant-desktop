@@ -16,7 +16,16 @@ import type { PeriodType, SubIndicatorType, MainOverlayType, DailyBarSelection }
 import { useSettingsStore } from '@/stores/settings';
 import { useQuoteStore } from '@/stores/quote';
 import { useMarketStore } from '@/stores/market';
+import { useStrategyStore } from '@/stores/strategy';
 import { useMinuteKUnavailable } from '@/composables/minutePeriod';
+import {
+  bestStrategyTrades,
+  confidenceLabel,
+  formatSignedPct,
+  isEligibleAShare,
+  regimeLabel,
+  signalTone,
+} from '@/utils/strategyFormat';
 import { useEscapeKey } from '@/composables/useEscapeKey';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import { buildNaiveThemeOverrides } from '@/utils/naiveTheme';
@@ -51,6 +60,7 @@ interface TickerDetailTarget {
 const settings = useSettingsStore();
 const quoteStore = useQuoteStore();
 const marketStore = useMarketStore();
+const strategyStore = useStrategyStore();
 
 const target = ref<TickerDetailTarget | null>(null);
 const visible = ref(false);
@@ -150,6 +160,34 @@ const displayCode = computed(() => {
 
 const isUp = computed(() => (liveInfo.value?.changePct ?? 0) >= 0);
 
+const hoverSignal = computed(() => {
+  const t = target.value;
+  if (!t || t.kind !== 'stock' || !isEligibleAShare(t.code, t.market)) return null;
+  return strategyStore.getSignal(t.code, t.market) ?? null;
+});
+
+const hoverProfile = computed(() => {
+  const t = target.value;
+  if (!t || t.kind !== 'stock' || !isEligibleAShare(t.code, t.market)) return null;
+  return strategyStore.getProfile(t.code, t.market) ?? null;
+});
+
+const hoverPositionCost = computed(() => {
+  const t = target.value;
+  if (!t || t.kind !== 'stock' || !isEligibleAShare(t.code, t.market)) return null;
+  return strategyStore.getPosition(t.code, t.market)?.cost_price ?? null;
+});
+
+watch(
+  () => [target.value?.code, target.value?.market, target.value?.kind, visible.value] as const,
+  ([code, market, kind, isVis]) => {
+    if (isVis && kind === 'stock' && code && market && isEligibleAShare(code, market)) {
+      void strategyStore.fetchStockDetail(code, market);
+    }
+  },
+  { immediate: true },
+);
+
 // 浮窗隐藏或展示市场概览时传空 code/market，停掉 15s 轮询
 const { data: volumeCompare } = useVolumeCompare({
   code: computed(() => (visible.value && target.value && target.value.kind !== 'overview' ? target.value.code : '')),
@@ -229,6 +267,8 @@ onMounted(async () => {
     lastResizedDual = isDualMode.value;
     settings.applyColorScheme(settings.colorScheme);
     await quoteStore.startListening();
+    await strategyStore.startListening({ full: false });
+    void strategyStore.fetchPositions();
 
     unlistenTarget = await listen<TickerDetailTarget>('ticker-detail-target', (event) => {
       target.value = event.payload;
@@ -266,6 +306,7 @@ onUnmounted(() => {
   unlistenDatasource?.();
   marketStore.stopRefresh();
   quoteStore.stopListening();
+  strategyStore.stopListening();
 });
 </script>
 
@@ -380,6 +421,40 @@ onUnmounted(() => {
           </div>
         </header>
 
+        <!-- 实时策略信号依据条（仅 A 股个股，自动排除 ETF 与指数） -->
+        <div
+          v-if="hoverSignal"
+          class="popover-signal-strip tabular-nums"
+          :class="`sig-${signalTone(hoverSignal.kind)}`"
+        >
+          <span class="ps-badge">{{ hoverSignal.badge_text }}</span>
+          <span class="ps-meta">
+            {{ hoverSignal.strategy_name }}
+            · {{ confidenceLabel(hoverSignal.confidence) }}
+            <template v-if="hoverSignal.win_rate > 0">
+              · 1年胜率 {{ hoverSignal.win_rate.toFixed(0) }}%
+              <template v-if="hoverProfile && hoverProfile.oos_trade_count > 0">
+                (样本外 {{ hoverSignal.oos_win_rate.toFixed(0) }}%)
+              </template>
+            </template>
+            · 大盘{{ regimeLabel(hoverSignal.market_regime) }}
+          </span>
+          <span class="ps-reason" :title="hoverSignal.reason">{{ hoverSignal.reason }}</span>
+          <span class="ps-levels">
+            <template v-if="hoverSignal.has_position && hoverSignal.position_pnl_pct != null">
+              <span :class="hoverSignal.position_pnl_pct >= 0 ? 'up' : 'down'">
+                持仓 {{ formatSignedPct(hoverSignal.position_pnl_pct, 1) }}
+              </span>
+            </template>
+            <template v-if="hoverSignal.stop_loss_price != null">
+              <span class="ps-level">止损 {{ hoverSignal.stop_loss_price.toFixed(2) }}</span>
+            </template>
+            <template v-if="hoverSignal.target_price != null">
+              <span class="ps-level">目标 {{ hoverSignal.target_price.toFixed(2) }}</span>
+            </template>
+          </span>
+        </div>
+
         <!-- 双图并排模式：左K线（默认日K，可切周/月/分钟K）+ 右分时 -->
         <div v-if="isDualMode" class="popover-dual">
           <section class="dual-pane">
@@ -403,6 +478,10 @@ onUnmounted(() => {
                 :sub-indicator="activeSubIndicator"
                 :main-overlay="activeMainOverlay"
                 :live-quote="liveInfo?.klineQuote ?? null"
+                :strategy-trades="bestStrategyTrades(hoverProfile)"
+                :live-signal="hoverSignal"
+                :position-cost="hoverPositionCost"
+                :show-signals="Boolean(hoverSignal)"
                 @select-day="historicalSelection = $event"
               />
             </div>
@@ -483,6 +562,10 @@ onUnmounted(() => {
               :sub-indicator="activeSubIndicator"
               :main-overlay="activeMainOverlay"
               :live-quote="liveInfo?.klineQuote ?? null"
+              :strategy-trades="bestStrategyTrades(hoverProfile)"
+              :live-signal="hoverSignal"
+              :position-cost="hoverPositionCost"
+              :show-signals="Boolean(hoverSignal)"
               @select-day="historicalSelection = $event"
             />
           </div>
@@ -790,5 +873,69 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+}
+
+/* ── 实时策略信号依据条 ── */
+.popover-signal-strip {
+  --sig-color: var(--color-text-secondary);
+  --sig-bg: var(--color-surface-2);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--color-border-0);
+  background: var(--color-surface-1);
+  font-size: 11px;
+  line-height: 1.3;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+.popover-signal-strip.sig-buy {
+  --sig-color: var(--color-up);
+  --sig-bg: var(--color-up-bg);
+}
+.popover-signal-strip.sig-watch {
+  --sig-color: var(--color-warning);
+  --sig-bg: var(--color-warning-bg);
+}
+.popover-signal-strip.sig-sell,
+.popover-signal-strip.sig-stop {
+  --sig-color: var(--color-down);
+  --sig-bg: var(--color-down-bg);
+}
+.popover-signal-strip.sig-hold {
+  --sig-color: var(--color-accent);
+  --sig-bg: var(--color-accent-dim);
+}
+.ps-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--sig-bg);
+  color: var(--sig-color);
+  font-weight: var(--font-weight-semibold);
+}
+.ps-meta {
+  flex-shrink: 0;
+  color: var(--color-text-secondary);
+}
+.ps-reason {
+  flex: 1;
+  min-width: 0;
+  color: var(--color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ps-levels {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  color: var(--color-text-secondary);
+}
+.ps-level {
+  white-space: nowrap;
 }
 </style>

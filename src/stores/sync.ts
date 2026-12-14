@@ -31,6 +31,7 @@ export const SYNCABLE_SETTING_KEYS: ReadonlySet<string> = new Set([
   'ticker_show_turnover_delta',
   'ticker_nearby_ma_mode',
   'ticker_nearby_ma_threshold',
+  'ticker_signal_mode',
   'watchlist_columns',
   'watchlist_default_sort',
   'color_scheme',

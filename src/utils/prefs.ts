@@ -12,6 +12,8 @@ export const ALL_COLUMNS = [
   { key: 'name', label: '名称', required: true },
   { key: 'price', label: '最新价' },
   { key: 'change_pct', label: '涨跌幅' },
+  { key: 'signal', label: '买卖信号' },
+  { key: 'position', label: '持仓盈亏' },
   { key: 'change', label: '涨跌额' },
   { key: 'volume', label: '成交量' },
   { key: 'turnover', label: '成交额' },
@@ -160,6 +162,21 @@ export function parseTickerNearbyMaThreshold(raw: string | undefined): number {
   return Number.isFinite(n)
     ? clampTickerNearbyMaThreshold(n)
     : TICKER_NEARBY_MA_THRESHOLD_DEFAULT;
+}
+
+/**
+ * 行情条实时买卖点信号显示模式：
+ * - `off`：关闭
+ * - `active`：仅出现推荐买点 / 临近买点 / 卖点 / 止损时展开信号副行（默认）
+ * - `always`：对所有纳入分析的 A 股始终显示当前信号状态（含持仓/观望）
+ */
+export const TICKER_SIGNAL_MODES = ['off', 'active', 'always'] as const;
+export type TickerSignalMode = (typeof TICKER_SIGNAL_MODES)[number];
+
+export function parseTickerSignalMode(raw: string | undefined): TickerSignalMode {
+  return (TICKER_SIGNAL_MODES as readonly string[]).includes(raw ?? '')
+    ? (raw as TickerSignalMode)
+    : 'active';
 }
 
 /**

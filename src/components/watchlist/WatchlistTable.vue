@@ -6,19 +6,28 @@ import { useWatchlistStore } from '@/stores/watchlist';
 import { useQuoteStore } from '@/stores/quote';
 import { useMarketStore } from '@/stores/market';
 import { useSettingsStore } from '@/stores/settings';
+import { useStrategyStore } from '@/stores/strategy';
 import type { WatchItem } from '@/types';
 import { Inbox, Plus, Upload } from '@lucide/vue';
 import { formatPrice, formatVolume, formatCode, cnCategory, getQuotePrecision } from '@/utils/format';
 import { columnLabel, type ColumnKey } from '@/utils/prefs';
 import { computeDropTarget, moveItem } from '@/utils/dragSort';
+import {
+  formatSignedPct,
+  isActionableSignal,
+  isEligibleAShare,
+  signalSortRank,
+  signalTone,
+} from '@/utils/strategyFormat';
 import AddStockDialog from './AddStockDialog.vue';
 import ImportWatchlistDialog from './ImportWatchlistDialog.vue';
 import DeleteStockDialog from './DeleteStockDialog.vue';
+import PositionDialog, { type PositionDialogTarget } from './PositionDialog.vue';
 import GroupTabs from './GroupTabs.vue';
 import MarketTag from './MarketTag.vue';
 import DetailLoading from '@/components/detail/DetailLoading.vue';
 import { prefetchWhenIdle } from '@/utils/prefetch';
-import { CLEAR_INDEX_DETAIL_KEY } from '@/utils/keys';
+import { CLEAR_INDEX_DETAIL_KEY, OPEN_STRATEGY_PAGE_KEY, type OpenStrategyTarget } from '@/utils/keys';
 
 /**
  * 详情面板懒加载：它（经 KLineChart）把 klinecharts 整包带进来，约 235KB，
@@ -38,14 +47,24 @@ const watchlist = useWatchlistStore();
 const quoteStore = useQuoteStore();
 const market = useMarketStore();
 const settings = useSettingsStore();
+const strategyStore = useStrategyStore();
 const message = useMessage();
 const showAddDialog = ref(false);
 const showImportDialog = ref(false);
+const showPositionDialog = ref(false);
+const positionTarget = ref<PositionDialogTarget | null>(null);
 
 const indexDetailCoord = inject<{
   clearIndexDetail: () => void;
   registerClearStockFn?: (fn: () => void) => void;
 } | undefined>(CLEAR_INDEX_DETAIL_KEY);
+
+const openStrategyPage = inject<((target?: OpenStrategyTarget) => void) | undefined>(OPEN_STRATEGY_PAGE_KEY);
+
+function openPositionFor(row: WatchItem) {
+  positionTarget.value = { code: row.code, market: row.market, name: row.name };
+  showPositionDialog.value = true;
+}
 
 onMounted(() => {
   indexDetailCoord?.registerClearStockFn?.(() => {
@@ -69,6 +88,8 @@ const COLUMN_WIDTHS: Record<ColumnKey, number> = {
   volume: 90,
   turnover: 100,
   turnover_rate: 80,
+  signal: 136,
+  position: 118,
 };
 
 /** 涨跌色列。统一走 .pct-col 的 up/down 类，配色方案切换时无需改这里。 */
@@ -102,10 +123,29 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
     case 'name':
       return {
         title, key, width,
-        render: (row) => h('div', { class: 'name-cell' }, [
-          h(MarketTag, { code: row.code, category: cnCategory(row.code) }),
-          h('span', { class: 'name-text' }, row.name),
-        ]),
+        render: (row) => {
+          const children = [
+            h(MarketTag, { code: row.code, category: cnCategory(row.code) }),
+            h('span', { class: 'name-text' }, row.name),
+          ];
+          // 老用户若在已保存列配置里未勾选「买卖信号」列，仍对强信号在名称右侧附一颗紧凑徽章，避免漏看
+          if (!settings.watchlistColumns.includes('signal') && isEligibleAShare(row.code, row.market)) {
+            const sig = strategyStore.getSignal(row.code, row.market);
+            if (sig && isActionableSignal(sig.kind)) {
+              children.push(
+                h(
+                  'span',
+                  {
+                    class: `inline-sig-pill sig-${signalTone(sig.kind)}`,
+                    title: `${sig.strategy_name} · ${sig.reason}`,
+                  },
+                  sig.badge_text,
+                ),
+              );
+            }
+          }
+          return h('div', { class: 'name-cell' }, children);
+        },
       };
     case 'price':
       return {
@@ -163,6 +203,94 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
           const q = quoteStore.getQuote(row.code, row.market);
           if (!q || q.turnover_rate == null) return '--';
           return h('span', `${q.turnover_rate.toFixed(2)}%`);
+        },
+      };
+    case 'signal':
+      return {
+        title,
+        key,
+        width,
+        sorter: (a: WatchItem, b: WatchItem) => {
+          const sa = isEligibleAShare(a.code, a.market) ? strategyStore.getSignal(a.code, a.market) : undefined;
+          const sb = isEligibleAShare(b.code, b.market) ? strategyStore.getSignal(b.code, b.market) : undefined;
+          const ra = sa ? signalSortRank(sa.kind) : -1;
+          const rb = sb ? signalSortRank(sb.kind) : -1;
+          if (ra !== rb) return ra - rb;
+          return (sa?.win_rate ?? 0) - (sb?.win_rate ?? 0);
+        },
+        render: (row) => {
+          if (!isEligibleAShare(row.code, row.market)) {
+            return h('span', { class: 'sig-muted', title: 'ETF/指数不纳入个股波段策略' }, '--');
+          }
+          const sig = strategyStore.getSignal(row.code, row.market);
+          if (!sig) {
+            return h('span', { class: 'sig-muted' }, '分析中');
+          }
+          const tone = signalTone(sig.kind);
+          const winText = sig.win_rate > 0 ? `${sig.win_rate.toFixed(0)}%` : '';
+          return h(
+            'div',
+            {
+              class: `sig-cell sig-${tone}`,
+              title: `${sig.strategy_name} | ${sig.reason}${sig.stop_loss_price ? ` | 止损 ${sig.stop_loss_price.toFixed(2)}` : ''}`,
+            },
+            [
+              h('span', { class: 'sig-pill' }, sig.badge_text),
+              winText ? h('span', { class: 'sig-wr tabular-nums' }, winText) : null,
+            ],
+          );
+        },
+      };
+    case 'position':
+      return {
+        title,
+        key,
+        width,
+        sorter: (a: WatchItem, b: WatchItem) => {
+          const pa = strategyStore.getSignal(a.code, a.market)?.position_pnl_pct ?? -9999;
+          const pb = strategyStore.getSignal(b.code, b.market)?.position_pnl_pct ?? -9999;
+          return pa - pb;
+        },
+        render: (row) => {
+          if (!isEligibleAShare(row.code, row.market)) {
+            return h('span', { class: 'sig-muted' }, '--');
+          }
+          const pos = strategyStore.getPosition(row.code, row.market);
+          if (!pos) {
+            return h(
+              'button',
+              {
+                class: 'pos-set-link',
+                title: '点击录入持仓成本与自定义止盈止损',
+                onClick: (e: MouseEvent) => {
+                  e.stopPropagation();
+                  openPositionFor(row);
+                },
+              },
+              '记持仓',
+            );
+          }
+          const q = quoteStore.getQuote(row.code, row.market);
+          const pnl = q && q.price > 0 && pos.cost_price > 0
+            ? ((q.price - pos.cost_price) / pos.cost_price) * 100
+            : null;
+          return h(
+            'button',
+            {
+              class: 'pos-cell-btn tabular-nums',
+              title: `成本 ${pos.cost_price.toFixed(2)}${pos.quantity != null && pos.quantity > 0 ? ` · ${pos.quantity}股` : ''}，点击修改`,
+              onClick: (e: MouseEvent) => {
+                e.stopPropagation();
+                openPositionFor(row);
+              },
+            },
+            [
+              pnl !== null
+                ? h('span', { class: `pos-pnl ${pnl >= 0 ? 'up' : 'down'}` }, formatSignedPct(pnl, 1))
+                : h('span', { class: 'sig-muted' }, '--'),
+              h('span', { class: 'pos-cost' }, pos.cost_price.toFixed(2)),
+            ],
+          );
         },
       };
   }
@@ -267,11 +395,34 @@ const groupOptions = computed<DropdownOption[]>(() => {
   }));
 });
 
+const ctxEligible = computed(() =>
+  ctxItem.value ? isEligibleAShare(ctxItem.value.code, ctxItem.value.market) : false,
+);
+const ctxHasPosition = computed(() =>
+  ctxItem.value ? Boolean(strategyStore.getPosition(ctxItem.value.code, ctxItem.value.market)) : false,
+);
+
+const iconPosition = () => h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, style: 'vertical-align:middle;margin-right:6px' }, [
+  h('rect', { x: 2, y: 3, width: 12, height: 10, rx: 1.5 }),
+  h('path', { d: 'M5 8h6M8 5v6' }),
+]);
+const iconStrategy = () => h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, style: 'vertical-align:middle;margin-right:6px' }, [
+  h('polyline', { points: '2 11 6 7 9 10 14 4' }),
+  h('polyline', { points: '10.5 4 14 4 14 7.5' }),
+]);
+
 const ctxOptions = computed<DropdownOption[]>(() => [
   { label: '置顶', key: 'top', icon: iconTop, disabled: ctxIndex.value <= 0 },
   { label: '上移', key: 'up', icon: iconUp, disabled: ctxIndex.value <= 0 },
   { label: '下移', key: 'down', icon: iconDown, disabled: ctxIndex.value >= watchlist.visibleItems.length - 1 },
   { type: 'divider', key: 'd1' },
+  ...(ctxEligible.value
+    ? [
+        { label: ctxHasPosition.value ? '编辑持仓成本…' : '设置持仓成本…', key: 'position', icon: iconPosition },
+        ...(openStrategyPage ? [{ label: '查看策略回测详情', key: 'strategy', icon: iconStrategy }] : []),
+        { type: 'divider' as const, key: 'd_strat' },
+      ]
+    : []),
   { label: '添加到分组', key: 'groups', icon: iconFolder, children: groupOptions.value },
   { type: 'divider', key: 'd2' },
   // 只剩一个分组时「从本组移除」就是删除，不重复列出（见 isOnlyGroup 注释）
@@ -331,6 +482,12 @@ async function handleCtxSelect(key: string) {
     case 'top': await watchlist.moveTop(item.id); break;
     case 'up': await watchlist.moveUp(item.id); break;
     case 'down': await watchlist.moveDown(item.id); break;
+    case 'position':
+      openPositionFor(item);
+      break;
+    case 'strategy':
+      openStrategyPage?.({ code: item.code, market: item.market });
+      break;
     case 'remove':
       // 这一项只在「还有别的分组」时出现（见 isOnlyGroup），只是移除归属
       await watchlist.removeFromActiveGroup(item.id);
@@ -486,6 +643,7 @@ defineExpose({ clearSelection: () => { selectedRow.value = null; } });
 
     <AddStockDialog v-model:show="showAddDialog" />
     <ImportWatchlistDialog v-model:show="showImportDialog" />
+    <PositionDialog v-model:show="showPositionDialog" :target="positionTarget" />
     <DeleteStockDialog
       :stock-name="pendingDelete?.name ?? null"
       :groups="pendingGroups"
@@ -649,5 +807,103 @@ defineExpose({ clearSelection: () => { selectedRow.value = null; } });
 }
 :deep(tr.row-drop-after td) {
   box-shadow: inset 0 -2px 0 var(--color-accent);
+}
+:deep(.sig-muted) {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+:deep(.sig-cell) {
+  --sig-color: var(--color-text-secondary);
+  --sig-bg: var(--color-surface-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+:deep(.sig-cell.sig-buy),
+:deep(.inline-sig-pill.sig-buy) {
+  --sig-color: var(--color-up);
+  --sig-bg: var(--color-up-bg);
+}
+:deep(.sig-cell.sig-watch),
+:deep(.inline-sig-pill.sig-watch) {
+  --sig-color: var(--color-warning);
+  --sig-bg: var(--color-warning-bg);
+}
+:deep(.sig-cell.sig-sell),
+:deep(.sig-cell.sig-stop),
+:deep(.inline-sig-pill.sig-sell),
+:deep(.inline-sig-pill.sig-stop) {
+  --sig-color: var(--color-down);
+  --sig-bg: var(--color-down-bg);
+}
+:deep(.sig-cell.sig-hold) {
+  --sig-color: var(--color-accent);
+  --sig-bg: var(--color-accent-dim);
+}
+:deep(.sig-pill) {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--sig-bg);
+  color: var(--sig-color);
+  font-size: 11px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.35;
+}
+:deep(.sig-wr) {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+}
+:deep(.inline-sig-pill) {
+  flex-shrink: 0;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--sig-bg);
+  color: var(--sig-color);
+  font-size: 10px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.4;
+}
+:deep(.pos-set-link) {
+  padding: 1px 6px;
+  border: 1px dashed var(--color-border-1);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  font-family: var(--font-sans);
+  cursor: pointer;
+  transition: border-color var(--transition-fast), color var(--transition-fast);
+}
+:deep(.pos-set-link:hover) {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+:deep(.pos-cell-btn) {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 1px 4px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+:deep(.pos-cell-btn:hover) {
+  background: var(--color-surface-2);
+}
+:deep(.pos-pnl) {
+  font-weight: var(--font-weight-semibold);
+}
+:deep(.pos-pnl.up) { color: var(--color-up); }
+:deep(.pos-pnl.down) { color: var(--color-down); }
+:deep(.pos-cost) {
+  font-size: 10.5px;
+  color: var(--color-text-tertiary);
 }
 </style>

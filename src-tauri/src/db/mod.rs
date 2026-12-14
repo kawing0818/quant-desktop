@@ -60,6 +60,8 @@ pub mod keys {
     pub const TICKER_NEARBY_MA_MODE: &str = "ticker_nearby_ma_mode";
     /// 行情条最近均线进入警示的距离阈值（百分比整数：1 / 2 / 3，默认 "2"）。
     pub const TICKER_NEARBY_MA_THRESHOLD: &str = "ticker_nearby_ma_threshold";
+    /// 行情条买卖点信号副行模式：off（关）/ active（仅买卖点与临近买点时）/ always（始终显示）。默认 "active"。
+    pub const TICKER_SIGNAL_MODE: &str = "ticker_signal_mode";
     pub const WATCHLIST_COLUMNS: &str = "watchlist_columns";
     pub const WATCHLIST_DEFAULT_SORT: &str = "watchlist_default_sort";
     pub const COLOR_SCHEME: &str = "color_scheme";
@@ -115,7 +117,7 @@ const DEFAULT_INDEX_CODES_JSON: &str =
 /// 自选表默认展示的列(JSON 数组,顺序即列顺序)。
 /// 不含 `ticker_enabled` —— 行情条播报开关已收归设置页,不再是表格列。
 const DEFAULT_WATCHLIST_COLUMNS_JSON: &str =
-    r#"["code","name","price","change_pct","change","volume","turnover","turnover_rate"]"#;
+    r#"["code","name","price","change_pct","signal","position","change","volume","turnover","turnover_rate"]"#;
 
 pub struct Database {
     conn: Mutex<Connection>,
@@ -214,6 +216,44 @@ impl Database {
                 market      TEXT NOT NULL DEFAULT 'CN',
                 data        TEXT NOT NULL,
                 cached_at   TEXT NOT NULL,
+                PRIMARY KEY (code, market)
+            );
+            CREATE TABLE IF NOT EXISTS daily_kline_cache (
+                code        TEXT NOT NULL,
+                market      TEXT NOT NULL DEFAULT 'CN',
+                date        TEXT NOT NULL,
+                open        REAL NOT NULL,
+                high        REAL NOT NULL,
+                low         REAL NOT NULL,
+                close       REAL NOT NULL,
+                volume      INTEGER NOT NULL,
+                turnover    REAL NOT NULL,
+                PRIMARY KEY (code, market, date)
+            );
+            CREATE INDEX IF NOT EXISTS idx_dkc_sym_date ON daily_kline_cache(code, market, date);
+            CREATE TABLE IF NOT EXISTS strategy_profiles (
+                code            TEXT NOT NULL,
+                market          TEXT NOT NULL DEFAULT 'CN',
+                best_strategy   TEXT NOT NULL,
+                confidence      TEXT NOT NULL,
+                win_rate        REAL NOT NULL,
+                oos_win_rate    REAL NOT NULL,
+                profit_factor   REAL NOT NULL,
+                expectancy      REAL NOT NULL,
+                max_drawdown    REAL NOT NULL,
+                trade_count     INTEGER NOT NULL,
+                payload_json    TEXT NOT NULL,
+                updated_at      TEXT NOT NULL,
+                PRIMARY KEY (code, market)
+            );
+            CREATE TABLE IF NOT EXISTS positions (
+                code            TEXT NOT NULL,
+                market          TEXT NOT NULL DEFAULT 'CN',
+                cost_price      REAL NOT NULL,
+                quantity        REAL,
+                stop_loss_pct   REAL,
+                take_profit_pct REAL,
+                updated_at      TEXT NOT NULL,
                 PRIMARY KEY (code, market)
             );"
         )?;
@@ -437,6 +477,8 @@ impl Database {
         // 行情条最近日线均线警示：默认关闭，按需开启「仅靠近时 / 始终显示」；默认警示阈值 2%。
         (keys::TICKER_NEARBY_MA_MODE, "off"),
         (keys::TICKER_NEARBY_MA_THRESHOLD, "2"),
+        // 行情条实时买卖点信号：默认 active（仅买卖点与临近买点时显示），可切 off / always。
+        (keys::TICKER_SIGNAL_MODE, "active"),
         // 自选列表
         (keys::WATCHLIST_COLUMNS, DEFAULT_WATCHLIST_COLUMNS_JSON),
         (keys::WATCHLIST_DEFAULT_SORT, ""),
@@ -1095,6 +1137,262 @@ impl Database {
             }
         }
         Ok(quotes)
+    }
+
+    // ── Daily K-Line Cache (1 年前复权日 K 本地持久化) ──
+
+    pub fn upsert_daily_klines(
+        &self,
+        code: &str,
+        market: &str,
+        bars: &[crate::domain::KLineData],
+    ) -> SqliteResult<()> {
+        if bars.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.unchecked_transaction()?;
+        for b in bars {
+            let day = quant_core::strategy::day_key(&b.date);
+            if day.is_empty() || !b.close.is_finite() || b.close <= 0.0 {
+                continue;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO daily_kline_cache
+                 (code, market, date, open, high, low, close, volume, turnover)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    code,
+                    market,
+                    day,
+                    b.open,
+                    b.high,
+                    b.low,
+                    b.close,
+                    b.volume as i64,
+                    b.turnover,
+                ],
+            )?;
+        }
+        // 只保留最近 420 根已完成日 K（足够覆盖 1 年 242 交易日 + 120 根指标预热）
+        tx.execute(
+            "DELETE FROM daily_kline_cache
+             WHERE code = ?1 AND market = ?2 AND date NOT IN (
+                 SELECT date FROM daily_kline_cache
+                 WHERE code = ?1 AND market = ?2
+                 ORDER BY date DESC LIMIT 420
+             )",
+            params![code, market],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn get_daily_klines(
+        &self,
+        code: &str,
+        market: &str,
+    ) -> SqliteResult<Vec<crate::domain::KLineData>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare(
+            "SELECT date, open, high, low, close, volume, turnover
+             FROM daily_kline_cache
+             WHERE code = ?1 AND market = ?2
+             ORDER BY date ASC",
+        )?;
+        let rows = stmt.query_map(params![code, market], |row| {
+            let vol_i64: i64 = row.get(5)?;
+            Ok(crate::domain::KLineData {
+                date: row.get(0)?,
+                open: row.get(1)?,
+                high: row.get(2)?,
+                low: row.get(3)?,
+                close: row.get(4)?,
+                volume: vol_i64.max(0) as u64,
+                turnover: row.get(6)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn get_daily_kline_latest_date(
+        &self,
+        code: &str,
+        market: &str,
+    ) -> SqliteResult<Option<String>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare(
+            "SELECT MAX(date) FROM daily_kline_cache WHERE code = ?1 AND market = ?2",
+        )?;
+        let mut rows = stmt.query_map(params![code, market], |row| {
+            row.get::<_, Option<String>>(0)
+        })?;
+        match rows.next() {
+            Some(Ok(v)) => Ok(v),
+            _ => Ok(None),
+        }
+    }
+
+    // ── Strategy Profiles (1 年回测画像持久化) ──
+
+    pub fn upsert_strategy_profile(
+        &self,
+        profile: &quant_core::strategy::StockStrategyProfile,
+    ) -> SqliteResult<()> {
+        let payload = serde_json::to_string(profile).unwrap_or_default();
+        let best_strategy = serde_json::to_string(&profile.best_strategy)
+            .unwrap_or_else(|_| "\"trend_pullback\"".to_string())
+            .trim_matches('"')
+            .to_string();
+        let confidence = serde_json::to_string(&profile.confidence)
+            .unwrap_or_else(|_| "\"low\"".to_string())
+            .trim_matches('"')
+            .to_string();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "INSERT OR REPLACE INTO strategy_profiles
+             (code, market, best_strategy, confidence, win_rate, oos_win_rate,
+              profit_factor, expectancy, max_drawdown, trade_count, payload_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                profile.code,
+                profile.market,
+                best_strategy,
+                confidence,
+                profile.win_rate,
+                profile.oos_win_rate,
+                profile.profit_factor,
+                profile.expectancy_pct,
+                profile.max_drawdown_pct,
+                profile.trade_count as i64,
+                payload,
+                profile.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_all_strategy_profiles(
+        &self,
+    ) -> SqliteResult<Vec<quant_core::strategy::StockStrategyProfile>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare("SELECT payload_json FROM strategy_profiles")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut profiles = Vec::new();
+        for row in rows {
+            if let Ok(json) = row {
+                match serde_json::from_str::<quant_core::strategy::StockStrategyProfile>(&json) {
+                    Ok(p) => profiles.push(p),
+                    Err(e) => log::warn!("Failed to deserialize strategy profile (skipping): {}", e),
+                }
+            }
+        }
+        Ok(profiles)
+    }
+
+    pub fn get_strategy_profile(
+        &self,
+        code: &str,
+        market: &str,
+    ) -> SqliteResult<Option<quant_core::strategy::StockStrategyProfile>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare(
+            "SELECT payload_json FROM strategy_profiles WHERE code = ?1 AND market = ?2",
+        )?;
+        let mut rows = stmt.query_map(params![code, market], |row| row.get::<_, String>(0))?;
+        match rows.next() {
+            Some(Ok(json)) => Ok(serde_json::from_str(&json).ok()),
+            _ => Ok(None),
+        }
+    }
+
+    pub fn delete_strategy_profile(&self, code: &str, market: &str) -> SqliteResult<()> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "DELETE FROM strategy_profiles WHERE code = ?1 AND market = ?2",
+            params![code, market],
+        )?;
+        Ok(())
+    }
+
+    // ── Positions (可选持仓成本与自定义止盈止损) ──
+
+    pub fn upsert_position(
+        &self,
+        pos: &quant_core::strategy::StockPosition,
+    ) -> SqliteResult<()> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "INSERT OR REPLACE INTO positions
+             (code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                pos.code,
+                pos.market,
+                pos.cost_price,
+                pos.quantity,
+                pos.stop_loss_pct,
+                pos.take_profit_pct,
+                pos.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_all_positions(&self) -> SqliteResult<Vec<quant_core::strategy::StockPosition>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare(
+            "SELECT code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, updated_at
+             FROM positions ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(quant_core::strategy::StockPosition {
+                code: row.get(0)?,
+                market: row.get(1)?,
+                cost_price: row.get(2)?,
+                quantity: row.get(3)?,
+                stop_loss_pct: row.get(4)?,
+                take_profit_pct: row.get(5)?,
+                updated_at: row.get(6)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn get_position(
+        &self,
+        code: &str,
+        market: &str,
+    ) -> SqliteResult<Option<quant_core::strategy::StockPosition>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare(
+            "SELECT code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, updated_at
+             FROM positions WHERE code = ?1 AND market = ?2",
+        )?;
+        let mut rows = stmt.query_map(params![code, market], |row| {
+            Ok(quant_core::strategy::StockPosition {
+                code: row.get(0)?,
+                market: row.get(1)?,
+                cost_price: row.get(2)?,
+                quantity: row.get(3)?,
+                stop_loss_pct: row.get(4)?,
+                take_profit_pct: row.get(5)?,
+                updated_at: row.get(6)?,
+            })
+        })?;
+        match rows.next() {
+            Some(Ok(v)) => Ok(Some(v)),
+            _ => Ok(None),
+        }
+    }
+
+    pub fn delete_position(&self, code: &str, market: &str) -> SqliteResult<()> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "DELETE FROM positions WHERE code = ?1 AND market = ?2",
+            params![code, market],
+        )?;
+        Ok(())
     }
 }
 
@@ -1970,6 +2268,7 @@ mod tests {
                 "ticker_show_turnover_delta",
                 "ticker_nearby_ma_mode",
                 "ticker_nearby_ma_threshold",
+                "ticker_signal_mode",
                 "watchlist_columns",
                 "watchlist_default_sort",
                 "color_scheme",
@@ -2111,5 +2410,85 @@ mod tests {
         );
         assert!(parsed.contains(&"code".to_string()));
         assert!(parsed.contains(&"name".to_string()));
+    }
+
+    #[test]
+    fn strategy_tables_roundtrip_and_idempotent() {
+        let dir = temp_app_dir("strategy-tables");
+        let db = Database::open(dir.clone()).unwrap();
+
+        // daily_kline_cache
+        let bars = vec![
+            crate::domain::KLineData {
+                date: "2026-01-02".to_string(),
+                open: 10.0,
+                high: 10.5,
+                low: 9.8,
+                close: 10.2,
+                volume: 120_000,
+                turnover: 1_224_000.0,
+            },
+            crate::domain::KLineData {
+                date: "2026-01-03".to_string(),
+                open: 10.2,
+                high: 10.8,
+                low: 10.1,
+                close: 10.6,
+                volume: 150_000,
+                turnover: 1_590_000.0,
+            },
+        ];
+        db.upsert_daily_klines("sh600519", "CN", &bars).unwrap();
+        let loaded_bars = db.get_daily_klines("sh600519", "CN").unwrap();
+        assert_eq!(loaded_bars.len(), 2);
+        assert_eq!(loaded_bars[1].date, "2026-01-03");
+        assert_eq!(
+            db.get_daily_kline_latest_date("sh600519", "CN").unwrap().as_deref(),
+            Some("2026-01-03")
+        );
+
+        // positions
+        let pos = quant_core::strategy::StockPosition {
+            code: "sh600519".to_string(),
+            market: "CN".to_string(),
+            cost_price: 1450.5,
+            quantity: Some(100.0),
+            stop_loss_pct: Some(5.0),
+            take_profit_pct: Some(15.0),
+            updated_at: "2026-01-03T10:00:00".to_string(),
+        };
+        db.upsert_position(&pos).unwrap();
+        let got_pos = db.get_position("sh600519", "CN").unwrap().unwrap();
+        assert!((got_pos.cost_price - 1450.5).abs() < 1e-6);
+        assert_eq!(db.get_all_positions().unwrap().len(), 1);
+        db.delete_position("sh600519", "CN").unwrap();
+        assert!(db.get_position("sh600519", "CN").unwrap().is_none());
+
+        // strategy_profiles
+        let profile = quant_core::strategy::evaluate_stock_profile(
+            "sh600519",
+            "CN",
+            "贵州茅台",
+            &bars,
+            &std::collections::HashMap::new(),
+            "2026-01-03T15:05:00".to_string(),
+        );
+        db.upsert_strategy_profile(&profile).unwrap();
+        let loaded_profile = db.get_strategy_profile("sh600519", "CN").unwrap().unwrap();
+        assert_eq!(loaded_profile.code, "sh600519");
+        assert_eq!(loaded_profile.all_strategies.len(), 3);
+
+        // 默认 ticker_signal_mode 为 active
+        assert_eq!(
+            db.get_setting(keys::TICKER_SIGNAL_MODE).unwrap().as_deref(),
+            Some("active")
+        );
+
+        // 重复打开幂等
+        drop(db);
+        let db2 = Database::open(dir.clone()).unwrap();
+        assert_eq!(db2.get_daily_klines("sh600519", "CN").unwrap().len(), 2);
+        drop(db2);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

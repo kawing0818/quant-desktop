@@ -15,6 +15,7 @@ import {
   parseTickerChartStyle,
   parseTickerNearbyMaMode,
   parseTickerNearbyMaThreshold,
+  parseTickerSignalMode,
   clampTopN,
   clampTickerItems,
   clampTickerRotate,
@@ -24,6 +25,7 @@ import {
   type ThemeMode,
   type TickerChartStyle,
   type TickerNearbyMaMode,
+  type TickerSignalMode,
 } from '@/utils/prefs';
 import { resolveTheme, systemPrefersDark, watchSystemTheme, type ResolvedTheme } from '@/utils/theme';
 import { isSyncableSettingKey, useSyncStore } from './sync';
@@ -168,6 +170,10 @@ export const useSettingsStore = defineStore('settings', () => {
   /** 行情条最近均线警示阈值（百分比，支持 0.1–20% 自定义）。默认 2。 */
   const tickerNearbyMaThreshold = computed<number>(() =>
     parseTickerNearbyMaThreshold(settings.value['ticker_nearby_ma_threshold']));
+
+  /** 行情条买卖点信号副行模式：off / active / always。默认 active。 */
+  const tickerSignalMode = computed<TickerSignalMode>(() =>
+    parseTickerSignalMode(settings.value['ticker_signal_mode']));
 
   /** 行情条迷你分时线：开 / 关。 */
   const tickerChartEnabled = computed(() =>
@@ -337,6 +343,10 @@ export const useSettingsStore = defineStore('settings', () => {
       'ticker_nearby_ma_threshold',
       String(clampTickerNearbyMaThreshold(threshold)),
     );
+  }
+
+  async function setTickerSignalMode(mode: TickerSignalMode) {
+    await setSetting('ticker_signal_mode', mode);
   }
 
   async function setTickerHotkey(accelerator: string) {
@@ -517,7 +527,7 @@ export const useSettingsStore = defineStore('settings', () => {
     tickerItemsPerPage, tickerChartEnabled, tickerChartStyle, watchlistColumns, watchlistDefaultSort,
     tickerKeepInScreen, tickerRotateSeconds, tickerHotkey,
     tickerShowIndices, tickerActiveGroupId, tickerShowOverview, tickerHoverDetail, tickerHoverDetailDual, tickerShowTurnoverDelta,
-    tickerNearbyMaMode, tickerNearbyMaThreshold,
+    tickerNearbyMaMode, tickerNearbyMaThreshold, tickerSignalMode,
     colorScheme, minuteShowNearbyMa, minuteShowCompareAvg5, bossKey,
     // 动作
     fetchSettings, setSetting, switchDatasource, setThemeMode, toggleAutoLaunch,
@@ -527,7 +537,7 @@ export const useSettingsStore = defineStore('settings', () => {
     setTickerRotateSeconds,
     setTickerChartStyle, setTickerKeepInScreen, setTickerHotkey,
     setTickerShowIndices, setTickerActiveGroupId, setTickerShowOverview, setTickerHoverDetail, setTickerHoverDetailDual, setTickerShowTurnoverDelta,
-    setTickerNearbyMaMode, setTickerNearbyMaThreshold,
+    setTickerNearbyMaMode, setTickerNearbyMaThreshold, setTickerSignalMode,
     setWatchlistColumns,
     setWatchlistDefaultSort, setColorScheme, setMinuteShowNearbyMa, setMinuteShowCompareAvg5, setBossKey,
   };

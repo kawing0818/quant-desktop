@@ -209,6 +209,7 @@ pub async fn import_watchlist(
     // 只在真的写入了东西时通知：全是「已存在/失败」时重拉一遍自选是白费。
     if added_any {
         emit_or_warn(&app_handle, "watchlist-changed", ());
+        crate::strategy::notify_watchlist_changed(&app_handle);
     }
     Ok(results)
 }

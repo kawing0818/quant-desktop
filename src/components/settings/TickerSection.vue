@@ -13,6 +13,7 @@ import {
   TICKER_NEARBY_MA_THRESHOLD_PRESETS,
   type TickerChartStyle,
   type TickerNearbyMaMode,
+  type TickerSignalMode,
 } from '@/utils/prefs';
 import SparklinePreview from './SparklinePreview.vue';
 import {
@@ -38,6 +39,12 @@ const chartStyleOptions: { value: TickerChartStyle; label: string }[] = [
 const nearbyMaModeOptions: { value: TickerNearbyMaMode; label: string }[] = [
   { value: 'off', label: '关闭' },
   { value: 'nearby', label: '仅靠近时' },
+  { value: 'always', label: '始终显示' },
+];
+
+const signalModeOptions: { value: TickerSignalMode; label: string }[] = [
+  { value: 'off', label: '关闭' },
+  { value: 'active', label: '仅买卖点' },
   { value: 'always', label: '始终显示' },
 ];
 
@@ -147,12 +154,22 @@ function commitCustomItems() {
   if (clamped !== settings.tickerItemsPerPage) void settings.setTickerItemsPerPage(clamped);
 }
 
+interface PreviewSignal {
+  badge: string;
+  meta: string;
+  rightText: string;
+  tone: 'buy' | 'watch' | 'sell' | 'neutral';
+  strong: boolean;
+  actionable: boolean;
+}
+
 interface PreviewRow {
   name: string;
   price: string;
   pct: string;
   delta: string;
   ma: DailyMaLevel;
+  signal?: PreviewSignal;
 }
 
 function previewMa(period: (typeof DAILY_MA_PERIODS)[number], value: number): DailyMaLevel {
@@ -166,9 +183,30 @@ function previewMa(period: (typeof DAILY_MA_PERIODS)[number], value: number): Da
 
 /** 预览用的样例自选行。条数上限是 TICKER_ITEMS_MAX，所以这里保留完整样例池。 */
 const PREVIEW_ROWS: PreviewRow[] = [
-  { name: '贵州茅台', price: '1486.20', pct: '+1.24%', delta: '+3.2亿', ma: previewMa(20, 1482.50) },
-  { name: '宁德时代', price: '268.44', pct: '+0.31%', delta: '-860万', ma: previewMa(5, 272.20) },
-  { name: '比亚迪', price: '312.60', pct: '+2.31%', delta: '+5.8亿', ma: previewMa(30, 309.40) },
+  {
+    name: '贵州茅台',
+    price: '1486.20',
+    pct: '+1.24%',
+    delta: '+3.2亿',
+    ma: previewMa(20, 1482.50),
+    signal: { badge: '买·回踩', meta: '68%', rightText: '止1435.00', tone: 'buy', strong: true, actionable: true },
+  },
+  {
+    name: '宁德时代',
+    price: '268.44',
+    pct: '+0.31%',
+    delta: '-860万',
+    ma: previewMa(5, 272.20),
+    signal: { badge: '临买·突破', meta: '64%', rightText: '距-0.8%', tone: 'watch', strong: false, actionable: true },
+  },
+  {
+    name: '比亚迪',
+    price: '312.60',
+    pct: '+2.31%',
+    delta: '+5.8亿',
+    ma: previewMa(30, 309.40),
+    signal: { badge: '卖·止盈', meta: '', rightText: '盈+6.4%', tone: 'sell', strong: true, actionable: true },
+  },
   { name: '招商银行', price: '42.18', pct: '-0.52%', delta: '-1.4亿', ma: previewMa(10, 42.36) },
   { name: '中国平安', price: '56.72', pct: '+0.88%', delta: '+2.1亿', ma: previewMa(120, 55.80) },
   { name: '五粮液', price: '138.90', pct: '-1.07%', delta: '-6200万', ma: previewMa(60, 141.10) },
@@ -208,10 +246,26 @@ const previewIndexRows = computed(() =>
     : [],
 );
 
+function previewSignalOf(row: PreviewRow): PreviewSignal | null {
+  const mode = settings.tickerSignalMode;
+  if (mode === 'off') return null;
+  const sig: PreviewSignal = row.signal ?? {
+    badge: '观望',
+    meta: '',
+    rightText: '61%',
+    tone: 'neutral',
+    strong: false,
+    actionable: false,
+  };
+  if (mode === 'active' && !sig.actionable) return null;
+  return sig;
+}
+
 const previewStockRows = computed(() =>
   PREVIEW_ROWS.slice(0, settings.tickerItemsPerPage).map((row) => ({
     row,
     maInfo: previewMaOf(row),
+    signalInfo: previewSignalOf(row),
   })),
 );
 
@@ -326,6 +380,18 @@ function rowTone(pct: string): 'up' | 'down' {
             />
             <span class="input-unit">%</span>
           </span>
+        </SettingsRow>
+
+        <SettingsRow
+          title="显示买卖点信号"
+          description="基于 1 年回测策略与盘中量比/分时/大盘实时过滤，在 A 股下方显示推荐买点、临近买点、卖点与止损提示（自动排除 ETF 与指数）"
+        >
+          <SegmentedControl
+            :model-value="settings.tickerSignalMode"
+            :options="signalModeOptions"
+            label="行情条买卖点信号显示方式"
+            @update:model-value="settings.setTickerSignalMode($event)"
+          />
         </SettingsRow>
 
         <SettingsRow
@@ -529,12 +595,12 @@ function rowTone(pct: string): 'up' | 'down' {
             <div class="preview-stock-wrap">
               <div class="preview-stock-list">
                 <div
-                  v-for="{ row, maInfo } in previewStockRows"
+                  v-for="{ row, maInfo, signalInfo } in previewStockRows"
                   :key="row.name"
                   class="preview-item"
                   :class="{
                     'with-chart': settings.tickerChartEnabled,
-                    'with-ma': Boolean(maInfo),
+                    'with-ma': Boolean(maInfo || signalInfo),
                     'is-transparent': settings.tickerTransparent,
                   }"
                 >
@@ -585,6 +651,19 @@ function rowTone(pct: string): 'up' | 'down' {
                     <span class="ma-pill">
                       <span class="ma-dist">{{ formatPreviewMaDistance(maInfo.distancePct) }}</span>
                     </span>
+                  </div>
+
+                  <div
+                    v-if="signalInfo"
+                    class="preview-signal-row tabular-nums"
+                    :class="[`sig-${signalInfo.tone}`, { 'sig-strong': signalInfo.strong }]"
+                  >
+                    <span class="sig-left">
+                      <span class="sig-dot" aria-hidden="true" />
+                      <span class="sig-badge">{{ signalInfo.badge }}</span>
+                      <span v-if="signalInfo.meta" class="sig-meta">{{ signalInfo.meta }}</span>
+                    </span>
+                    <span class="sig-right">{{ signalInfo.rightText }}</span>
                   </div>
                 </div>
               </div>
@@ -927,5 +1006,54 @@ function rowTone(pct: string): 'up' | 'down' {
 .input-unit {
   font-size: var(--text-xs);
   color: var(--color-text-tertiary);
+}
+.preview-signal-row {
+  --sig-color: var(--color-text-tertiary);
+  --sig-bg: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 1px;
+  padding: 1px 3px;
+  border-radius: 3px;
+  background: var(--sig-bg);
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.preview-signal-row.sig-buy { --sig-color: var(--color-up); }
+.preview-signal-row.sig-buy.sig-strong { --sig-bg: var(--color-up-bg); }
+.preview-signal-row.sig-watch { --sig-color: var(--color-warning); }
+.preview-signal-row.sig-sell { --sig-color: var(--color-down); }
+.preview-signal-row.sig-sell.sig-strong { --sig-bg: var(--color-down-bg); }
+.preview-signal-row .sig-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.preview-signal-row .sig-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--sig-color);
+}
+.preview-signal-row .sig-badge {
+  color: var(--sig-color);
+  font-family: var(--font-sans);
+  font-weight: var(--font-weight-semibold);
+}
+.preview-signal-row .sig-meta {
+  color: var(--color-text-secondary);
+  font-size: 9px;
+}
+.preview-signal-row .sig-right {
+  color: var(--color-text-secondary);
+  font-size: 9px;
+}
+.preview-signal-row.sig-strong .sig-right {
+  color: var(--sig-color);
+  font-weight: var(--font-weight-semibold);
 }
 </style>

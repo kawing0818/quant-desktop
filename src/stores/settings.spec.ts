@@ -462,6 +462,26 @@ describe('派生配置的解析与兜底', () => {
     expect(ok.watchlistDefaultSort).toEqual({ key: 'change_pct', order: 'ascend' });
   });
 
+  it('ticker_signal_mode 默认 active，非法值回落 active，并支持写入同步', async () => {
+    expect((await load({})).tickerSignalMode).toBe('active');
+    expect((await load({ ticker_signal_mode: 'always' })).tickerSignalMode).toBe('always');
+    expect((await load({ ticker_signal_mode: 'off' })).tickerSignalMode).toBe('off');
+    expect((await load({ ticker_signal_mode: 'invalid' })).tickerSignalMode).toBe('active');
+
+    const store = await load({});
+    invokeMock.mockResolvedValueOnce(undefined);
+    await store.setTickerSignalMode('always');
+    expect(store.tickerSignalMode).toBe('always');
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', {
+      key: 'ticker_signal_mode',
+      value: 'always',
+    });
+    expect(emitMock).toHaveBeenCalledWith('settings-changed', {
+      key: 'ticker_signal_mode',
+      value: 'always',
+    });
+  });
+
   it('indexPool 从后端拉取（名字来自后端常量，前端不另抄一份）', async () => {
     const store = await load({});
     expect(store.indexPool).toEqual([['s_sh000001', '上证指数'], ['s_sz399001', '深证成指']]);

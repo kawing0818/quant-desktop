@@ -1,0 +1,281 @@
+// src/utils/strategyFormat.ts — 短线波段策略与实时买卖点信号的纯格式化工具
+//
+// 行情条（220px）、自选表、悬停浮窗与策略工作台共用同一套口径，避免文案、优先级与配色语义漂移。
+import type {
+  ConfidenceLevel,
+  ExitReason,
+  LiveSignal,
+  MarketRegime,
+  SignalKind,
+  StockStrategyProfile,
+  StrategyId,
+  StrategyTradeRecord,
+} from '@/types';
+import type { TickerSignalMode } from './prefs';
+import { cnCategory } from './format';
+
+/** 提取首选策略的历史模拟逐笔交易记录（供日 K 标注与策略工作台共用）。 */
+export function bestStrategyTrades(profile: StockStrategyProfile | null | undefined): StrategyTradeRecord[] {
+  if (!profile) return [];
+  const best = profile.all_strategies.find((s) => s.strategy === profile.best_strategy)
+    ?? profile.all_strategies[0];
+  return best?.trades ?? [];
+}
+
+/** 是否纳入策略分析与买卖点系统的 A 股个股（排除 ETF/LOF/指数/B股/港美股）。 */
+export function isEligibleAShare(code: string, market: string): boolean {
+  return market.toUpperCase() === 'CN' && cnCategory(code) === 'GP-A';
+}
+
+export function isActionableSignal(kind: SignalKind): boolean {
+  return kind === 'buy' || kind === 'watch_buy' || kind === 'sell' || kind === 'stop_loss';
+}
+
+/** 排序权重（数值越大越靠前）：止损 > 买点 > 卖点 > 临近买点 > 持仓 > 观望。 */
+export function signalSortRank(kind: SignalKind | undefined | null): number {
+  switch (kind) {
+    case 'stop_loss':
+      return 60;
+    case 'buy':
+      return 50;
+    case 'sell':
+      return 40;
+    case 'watch_buy':
+      return 30;
+    case 'hold':
+      return 20;
+    case 'neutral':
+      return 10;
+    default:
+      return 0;
+  }
+}
+
+export type SignalVisualTone = 'buy' | 'watch' | 'sell' | 'stop' | 'hold' | 'neutral';
+
+export function signalTone(kind: SignalKind): SignalVisualTone {
+  switch (kind) {
+    case 'buy':
+      return 'buy';
+    case 'watch_buy':
+      return 'watch';
+    case 'sell':
+      return 'sell';
+    case 'stop_loss':
+      return 'stop';
+    case 'hold':
+      return 'hold';
+    default:
+      return 'neutral';
+  }
+}
+
+export function signalKindLabel(kind: SignalKind): string {
+  switch (kind) {
+    case 'buy':
+      return '推荐买点';
+    case 'watch_buy':
+      return '临近买点';
+    case 'sell':
+      return '推荐卖点';
+    case 'stop_loss':
+      return '破位止损';
+    case 'hold':
+      return '持仓跟踪';
+    default:
+      return '观望';
+  }
+}
+
+export function confidenceLabel(level: ConfidenceLevel): string {
+  switch (level) {
+    case 'high':
+      return '高置信';
+    case 'medium':
+      return '中置信';
+    default:
+      return '弱/不适用';
+  }
+}
+
+export function regimeLabel(regime: MarketRegime): string {
+  switch (regime) {
+    case 'bullish':
+      return '多头';
+    case 'bearish':
+      return '弱势';
+    default:
+      return '震荡';
+  }
+}
+
+export function strategyShortName(id: StrategyId): string {
+  switch (id) {
+    case 'trend_pullback':
+      return '顺势回踩';
+    case 'volume_breakout':
+      return '放量突破';
+    case 'oversold_rebound':
+      return '超跌反弹';
+  }
+}
+
+export function exitReasonLabel(reason: ExitReason): string {
+  switch (reason) {
+    case 'stop_loss':
+      return '破位止损';
+    case 'take_profit':
+      return '达标止盈';
+    case 'trailing_stop':
+      return '移动止盈';
+    case 'volume_stall':
+      return '放量滞涨';
+    case 'time_stop':
+      return '时间退出';
+  }
+}
+
+export interface TickerSignalDisplay {
+  /** 左侧主标签，如 `买·回踩` / `临买` / `卖·止盈` / `止损` */
+  badge: string;
+  /** 附带胜率简标，如 `68%`；弱置信/止损时为空 */
+  meta: string;
+  /** 右侧关键参考数值，如 `止18.20` / `盈+4.2%` / `距+0.5%` */
+  rightText: string;
+  tone: SignalVisualTone;
+  /** 是否高优先级强调（实心/加粗边框） */
+  strong: boolean;
+  /** 鼠标提示完整一句理由 */
+  title: string;
+}
+
+/**
+ * 将 `LiveSignal` 格式化为行情条 220px 宽紧凑副行数据。
+ * - `mode === 'off'`：始终返回 null；
+ * - `mode === 'active'`：仅 `buy` / `watch_buy` / `sell` / `stop_loss` 返回；
+ * - `mode === 'always'`：全部纳入分析的 A 股均返回（含 `hold` / `neutral`）。
+ */
+export function formatTickerSignal(
+  signal: LiveSignal | null | undefined,
+  mode: TickerSignalMode,
+): TickerSignalDisplay | null {
+  if (!signal || mode === 'off') return null;
+  if (!isEligibleAShare(signal.code, signal.market)) return null;
+  if (mode === 'active' && !isActionableSignal(signal.kind)) return null;
+
+  const tone = signalTone(signal.kind);
+  const strong =
+    signal.kind === 'buy' || signal.kind === 'sell' || signal.kind === 'stop_loss';
+
+  const meta =
+    (signal.kind === 'buy' || signal.kind === 'watch_buy') && signal.win_rate > 0
+      ? `${Math.round(signal.win_rate)}%`
+      : '';
+
+  let rightText = '';
+  if (signal.has_position && signal.position_pnl_pct != null) {
+    const sign = signal.position_pnl_pct >= 0 ? '+' : '';
+    rightText = `盈${sign}${signal.position_pnl_pct.toFixed(1)}%`;
+  } else if (signal.kind === 'buy' && signal.stop_loss_price != null) {
+    rightText = `止${signal.stop_loss_price.toFixed(2)}`;
+  } else if (
+    signal.kind === 'watch_buy' &&
+    signal.reference_price != null &&
+    signal.reference_price > 0
+  ) {
+    const dist = ((signal.current_price - signal.reference_price) / signal.reference_price) * 100;
+    const sign = dist >= 0 ? '+' : '';
+    rightText = `距${sign}${dist.toFixed(1)}%`;
+  } else if (
+    (signal.kind === 'sell' || signal.kind === 'stop_loss') &&
+    signal.stop_loss_price != null
+  ) {
+    rightText =
+      signal.kind === 'stop_loss'
+        ? `破${signal.stop_loss_price.toFixed(2)}`
+        : signal.target_price != null
+          ? `目${signal.target_price.toFixed(2)}`
+          : '';
+  } else if (signal.kind === 'neutral') {
+    rightText = signal.confidence === 'low' ? '弱模型' : `${Math.round(signal.win_rate)}%`;
+  }
+
+  return {
+    badge: signal.badge_text || signalKindLabel(signal.kind),
+    meta,
+    rightText,
+    tone,
+    strong,
+    title: `${signal.strategy_name}（胜率 ${signal.win_rate.toFixed(0)}%）· ${signal.reason}`,
+  };
+}
+
+export function formatSignedPct(v: number | null | undefined, digits = 2): string {
+  if (v == null || !Number.isFinite(v)) return '--';
+  const sign = v > 0 ? '+' : '';
+  return `${sign}${v.toFixed(digits)}%`;
+}
+
+export interface StrategyLogicDoc {
+  id: StrategyId;
+  name: string;
+  tag: string;
+  holding: string;
+  summary: string;
+  scene: string;
+  premise: string;
+  entry: string;
+  near: string;
+  stopLoss: string;
+  takeProfit: string;
+}
+
+/**
+ * 3 套低自由度短线波段策略的完整规则说明，与 `crates/quant-core/src/strategy/templates.rs`
+ * 保持逐项对齐，供策略工作台内联摘要与规则弹窗共用。
+ */
+export const STRATEGY_LOGIC_DOCS: readonly StrategyLogicDoc[] = [
+  {
+    id: 'trend_pullback',
+    name: '顺势回踩',
+    tag: '趋势低吸 · 主力高胜率',
+    holding: '最长 10 交易日',
+    summary: '多头趋势下回踩 MA10/MA20 缩量企稳低吸；破 MA20×0.975 或 -1.8×ATR 止损，+2.5×ATR 或破 MA5 移动止盈。',
+    scene: '多头趋势中的缩量回调低吸，适合趋势流畅的成长/核心标的。',
+    premise: '大盘非弱势；MA20 ≥ MA60×0.995、MA20 较 3 日前走平或向上，且收盘站稳 MA60。',
+    entry: '回踩 MA10 或 MA20 支撑带（低点贴近均线、收盘未有效破位），前期有回调（RSI(6) ≤ 48 或低于近 5 日高点 1.5%+），且出现缩量企稳（5 日量比 ≤ 1.30 且当日或前日 ≤ 0.95，收阳/止跌或下影线 ≥ 35%）。',
+    near: '趋势完好且已回落至支撑上方 3.5% 区间内，条件达成度 ≥ 65 分，等待缩量企稳或大盘转暖。',
+    stopLoss: 'min(买价 - 1.8×ATR14, MA20×0.975)，单笔底线不低于 -8%；持仓期间有效跌破 MA20×0.975 立即止损。',
+    takeProfit: '到达买价 + 2.5×ATR14（至少 +5%）止盈；浮盈超 1.4×ATR 后回撤 1.5×ATR 或破 MA5 移动止盈；浮盈 ≥ 3% 现放量阴线（量比 ≥ 1.8x）提前止盈；满 10 交易日时间退出。',
+  },
+  {
+    id: 'volume_breakout',
+    name: '放量突破',
+    tag: '低波蓄势 · 动量启动',
+    holding: '最长 10 交易日',
+    summary: '低波蓄势（布林带宽分位 ≤ 55%）后实体阳线放量（≥1.5x）突破 20 日高点；回落突破位 -2.5% 止损，+3×ATR 止盈。',
+    scene: '平台横盘收敛后的首次放量突破，捕捉主升段启动点。',
+    premise: '大盘非弱势；前一日布林带 60 日带宽分位 ≤ 55%（前期低波蓄势）、收盘站上 MA20，且 BIAS(20) ≤ 12% 防止高位追涨。',
+    entry: '饱满阳线（上影线 ≤ 45%）收盘有效突破前 20 个交易日收盘高点，同时显著放量（5 日量比 ≥ 1.50x 且 20 日量比 ≥ 1.30x）。',
+    near: '蓄势形态完好，价格逼近 20 日突破位（-2.2% ~ +0.8%）、收阳且量比 ≥ 1.15x。',
+    stopLoss: 'max(突破位×0.97, 买价 - 1.5×ATR14)，单笔底线 -7.5%；持仓期跌回突破位下方 2.5% 防假突破止损。',
+    takeProfit: '到达买价 + 3.0×ATR14（至少 +6%）止盈；盈利后沿 MA5 / 1.5×ATR 移动止盈；高位放量滞涨阴线退出；满 10 交易日时间退出。',
+  },
+  {
+    id: 'oversold_rebound',
+    name: '超跌反弹',
+    tag: '震荡回归 · 快进快出',
+    holding: '最长 7 交易日',
+    summary: '排除单边崩盘股，触及布林下轨/BIAS ≤ -6.5% 且 RSI 超卖止跌时介入；反抽至 MA10/布林中轨快进快出。',
+    scene: '非崩盘个股的急跌情绪修复，允许在大盘震荡/弱势中捕捉均值回归。',
+    premise: '严格排雷单边崩盘股：近 20 日跌幅不能超过 -28%，且现价不能深跌至 MA60×0.78 下方。',
+    entry: '触及布林下轨（低点 ≤ 下轨×1.012）或 BIAS(20) ≤ -6.5%，同时 RSI(6) ≤ 28 或 RSI(14) ≤ 34，且出现止跌反包 / 长下影线（≥ 40%）/ MACD 绿柱缩短配合温和量能。',
+    near: '已进入布林下轨或负乖离超跌区（RSI(6) ≤ 34 或 BIAS(20) ≤ -5.5%），等待止跌 K 线确认。',
+    stopLoss: 'min(买入日最低×0.985, 买价 - 1.5×ATR14)，单笔底线 -7.5%。',
+    takeProfit: '反抽至 MA10 或布林中轨附近（且浮盈 ≥ 1.5%）即止盈落袋；满 7 交易日快进快出不恋战。',
+  },
+] as const;
+
+export function getStrategyLogicDoc(id: StrategyId): StrategyLogicDoc {
+  return STRATEGY_LOGIC_DOCS.find((d) => d.id === id) ?? STRATEGY_LOGIC_DOCS[0];
+}
