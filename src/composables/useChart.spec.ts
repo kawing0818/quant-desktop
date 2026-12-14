@@ -57,6 +57,7 @@ const { invokeMock } = vi.hoisted(() => ({
 vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }));
 
 import { useChart, type DailyBarSelection, type LiveKlineQuote } from './useChart';
+import { resolveCandleColor, type CandlePalette } from './useChartCore';
 import { beijingTodayString } from '@/utils/klineLive';
 import type { MainOverlayType, SubIndicatorType } from '@/types';
 
@@ -506,5 +507,79 @@ describe('useChart 日 K 双击选日', () => {
       volume: 38_000_000,
     });
     expect(api.hoveredDay.value?.close).toBe(25.80);
+  });
+});
+
+describe('K 线蜡烛涨跌色（resolveCandleColor）', () => {
+  const palette: CandlePalette = { up: '#up', down: '#down', noChange: '#flat' };
+  const makeBar = (open: number, close: number) => ({
+    timestamp: 0,
+    open,
+    high: Math.max(open, close),
+    low: Math.min(open, close),
+    close,
+  });
+
+  afterEach(() => {
+    teardown?.();
+    teardown = null;
+  });
+
+  it('按收盘 vs 开盘定阴阳：高开低走但高于昨收的假阴线取阴线色，低开高走但低于昨收的假阳线取阳线色', () => {
+    // 真阳线
+    expect(resolveCandleColor({ prev: makeBar(9.8, 10.0), current: makeBar(10.1, 10.5), next: null }, palette)).toBe('#up');
+    // 假阳线（低开高走，收 < 昨收，但收 > 开）
+    expect(resolveCandleColor({ prev: makeBar(10.0, 10.0), current: makeBar(9.4, 9.8), next: null }, palette)).toBe('#up');
+    // 真阴线
+    expect(resolveCandleColor({ prev: makeBar(10.0, 10.0), current: makeBar(9.9, 9.5), next: null }, palette)).toBe('#down');
+    // 假阴线（高开低走，收 > 昨收，但收 < 开 —— 如开 32.81 收 30.93 昨收 30.37）
+    expect(resolveCandleColor({ prev: makeBar(28.8, 30.37), current: makeBar(32.81, 30.93), next: null }, palette)).toBe('#down');
+    expect(resolveCandleColor({ prev: makeBar(48.0, 48.94), current: makeBar(51.0, 50.0), next: null }, palette)).toBe('#down');
+  });
+
+  it('收 == 开（十字星 / 一字板）退回收盘 vs 昨收区分方向，避免一字涨跌停变灰', () => {
+    // 一字涨停 / 高开十字星
+    expect(resolveCandleColor({ prev: makeBar(9.8, 10.0), current: makeBar(11.0, 11.0), next: null }, palette)).toBe('#up');
+    // 一字跌停 / 低开十字星
+    expect(resolveCandleColor({ prev: makeBar(10.2, 10.0), current: makeBar(9.0, 9.0), next: null }, palette)).toBe('#down');
+    // 真平盘十字星
+    expect(resolveCandleColor({ prev: makeBar(9.8, 10.0), current: makeBar(10.0, 10.0), next: null }, palette)).toBe('#flat');
+    // 无前一根且收 == 开
+    expect(resolveCandleColor({ prev: null, current: makeBar(10.0, 10.0), next: null }, palette)).toBe('#flat');
+    // 空 current 兜底
+    expect(resolveCandleColor({ prev: null, current: null, next: null }, palette)).toBe('#flat');
+  });
+
+  it('initChart(daily) 写入的 candle.bar 与 indicator.ohlc 回调将假阴线染阴线色且对齐边框/影线', async () => {
+    setActivePinia(createPinia());
+    mocks.state.loader = null;
+    mocks.state.actionListeners.clear();
+    vi.clearAllMocks();
+
+    const { api } = mountChart();
+    await api.initChart('daily');
+
+    const setStyles = (mocks.chart as Record<string, ReturnType<typeof vi.fn>>).setStyles;
+    const calls = setStyles.mock.calls.map(([arg]) => arg as Record<string, any>);
+    const lastCandleBar = [...calls].reverse().find((s) => typeof s?.candle?.bar === 'function')?.candle?.bar;
+    const lastOhlc = [...calls].reverse().find((s) => typeof s?.indicator?.ohlc === 'function')?.indicator?.ohlc;
+
+    expect(typeof lastCandleBar).toBe('function');
+    expect(typeof lastOhlc).toBe('function');
+
+    const fakeBear = { prev: makeBar(28.8, 30.37), current: makeBar(32.81, 30.93), next: null };
+    const limitUp = { prev: makeBar(9.8, 10.0), current: makeBar(11.0, 11.0), next: null };
+
+    const bearStyle = lastCandleBar(fakeBear);
+    expect(bearStyle.color).toBe('#3fb950');
+    expect(bearStyle.borderColor).toBe(bearStyle.color);
+    expect(bearStyle.wickColor).toBe(bearStyle.color);
+    expect(lastOhlc(fakeBear)).toBe('#3fb950');
+
+    const upStyle = lastCandleBar(limitUp);
+    expect(upStyle.color).toBe('#f85149');
+    expect(upStyle.borderColor).toBe(upStyle.color);
+    expect(upStyle.wickColor).toBe(upStyle.color);
+    expect(lastOhlc(limitUp)).toBe('#f85149');
   });
 });

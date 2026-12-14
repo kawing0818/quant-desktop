@@ -1,6 +1,15 @@
 import { ref, watch, onUnmounted, type Ref, type MaybeRef, unref } from 'vue';
 import { init, dispose } from 'klinecharts';
-import type { CandleTooltipLegendsCustomCallback, Chart, KLineData as KCLineData, Period } from 'klinecharts';
+import type {
+  CandleBarColorCallback,
+  CandleTooltipLegendsCustomCallback,
+  Chart,
+  CompareColorCallback,
+  KLineData as KCLineData,
+  NeighborData,
+  Nullable,
+  Period,
+} from 'klinecharts';
 import type { PeriodType } from '@/types';
 import { useSettingsStore } from '@/stores/settings';
 import { getPricePrecision } from '@/utils/format';
@@ -16,6 +25,46 @@ import { isMinuteK, minuteKSpan } from './minutePeriod';
  */
 function tooltipPriceText(value: number, precision: number): string {
   return value.toFixed(precision).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+export interface CandlePalette {
+  up: string;
+  down: string;
+  noChange: string;
+}
+
+/**
+ * 计算单根 K 线（及 OHLC 指标）的涨跌色：
+ * - 常规阴阳线以「收盘 vs 开盘」判定（收 > 开 为阳线，收 < 开 为阴线），
+ *   与 A 股主流看盘软件及成交量柱（VOL）口径一致，避免高开低走但收盘高于昨收的假阴线被画红。
+ * - 收 == 开（十字星、一字涨停/跌停板）退回「收盘 vs 昨收」区分方向，
+ *   避免一字板被画成灰色；与昨收仍相等或无前一根时取平盘色。
+ */
+export function resolveCandleColor(
+  data: NeighborData<Nullable<KCLineData>>,
+  palette: CandlePalette,
+): string {
+  const current = data.current;
+  if (!current) return palette.noChange;
+  if (current.close > current.open) return palette.up;
+  if (current.close < current.open) return palette.down;
+  const prevClose = data.prev?.close;
+  if (prevClose != null) {
+    if (current.close > prevClose) return palette.up;
+    if (current.close < prevClose) return palette.down;
+  }
+  return palette.noChange;
+}
+
+function makeCandleBarStyle(palette: CandlePalette): CandleBarColorCallback {
+  return (data) => {
+    const color = resolveCandleColor(data, palette);
+    return { color, borderColor: color, wickColor: color };
+  };
+}
+
+function makeOhlcColorCallback(palette: CandlePalette): CompareColorCallback {
+  return (data) => resolveCandleColor(data, palette);
 }
 
 /**
@@ -117,7 +166,7 @@ export function useChartCore(options: {
       },
       candle: {
         type: 'area',
-        bar: { upColor: c.up, downColor: c.down, upBorderColor: c.up, downBorderColor: c.down, upWickColor: c.up, downWickColor: c.down, noChangeColor: c.noChange, noChangeBorderColor: c.noChange, noChangeWickColor: c.noChange, compareRule: 'previous_close' },
+        bar: makeCandleBarStyle(c),
         area: { lineSize: 1.5, lineColor: '#58a6ff' },
         tooltip: {
           // 均价并入蜡烛 tooltip 的同一行（放在「量」后面），不再让均价指标单独占一行。
@@ -160,7 +209,7 @@ export function useChartCore(options: {
         },
       },
       indicator: {
-        ohlc: { upColor: c.up, downColor: c.down, noChangeColor: c.noChange, compareRule: 'previous_close' },
+        ohlc: makeOhlcColorCallback(c),
         bars: [
           { upColor: c.indicatorBarUp, downColor: c.indicatorBarDown, noChangeColor: c.indicatorBarNoChange },
         ],
@@ -199,7 +248,7 @@ export function useChartCore(options: {
     chart.value.setStyles({
       candle: {
         type: 'candle_solid',
-        bar: { upColor: c.up, downColor: c.down, upBorderColor: c.up, downBorderColor: c.down, upWickColor: c.up, downWickColor: c.down, noChangeColor: c.noChange, noChangeBorderColor: c.noChange, noChangeWickColor: c.noChange, compareRule: 'previous_close' },
+        bar: makeCandleBarStyle(c),
         area: { lineSize: 1.5, lineColor: '#58a6ff' },
         tooltip: {
           legend: {
