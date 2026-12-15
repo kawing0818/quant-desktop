@@ -28,7 +28,8 @@ import MainOverlaySwitcher from '@/components/detail/MainOverlaySwitcher.vue';
 import SubIndicatorSwitcher from '@/components/detail/SubIndicatorSwitcher.vue';
 import MinuteMaToggle from '@/components/detail/MinuteMaToggle.vue';
 import CompareAvg5Toggle from '@/components/detail/CompareAvg5Toggle.vue';
-import MinuteChart from '@/components/detail/MinuteChart.vue';
+import MinuteChart, { type MinuteRefState } from '@/components/detail/MinuteChart.vue';
+import MinuteRefChips from '@/components/detail/MinuteRefChips.vue';
 import KLineChart from '@/components/detail/KLineChart.vue';
 import HistoricalMinuteDialog from '@/components/detail/HistoricalMinuteDialog.vue';
 
@@ -67,6 +68,8 @@ const showSignalMarkers = ref(true);
 const historicalSelection = ref<DailyBarSelection | null>(null);
 const focusedTradeDate = ref<string | null>(null);
 const klineChartRef = ref<InstanceType<typeof KLineChart> | null>(null);
+const minuteChartRef = ref<InstanceType<typeof MinuteChart> | null>(null);
+const minuteRefState = ref<MinuteRefState>({ nearbyMaItems: [], costDisplay: null });
 
 useMinuteKUnavailable(activePeriod);
 
@@ -856,7 +859,16 @@ function regimeClass(r: string): string {
               </template>
               <MainOverlaySwitcher v-else v-model="activeMainOverlay" />
             </div>
-            <div v-if="activePeriod !== 'minute'" class="chart-toolbar-group">
+            <MinuteRefChips
+              v-if="activePeriod === 'minute'"
+              compact
+              hide-in-range-cost
+              :nearby-ma-items="minuteRefState.nearbyMaItems"
+              :cost-display="minuteRefState.costDisplay"
+              @hover-ma="minuteChartRef?.setHoveredNearbyMa($event)"
+              @hover-cost="minuteChartRef?.setHoveredPositionCost($event)"
+            />
+            <div v-else class="chart-toolbar-group">
               <button
                 type="button"
                 class="signal-overlay-toggle"
@@ -885,11 +897,15 @@ function regimeClass(r: string): string {
           <div class="drawer-chart-wrap">
             <MinuteChart
               v-if="activePeriod === 'minute'"
+              ref="minuteChartRef"
               :code="selectedRow.profile.code"
               :market="selectedRow.profile.market"
               :name="selectedRow.name"
               :prev-close="selectedRow.quote ? selectedRow.quote.price - selectedRow.quote.change : undefined"
               :position-cost="selectedRow.position?.cost_price ?? null"
+              hide-ref-bar
+              hide-in-range-cost
+              @ref-state="minuteRefState = $event"
             />
             <KLineChart
               v-else

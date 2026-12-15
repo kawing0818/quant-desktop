@@ -5,7 +5,8 @@ import { formatCapitalDelta, formatPrice, formatVolume, formatIndexCode } from '
 import { useMinuteKUnavailable } from '@/composables/minutePeriod';
 import { useEscapeKey } from '@/composables/useEscapeKey';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
-import MinuteChart from './MinuteChart.vue';
+import MinuteChart, { type MinuteRefState } from './MinuteChart.vue';
+import MinuteRefChips from './MinuteRefChips.vue';
 import KLineChart from './KLineChart.vue';
 import HistoricalMinuteDialog from './HistoricalMinuteDialog.vue';
 import ChartSwitcher from './ChartSwitcher.vue';
@@ -28,9 +29,12 @@ const activePeriod = ref<PeriodType>('minute');
 const activeSubIndicator = ref<SubIndicatorType>('VOL');
 const activeMainOverlay = ref<MainOverlayType>('MA');
 const historicalSelection = ref<DailyBarSelection | null>(null);
+const minuteChartRef = ref<InstanceType<typeof MinuteChart> | null>(null);
+const minuteRefState = ref<MinuteRefState>({ nearbyMaItems: [], costDisplay: null });
 
 watch(() => props.index.code, () => {
   historicalSelection.value = null;
+  minuteRefState.value = { nearbyMaItems: [], costDisplay: null };
 });
 
 // 新浪数据源不支持 1 分钟：若正在查看 1 分钟时切到新浪，自动回落到 5 分钟。
@@ -160,18 +164,29 @@ const statCards = computed(() => {
               v-model="activeMainOverlay"
             />
           </div>
-          <div v-if="activePeriod !== 'minute'" class="chart-toolbar-group">
+          <MinuteRefChips
+            v-if="activePeriod === 'minute'"
+            compact
+            :nearby-ma-items="minuteRefState.nearbyMaItems"
+            :cost-display="minuteRefState.costDisplay"
+            @hover-ma="minuteChartRef?.setHoveredNearbyMa($event)"
+            @hover-cost="minuteChartRef?.setHoveredPositionCost($event)"
+          />
+          <div v-else class="chart-toolbar-group">
             <span v-if="activePeriod === 'daily'" class="kline-hint">双击K线看分时</span>
             <SubIndicatorSwitcher v-model="activeSubIndicator" />
           </div>
         </div>
         <MinuteChart
           v-if="activePeriod === 'minute'"
+          ref="minuteChartRef"
           :code="index.code"
           market="CN"
           :name="index.name"
           :prev-close="index.price - index.change"
           :volume-compare="volumeCompare"
+          hide-ref-bar
+          @ref-state="minuteRefState = $event"
         />
         <KLineChart
           v-else

@@ -51,6 +51,8 @@ interface PriceLevelExt {
   emphasized?: boolean;
   /** 超出当前纵轴可见区间时是否贴顶/贴底显示 ↑/↓ 提示胶囊（持仓成本线开启，止损/目标隐藏） */
   pinOutOfRange?: boolean;
+  /** 高对比度胶囊底色（未传时回退到色值半透明底） */
+  tagBg?: string;
 }
 
 let strategyOverlaysRegistered = false;
@@ -122,8 +124,8 @@ function ensureStrategyOverlaysRegistered() {
           },
         ];
       }
-      // 卖点气泡避开顶部 OHLC + MA 图例行（约 34px）
-      const tipY = Math.max(48, pt.y - 4 - staggerPx);
+      // 卖点气泡避开顶部 OHLC + MA 图例行
+      const tipY = Math.max(bounding.width < 460 ? 60 : 50, pt.y - 4 - staggerPx);
       const baseY = tipY - 5;
       return [
         {
@@ -176,7 +178,7 @@ function ensureStrategyOverlaysRegistered() {
       const ext = overlay.extendData;
       if (!pt || !ext) return [];
       const tagX = ext.xOffset ?? 6;
-      const topLimit = 30;
+      const topLimit = bounding.width < 460 ? 48 : 36;
       const bottomLimit = bounding.height - 8;
 
       // 超出当前纵轴可见价格区间时：
@@ -198,7 +200,7 @@ function ensureStrategyOverlaysRegistered() {
             styles: {
               style: 'stroke_fill',
               color: ext.color,
-              backgroundColor: hexToRgba(ext.color, 0.16),
+              backgroundColor: ext.tagBg ?? hexToRgba(ext.color, 0.16),
               borderColor: hexToRgba(ext.color, 0.72),
               borderSize: 1,
               borderRadius: 3,
@@ -215,9 +217,9 @@ function ensureStrategyOverlaysRegistered() {
       }
 
       // 虚线止于右侧内嵌 Y 轴刻度前（留约 52px 给刻度与十字线价格胶囊），
-      // 标签以半透明描边胶囊放在左侧边缘，彻底避免遮挡右侧最新 K 线、Y 轴刻度与十字线。
+      // 标签以高对比度描边胶囊放在左侧边缘，彻底避免遮挡右侧最新 K 线、Y 轴刻度与十字线。
       const lineEndX = Math.max(80, bounding.width - 52);
-      const putBelow = pt.y < 48;
+      const putBelow = pt.y < topLimit + 18;
       const emphasized = Boolean(ext.emphasized);
       return [
         {
@@ -248,7 +250,7 @@ function ensureStrategyOverlaysRegistered() {
           styles: {
             style: 'stroke_fill',
             color: ext.color,
-            backgroundColor: hexToRgba(ext.color, emphasized ? 0.18 : 0.12),
+            backgroundColor: ext.tagBg ?? hexToRgba(ext.color, emphasized ? 0.18 : 0.12),
             borderColor: hexToRgba(ext.color, emphasized ? 0.72 : 0.45),
             borderSize: 1,
             borderRadius: 3,
@@ -742,6 +744,7 @@ export function useChart(options: {
     const anchorBar = list[Math.max(0, list.length - 30)];
     const label = formatCostLevelLabel(posCost, latestPrice, precision);
     const color = costLineColor(settings.theme);
+    const tagBg = settings.theme === 'dark' ? 'rgba(22, 27, 34, 0.88)' : 'rgba(255, 255, 255, 0.92)';
     const sig = `${currentPeriod.value}|${anchorBar.timestamp}|${label}|${color}`;
 
     if (!force && sig === lastCostOverlaySig) return;
@@ -761,6 +764,7 @@ export function useChart(options: {
           xOffset: 6,
           emphasized: true,
           pinOutOfRange: true,
+          tagBg,
         } satisfies PriceLevelExt,
       },
     ]);
@@ -850,6 +854,7 @@ export function useChart(options: {
       placedPrices.push(posCost);
     }
 
+    const tagBg = settings.theme === 'dark' ? 'rgba(22, 27, 34, 0.88)' : 'rgba(255, 255, 255, 0.92)';
     const addLevel = (price: number | null | undefined, label: string, color: string) => {
       if (price == null || !Number.isFinite(price) || price <= 0) return;
       const xOffset = resolvePriceLevelTagX(price, placedPrices);
@@ -864,6 +869,7 @@ export function useChart(options: {
           label: `${label} ${price.toFixed(precision)}`,
           color,
           xOffset,
+          tagBg,
         } satisfies PriceLevelExt,
       });
     };
@@ -1017,8 +1023,19 @@ export function useChart(options: {
     // klinecharts 默认 offsetRightDistance=80px，窄屏手机上会在右侧留出近 1/4 空白；
     // 收紧为 12px（窄屏）/ 24px（宽屏），让最新 K 线贴近右侧纵轴且留 1–2 根呼吸感。
     const totalWidth = options.chartRef.value?.clientWidth ?? 0;
+    const isNarrow = totalWidth > 0 && totalWidth < 460;
     const rightOffset = totalWidth > 0 && totalWidth < 500 ? 12 : 24;
     chart.value.setOffsetRightDistance(rightOffset);
+    // 主图顶部按像素留白，保证最高价蜡烛与高点标注始终落在 OHLC + MA 两行图例下方；
+    // 副图顶部同样留出图例行安全区，避免量柱/指标线顶到图例文字。
+    chart.value.overrideYAxis({
+      paneId: 'candle_pane',
+      gap: { top: isNarrow ? 58 : 48, bottom: 14 },
+    });
+    chart.value.overrideYAxis({
+      paneId: SUB_PANE_ID,
+      gap: { top: 20, bottom: 4 },
+    });
   }
 
   /** 图区高度随详情面板/窗口变化时同步副图比例（不监听会一直停留在初始像素值） */
@@ -1064,7 +1081,7 @@ export function useChart(options: {
     const existing = chart.value.getIndicators({ paneId: 'candle_pane', name });
     if (existing.length === 0) {
       const config = name === 'MA'
-        ? { name, calcParams: [...DAILY_MA_PERIODS], paneId: 'candle_pane' }
+        ? { name, shortName: '', calcParams: [...DAILY_MA_PERIODS], paneId: 'candle_pane' }
         : { name, paneId: 'candle_pane' };
       chart.value.createIndicator(config, true);
     }

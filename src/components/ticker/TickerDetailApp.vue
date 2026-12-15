@@ -21,11 +21,9 @@ import { useMinuteKUnavailable } from '@/composables/minutePeriod';
 import {
   bestStrategyTrades,
   calcPositionPnlPct,
-  confidenceLabel,
+  formatDetailSignalStrip,
   formatSignedPct,
   isEligibleAShare,
-  regimeLabel,
-  signalTone,
   supportsPosition,
 } from '@/utils/strategyFormat';
 import { useEscapeKey } from '@/composables/useEscapeKey';
@@ -34,7 +32,6 @@ import { buildNaiveThemeOverrides } from '@/utils/naiveTheme';
 import {
   cnCategory,
   formatAmount,
-  formatCapitalDelta,
   formatCode,
   formatIndexCode,
   formatPrice,
@@ -49,7 +46,8 @@ import MainOverlaySwitcher from '@/components/detail/MainOverlaySwitcher.vue';
 import SubIndicatorSwitcher from '@/components/detail/SubIndicatorSwitcher.vue';
 import MinuteMaToggle from '@/components/detail/MinuteMaToggle.vue';
 import CompareAvg5Toggle from '@/components/detail/CompareAvg5Toggle.vue';
-import MinuteChart from '@/components/detail/MinuteChart.vue';
+import MinuteChart, { type MinuteRefState } from '@/components/detail/MinuteChart.vue';
+import MinuteRefChips from '@/components/detail/MinuteRefChips.vue';
 import KLineChart from '@/components/detail/KLineChart.vue';
 import HistoricalMinuteDialog from '@/components/detail/HistoricalMinuteDialog.vue';
 
@@ -101,6 +99,9 @@ const singlePeriod = ref<PeriodType>('minute');
 const klinePeriod = ref<PeriodType>('daily');
 const activeSubIndicator = ref<SubIndicatorType>('VOL');
 const activeMainOverlay = ref<MainOverlayType>('MA');
+const showSignalMarkers = ref(true);
+const minuteChartRef = ref<InstanceType<typeof MinuteChart> | null>(null);
+const minuteRefState = ref<MinuteRefState>({ nearbyMaItems: [], costDisplay: null });
 const historicalSelection = ref<DailyBarSelection | null>(null);
 const showPositionDialog = ref(false);
 const positionDialogTarget = ref<{ code: string; market: string; name: string } | null>(null);
@@ -109,6 +110,7 @@ watch(
   () => [target.value?.code, target.value?.market, visible.value],
   () => {
     historicalSelection.value = null;
+    minuteRefState.value = { nearbyMaItems: [], costDisplay: null };
     if (!visible.value) {
       showPositionDialog.value = false;
     }
@@ -211,6 +213,15 @@ const hoverPositionPnlPct = computed(() =>
   calcPositionPnlPct(liveInfo.value?.price, hoverPositionCost.value),
 );
 
+const signalStrip = computed(() =>
+  hoverSignal.value
+    ? formatDetailSignalStrip(hoverSignal.value, hoverProfile.value, {
+        hasHeaderPosition: Boolean(hoverPosition.value),
+        precision: hoverPositionPrecision.value,
+      })
+    : null,
+);
+
 function openPositionDialog(explicit?: { code: string; market: string; name: string }) {
   const t = explicit ?? target.value;
   if (!t || !supportsPosition(t.code, t.market)) return;
@@ -233,30 +244,6 @@ watch(
 const { data: volumeCompare } = useVolumeCompare({
   code: computed(() => (visible.value && target.value && target.value.kind !== 'overview' ? target.value.code : '')),
   market: computed(() => (visible.value && target.value && target.value.kind !== 'overview' ? target.value.market : '')),
-});
-
-const compareBadge = computed(() => {
-  const vc = volumeCompare.value;
-  if (!vc) return null;
-  const deltaText = formatCapitalDelta(vc.latest_turnover_delta, { compact: true });
-  const ratio = vc.latest_volume_ratio;
-  if (!deltaText && ratio == null) return null;
-  const text = deltaText ? `较昨 ${deltaText}` : `比 ${ratio!.toFixed(2)}x`;
-  const dir =
-    vc.latest_turnover_delta != null
-      ? vc.latest_turnover_delta > 0
-        ? 'up'
-        : vc.latest_turnover_delta < 0
-          ? 'down'
-          : ''
-      : ratio != null
-        ? ratio > 1
-          ? 'up'
-          : ratio < 1
-            ? 'down'
-            : ''
-        : '';
-  return { text, dir };
 });
 
 // 单/双图切换改窗口尺寸时，窗口边缘可能瞬间移过鼠标；短窗口内忽略 mouseleave 防止误关
@@ -514,37 +501,29 @@ onUnmounted(() => {
           </div>
         </header>
 
-        <!-- 实时策略信号依据条（仅 A 股个股，自动排除 ETF 与指数） -->
+        <!-- 实时策略信号依据条（仅 A 股个股，自动排除 ETF 与指数；去重顶栏持仓与复读理由） -->
         <div
-          v-if="hoverSignal"
+          v-if="signalStrip"
           class="popover-signal-strip tabular-nums"
-          :class="`sig-${signalTone(hoverSignal.kind)}`"
+          :class="`sig-${signalStrip.tone}`"
+          :title="signalStrip.fullTitle"
         >
-          <span class="ps-badge">{{ hoverSignal.badge_text }}</span>
-          <span class="ps-meta">
-            {{ hoverSignal.strategy_name }}
-            · {{ confidenceLabel(hoverSignal.confidence) }}
-            <template v-if="hoverSignal.win_rate > 0">
-              · 1年胜率 {{ hoverSignal.win_rate.toFixed(0) }}%
-              <template v-if="hoverProfile && hoverProfile.oos_trade_count > 0">
-                (样本外 {{ hoverSignal.oos_win_rate.toFixed(0) }}%)
-              </template>
-            </template>
-            · 大盘{{ regimeLabel(hoverSignal.market_regime) }}
-          </span>
-          <span class="ps-reason" :title="hoverSignal.reason">{{ hoverSignal.reason }}</span>
-          <span class="ps-levels">
-            <template v-if="hoverSignal.has_position && hoverSignal.position_pnl_pct != null">
-              <span :class="hoverSignal.position_pnl_pct >= 0 ? 'up' : 'down'">
-                持仓 {{ formatSignedPct(hoverSignal.position_pnl_pct, 1) }}
-              </span>
-            </template>
-            <template v-if="hoverSignal.stop_loss_price != null">
-              <span class="ps-level">止损 {{ hoverSignal.stop_loss_price.toFixed(2) }}</span>
-            </template>
-            <template v-if="hoverSignal.target_price != null">
-              <span class="ps-level">目标 {{ hoverSignal.target_price.toFixed(2) }}</span>
-            </template>
+          <span class="ps-badge">{{ signalStrip.badge }}</span>
+          <span class="ps-meta">{{ signalStrip.meta }}</span>
+          <span v-if="signalStrip.reason" class="ps-reason">{{ signalStrip.reason }}</span>
+          <span v-else class="ps-spacer" aria-hidden="true" />
+          <span
+            v-if="signalStrip.positionPnlText || signalStrip.stopLossText || signalStrip.targetText"
+            class="ps-levels"
+          >
+            <span
+              v-if="signalStrip.positionPnlText"
+              :class="signalStrip.positionPnlTone"
+            >
+              持仓 {{ signalStrip.positionPnlText }}
+            </span>
+            <span v-if="signalStrip.stopLossText" class="ps-level">止损 {{ signalStrip.stopLossText }}</span>
+            <span v-if="signalStrip.targetText" class="ps-level">目标 {{ signalStrip.targetText }}</span>
           </span>
           <button
             type="button"
@@ -566,11 +545,24 @@ onUnmounted(() => {
                 <MainOverlaySwitcher v-model="activeMainOverlay" compact />
               </div>
               <div class="toolbar-group">
-                <span v-if="klinePeriod === 'daily'" class="kline-hint">双击K线看分时</span>
+                <button
+                  v-if="klinePeriod === 'daily' && hoverSignal"
+                  type="button"
+                  class="signal-toggle-btn"
+                  :class="{ active: showSignalMarkers }"
+                  :aria-pressed="showSignalMarkers"
+                  title="显示或隐藏日K买卖点及止损/目标参考线"
+                  @click="showSignalMarkers = !showSignalMarkers"
+                >
+                  买卖点
+                </button>
                 <SubIndicatorSwitcher v-model="activeSubIndicator" compact />
               </div>
             </div>
-            <div class="popover-chart">
+            <div
+              class="popover-chart"
+              :title="klinePeriod === 'daily' ? '双击任意日K柱查看当日历史分时' : undefined"
+            >
               <KLineChart
                 v-if="visible"
                 :code="target.code"
@@ -583,7 +575,7 @@ onUnmounted(() => {
                 :strategy-trades="bestStrategyTrades(hoverProfile)"
                 :live-signal="hoverSignal"
                 :position-cost="hoverPositionCost"
-                :show-signals="Boolean(hoverSignal)"
+                :show-signals="Boolean(hoverSignal) && showSignalMarkers"
                 @select-day="historicalSelection = $event"
               />
             </div>
@@ -598,23 +590,28 @@ onUnmounted(() => {
                 <MinuteMaToggle compact />
                 <CompareAvg5Toggle compact />
               </div>
-              <span
-                v-if="compareBadge"
-                class="compare-badge tabular-nums"
-                :class="compareBadge.dir"
-              >
-                {{ compareBadge.text }}
-              </span>
+              <MinuteRefChips
+                compact
+                hide-in-range-cost
+                :nearby-ma-items="minuteRefState.nearbyMaItems"
+                :cost-display="minuteRefState.costDisplay"
+                @hover-ma="minuteChartRef?.setHoveredNearbyMa($event)"
+                @hover-cost="minuteChartRef?.setHoveredPositionCost($event)"
+              />
             </div>
             <div class="popover-chart">
               <MinuteChart
                 v-if="visible"
+                ref="minuteChartRef"
                 :code="target.code"
                 :market="target.market"
                 :name="target.name"
                 :prev-close="liveInfo?.prevClose"
                 :volume-compare="volumeCompare"
                 :position-cost="hoverPositionCost"
+                hide-ref-bar
+                hide-in-range-cost
+                @ref-state="minuteRefState = $event"
               />
             </div>
           </section>
@@ -634,28 +631,47 @@ onUnmounted(() => {
                 v-model="activeMainOverlay"
               />
             </div>
-            <span
-              v-if="singlePeriod === 'minute' && compareBadge"
-              class="compare-badge tabular-nums"
-              :class="compareBadge.dir"
-            >
-              {{ compareBadge.text }}
-            </span>
+            <MinuteRefChips
+              v-if="singlePeriod === 'minute'"
+              compact
+              hide-in-range-cost
+              :nearby-ma-items="minuteRefState.nearbyMaItems"
+              :cost-display="minuteRefState.costDisplay"
+              @hover-ma="minuteChartRef?.setHoveredNearbyMa($event)"
+              @hover-cost="minuteChartRef?.setHoveredPositionCost($event)"
+            />
             <div v-if="singlePeriod !== 'minute'" class="toolbar-group">
-              <span v-if="singlePeriod === 'daily'" class="kline-hint">双击K线看分时</span>
+              <button
+                v-if="singlePeriod === 'daily' && hoverSignal"
+                type="button"
+                class="signal-toggle-btn"
+                :class="{ active: showSignalMarkers }"
+                :aria-pressed="showSignalMarkers"
+                title="显示或隐藏日K买卖点及止损/目标参考线"
+                @click="showSignalMarkers = !showSignalMarkers"
+              >
+                买卖点
+              </button>
               <SubIndicatorSwitcher v-model="activeSubIndicator" />
             </div>
           </div>
 
-          <div class="popover-chart">
+          <div
+            class="popover-chart"
+            :title="singlePeriod === 'daily' ? '双击任意日K柱查看当日历史分时' : undefined"
+          >
             <MinuteChart
               v-if="visible && singlePeriod === 'minute'"
+              ref="minuteChartRef"
               :code="target.code"
               :market="target.market"
               :name="target.name"
               :prev-close="liveInfo?.prevClose"
               :volume-compare="volumeCompare"
               :position-cost="hoverPositionCost"
+              hide-ref-bar
+              hide-in-range-cost
+              @ref-state="minuteRefState = $event"
             />
             <KLineChart
               v-else-if="visible"
@@ -669,7 +685,7 @@ onUnmounted(() => {
               :strategy-trades="bestStrategyTrades(hoverProfile)"
               :live-signal="hoverSignal"
               :position-cost="hoverPositionCost"
-              :show-signals="Boolean(hoverSignal)"
+              :show-signals="Boolean(hoverSignal) && showSignalMarkers"
               @select-day="historicalSelection = $event"
             />
           </div>
@@ -916,11 +932,30 @@ onUnmounted(() => {
   min-width: 0;
 }
 
-.kline-hint {
-  font-size: 10px;
-  color: var(--color-text-tertiary);
+.signal-toggle-btn {
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--color-border-1);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-family: var(--font-sans);
+  cursor: pointer;
   white-space: nowrap;
-  user-select: none;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
+}
+
+.signal-toggle-btn:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.signal-toggle-btn.active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  font-weight: var(--font-weight-medium);
 }
 
 .pane-pill {
@@ -935,16 +970,6 @@ onUnmounted(() => {
   line-height: 1.4;
   white-space: nowrap;
 }
-
-.compare-badge {
-  font-size: 11px;
-  font-family: var(--font-mono);
-  font-weight: var(--font-weight-medium);
-  color: var(--color-text-secondary);
-  white-space: nowrap;
-}
-.compare-badge.up { color: var(--color-up); }
-.compare-badge.down { color: var(--color-down); }
 
 .popover-chart {
   flex: 1;
@@ -1044,9 +1069,10 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 12px;
-  border-bottom: 1px solid var(--color-border-0);
-  background: var(--color-surface-1);
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-0);
+  background: var(--color-surface-0);
   font-size: 11px;
   line-height: 1.3;
   flex-shrink: 0;
@@ -1088,6 +1114,10 @@ onUnmounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.ps-spacer {
+  flex: 1;
+  min-width: 0;
 }
 .ps-levels {
   flex-shrink: 0;

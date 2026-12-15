@@ -712,6 +712,39 @@ describe('useMinuteChart 今昨成交比双 Y 轴', () => {
     expect(getCumAxis().createRange().to).toBeCloseTo(800_000_000 * 1.05, 2);
     expect(invokeMock.mock.calls.length).toBe(invokeCountBefore);
   });
+
+  it('今昨成交比双轴留足顶部安全区并过滤顶区刻度，成交量副图右轴统一按手/万格式化', async () => {
+    const volumeCompare = ref<VolumeCompareData | null>(
+      makeVolumeCompare(558_000_000, 473_000_000),
+    );
+    const { api } = mountMinuteChart({ volumeCompare });
+    api.initChart();
+    await api.loadData();
+
+    const cumAxis = mocks.yAxes.find(
+      (a) => a.paneId === 'minute_volume_compare_pane' && a.id === 'minute_compare_cum',
+    )!;
+    const ratioAxis = mocks.yAxes.find(
+      (a) => a.paneId === 'minute_volume_compare_pane' && a.id === 'minute_compare_ratio',
+    )!;
+    expect(cumAxis.gap.top).toBeGreaterThanOrEqual(0.3);
+    expect(ratioAxis.gap.top).toBeGreaterThanOrEqual(0.3);
+
+    const sampleTicks = [
+      { coord: 10, text: '1.600', value: 1.6 },
+      { coord: 36, text: '1.000', value: 1.0 },
+      { coord: 62, text: '0.400', value: 0.4 },
+    ];
+    const filteredRatio = ratioAxis.createTicks({
+      bounding: { width: 520, height: 80 },
+      defaultTicks: sampleTicks,
+    });
+    expect(filteredRatio.map((t: any) => t.text)).toEqual(['1.000', '0.400']);
+
+    const volAxis = mocks.yAxes.find((a) => a.paneId === 'minute_volume_pane')!;
+    expect(volAxis.displayValueToText(1_000_000)).toBe('1.0万');
+    expect(volAxis.displayValueToText(400_000)).toBe('4000手');
+  });
 });
 
 describe('useMinuteChart 每小时成交量叠加', () => {

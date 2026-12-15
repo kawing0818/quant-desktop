@@ -260,6 +260,119 @@ export function formatSignedPct(v: number | null | undefined, digits = 2): strin
   return `${sign}${v.toFixed(digits)}%`;
 }
 
+export interface DetailSignalStripDisplay {
+  badge: string;
+  tone: SignalVisualTone;
+  /** 桌面端紧凑元信息，如 `放量突破 · 胜率 33% · 弱模型 · 大盘多` */
+  meta: string;
+  /** 移动端极简元信息，如 `放量突破 33%` */
+  compactMeta: string;
+  /** 去重后的信号理由：持仓跟踪态不再复读顶栏浮盈与右侧止损/目标 */
+  reason: string;
+  /** 完整悬停/展开说明（保留原始理由、置信度、样本外胜率与大盘环境） */
+  fullTitle: string;
+  /** 仅当外层顶栏未展示持仓浮盈时才输出，避免与顶栏成本胶囊重复 */
+  positionPnlText: string;
+  positionPnlTone: 'up' | 'down' | '';
+  stopLossText: string;
+  targetText: string;
+}
+
+const HOLD_DUPLICATE_REASON_RE = /^持仓跟踪(?:[（(].*[）)])?$/;
+const TRAILING_POSITION_PNL_RE = /[（(]持仓浮[盈亏][^）)]*[）)]\s*$/;
+
+function compactRegimeLabel(regime: MarketRegime): string {
+  switch (regime) {
+    case 'bullish':
+      return '大盘多';
+    case 'bearish':
+      return '大盘弱';
+    default:
+      return '大盘震荡';
+  }
+}
+
+/**
+ * 格式化详情面板/浮窗/手机抽屉的实时策略信号条：
+ * - 统一收口去重：顶栏已有持仓成本与浮盈时，隐藏信号条里重复的 `持仓 +x.x%`，
+ *   并清洗 `hold` 态复读的 `持仓跟踪（浮盈...，止损... / 目标...）` 与卖点末尾重复的浮盈括号；
+ * - 精简策略元信息，将完整置信度、样本外胜率与原始理由收敛到 `fullTitle` 供悬停或点击展开。
+ */
+export function formatDetailSignalStrip(
+  signal: LiveSignal,
+  profile?: StockStrategyProfile | null,
+  options?: { hasHeaderPosition?: boolean; precision?: number },
+): DetailSignalStripDisplay {
+  const hasHeaderPosition = Boolean(options?.hasHeaderPosition);
+  const precision = options?.precision ?? 2;
+  const rawReason = (signal.reason ?? '').trim();
+
+  const metaParts: string[] = [signal.strategy_name];
+  if (signal.win_rate > 0) {
+    let winPart = `胜率 ${signal.win_rate.toFixed(0)}%`;
+    if (profile && profile.oos_trade_count > 0) {
+      winPart += `(外${signal.oos_win_rate.toFixed(0)}%)`;
+    }
+    metaParts.push(winPart);
+  }
+  if (signal.confidence === 'low') {
+    metaParts.push('弱模型');
+  }
+  metaParts.push(compactRegimeLabel(signal.market_regime));
+
+  const compactMeta =
+    signal.win_rate > 0
+      ? `${signal.strategy_name} ${Math.round(signal.win_rate)}%`
+      : signal.strategy_name;
+
+  let reason = rawReason;
+  if (signal.kind === 'hold' && HOLD_DUPLICATE_REASON_RE.test(rawReason)) {
+    reason = '';
+  } else if (
+    hasHeaderPosition &&
+    (signal.kind === 'sell' || signal.kind === 'stop_loss')
+  ) {
+    reason = rawReason.replace(TRAILING_POSITION_PNL_RE, '').trim();
+  }
+
+  let winRateFull = '';
+  if (signal.win_rate > 0) {
+    winRateFull = `1年胜率 ${signal.win_rate.toFixed(0)}%`;
+    if (profile && profile.oos_trade_count > 0) {
+      winRateFull += ` (样本外 ${signal.oos_win_rate.toFixed(0)}%)`;
+    }
+  }
+  const fullTitle = [
+    signal.strategy_name,
+    confidenceLabel(signal.confidence),
+    winRateFull,
+    `大盘${regimeLabel(signal.market_regime)}`,
+    rawReason,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  let positionPnlText = '';
+  let positionPnlTone: 'up' | 'down' | '' = '';
+  if (!hasHeaderPosition && signal.has_position && signal.position_pnl_pct != null) {
+    positionPnlText = formatSignedPct(signal.position_pnl_pct, 1);
+    positionPnlTone = signal.position_pnl_pct >= 0 ? 'up' : 'down';
+  }
+
+  return {
+    badge: signal.badge_text || signalKindLabel(signal.kind),
+    tone: signalTone(signal.kind),
+    meta: metaParts.join(' · '),
+    compactMeta,
+    reason,
+    fullTitle,
+    positionPnlText,
+    positionPnlTone,
+    stopLossText: signal.stop_loss_price != null ? signal.stop_loss_price.toFixed(precision) : '',
+    targetText: signal.target_price != null ? signal.target_price.toFixed(precision) : '',
+  };
+}
+
 export interface StrategyLogicDoc {
   id: StrategyId;
   name: string;

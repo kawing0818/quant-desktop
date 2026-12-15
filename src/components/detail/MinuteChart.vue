@@ -1,9 +1,20 @@
+<script lang="ts">
+import type { NearbyMaDisplayItem } from '@/composables/useMinuteChart';
+import type { CostLineDisplay } from '@/utils/costLine';
+
+export interface MinuteRefState {
+  nearbyMaItems: NearbyMaDisplayItem[];
+  costDisplay: CostLineDisplay | null;
+}
+</script>
+
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, nextTick } from 'vue';
 import type { KLineData, MinuteData, VolumeCompareData } from '@/types';
-import { useMinuteChart, type NearbyMaDisplayItem } from '@/composables/useMinuteChart';
+import { useMinuteChart } from '@/composables/useMinuteChart';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import { CircleAlert } from '@lucide/vue';
+import MinuteRefChips from './MinuteRefChips.vue';
 
 const props = defineProps<{
   code: string;
@@ -25,6 +36,14 @@ const props = defineProps<{
   historicalDailyBars?: KLineData[] | null;
   /** 持仓成本价（> 0 时展示分时持仓成本虚线与顶部盈亏提示） */
   positionCost?: number | null;
+  /** 外层工具栏已内联展示分时参考线芯片时隐藏内部独立行，避免挤压图高或造成双图不齐 */
+  hideRefBar?: boolean;
+  /** 外层顶栏已常驻展示持仓成本与浮盈时，仅在成本超界时提示 ↑/↓，隐藏可视区间内重复成本芯片 */
+  hideInRangeCost?: boolean;
+}>();
+
+const emit = defineEmits<{
+  refState: [state: MinuteRefState];
 }>();
 
 const chartRef = ref<HTMLElement | null>(null);
@@ -72,23 +91,22 @@ const nearbyMaItems = computed<NearbyMaDisplayItem[]>(() => {
   return list;
 });
 
-function maChipTitle(ma: NearbyMaDisplayItem): string {
-  const role = ma.side === 'upper' ? '上方最近均线' : '下方最近均线';
-  if (!ma.inRange) {
-    return `${role} ${ma.label}（${ma.priceText}），已超出当前分时纵轴可视范围`;
-  }
-  return `${role} ${ma.label}（${ma.priceText}），悬停可高亮图内参考线`;
-}
-
-function costChipTitle(): string {
+const hasVisibleRefChips = computed(() => {
+  if (nearbyMaItems.value.length > 0) return true;
   const c = costDisplay.value;
-  if (!c) return '';
-  if (!c.inRange) {
-    const dir = c.direction === 'above' ? '高于当前分时纵轴上界' : '低于当前分时纵轴下界';
-    return `持仓成本 ${c.priceText}${c.pnlText ? `（当前 ${c.pnlText}）` : ''}，${dir}`;
-  }
-  return `持仓成本 ${c.priceText}${c.pnlText ? `（当前 ${c.pnlText}）` : ''}，悬停可高亮图内成本线`;
-}
+  if (!c) return false;
+  return props.hideInRangeCost ? !c.inRange : true;
+});
+
+watch(
+  [nearbyMaItems, costDisplay],
+  ([items, cost]) => {
+    emit('refState', { nearbyMaItems: items, costDisplay: cost });
+  },
+  { immediate: true },
+);
+
+defineExpose({ setHoveredNearbyMa, setHoveredPositionCost });
 
 onMounted(async () => {
   await nextTick();
@@ -107,47 +125,16 @@ watch(() => [props.code, props.market], async () => {
 <template>
   <div class="minute-chart">
     <div
-      v-if="costDisplay !== null || nearbyMaItems.length > 0"
-      class="nearby-ma-bar tabular-nums"
-      role="group"
-      aria-label="分时参考线"
+      v-if="!hideRefBar && hasVisibleRefChips"
+      class="nearby-ma-bar"
     >
-      <span
-        v-if="costDisplay !== null"
-        class="nearby-ma-chip cost-chip"
-        :class="{ 'is-out-of-range': !costDisplay.inRange }"
-        :title="costChipTitle()"
-        @mouseenter="costDisplay.inRange && setHoveredPositionCost(true)"
-        @mouseleave="setHoveredPositionCost(false)"
-      >
-        <span v-if="!costDisplay.inRange" class="ma-dir" aria-hidden="true">{{ costDisplay.direction === 'above' ? '↑' : '↓' }}</span>
-        <span v-else class="ma-dash" aria-hidden="true" />
-        <span class="ma-label">成本</span>
-        <span class="ma-price">{{ costDisplay.priceText }}</span>
-        <span
-          v-if="costDisplay.pnlText"
-          class="cost-pnl"
-          :class="costDisplay.tone"
-        >({{ costDisplay.pnlText }})</span>
-      </span>
-      <span
-        v-for="ma in nearbyMaItems"
-        :key="`${ma.side}-${ma.period}`"
-        class="nearby-ma-chip"
-        :class="[
-          `ma-c-${Math.max(0, Math.min(5, ma.colorIndex))}`,
-          { 'is-out-of-range': !ma.inRange },
-        ]"
-        :title="maChipTitle(ma)"
-        @mouseenter="ma.inRange && setHoveredNearbyMa(ma.side)"
-        @mouseleave="setHoveredNearbyMa(null)"
-      >
-        <span v-if="!ma.inRange" class="ma-dir" aria-hidden="true">{{ ma.side === 'upper' ? '↑' : '↓' }}</span>
-        <span v-else class="ma-dash" aria-hidden="true" />
-        <span class="ma-label">{{ ma.label }}</span>
-        <span class="ma-price">{{ ma.priceText }}</span>
-        <span v-if="ma.pctText" class="ma-pct">({{ ma.pctText }})</span>
-      </span>
+      <MinuteRefChips
+        :nearby-ma-items="nearbyMaItems"
+        :cost-display="costDisplay"
+        :hide-in-range-cost="hideInRangeCost"
+        @hover-ma="setHoveredNearbyMa($event)"
+        @hover-cost="setHoveredPositionCost($event)"
+      />
     </div>
 
     <div class="minute-chart-stage">
@@ -180,92 +167,9 @@ watch(() => [props.code, props.market], async () => {
 .nearby-ma-bar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  padding: 2px 4px 4px;
+  padding: 1px 4px 3px;
   border-bottom: 1px solid var(--color-border-0);
   flex-shrink: 0;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1.3;
-  user-select: none;
-}
-
-.nearby-ma-chip {
-  --ma-color: var(--color-text-secondary);
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 5px;
-  border-radius: var(--radius-sm);
-  border: 1px solid transparent;
-  transition: background var(--transition-fast), border-color var(--transition-fast);
-  white-space: nowrap;
-}
-
-.nearby-ma-chip:not(.is-out-of-range):hover {
-  background: var(--color-surface-2);
-}
-
-.nearby-ma-chip.is-out-of-range {
-  border-style: dashed;
-  border-color: var(--color-border-1);
-}
-
-.nearby-ma-chip.ma-c-0 { --ma-color: var(--color-ma-5); }
-.nearby-ma-chip.ma-c-1 { --ma-color: var(--color-ma-10); }
-.nearby-ma-chip.ma-c-2 { --ma-color: var(--color-ma-20); }
-.nearby-ma-chip.ma-c-3 { --ma-color: var(--color-ma-30); }
-.nearby-ma-chip.ma-c-4 { --ma-color: var(--color-ma-60); }
-.nearby-ma-chip.ma-c-5 { --ma-color: var(--color-ma-120); }
-
-.cost-chip {
-  --ma-color: var(--color-cost-line);
-  background: color-mix(in srgb, var(--color-cost-line) 10%, transparent);
-  border-color: color-mix(in srgb, var(--color-cost-line) 28%, transparent);
-}
-
-.cost-chip:not(.is-out-of-range):hover {
-  background: color-mix(in srgb, var(--color-cost-line) 18%, transparent);
-  border-color: color-mix(in srgb, var(--color-cost-line) 50%, transparent);
-}
-
-.cost-chip.is-out-of-range {
-  border-style: dashed;
-  border-color: color-mix(in srgb, var(--color-cost-line) 55%, transparent);
-}
-
-.cost-pnl {
-  font-weight: var(--font-weight-semibold);
-}
-.cost-pnl.up { color: var(--color-up); }
-.cost-pnl.down { color: var(--color-down); }
-.cost-pnl.flat { color: var(--color-text-secondary); }
-
-.ma-dash {
-  width: 11px;
-  height: 0;
-  border-top: 1.5px dashed var(--ma-color);
-  flex-shrink: 0;
-}
-
-.ma-dir {
-  color: var(--ma-color);
-  font-weight: var(--font-weight-semibold);
-  line-height: 1;
-}
-
-.ma-label {
-  color: var(--ma-color);
-  font-weight: var(--font-weight-semibold);
-}
-
-.ma-price {
-  color: var(--color-text-primary);
-}
-
-.ma-pct {
-  color: var(--color-text-secondary);
 }
 
 .minute-chart-stage {

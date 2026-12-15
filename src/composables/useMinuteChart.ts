@@ -50,7 +50,12 @@ import {
   type CostLineDisplay,
 } from '@/utils/costLine';
 import { minuteSubPaneHeights, subPaneHeight } from '@/utils/paneSize';
-import { attachVolumeCompare, calcCompareAxisBounds, type VolumeCompareFields } from '@/utils/volumeCompare';
+import {
+  attachVolumeCompare,
+  calcCompareAxisBounds,
+  filterSubPaneTicks,
+  type VolumeCompareFields,
+} from '@/utils/volumeCompare';
 import {
   computeHourlyVolumes,
   formatHourlyChangePct,
@@ -530,12 +535,12 @@ registerIndicator<Record<string, never>, unknown, PositionCostExtendData>({
  */
 registerIndicator<CompareCumResult, unknown, CompareThemePalette>({
   name: COMPARE_CUM_INDICATOR,
-  shortName: '今昨成交比',
+  shortName: '',
   precision: 0,
   figures: [
     { key: 'todayVol', title: '今: ', type: 'line' },
     { key: 'prevVol', title: '昨: ', type: 'line' },
-    { key: 'avg5Vol', title: '5日均: ', type: 'line' },
+    { key: 'avg5Vol', title: '5均: ', type: 'line' },
   ],
   calc: (dataList) =>
     dataList.map((raw) => {
@@ -567,7 +572,7 @@ registerIndicator<CompareCumResult, unknown, CompareThemePalette>({
     const item = idx >= 0 ? result[idx] : undefined;
 
     if (!item || (item.todayVol == null && item.prevVol == null)) {
-      return { name: '今昨成交比', calcParamsText: '', features: [], legends: [] };
+      return { name: '今昨比', calcParamsText: '', features: [], legends: [] };
     }
 
     const legends = [
@@ -583,17 +588,17 @@ registerIndicator<CompareCumResult, unknown, CompareThemePalette>({
 
     if (item.avg5Vol != null && Number.isFinite(item.avg5Vol)) {
       legends.push({
-        title: { text: '5日均 ', color: avg5Color },
+        title: { text: '5均 ', color: avg5Color },
         value: { text: formatVolumeCompact(item.avg5Vol), color: avg5Color },
       });
     }
 
     if (item.ratio != null && Number.isFinite(item.ratio)) {
-      const arrow = item.ratio > 1 ? ' ↑' : item.ratio < 1 ? ' ↓' : '';
+      const arrow = item.ratio > 1 ? '↑' : item.ratio < 1 ? '↓' : '';
       const rColor = item.ratio > 1 ? upColor : item.ratio < 1 ? downColor : ratioColor;
       legends.push({
         title: { text: '比 ', color: neutralColor },
-        value: { text: `${item.ratio.toFixed(3)}${arrow}`, color: rColor },
+        value: { text: `${item.ratio.toFixed(2)}${arrow}`, color: rColor },
       });
     }
 
@@ -606,7 +611,7 @@ registerIndicator<CompareCumResult, unknown, CompareThemePalette>({
     }
 
     return {
-      name: '今昨成交比',
+      name: '',
       calcParamsText: '',
       features: [],
       legends,
@@ -714,7 +719,7 @@ registerIndicator<Record<string, never>, unknown, HourlyVolExtendData>({
     const PILL_PAD_X = 4;
     const PILL_RADIUS = 3;
     const GAP_X = 4;
-    const pillTopOffset = compactH ? 22 : 24;
+    const pillTopOffset = compactH ? 18 : 20;
     const pillY = Math.round(
       Math.min(pillTopOffset, Math.max(2, bounding.height - PILL_H - 2)),
     );
@@ -955,14 +960,14 @@ export function useMinuteChart(options: {
       c.overrideIndicator(compareCumIndicatorConfig() as any);
     }
 
-    // 右轴：今/昨累计成交量（股 → 紧凑手/万/亿）
+    // 右轴：今/昨累计成交量（股 → 紧凑手/万/亿）；顶部留足图例安全区并过滤顶区刻度避免压字
     // 必须显式指定 id，否则 overrideYAxis 会按 paneId 广播覆盖同 pane 的左轴（比值轴）
     c.overrideYAxis({
       id: COMPARE_CUM_AXIS_ID,
       paneId: COMPARE_PANE_ID,
       position: 'right',
       inside: true,
-      gap: { top: 0.06, bottom: 0.02 },
+      gap: { top: 0.36, bottom: 0.04 },
       createRange: (): AxisRange => ({
         from: 0,
         to: cumMax,
@@ -974,10 +979,15 @@ export function useMinuteChart(options: {
         displayTo: cumMax,
         displayRange: cumMax,
       }),
+      createTicks: (params: AxisCreateTicksParams) =>
+        filterSubPaneTicks(params.defaultTicks, params.bounding.height, {
+          topSafePx: 20,
+          bottomSafePx: 6,
+        }),
       displayValueToText: (value: number) => formatVolumeCompact(value),
     } as YAxisOverride & { displayValueToText: (value: number) => string });
 
-    // 左轴：今/昨比值（3 位小数，覆盖 1.000 基准线）
+    // 左轴：今/昨比值（3 位小数，覆盖 1.000 基准线）；同样避开顶部图例行
     // klinecharts 的 createYAxis 对已存在 id 直接跳过，二次刷新需改用 overrideYAxis 才能同步新 ratioMax
     const ratioAxis: YAxisOverride & {
       displayValueToText: (value: number) => string;
@@ -986,7 +996,7 @@ export function useMinuteChart(options: {
       paneId: COMPARE_PANE_ID,
       position: 'left',
       inside: true,
-      gap: { top: 0.06, bottom: 0.02 },
+      gap: { top: 0.36, bottom: 0.04 },
       createRange: (): AxisRange => ({
         from: 0,
         to: ratioMax,
@@ -998,6 +1008,11 @@ export function useMinuteChart(options: {
         displayTo: ratioMax,
         displayRange: ratioMax,
       }),
+      createTicks: (params: AxisCreateTicksParams) =>
+        filterSubPaneTicks(params.defaultTicks, params.bounding.height, {
+          topSafePx: 20,
+          bottomSafePx: 6,
+        }),
       displayValueToText: (value: number) => value.toFixed(3),
     };
     const existingRatioAxes = c.getYAxes({ paneId: COMPARE_PANE_ID, id: COMPARE_RATIO_AXIS_ID }) ?? [];
@@ -1721,11 +1736,18 @@ export function useMinuteChart(options: {
         id: VOLUME_PANE_ID,
         order: 1,
       });
-      // 顶部留白容纳「成交量」图例 + 每小时成交量胶囊行，底部贴零轴不浪费高度
+      // 顶部留白容纳「成交量」图例 + 每小时成交量胶囊行，底部贴零轴不浪费高度；
+      // 刻度统一按「手/万」口径并避让顶部胶囊行。
       c.overrideYAxis({
         paneId: VOLUME_PANE_ID,
         gap: { top: 0.45, bottom: 0.02 },
-      });
+        createTicks: (params: AxisCreateTicksParams) =>
+          filterSubPaneTicks(params.defaultTicks, params.bounding.height, {
+            topSafePx: Math.min(34, Math.round(params.bounding.height * 0.48)),
+            bottomSafePx: 6,
+          }),
+        displayValueToText: (value: number) => formatVolumeCompact(value),
+      } as YAxisOverride & { displayValueToText: (value: number) => string });
     }
     applySubPaneHeights(true);
   }

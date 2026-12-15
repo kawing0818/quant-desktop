@@ -23,14 +23,14 @@ import {
 } from '@/utils/format';
 import {
   calcPositionPnlPct,
+  formatDetailSignalStrip,
   formatSignedPct,
   isEligibleAShare,
-  signalKindLabel,
-  signalTone,
   supportsPosition,
 } from '@/utils/strategyFormat';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
-import MinuteChart from '@/components/detail/MinuteChart.vue';
+import MinuteChart, { type MinuteRefState } from '@/components/detail/MinuteChart.vue';
+import MinuteRefChips from '@/components/detail/MinuteRefChips.vue';
 import KLineChart from '@/components/detail/KLineChart.vue';
 import HistoricalMinuteDialog from '@/components/detail/HistoricalMinuteDialog.vue';
 import MainOverlaySwitcher from '@/components/detail/MainOverlaySwitcher.vue';
@@ -70,7 +70,7 @@ const PERIOD_TABS: { key: PeriodType; label: string }[] = [
 ];
 
 const SUB_INDICATORS: { key: SubIndicatorType; label: string }[] = [
-  { key: 'VOL', label: '成交量' },
+  { key: 'VOL', label: '量' },
   { key: 'MACD', label: 'MACD' },
   { key: 'KDJ', label: 'KDJ' },
   { key: 'RSI', label: 'RSI' },
@@ -82,7 +82,10 @@ const activeSubIndicator = ref<SubIndicatorType>('VOL');
 const hoveredDailyBar = ref<DailyBarItem | null>(null);
 const historicalSelection = ref<DailyBarSelection | null>(null);
 const klineChartRef = ref<InstanceType<typeof KLineChart> | null>(null);
+const minuteChartRef = ref<InstanceType<typeof MinuteChart> | null>(null);
+const minuteRefState = ref<MinuteRefState>({ nearbyMaItems: [], costDisplay: null });
 const showStrategyMarkers = ref(true);
+const signalExpanded = ref(false);
 const posTarget = ref<MobilePositionTarget | null>(null);
 
 // ── A 股波段策略详情拉取与轻缓存 ──
@@ -386,6 +389,8 @@ watch(
       historicalSelection.value = null;
       hoveredDailyBar.value = null;
       strategyPositionOverride.value = undefined;
+      signalExpanded.value = false;
+      minuteRefState.value = { nearbyMaItems: [], costDisplay: null };
       swipeTracker.cancel();
       resetSwipeVisual();
     }
@@ -456,13 +461,12 @@ const liveKlineQuote = computed(() => {
 const compareBadge = computed<{ text: string; dir: 'up' | 'down' | '' } | null>(() => {
   const vc = volumeCompare.value;
   if (!vc) return null;
-  const deltaText = formatCapitalDelta(vc.latest_turnover_delta);
+  const deltaText = formatCapitalDelta(vc.latest_turnover_delta, { compact: true });
   const ratio = vc.latest_volume_ratio;
-  const ratioText = ratio != null && Number.isFinite(ratio) ? `比 ${ratio.toFixed(2)}` : '';
   const text = deltaText
-    ? (ratioText ? `较昨 ${deltaText} · ${ratioText}` : `较昨 ${deltaText}`)
-    : ratioText
-      ? `量比 ${ratio!.toFixed(2)}`
+    ? `较昨 ${deltaText}`
+    : ratio != null && Number.isFinite(ratio)
+      ? `比 ${ratio.toFixed(2)}x`
       : '';
   if (!text) return null;
   const dir: 'up' | 'down' | '' =
@@ -481,6 +485,15 @@ const compareBadge = computed<{ text: string; dir: 'up' | 'down' | '' } | null>(
         : '';
   return { text, dir };
 });
+
+const signalStrip = computed(() =>
+  isEligibleStock.value && effectiveSignal.value
+    ? formatDetailSignalStrip(effectiveSignal.value, strategyProfile.value, {
+        hasHeaderPosition: Boolean(effectivePosition.value),
+        precision: precision.value,
+      })
+    : null,
+);
 
 const hoveredShortDate = computed(() => {
   const d = hoveredDailyBar.value?.date;
@@ -535,7 +548,7 @@ const bestStrategyTrades = computed<StrategyTradeRecord[]>(() => {
                   <span class="drawer-price" :class="pctClass">{{ priceText }}</span>
                   <span class="drawer-change" :class="pctClass">{{ changeText }}</span>
                   <span
-                    v-if="compareBadge"
+                    v-if="compareBadge && activePeriod !== 'minute'"
                     class="compare-badge"
                     :class="compareBadge.dir"
                   >
@@ -576,21 +589,34 @@ const bestStrategyTrades = computed<StrategyTradeRecord[]>(() => {
               </div>
             </header>
 
-            <!-- A 股策略实时信号条（持仓入口已在顶部常驻，这里专注展示信号依据） -->
-            <div v-if="isEligibleStock && effectiveSignal" class="signal-strip tabular-nums">
-              <span
-                class="strip-badge"
-                :class="`sig-${signalTone(effectiveSignal.kind)}`"
+            <!-- A 股策略实时信号条（顶栏已有持仓成本，这里去重并固定露出止损/目标；点击展开完整依据） -->
+            <div v-if="signalStrip" class="signal-strip-wrap">
+              <button
+                type="button"
+                class="signal-strip tabular-nums"
+                :aria-expanded="signalExpanded"
+                @click="signalExpanded = !signalExpanded"
               >
-                {{ effectiveSignal.badge_text || signalKindLabel(effectiveSignal.kind) }}
-              </span>
-              <span class="strip-text">
-                {{ effectiveSignal.strategy_name }}
-                <template v-if="effectiveSignal.win_rate > 0">
-                  {{ Math.round(effectiveSignal.win_rate) }}%
-                </template>
-                · {{ effectiveSignal.reason }}
-              </span>
+                <span
+                  class="strip-badge"
+                  :class="`sig-${signalStrip.tone}`"
+                >
+                  {{ signalStrip.badge }}
+                </span>
+                <span class="strip-text">
+                  {{ signalStrip.reason ? `${signalStrip.compactMeta} · ${signalStrip.reason}` : signalStrip.compactMeta }}
+                </span>
+                <span
+                  v-if="signalStrip.stopLossText || signalStrip.targetText"
+                  class="strip-levels"
+                >
+                  <span v-if="signalStrip.stopLossText">止 {{ signalStrip.stopLossText }}</span>
+                  <span v-if="signalStrip.targetText">目 {{ signalStrip.targetText }}</span>
+                </span>
+              </button>
+              <div v-if="signalExpanded" class="signal-detail-note tabular-nums">
+                {{ signalStrip.fullTitle }}
+              </div>
             </div>
 
             <!-- 周期切换栏：与桌面端完整一致（分时 + 日/周/月K + 1/5/15/30/60分K） -->
@@ -609,13 +635,21 @@ const bestStrategyTrades = computed<StrategyTradeRecord[]>(() => {
               </button>
             </div>
 
-            <!-- 指标与功能工具栏：完全复用桌面端开关 + 日K查当日分时按钮 -->
-            <div class="tool-bar">
+            <!-- 指标与功能工具栏：单行不折行；分时右侧内联参考线，K线紧凑单行 -->
+            <div class="tool-bar" data-swipe-ignore>
               <template v-if="activePeriod === 'minute'">
                 <div class="tool-group">
                   <MinuteMaToggle compact />
                   <CompareAvg5Toggle compact />
                 </div>
+                <MinuteRefChips
+                  compact
+                  hide-in-range-cost
+                  :nearby-ma-items="minuteRefState.nearbyMaItems"
+                  :cost-display="minuteRefState.costDisplay"
+                  @hover-ma="minuteChartRef?.setHoveredNearbyMa($event)"
+                  @hover-cost="minuteChartRef?.setHoveredPositionCost($event)"
+                />
               </template>
               <template v-else>
                 <div class="tool-group">
@@ -665,12 +699,16 @@ const bestStrategyTrades = computed<StrategyTradeRecord[]>(() => {
             <div class="drawer-chart-wrap" data-chart-pan>
               <MinuteChart
                 v-if="activePeriod === 'minute'"
+                ref="minuteChartRef"
                 :code="item.code"
                 :market="item.market"
                 :name="item.name"
                 :prev-close="item.prev_close ?? undefined"
                 :volume-compare="volumeCompare"
                 :position-cost="effectivePosition?.cost_price ?? null"
+                hide-ref-bar
+                hide-in-range-cost
+                @ref-state="minuteRefState = $event"
               />
               <KLineChart
                 v-else
@@ -781,7 +819,7 @@ const bestStrategyTrades = computed<StrategyTradeRecord[]>(() => {
   max-height: 92dvh;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   box-shadow: var(--shadow-md);
   overflow: hidden;
 }
@@ -791,7 +829,7 @@ const bestStrategyTrades = computed<StrategyTradeRecord[]>(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   will-change: transform;
 }
 
@@ -892,8 +930,9 @@ const bestStrategyTrades = computed<StrategyTradeRecord[]>(() => {
 .drawer-quote-row {
   display: flex;
   align-items: baseline;
-  flex-wrap: wrap;
-  gap: 6px 8px;
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow: hidden;
 }
 
 .drawer-price {
@@ -1016,21 +1055,27 @@ const bestStrategyTrades = computed<StrategyTradeRecord[]>(() => {
   font-weight: 600;
 }
 
-/* ── 指标与查分时工具栏 ── */
+/* ── 指标与查分时工具栏（单行不折行，极窄屏可横向滑动） ── */
 .tool-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
   flex-shrink: 0;
+}
+.tool-bar::-webkit-scrollbar {
+  display: none;
 }
 
 .tool-group {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
 }
 
 .sub-switcher {
@@ -1103,7 +1148,14 @@ const bestStrategyTrades = computed<StrategyTradeRecord[]>(() => {
   font-weight: 600;
 }
 
+.signal-strip-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex-shrink: 0;
+}
 .signal-strip {
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1113,7 +1165,8 @@ const bestStrategyTrades = computed<StrategyTradeRecord[]>(() => {
   border: 1px solid var(--color-border-0);
   font-size: 11px;
   line-height: 1.35;
-  flex-shrink: 0;
+  text-align: left;
+  cursor: pointer;
 }
 .strip-badge {
   flex-shrink: 0;
@@ -1132,7 +1185,8 @@ const bestStrategyTrades = computed<StrategyTradeRecord[]>(() => {
   background: var(--color-warning-bg);
   color: var(--color-warning);
 }
-.strip-badge.sig-sell {
+.strip-badge.sig-sell,
+.strip-badge.sig-stop {
   background: var(--color-down);
   color: #ffffff;
 }
@@ -1147,6 +1201,25 @@ const bestStrategyTrades = computed<StrategyTradeRecord[]>(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.strip-levels {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+}
+.signal-detail-note {
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  line-height: 1.45;
+  word-break: break-word;
 }
 .strip-pos-btn {
   flex-shrink: 0;

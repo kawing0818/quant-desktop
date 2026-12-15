@@ -5,6 +5,7 @@ import {
   calcCompareAxisBounds,
   extractBeijingDate,
   extractBeijingHHMM,
+  filterSubPaneTicks,
 } from './volumeCompare';
 
 function cstMs(isoWithoutTz: string): number {
@@ -132,5 +133,30 @@ describe('calcCompareAxisBounds', () => {
       cumMax: 1050,
       ratioMax: 2.16,
     });
+  });
+});
+
+describe('filterSubPaneTicks', () => {
+  it('剔除落入顶部图例区与贴底裁剪区的刻度，并保证相邻刻度最小间距', () => {
+    const ticks = [
+      { coord: 10, text: '1.600', value: 1.6 },
+      { coord: 22, text: '1.200', value: 1.2 },
+      { coord: 30, text: '1.000', value: 1.0 }, // 与 22 间距 8 < 14，应被去密
+      { coord: 44, text: '0.800', value: 0.8 },
+      { coord: 64, text: '0.400', value: 0.4 },
+      { coord: 78, text: '0.000', value: 0.0 }, // 贴底 (> 80 - 6)，应剔除
+    ];
+    const filtered = filterSubPaneTicks(ticks, 80, { topSafePx: 20, bottomSafePx: 6, minGapPx: 14 });
+    expect(filtered.map((t) => t.text)).toEqual(['1.200', '0.800', '0.400']);
+  });
+
+  it('极矮副图全部刻度落出安全区时降级保留最下方一个有效刻度，避免轴完全空白', () => {
+    const ticks = [
+      { coord: 8, text: '2.000', value: 2.0 },
+      { coord: 15, text: '1.000', value: 1.0 },
+    ];
+    const filtered = filterSubPaneTicks(ticks, 36, { topSafePx: 24, bottomSafePx: 6 });
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0].text).toBe('1.000');
   });
 });

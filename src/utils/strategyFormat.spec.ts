@@ -5,6 +5,7 @@ import {
   calcPositionPnlPct,
   consumePolledSignalAlerts,
   createPolledAlertState,
+  formatDetailSignalStrip,
   formatSignalAlertBanner,
   formatTickerSignal,
   getStrategyLogicDoc,
@@ -380,5 +381,95 @@ describe('consumePolledSignalAlerts (手机端轮询防刷屏)', () => {
       new Set(['CN:sz300750']),
     );
     expect(withRecent.map((i) => i.code)).toEqual(['sz002594', 'sz300750', 'sh600519', 'sh510300']);
+  });
+});
+
+describe('formatDetailSignalStrip (详情/浮窗/手机信号条去重与精简)', () => {
+  it('hold 态顶栏已有持仓时，去除重复的持仓跟踪理由与持仓浮盈，保留止损/目标与完整提示', () => {
+    const sig = sampleSignal({
+      kind: 'hold',
+      badge_text: '持有',
+      strategy: 'volume_breakout',
+      strategy_name: '放量突破',
+      confidence: 'low',
+      win_rate: 33,
+      oos_win_rate: 0,
+      has_position: true,
+      position_pnl_pct: 3.0,
+      stop_loss_price: 77.65,
+      target_price: 98.29,
+      market_regime: 'bullish',
+      reason: '持仓跟踪（浮盈 +3.0%，止损 77.65 / 目标 98.29）',
+    });
+
+    const withHeader = formatDetailSignalStrip(sig, null, { hasHeaderPosition: true });
+    expect(withHeader.badge).toBe('持有');
+    expect(withHeader.tone).toBe('hold');
+    expect(withHeader.meta).toBe('放量突破 · 胜率 33% · 弱模型 · 大盘多');
+    expect(withHeader.compactMeta).toBe('放量突破 33%');
+    expect(withHeader.reason).toBe('');
+    expect(withHeader.positionPnlText).toBe('');
+    expect(withHeader.stopLossText).toBe('77.65');
+    expect(withHeader.targetText).toBe('98.29');
+    expect(withHeader.fullTitle).toContain('放量突破');
+    expect(withHeader.fullTitle).toContain('弱/不适用');
+    expect(withHeader.fullTitle).toContain('持仓跟踪（浮盈 +3.0%，止损 77.65 / 目标 98.29）');
+
+    // 顶栏未展示持仓时保留 positionPnlText
+    const withoutHeader = formatDetailSignalStrip(sig, null, { hasHeaderPosition: false });
+    expect(withoutHeader.positionPnlText).toBe('+3.0%');
+    expect(withoutHeader.positionPnlTone).toBe('up');
+  });
+
+  it('sell / stop_loss 态在顶栏已有持仓时剔除末尾重复的持仓浮盈括号，保留核心卖点原因', () => {
+    const sellSig = sampleSignal({
+      kind: 'sell',
+      badge_text: '卖·放量',
+      has_position: true,
+      position_pnl_pct: 5.2,
+      reason: '高位放量滞涨（持仓浮盈 +5.2%）',
+    });
+    const res = formatDetailSignalStrip(sellSig, null, { hasHeaderPosition: true });
+    expect(res.reason).toBe('高位放量滞涨');
+    expect(res.positionPnlText).toBe('');
+
+    const stopSig = sampleSignal({
+      kind: 'stop_loss',
+      badge_text: '止损',
+      has_position: true,
+      position_pnl_pct: -4.1,
+      reason: '跌破止损线 77.65（持仓浮亏 -4.1%）',
+    });
+    expect(formatDetailSignalStrip(stopSig, null, { hasHeaderPosition: true }).reason).toBe(
+      '跌破止损线 77.65',
+    );
+  });
+
+  it('buy / neutral 态保留完整理由并按样本外交易数附带外胜率', () => {
+    const buySig = sampleSignal({
+      kind: 'buy',
+      win_rate: 68,
+      oos_win_rate: 62,
+      market_regime: 'neutral',
+      reason: '多头缩量回踩MA10企稳',
+    });
+    const profile = { oos_trade_count: 4 } as any;
+    const buyRes = formatDetailSignalStrip(buySig, profile, { hasHeaderPosition: false });
+    expect(buyRes.meta).toBe('顺势回踩 · 胜率 68%(外62%) · 大盘震荡');
+    expect(buyRes.compactMeta).toBe('顺势回踩 68%');
+    expect(buyRes.reason).toBe('多头缩量回踩MA10企稳');
+    expect(buyRes.fullTitle).toContain('样本外 62%');
+
+    const neutralSig = sampleSignal({
+      kind: 'neutral',
+      badge_text: '观望',
+      confidence: 'low',
+      win_rate: 33,
+      market_regime: 'bearish',
+      reason: '近1年回测未达高胜率门槛，不推荐买点',
+    });
+    const neutralRes = formatDetailSignalStrip(neutralSig, null, { hasHeaderPosition: false });
+    expect(neutralRes.meta).toBe('顺势回踩 · 胜率 33% · 弱模型 · 大盘弱');
+    expect(neutralRes.reason).toBe('近1年回测未达高胜率门槛，不推荐买点');
   });
 });

@@ -123,3 +123,37 @@ export function calcCompareAxisBounds(maxCumVol: number, maxRatio: number): {
   const ratioMax = Math.max(maxRatio > 0 ? maxRatio * 1.08 : 1.2, 1.2);
   return { cumMax, ratioMax };
 }
+
+/**
+ * 过滤副图内嵌 Y 轴刻度，避开顶部图例行（`coord < topSafePx`）与底边裁剪区，
+ * 并保证相邻刻度之间至少保留 `minGapPx` 像素间距。
+ * 若过滤后为空，则降级保留距离顶部安全区最远的 1 个有效刻度，避免轴完全空白。
+ */
+export function filterSubPaneTicks<T extends { coord: number }>(
+  ticks: readonly T[],
+  paneHeight: number,
+  options?: { topSafePx?: number; bottomSafePx?: number; minGapPx?: number },
+): T[] {
+  if (!ticks.length || !(paneHeight > 0)) return [...ticks];
+  const topSafePx = options?.topSafePx ?? 20;
+  const bottomSafePx = options?.bottomSafePx ?? 6;
+  const minGapPx = options?.minGapPx ?? 14;
+  const maxCoord = paneHeight - bottomSafePx;
+
+  const sorted = [...ticks].sort((a, b) => a.coord - b.coord);
+  const kept: T[] = [];
+  for (const tick of sorted) {
+    if (tick.coord < topSafePx || tick.coord > maxCoord) continue;
+    if (kept.length > 0 && Math.abs(tick.coord - kept[kept.length - 1].coord) < minGapPx) {
+      continue;
+    }
+    kept.push(tick);
+  }
+  if (kept.length > 0) return kept;
+
+  const belowBottomLimit = sorted.filter((t) => t.coord <= paneHeight - 4);
+  if (belowBottomLimit.length > 0) {
+    return [belowBottomLimit[belowBottomLimit.length - 1]];
+  }
+  return [sorted[sorted.length - 1]];
+}

@@ -15,7 +15,7 @@ import { useSettingsStore } from '@/stores/settings';
 import { formatVolumeCompact, getPricePrecision } from '@/utils/format';
 import { hexToRgba } from '@/utils/color';
 import { percentText } from '@/utils/minuteAxis';
-import { isMinuteK, minuteKSpan } from './minutePeriod';
+import { minuteKSpan } from './minutePeriod';
 
 /**
  * tooltip 里的价格文本：固定精度 + 千分位。
@@ -118,6 +118,10 @@ export function useChartCore(options: {
     const up = rootStyle.getPropertyValue('--color-up').trim() || '#f85149';
     const down = rootStyle.getPropertyValue('--color-down').trim() || '#3fb950';
     const noChange = '#8b949e';
+    const sansFont = rootStyle.getPropertyValue('--font-sans').trim()
+      || '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+    const monoFont = rootStyle.getPropertyValue('--font-mono').trim()
+      || '"JetBrains Mono", "Cascadia Code", Consolas, Menlo, monospace';
     // 多条均线配色。MA5/10/20/30/60/120 按顺序取前六个；分时均价线固定取第 2 个（与 MA10 同色），
     // 两张图的黄线含义对得上。前三个色槽同时服务于 VOL/BOLL/MACD/KDJ/RSI，保持不变。
     const lineColors = isDark
@@ -127,6 +131,8 @@ export function useChartCore(options: {
       up,
       down,
       noChange,
+      sansFont,
+      monoFont,
       lineColor: isDark ? '#58a6ff' : '#0969da',
       avgLineColor: lineColors[1],
       gridHColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.06)',
@@ -202,9 +208,19 @@ export function useChartCore(options: {
     };
   }
 
+  function tooltipMetrics() {
+    const width = options.chartRef.value?.clientWidth ?? 0;
+    const isNarrow = width > 0 && width < 460;
+    return {
+      tipSize: isNarrow ? 10 : 10.5,
+      tipGap: isNarrow ? 5 : 7,
+    };
+  }
+
   function applyChartStyles() {
     if (!chart.value) return;
     const c = themeColors();
+    const { tipSize, tipGap } = tooltipMetrics();
 
     chart.value.setStyles({
       grid: {
@@ -217,11 +233,23 @@ export function useChartCore(options: {
         bar: makeCandleBarStyle(c),
         area: { lineSize: 1.5, lineColor: '#58a6ff' },
         tooltip: {
+          offsetLeft: 6,
+          offsetTop: 3,
+          offsetRight: 6,
+          offsetBottom: 2,
           // 分时折线只画每分钟收盘价，图例报这一分钟的现价、相对昨收涨跌幅、均价和成交量。
           // 开高低收是 1 分钟 K 的字段，摆在这里会被读成当天的汇总价。
           // 均价并入这一行；指标自身那行在 useMinuteChart 里用空短名关掉。
           // 标题自带尾空格：klinecharts 把 title 和 value 直接拼在一起。
           legend: {
+            size: tipSize,
+            family: c.sansFont,
+            weight: 'normal',
+            color: c.tooltipText,
+            marginLeft: 0,
+            marginRight: tipGap,
+            marginTop: 1,
+            marginBottom: 1,
             template: ((data) => {
               const current = data.current as (KCLineData & { leadingPrice?: number; volume?: number }) | undefined;
               const precision = chart.value?.getSymbol()?.pricePrecision ?? 2;
@@ -266,9 +294,8 @@ export function useChartCore(options: {
             }) as CandleTooltipLegendsCustomCallback,
           },
           title: { show: false },
-          rect: { position: 'pointer', paddingLeft: 8, paddingTop: 4, paddingRight: 8, paddingBottom: 4, offsetLeft: 12, offsetTop: 8, offsetRight: 0, offsetBottom: 0, borderRadius: 4, borderSize: 0, backgroundColor: c.tooltipBg },
-          text: { size: 11, color: c.tooltipText, family: 'var(--font-sans)' },
-        } as any, // text 为遗留字段，不在 v10 CandleTooltipStyle 类型中
+          rect: { position: 'pointer', paddingLeft: 8, paddingTop: 4, paddingRight: 8, paddingBottom: 4, offsetLeft: 12, offsetTop: 8, offsetRight: 0, offsetBottom: 0, borderRadius: 4, borderSize: 0, color: c.tooltipBg },
+        },
         priceMark: {
           high: { show: false },
           low: { show: false },
@@ -282,27 +309,55 @@ export function useChartCore(options: {
         ],
         lines: c.lineColors.map(color => ({ style: 'solid', smooth: false, size: 1, color })),
         lastValueMark: { show: false },
-        tooltip: { show: true, labels: ['', '', '', '', '', '量', '额'], text: { size: 11, color: c.tooltipText } } as any, // labels/text 为遗留字段
+        tooltip: {
+          offsetLeft: 6,
+          offsetTop: 2,
+          offsetRight: 6,
+          offsetBottom: 2,
+          title: {
+            show: true,
+            showName: true,
+            showParams: false,
+            size: tipSize,
+            family: c.sansFont,
+            weight: 'normal',
+            color: c.tickColor,
+            marginLeft: 0,
+            marginRight: 6,
+            marginTop: 1,
+            marginBottom: 1,
+          },
+          legend: {
+            size: tipSize,
+            family: c.sansFont,
+            weight: 'normal',
+            color: c.tooltipText,
+            marginLeft: 0,
+            marginRight: tipGap,
+            marginTop: 1,
+            marginBottom: 1,
+          },
+        },
       },
       xAxis: {
         show: true,
         size: 'auto',
         axisLine: { show: true, color: c.axisColor, size: 1 },
         tickLine: { show: false },
-        tickText: { size: 10, color: c.tickColor, family: 'var(--font-sans)', marginStart: 0, marginEnd: 0 },
+        tickText: { size: 10, color: c.tickColor, family: c.sansFont, marginStart: 0, marginEnd: 0 },
       },
       yAxis: {
         show: true,
         size: 'auto',
         axisLine: { show: false },
         tickLine: { show: false },
-        tickText: { size: 10, color: c.tickColor, family: 'var(--font-sans)' },
+        tickText: { size: 10, color: c.tickColor, family: c.sansFont },
       },
       separator: { size: 1, color: c.separatorColor, fill: false, activeBackgroundColor: 'rgba(255,255,255,0.02)' },
       crosshair: {
         show: true,
-        horizontal: { show: true, line: { show: true, color: c.lineColor, size: 1 }, text: { show: true, size: 10, color: c.crosshairText, family: 'var(--font-mono)', backgroundColor: c.crosshairBg, paddingLeft: 4, paddingTop: 2, paddingRight: 4, paddingBottom: 2 } as any }, // backgroundColor 不在 StateTextStyle 中
-        vertical: { show: true, line: { show: true, color: c.lineColor, size: 1 }, text: { show: true, size: 10, color: c.crosshairText, family: 'var(--font-mono)', backgroundColor: c.crosshairBg, paddingLeft: 4, paddingTop: 2, paddingRight: 4, paddingBottom: 2 } as any },
+        horizontal: { show: true, line: { show: true, color: c.lineColor, size: 1 }, text: { show: true, size: 10, color: c.crosshairText, family: c.monoFont, backgroundColor: c.crosshairBg, paddingLeft: 4, paddingTop: 2, paddingRight: 4, paddingBottom: 2 } as any }, // backgroundColor 不在 StateTextStyle 中
+        vertical: { show: true, line: { show: true, color: c.lineColor, size: 1 }, text: { show: true, size: 10, color: c.crosshairText, family: c.monoFont, backgroundColor: c.crosshairBg, paddingLeft: 4, paddingTop: 2, paddingRight: 4, paddingBottom: 2 } as any },
       },
     });
   }
@@ -310,7 +365,7 @@ export function useChartCore(options: {
   function applyCandlestickStyles() {
     if (!chart.value) return;
     const c = themeColors();
-    const dateLabel = isMinuteK(currentPeriod.value) ? '时间' : '日期';
+    const { tipSize, tipGap } = tooltipMetrics();
 
     chart.value.setStyles({
       candle: {
@@ -318,27 +373,38 @@ export function useChartCore(options: {
         bar: makeCandleBarStyle(c),
         area: { lineSize: 1.5, lineColor: '#58a6ff' },
         tooltip: {
+          offsetLeft: 6,
+          offsetTop: 3,
+          offsetRight: 6,
+          offsetBottom: 2,
           legend: {
+            size: tipSize,
+            family: c.sansFont,
+            weight: 'normal',
+            color: c.tooltipText,
+            marginLeft: 0,
+            marginRight: tipGap,
+            marginTop: 1,
+            marginBottom: 1,
             template: [
-              { title: dateLabel, value: '{time}' },
+              { title: '', value: '{time}' },
               { title: '开', value: '{open}' },
               { title: '高', value: '{high}' },
               { title: '低', value: '{low}' },
               { title: '收', value: '{close}' },
-              { title: '涨跌幅', value: '{change}' },
+              { title: '幅', value: '{change}' },
               { title: '量', value: '{volume}' },
             ],
           },
           title: { show: false },
-          rect: { position: 'pointer', paddingLeft: 8, paddingTop: 4, paddingRight: 8, paddingBottom: 4, offsetLeft: 12, offsetTop: 8, offsetRight: 0, offsetBottom: 0, borderRadius: 4, borderSize: 0, backgroundColor: c.tooltipBg },
-          text: { size: 11, color: c.tooltipText, family: 'var(--font-sans)' },
-        } as any, // text 为遗留字段
+          rect: { position: 'pointer', paddingLeft: 8, paddingTop: 4, paddingRight: 8, paddingBottom: 4, offsetLeft: 12, offsetTop: 8, offsetRight: 0, offsetBottom: 0, borderRadius: 4, borderSize: 0, color: c.tooltipBg },
+        },
         priceMark: {
           // 可视范围内的最高/最低价标识：klinecharts 按当前视口重算，滚动、缩放后
           // 自动跟着换位置。颜色跟纵轴刻度一致，不借用涨跌色 —— 最高点不一定是
           // 上涨那根，染成红/绿会被误读成方向。
-          high: { show: true, color: c.tickColor, textSize: 10, textFamily: 'var(--font-sans)' },
-          low: { show: true, color: c.tickColor, textSize: 10, textFamily: 'var(--font-sans)' },
+          high: { show: true, color: c.tickColor, textSize: 10, textFamily: c.sansFont },
+          low: { show: true, color: c.tickColor, textSize: 10, textFamily: c.sansFont },
           last: { show: false, upColor: c.up, downColor: c.down, noChangeColor: c.noChange, extendTexts: [] },
         },
       },

@@ -10,11 +10,9 @@ import { formatCode, cnCategory, getQuotePrecision } from '@/utils/format';
 import {
   bestStrategyTrades,
   calcPositionPnlPct,
-  confidenceLabel,
+  formatDetailSignalStrip,
   formatSignedPct,
   isEligibleAShare,
-  regimeLabel,
-  signalTone,
   supportsPosition,
 } from '@/utils/strategyFormat';
 import { Wallet } from '@lucide/vue';
@@ -23,7 +21,8 @@ import MarketTag from '@/components/watchlist/MarketTag.vue';
 import PositionDialog from '@/components/watchlist/PositionDialog.vue';
 import StockSummary from './StockSummary.vue';
 import DepthPanel from './DepthPanel.vue';
-import MinuteChart from './MinuteChart.vue';
+import MinuteChart, { type MinuteRefState } from './MinuteChart.vue';
+import MinuteRefChips from './MinuteRefChips.vue';
 import KLineChart from './KLineChart.vue';
 import HistoricalMinuteDialog from './HistoricalMinuteDialog.vue';
 import ChartSwitcher from './ChartSwitcher.vue';
@@ -62,6 +61,14 @@ const positionPnlPct = computed(() =>
 const pricePrecision = computed(() =>
   getQuotePrecision(props.item.code, quote.value?.price ?? position.value?.cost_price),
 );
+const signalStrip = computed(() =>
+  isEligible.value && liveSignal.value
+    ? formatDetailSignalStrip(liveSignal.value, strategyProfile.value, {
+        hasHeaderPosition: Boolean(position.value),
+        precision: pricePrecision.value,
+      })
+    : null,
+);
 
 const { data: volumeCompare } = useVolumeCompare({
   code: computed(() => props.item.code),
@@ -74,11 +81,14 @@ const activeMainOverlay = ref<MainOverlayType>('MA');
 const showSignalMarkers = ref(true);
 const showPositionDialog = ref(false);
 const historicalSelection = ref<DailyBarSelection | null>(null);
+const minuteChartRef = ref<InstanceType<typeof MinuteChart> | null>(null);
+const minuteRefState = ref<MinuteRefState>({ nearbyMaItems: [], costDisplay: null });
 
 watch(
   () => [props.item.code, props.item.market] as const,
   ([code, market]) => {
     historicalSelection.value = null;
+    minuteRefState.value = { nearbyMaItems: [], costDisplay: null };
     if (isEligibleAShare(code, market)) {
       void strategyStore.fetchStockDetail(code, market);
     }
@@ -145,7 +155,16 @@ useEscapeKey(() => emit('close'));
               v-model="activeMainOverlay"
             />
           </div>
-          <div v-if="activePeriod !== 'minute'" class="chart-toolbar-group">
+          <MinuteRefChips
+            v-if="activePeriod === 'minute'"
+            compact
+            hide-in-range-cost
+            :nearby-ma-items="minuteRefState.nearbyMaItems"
+            :cost-display="minuteRefState.costDisplay"
+            @hover-ma="minuteChartRef?.setHoveredNearbyMa($event)"
+            @hover-cost="minuteChartRef?.setHoveredPositionCost($event)"
+          />
+          <div v-else class="chart-toolbar-group">
             <button
               v-if="activePeriod === 'daily' && isEligible"
               type="button"
@@ -162,38 +181,30 @@ useEscapeKey(() => emit('close'));
           </div>
         </div>
 
-        <!-- 实时策略信号依据条（仅 A 股个股；ETF/指数自动隐藏） -->
+        <!-- 实时策略信号依据条（仅 A 股个股；ETF/指数自动隐藏；去重顶栏持仓与复读理由） -->
         <div
-          v-if="isEligible && liveSignal"
+          v-if="signalStrip"
           class="detail-signal-strip tabular-nums"
-          :class="`sig-${signalTone(liveSignal.kind)}`"
+          :class="`sig-${signalStrip.tone}`"
+          :title="signalStrip.fullTitle"
         >
-          <span class="ds-badge">{{ liveSignal.badge_text }}</span>
-          <span class="ds-meta">
-            {{ liveSignal.strategy_name }} · {{ confidenceLabel(liveSignal.confidence) }}
-            <template v-if="liveSignal.win_rate > 0">
-              · 胜率 {{ liveSignal.win_rate.toFixed(0) }}%
-              <template v-if="strategyProfile && strategyProfile.oos_trade_count > 0">
-                (样本外 {{ liveSignal.oos_win_rate.toFixed(0) }}%)
-              </template>
-            </template>
-            · 大盘{{ regimeLabel(liveSignal.market_regime) }}
-          </span>
-          <span class="ds-reason" :title="liveSignal.reason">{{ liveSignal.reason }}</span>
-          <span class="ds-levels">
-            <span v-if="position && liveSignal.position_pnl_pct != null" :class="liveSignal.position_pnl_pct >= 0 ? 'up' : 'down'">
-              持仓 {{ formatSignedPct(liveSignal.position_pnl_pct, 1) }}
-            </span>
-            <span v-if="liveSignal.stop_loss_price != null">止损 {{ liveSignal.stop_loss_price.toFixed(2) }}</span>
-            <span v-if="liveSignal.target_price != null">目标 {{ liveSignal.target_price.toFixed(2) }}</span>
-          </span>
-          <button
-            type="button"
-            class="ds-action"
-            @click="showPositionDialog = true"
+          <span class="ds-badge">{{ signalStrip.badge }}</span>
+          <span class="ds-meta">{{ signalStrip.meta }}</span>
+          <span v-if="signalStrip.reason" class="ds-reason">{{ signalStrip.reason }}</span>
+          <span v-else class="ds-spacer" aria-hidden="true" />
+          <span
+            v-if="signalStrip.positionPnlText || signalStrip.stopLossText || signalStrip.targetText"
+            class="ds-levels"
           >
-            {{ position ? '编辑持仓' : '设置持仓' }}
-          </button>
+            <span
+              v-if="signalStrip.positionPnlText"
+              :class="signalStrip.positionPnlTone"
+            >
+              持仓 {{ signalStrip.positionPnlText }}
+            </span>
+            <span v-if="signalStrip.stopLossText">止损 {{ signalStrip.stopLossText }}</span>
+            <span v-if="signalStrip.targetText">目标 {{ signalStrip.targetText }}</span>
+          </span>
           <button
             v-if="openStrategyPage"
             type="button"
@@ -206,12 +217,16 @@ useEscapeKey(() => emit('close'));
 
         <MinuteChart
           v-if="activePeriod === 'minute'"
+          ref="minuteChartRef"
           :code="item.code"
           :market="item.market"
           :name="item.name"
           :prev-close="quote ? quote.price - quote.change : undefined"
           :volume-compare="volumeCompare"
           :position-cost="position?.cost_price ?? null"
+          hide-ref-bar
+          hide-in-range-cost
+          @ref-state="minuteRefState = $event"
         />
         <KLineChart
           v-else
@@ -444,6 +459,10 @@ useEscapeKey(() => emit('close'));
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ds-spacer {
+  flex: 1;
+  min-width: 0;
+}
 .ds-levels {
   flex-shrink: 0;
   display: inline-flex;
@@ -471,6 +490,12 @@ useEscapeKey(() => emit('close'));
   border-color: var(--color-accent);
   color: var(--color-accent);
   background: var(--color-accent-dim);
+}
+
+@media (max-width: 1180px) {
+  .kline-hint {
+    display: none;
+  }
 }
 
 /* 矮视口（1080p @150% 全屏约 720px）收紧留白，把空间让给图表 */

@@ -321,7 +321,7 @@ describe('useChart 切股丢弃旧请求', () => {
 
     const createIndicator = (mocks.chart as Record<string, ReturnType<typeof vi.fn>>).createIndicator;
     expect(createIndicator).toHaveBeenCalledWith(
-      { name: 'MA', calcParams: [5, 10, 20, 30, 60, 120], paneId: 'candle_pane' },
+      { name: 'MA', shortName: '', calcParams: [5, 10, 20, 30, 60, 120], paneId: 'candle_pane' },
       true,
     );
   });
