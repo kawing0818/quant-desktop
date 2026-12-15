@@ -40,12 +40,6 @@ const groupSignalMap = computed<Map<number, GroupSignalSummary>>(() => {
   return map;
 });
 
-function groupTabTitle(g: WatchGroup): string {
-  const sum = groupSignalMap.value.get(g.id);
-  const sigPart = sum && sum.actionableCount > 0 ? ` · ${sum.tooltip}` : '';
-  return `${g.name}${sigPart}（拖动调序，双击重命名，右键更多操作）`;
-}
-
 function handleSelectGroup(id: number) {
   watchlist.activeGroupId = id;
   emit('selectGroup', id);
@@ -475,7 +469,6 @@ watch(
                   'drop-before': overIndex === i && !dropAfter,
                   'drop-after': overIndex === i && dropAfter,
                 }"
-                :title="groupTabTitle(g)"
                 @click="handleSelectGroup(g.id)"
                 @dblclick="startRename(g)"
                 @contextmenu="handleContextMenu($event, g)"

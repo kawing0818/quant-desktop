@@ -439,9 +439,61 @@ describe('派生配置的解析与兜底', () => {
     expect(store.marketOverviewVisible).toBe(false);
     expect(store.tickerVisible).toBe(false);
     expect(store.tickerTransparent).toBe(true);
+    expect(store.tickerPlateMode).toBe('clear');
     expect(store.tickerClickWakes).toBe(false);
     // 点击唤醒默认开 —— 这是行情条一直以来的行为
     expect((await load({})).tickerClickWakes).toBe(true);
+  });
+
+  it('底板模式缺键按旧透明开关回退，新键优先，写入时同步旧键', async () => {
+    expect((await load({})).tickerPlateMode).toBe('solid');
+    expect((await load({})).tickerPlateOpacity).toBe(60);
+    expect((await load({})).tickerTransparent).toBe(false);
+
+    const legacy = await load({ ticker_transparent: '1' });
+    expect(legacy.tickerPlateMode).toBe('clear');
+    expect(legacy.tickerTransparent).toBe(true);
+
+    const mixed = await load({
+      ticker_transparent: '1',
+      ticker_plate_mode: 'translucent',
+      ticker_plate_opacity: '45',
+    });
+    expect(mixed.tickerPlateMode).toBe('translucent');
+    expect(mixed.tickerTransparent).toBe(false);
+    expect(mixed.tickerPlateOpacity).toBe(45);
+
+    expect((await load({ ticker_plate_mode: 'bogus' })).tickerPlateMode).toBe('solid');
+    expect((await load({ ticker_plate_mode: 'bogus', ticker_transparent: '1' })).tickerPlateMode).toBe('clear');
+    expect((await load({ ticker_plate_opacity: '10' })).tickerPlateOpacity).toBe(30);
+    expect((await load({ ticker_plate_opacity: '99' })).tickerPlateOpacity).toBe(90);
+    expect((await load({ ticker_plate_opacity: 'bogus' })).tickerPlateOpacity).toBe(60);
+
+    const store = await load({ ticker_transparent: '0' });
+    invokeMock.mockResolvedValue(undefined);
+    emitMock.mockClear();
+
+    await store.setTickerPlateMode('solid');
+    expect(store.tickerPlateMode).toBe('solid');
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', { key: 'ticker_plate_mode', value: 'solid' });
+    expect(invokeMock).not.toHaveBeenCalledWith('set_setting', { key: 'ticker_transparent', value: '0' });
+
+    await store.setTickerPlateMode('clear');
+    expect(store.tickerPlateMode).toBe('clear');
+    expect(store.tickerTransparent).toBe(true);
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', { key: 'ticker_transparent', value: '1' });
+
+    await store.setTickerPlateMode('translucent');
+    expect(store.tickerPlateMode).toBe('translucent');
+    expect(store.tickerTransparent).toBe(false);
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', { key: 'ticker_transparent', value: '0' });
+
+    await store.setTickerPlateOpacity(44.2);
+    expect(store.tickerPlateOpacity).toBe(44);
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', { key: 'ticker_plate_opacity', value: '44' });
+
+    await store.setTickerPlateOpacity(5);
+    expect(store.tickerPlateOpacity).toBe(30);
   });
 
   it('color_scheme 只认 cn/us，其余退回 cn', async () => {

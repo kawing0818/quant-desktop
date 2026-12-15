@@ -101,13 +101,18 @@ const sparklinePlaceholderStyle = {
 };
 
 /**
- * 透明背景是窗口级的视觉效果，而底板画在 #app 上（见 ticker.html），
- * 不在 Vue 组件里 —— 所以开关要落到 document.body 的 class 上。
+ * 底板画在 #app 上（见 ticker.html），不在 Vue 组件里。
+ * 全透明去掉底板、圆角和阴影；半透明只换背景色，圆角和阴影留在样式表里。
  */
 watch(
-  () => settings.tickerTransparent,
-  (v) => {
-    document.body.classList.toggle('ticker-transparent', v);
+  [() => settings.tickerPlateMode, () => settings.tickerPlateOpacity],
+  ([mode, opacity]) => {
+    document.body.classList.toggle('ticker-transparent', mode === 'clear');
+    document.body.classList.toggle('ticker-translucent', mode === 'translucent');
+    document.documentElement.style.setProperty(
+      '--ticker-plate-bg',
+      `color-mix(in srgb, var(--color-surface-1) ${opacity}%, transparent)`,
+    );
   },
   { immediate: true },
 );
@@ -358,12 +363,6 @@ function dismissAlertBanner() {
 
 function isRecentAlertItem(item: TickerEntry): boolean {
   return item.kind === 'stock' && recentAlertKeys.value.has(`${item.market}:${item.code}`);
-}
-
-function groupTooltipOf(gId: number, gName: string): string {
-  const sum = groupSignalMap.value.get(gId);
-  if (!sum || sum.actionableCount === 0) return gName;
-  return `${gName} · ${sum.tooltip}`;
 }
 
 function stockGroupsTitle(item: TickerEntry): string | undefined {
@@ -1155,7 +1154,6 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
               class="ticker-group-tab"
               :class="{ active: activeGroupId === g.id }"
               :aria-selected="activeGroupId === g.id"
-              :title="groupTooltipOf(g.id, g.name)"
               @mousedown.stop
               @click.stop="selectGroup(g.id)"
             >

@@ -26,8 +26,11 @@ import {
   parseTickerChartEnabled,
   parseTickerChartStyle,
   parseTickerNearbyMaThreshold,
+  parseTickerPlateMode,
   parseTickerSignalMode,
   parseTickerSignalAlertMode,
+  clampTickerPlateOpacity,
+  TICKER_PLATE_OPACITY_DEFAULT,
 } from './prefs';
 
 describe('parseTickerSignalMode', () => {
@@ -240,6 +243,33 @@ describe('parseTickerChartEnabled', () => {
     expect(parseTickerChartEnabled(undefined)).toBe(false);
     expect(parseTickerChartEnabled('')).toBe(false);
     expect(parseTickerChartEnabled('bogus')).toBe(false);
+  });
+});
+
+describe('parseTickerPlateMode / clampTickerPlateOpacity', () => {
+  it('缺键按旧开关回退：开过透明是全透明，其余是不透明', () => {
+    expect(parseTickerPlateMode(undefined, false)).toBe('solid');
+    expect(parseTickerPlateMode(undefined, true)).toBe('clear');
+    expect(parseTickerPlateMode('', true)).toBe('clear');
+    expect(parseTickerPlateMode('bogus', false)).toBe('solid');
+    expect(parseTickerPlateMode('bogus', true)).toBe('clear');
+  });
+
+  it('合法的新键盖过旧开关', () => {
+    expect(parseTickerPlateMode('solid', true)).toBe('solid');
+    expect(parseTickerPlateMode('translucent', true)).toBe('translucent');
+    expect(parseTickerPlateMode('clear', false)).toBe('clear');
+  });
+
+  it('不透明度夹在 30–90，非法值退回 60', () => {
+    expect(clampTickerPlateOpacity(60)).toBe(60);
+    expect(clampTickerPlateOpacity(30)).toBe(30);
+    expect(clampTickerPlateOpacity(90)).toBe(90);
+    expect(clampTickerPlateOpacity(29)).toBe(30);
+    expect(clampTickerPlateOpacity(91)).toBe(90);
+    expect(clampTickerPlateOpacity(44.6)).toBe(45);
+    expect(clampTickerPlateOpacity(Number.NaN)).toBe(TICKER_PLATE_OPACITY_DEFAULT);
+    expect(clampTickerPlateOpacity(Number.POSITIVE_INFINITY)).toBe(TICKER_PLATE_OPACITY_DEFAULT);
   });
 });
 

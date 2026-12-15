@@ -30,6 +30,14 @@ pub mod keys {
     pub const SECTOR_TOP_N: &str = "sector_top_n";
     pub const TICKER_VISIBLE: &str = "ticker_visible";
     pub const TICKER_TRANSPARENT: &str = "ticker_transparent";
+    /// 行情条底板：`solid` 实心 / `translucent` 半透明 / `clear` 无底板。
+    ///
+    /// 故意不进 `DEFAULT_SETTINGS`。缺键时前端按 `ticker_transparent` 回退
+    /// （`"1"` = 全透明，其余 = 不透明）。写上默认 `solid` 的话，老用户下次启动
+    /// 会被补上这个键，回退不再发生，已经打开的透明背景会变回实心。
+    pub const TICKER_PLATE_MODE: &str = "ticker_plate_mode";
+    /// 半透明底板的不透明度（百分数）。界面夹在 30–90，默认 60。只在 `translucent` 时使用。
+    pub const TICKER_PLATE_OPACITY: &str = "ticker_plate_opacity";
     /// 点击行情条是否唤醒主窗口。默认开；关闭后点击只是纯展示，不叫出主界面。
     pub const TICKER_CLICK_WAKES: &str = "ticker_click_wakes";
     pub const TICKER_ITEMS_PER_PAGE: &str = "ticker_items_per_page";
@@ -451,6 +459,8 @@ impl Database {
         (keys::SECTOR_TOP_N, "5"),
         // 行情条
         (keys::TICKER_TRANSPARENT, "0"),
+        // 半透明底板的浓度。模式键 ticker_plate_mode 不在这张表里，见该键的注释。
+        (keys::TICKER_PLATE_OPACITY, "60"),
         (keys::TICKER_CLICK_WAKES, "1"),
         (keys::TICKER_ITEMS_PER_PAGE, "2"),
         // 轮播间隔（秒）。默认 3s 是行情条一直以来的节奏；前端 clamp 到 1–60，
@@ -2258,6 +2268,7 @@ mod tests {
                 "market_overview_visible",
                 "sector_top_n",
                 "ticker_transparent",
+                "ticker_plate_opacity",
                 "ticker_click_wakes",
                 "ticker_items_per_page",
                 "ticker_rotate_seconds",
@@ -2307,6 +2318,29 @@ mod tests {
         );
     }
 
+    /// 底板模式缺键才表示「还没选过，按旧的 ticker_transparent 回退」。
+    /// 写进默认值会在下次启动补上 `solid`，把已经打开透明背景的老用户盖回实心。
+    #[test]
+    fn ticker_plate_mode_is_not_a_default() {
+        assert!(
+            !Database::DEFAULT_SETTINGS
+                .iter()
+                .any(|(k, _)| *k == keys::TICKER_PLATE_MODE),
+            "把 {} 写进默认值会盖掉老用户的透明背景",
+            keys::TICKER_PLATE_MODE
+        );
+    }
+
+    #[test]
+    fn ticker_plate_opacity_defaults_to_sixty() {
+        let v = Database::DEFAULT_SETTINGS
+            .iter()
+            .find(|(k, _)| *k == keys::TICKER_PLATE_OPACITY)
+            .map(|(_, v)| *v)
+            .expect("ticker_plate_opacity 应在默认值表里");
+        assert_eq!(v, "60");
+    }
+
     /// 布尔型默认值必须是 "0"/"1"。
     ///
     /// 前端 `parseBool`（src/utils/prefs.ts）只认这两个值，其余一律退回 fallback。
@@ -2345,6 +2379,7 @@ mod tests {
             keys::SECTOR_TOP_N,
             keys::TICKER_ITEMS_PER_PAGE,
             keys::TICKER_ROTATE_SECONDS,
+            keys::TICKER_PLATE_OPACITY,
             keys::TICKER_NEARBY_MA_THRESHOLD,
         ] {
             let v = Database::DEFAULT_SETTINGS

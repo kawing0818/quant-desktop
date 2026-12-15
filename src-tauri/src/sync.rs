@@ -19,6 +19,8 @@ pub const SYNCABLE_SETTING_KEYS: &[&str] = &[
     keys::MARKET_OVERVIEW_VISIBLE,
     keys::SECTOR_TOP_N,
     keys::TICKER_TRANSPARENT,
+    keys::TICKER_PLATE_MODE,
+    keys::TICKER_PLATE_OPACITY,
     keys::TICKER_CLICK_WAKES,
     keys::TICKER_ITEMS_PER_PAGE,
     keys::TICKER_ROTATE_SECONDS,

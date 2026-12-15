@@ -127,6 +127,46 @@ export function parseTickerChartStyle(raw: string | undefined): TickerChartStyle
 }
 
 /**
+ * 行情条底板。
+ *
+ * `solid` 实心；`translucent` 只淡化底板（圆角和细边还在，文字保持实色）；
+ * `clear` 去掉底板、圆角和阴影，只留文字。半透明不是「把全透明淡一点」：
+ * 全透明若只改 background、留下阴影，字周围会有一圈脏边。
+ */
+export const TICKER_PLATE_MODES = ['solid', 'translucent', 'clear'] as const;
+export type TickerPlateMode = (typeof TICKER_PLATE_MODES)[number];
+
+/** 半透明档的不透明度。低于 30% 底板帮不上阅读，高于 90% 与实心几乎分不出来。 */
+export const TICKER_PLATE_OPACITY_MIN = 30;
+export const TICKER_PLATE_OPACITY_MAX = 90;
+export const TICKER_PLATE_OPACITY_DEFAULT = 60;
+
+/**
+ * 底板模式。新键优先；缺键或坏值时看旧开关 `ticker_transparent`。
+ *
+ * 缺键不能当成 `solid` 再写回库：老用户开过透明的话，升级后第一次启动若被补上
+ * `solid`，这个回退就再也走不到，透明背景会变回实心。
+ */
+export function parseTickerPlateMode(
+  raw: string | undefined,
+  legacyTransparent: boolean,
+): TickerPlateMode {
+  if ((TICKER_PLATE_MODES as readonly string[]).includes(raw ?? '')) {
+    return raw as TickerPlateMode;
+  }
+  return legacyTransparent ? 'clear' : 'solid';
+}
+
+/** 非法值退回 60，而不是贴到下限：设置被改坏时停在默认半透明，而不是突然变成一块很淡的底板。 */
+export function clampTickerPlateOpacity(n: number): number {
+  if (!Number.isFinite(n)) return TICKER_PLATE_OPACITY_DEFAULT;
+  return Math.min(
+    Math.max(Math.round(n), TICKER_PLATE_OPACITY_MIN),
+    TICKER_PLATE_OPACITY_MAX,
+  );
+}
+
+/**
  * 行情条最近日线均线显示模式：
  * - `off`：关闭（默认，不拉取日 K）
  * - `nearby`：仅当标的距离最近均线进入阈值内时展开警示行

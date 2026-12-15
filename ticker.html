@@ -35,18 +35,29 @@
       box-shadow: 0 2px 12px rgba(0, 0, 0, 0.10), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
     }
     /*
-      设置页「透明背景」开启时由 TickerBar 挂上这个 class。
+      全透明（body.ticker-transparent）：TickerBar 在底板模式为 clear 时挂上。
 
       底板、圆角、阴影必须一起去掉：只把 background 改成 transparent 的话，
       半透明阴影会留在字周围，看起来是一圈脏边。窗口本身在 tauri.conf.json 里
       已经开了 transparent: true，否则 webview 会画一层不透明底，这里怎么改
       都透不过去。
+
+      半透明（body.ticker-translucent）是另一档：圆角和阴影留着，只把底板
+      掺进透明。文字不跟着淡 —— 淡的是 #app 的 background，不是整窗 opacity。
+      --ticker-plate-bg 由 TickerBar 写成带具体百分比的 color-mix，这样主题色
+      仍走 --color-surface-1，不用在 JS 里解析当前是深色还是浅色。
     */
     body.ticker-transparent #app,
     [data-theme="light"] body.ticker-transparent #app {
       background: transparent;
       border-radius: 0;
       box-shadow: none;
+    }
+    body.ticker-translucent #app {
+      background: var(--ticker-plate-bg, color-mix(in srgb, var(--color-surface-1, #161b22) 60%, transparent));
+    }
+    [data-theme="light"] body.ticker-translucent #app {
+      background: var(--ticker-plate-bg, color-mix(in srgb, var(--color-surface-1, #f6f8fa) 60%, transparent));
     }
   </style>
 </head>

@@ -15,17 +15,21 @@ import {
   parseTickerChartStyle,
   parseTickerNearbyMaMode,
   parseTickerNearbyMaThreshold,
+  parseTickerPlateMode,
   parseTickerSignalMode,
   parseTickerSignalAlertMode,
   clampTopN,
   clampTickerItems,
   clampTickerRotate,
   clampTickerNearbyMaThreshold,
+  clampTickerPlateOpacity,
+  TICKER_PLATE_OPACITY_DEFAULT,
   type ColumnKey,
   type DefaultSort,
   type ThemeMode,
   type TickerChartStyle,
   type TickerNearbyMaMode,
+  type TickerPlateMode,
   type TickerSignalMode,
   type TickerSignalAlertMode,
 } from '@/utils/prefs';
@@ -108,8 +112,24 @@ export const useSettingsStore = defineStore('settings', () => {
 
   const tickerVisible = computed(() => parseBool(settings.value['ticker_visible'], true));
 
-  const tickerTransparent = computed(() =>
-    parseBool(settings.value['ticker_transparent'], false));
+  /**
+   * 底板模式。缺 `ticker_plate_mode` 时按旧开关回退，见 `parseTickerPlateMode`。
+   * 全透明才是 `tickerTransparent`；半透明底板还在，不能走那套去掉圆角和阴影的样式。
+   */
+  const tickerPlateMode = computed<TickerPlateMode>(() =>
+    parseTickerPlateMode(
+      settings.value['ticker_plate_mode'],
+      parseBool(settings.value['ticker_transparent'], false),
+    ));
+
+  const tickerPlateOpacity = computed(() =>
+    parseCount(
+      settings.value['ticker_plate_opacity'],
+      TICKER_PLATE_OPACITY_DEFAULT,
+      clampTickerPlateOpacity,
+    ));
+
+  const tickerTransparent = computed(() => tickerPlateMode.value === 'clear');
 
   /** 点击行情条是否唤醒主界面。默认开 —— 这是它一直以来的行为。 */
   const tickerClickWakes = computed(() =>
@@ -295,8 +315,18 @@ export const useSettingsStore = defineStore('settings', () => {
     }
   }
 
-  async function setTickerTransparent(v: boolean) {
-    await setSetting('ticker_transparent', v ? '1' : '0');
+  async function setTickerPlateMode(mode: TickerPlateMode) {
+    await setSetting('ticker_plate_mode', mode);
+    // 旧键只表达「全透明 / 不是」。半透明与不透明都写成 0：
+    // 老版本读到的是实心底板，不会把半透明误当成去掉底板。
+    const legacy = mode === 'clear' ? '1' : '0';
+    if (settings.value['ticker_transparent'] !== legacy) {
+      await setSetting('ticker_transparent', legacy);
+    }
+  }
+
+  async function setTickerPlateOpacity(n: number) {
+    await setSetting('ticker_plate_opacity', String(clampTickerPlateOpacity(n)));
   }
 
   async function setTickerClickWakes(v: boolean) {
@@ -532,7 +562,8 @@ export const useSettingsStore = defineStore('settings', () => {
     settings, datasources, indexPool, activeDatasource, theme, themeMode, autoLaunch,
     isPortable, isStoreBuild, loaded, updaterAvailable, error, bossKeyError, tickerHotkeyError,
     // 派生配置
-    silentStart, indexCodes, marketOverviewVisible, sectorTopN, tickerVisible, tickerTransparent,
+    silentStart, indexCodes, marketOverviewVisible, sectorTopN, tickerVisible,
+    tickerPlateMode, tickerPlateOpacity, tickerTransparent,
     tickerClickWakes,
     tickerItemsPerPage, tickerChartEnabled, tickerChartStyle, watchlistColumns, watchlistDefaultSort,
     tickerKeepInScreen, tickerRotateSeconds, tickerHotkey,
@@ -543,7 +574,7 @@ export const useSettingsStore = defineStore('settings', () => {
     fetchSettings, setSetting, switchDatasource, setThemeMode, toggleAutoLaunch,
     applyColorScheme, applyRemoteSetting,
     setSilentStart, setIndexCodes, setMarketOverviewVisible, setSectorTopN, setTickerVisible,
-    setTickerTransparent, setTickerClickWakes, setTickerItemsPerPage, setTickerChartEnabled,
+    setTickerPlateMode, setTickerPlateOpacity, setTickerClickWakes, setTickerItemsPerPage, setTickerChartEnabled,
     setTickerRotateSeconds,
     setTickerChartStyle, setTickerKeepInScreen, setTickerHotkey,
     setTickerShowIndices, setTickerActiveGroupId, setTickerShowOverview, setTickerHoverDetail, setTickerHoverDetailDual, setTickerShowTurnoverDelta,

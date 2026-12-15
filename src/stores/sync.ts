@@ -19,6 +19,8 @@ export const SYNCABLE_SETTING_KEYS: ReadonlySet<string> = new Set([
   'market_overview_visible',
   'sector_top_n',
   'ticker_transparent',
+  'ticker_plate_mode',
+  'ticker_plate_opacity',
   'ticker_click_wakes',
   'ticker_items_per_page',
   'ticker_rotate_seconds',

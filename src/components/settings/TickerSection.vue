@@ -1,18 +1,22 @@
 <script setup lang="ts">
 // 行情条：显示开关、快捷键、顶部固定指数与概览、外观、自选区最大显示条数。
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue';
 import { useSettingsStore } from '@/stores/settings';
 import {
   clampTickerItems,
   clampTickerNearbyMaThreshold,
+  clampTickerPlateOpacity,
   TICKER_ITEMS_MAX,
   TICKER_ITEMS_MIN,
   TICKER_ITEMS_PRESET_MAX,
   TICKER_NEARBY_MA_THRESHOLD_MAX,
   TICKER_NEARBY_MA_THRESHOLD_MIN,
   TICKER_NEARBY_MA_THRESHOLD_PRESETS,
+  TICKER_PLATE_OPACITY_MAX,
+  TICKER_PLATE_OPACITY_MIN,
   type TickerChartStyle,
   type TickerNearbyMaMode,
+  type TickerPlateMode,
   type TickerSignalAlertMode,
   type TickerSignalMode,
 } from '@/utils/prefs';
@@ -30,6 +34,57 @@ import { NSwitch } from 'naive-ui';
 import { CircleAlert, X, Zap } from '@lucide/vue';
 
 const settings = useSettingsStore();
+
+const plateModeOptions: { value: TickerPlateMode; label: string }[] = [
+  { value: 'solid', label: '不透明' },
+  { value: 'translucent', label: '半透明' },
+  { value: 'clear', label: '全透明' },
+];
+
+// 滑条拖动时先改本地，预览立刻跟着走；落库去抖，避免每个像素都写一次 SQLite。
+const plateOpacityDraft = ref(settings.tickerPlateOpacity);
+let plateOpacityTimer: ReturnType<typeof setTimeout> | undefined;
+
+watch(
+  () => settings.tickerPlateOpacity,
+  (n) => {
+    if (plateOpacityTimer !== undefined) return;
+    plateOpacityDraft.value = n;
+  },
+);
+
+function persistPlateOpacity() {
+  const n = plateOpacityDraft.value;
+  if (n !== settings.tickerPlateOpacity) void settings.setTickerPlateOpacity(n);
+}
+
+function commitPlateOpacity() {
+  if (plateOpacityTimer !== undefined) {
+    clearTimeout(plateOpacityTimer);
+    plateOpacityTimer = undefined;
+  }
+  persistPlateOpacity();
+}
+
+function onPlateOpacityInput(event: Event) {
+  const n = clampTickerPlateOpacity(Number((event.target as HTMLInputElement).value));
+  plateOpacityDraft.value = n;
+  if (plateOpacityTimer !== undefined) clearTimeout(plateOpacityTimer);
+  plateOpacityTimer = setTimeout(() => {
+    plateOpacityTimer = undefined;
+    persistPlateOpacity();
+  }, 150);
+}
+
+onBeforeUnmount(commitPlateOpacity);
+onDeactivated(commitPlateOpacity);
+
+const previewPlateStyle = computed(() => {
+  if (settings.tickerPlateMode !== 'translucent') return undefined;
+  return {
+    background: `color-mix(in srgb, var(--color-surface-1) ${plateOpacityDraft.value}%, transparent)`,
+  };
+});
 
 /** 画法。默认带 x 轴线与刻度 —— 格子很小时「横轴是一整天」需要一条轴来说明。 */
 const chartStyleOptions: { value: TickerChartStyle; label: string }[] = [
@@ -437,15 +492,38 @@ function rowTone(pct: string): 'up' | 'down' {
         </SettingsRow>
 
         <SettingsRow
-          title="透明背景"
-          description="开启后去掉圆角底板与阴影，只留文字浮在桌面上"
+          title="背景透明度"
+          description="不透明是实心底板。半透明只淡化底板，文字保持实色，圆角还在。全透明去掉底板、圆角与阴影，只留文字浮在桌面上"
         >
-          <NSwitch
-            size="small"
-            :value="settings.tickerTransparent"
-            aria-label="行情条透明背景"
-            @update:value="settings.setTickerTransparent($event)"
+          <SegmentedControl
+            :model-value="settings.tickerPlateMode"
+            :options="plateModeOptions"
+            label="行情条背景透明度"
+            @update:model-value="settings.setTickerPlateMode($event)"
           />
+        </SettingsRow>
+
+        <SettingsRow
+          v-if="settings.tickerPlateMode === 'translucent'"
+          title="底板不透明度"
+          description="可在 30% 到 90% 之间调节。再淡底板就几乎看不见，不如直接选全透明"
+        >
+          <input
+            class="plate-slider"
+            type="range"
+            :min="TICKER_PLATE_OPACITY_MIN"
+            :max="TICKER_PLATE_OPACITY_MAX"
+            step="1"
+            :value="plateOpacityDraft"
+            aria-label="底板不透明度"
+            :aria-valuemin="TICKER_PLATE_OPACITY_MIN"
+            :aria-valuemax="TICKER_PLATE_OPACITY_MAX"
+            :aria-valuenow="plateOpacityDraft"
+            :aria-valuetext="`${plateOpacityDraft}%`"
+            @input="onPlateOpacityInput"
+            @change="commitPlateOpacity"
+          />
+          <span class="plate-opacity-value tabular-nums">{{ plateOpacityDraft }}%</span>
         </SettingsRow>
 
         <SettingsRow
@@ -525,7 +603,7 @@ function rowTone(pct: string): 'up' | 'down' {
       <!-- 实景观感预览：按「市场概览 → 固定指数 → 分组切换栏 → 自选列表」分层展示 -->
       <div class="preview-wrap">
         <div class="preview" :class="{ transparent: settings.tickerTransparent }">
-          <div class="preview-pill" :class="{ bare: settings.tickerTransparent }">
+          <div class="preview-pill" :class="{ bare: settings.tickerTransparent }" :style="previewPlateStyle">
             <div
               v-if="settings.tickerSignalAlertMode !== 'off'"
               class="preview-alert-banner tabular-nums"
@@ -1182,5 +1260,19 @@ function rowTone(pct: string): 'up' | 'down' {
 .preview-signal-row.sig-strong .sig-right {
   color: var(--sig-color);
   font-weight: var(--font-weight-semibold);
+}
+.plate-slider {
+  width: 120px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--color-accent);
+  cursor: pointer;
+}
+.plate-opacity-value {
+  min-width: 2.6em;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  text-align: right;
 }
 </style>
