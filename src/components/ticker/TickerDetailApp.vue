@@ -105,13 +105,16 @@ const minuteRefState = ref<MinuteRefState>({ nearbyMaItems: [], costDisplay: nul
 const historicalSelection = ref<DailyBarSelection | null>(null);
 const showPositionDialog = ref(false);
 const positionDialogTarget = ref<{ code: string; market: string; name: string } | null>(null);
+const pointerOverPopover = ref(false);
 
 watch(
-  () => [target.value?.code, target.value?.market, visible.value],
-  () => {
+  () => [target.value?.code, target.value?.market, visible.value] as const,
+  ([, , isVis], prev) => {
     historicalSelection.value = null;
     minuteRefState.value = { nearbyMaItems: [], costDisplay: null };
-    if (!visible.value) {
+    // 只在浮窗从可见变为隐藏时关编辑框。目标事件到达时可见性可能还是 false，
+    // 这里若无条件关掉，点击持仓行和右键「编辑持仓成本」都会马上被清掉。
+    if (prev?.[2] && !isVis) {
       showPositionDialog.value = false;
     }
   },
@@ -225,9 +228,30 @@ const signalStrip = computed(() =>
 function openPositionDialog(explicit?: { code: string; market: string; name: string }) {
   const t = explicit ?? target.value;
   if (!t || !supportsPosition(t.code, t.market)) return;
+  // 钉住后，行情条因浮窗抢焦点产生的 mouseleave 不能把编辑框收掉。
+  void invoke('set_ticker_detail_position_hold', { hold: true }).catch(() => {});
   void invoke('cancel_hide_ticker_detail').catch(() => {});
   positionDialogTarget.value = { code: t.code, market: t.market, name: t.name };
   showPositionDialog.value = true;
+}
+
+watch(showPositionDialog, (open, wasOpen) => {
+  if (wasOpen && !open) {
+    void releasePositionHold();
+  }
+});
+
+async function releasePositionHold() {
+  try {
+    await invoke('set_ticker_detail_position_hold', { hold: false });
+  } catch (e) {
+    console.warn('[TickerDetailApp] release position hold failed:', e);
+    return;
+  }
+  // 松开会安排一次悬停隐藏。指针还在浮窗里就取消，让图表留到真正移出。
+  if (pointerOverPopover.value) {
+    void invoke('cancel_hide_ticker_detail').catch(() => {});
+  }
 }
 
 watch(
@@ -272,10 +296,12 @@ watch(isDualMode, (dual) => {
 });
 
 function onMouseEnter() {
+  pointerOverPopover.value = true;
   void invoke('cancel_hide_ticker_detail').catch(() => {});
 }
 
 function onMouseLeave() {
+  pointerOverPopover.value = false;
   if (
     Date.now() < ignoreLeaveUntil ||
     historicalSelection.value !== null ||

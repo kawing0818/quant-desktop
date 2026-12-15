@@ -108,6 +108,12 @@ pub fn hide_ticker_detail_now(app: tauri::AppHandle) {
     crate::hide_ticker_detail_now(&app);
 }
 
+/// 持仓成本编辑框开关钉住。松开后按悬停延迟收起，避免编辑过程中被行情条的 mouseleave 收掉。
+#[tauri::command]
+pub fn set_ticker_detail_position_hold(app: tauri::AppHandle, hold: bool) {
+    crate::set_ticker_detail_position_hold(&app, hold);
+}
+
 /// 浮窗首次挂载后主动拉取当前目标与可见状态，消除懒创建时的事件竞态。
 /// 若初始目标带 `open_position = true`，拉取后清除状态中的一次性标志避免后续重复触发。
 #[tauri::command]

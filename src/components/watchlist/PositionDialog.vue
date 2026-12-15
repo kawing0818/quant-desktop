@@ -285,7 +285,9 @@ async function handleClear() {
 
 .position-card {
   width: 420px;
-  max-width: 92vw;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  overflow: auto;
 }
 .pos-quote-bar {
   display: flex;
