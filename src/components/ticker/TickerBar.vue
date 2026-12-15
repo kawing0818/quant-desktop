@@ -14,12 +14,14 @@ import { useTickerOverview } from '@/composables/useTickerOverview';
 import { useTickerTurnoverDelta } from '@/composables/useTickerTurnoverDelta';
 import { useTickerNearbyMa } from '@/composables/useTickerNearbyMa';
 import { formatPrice, getQuotePrecision } from '@/utils/format';
+import type { WatchItem } from '@/types';
 import {
   calcPositionPnlPct,
   formatSignalAlertBanner,
   formatSignedPct,
   formatTickerSignal,
   isEligibleAShare,
+  sortItemsByPosition,
   sortItemsBySignal,
   summarizeGroupSignals,
   supportsPosition,
@@ -128,12 +130,14 @@ watch(
   },
 );
 
-// ── 分组选择（独立于主界面，记住上次选中的实体分组；-1 为跨分组「买卖点」虚拟视图） ──
+// ── 分组选择（独立于主界面，记住上次选中的实体分组；-1 为「买卖点」，-2 为自动聚合的「持仓」虚拟视图） ──
 
 const SIGNALS_GROUP_ID = -1;
+const POSITIONS_GROUP_ID = -2;
 const activeGroupId = ref(0);
 const groupTabsEl = ref<HTMLElement | null>(null);
 const isSignalsView = computed(() => activeGroupId.value === SIGNALS_GROUP_ID);
+const isPositionsView = computed(() => activeGroupId.value === POSITIONS_GROUP_ID);
 
 function resolveInitialGroupId(): number {
   const saved = settings.tickerActiveGroupId;
@@ -146,14 +150,47 @@ function resolveInitialGroupId(): number {
   return watchlist.groups[0]?.id ?? 0;
 }
 
+const alertMode = computed(() => settings.tickerSignalAlertMode);
+const unreadAlertKeys = computed(() => strategyStore.getUnreadAlertKeys(alertMode.value));
+const recentAlertKeys = computed(() => strategyStore.getRecentAlertKeys(alertMode.value));
+
+const orderedWatchItems = computed<WatchItem[]>(() => [
+  ...watchlist.groups.flatMap((g) => watchlist.itemsOfGroup(g.id)),
+  ...watchlist.items,
+]);
+
+const positionItems = computed<WatchItem[]>(() =>
+  sortItemsByPosition(
+    orderedWatchItems.value,
+    (code, market) => {
+      const pos = strategyStore.getPosition(code, market);
+      return Boolean(pos && pos.cost_price > 0);
+    },
+    (code, market) => strategyStore.getSignal(code, market),
+    recentAlertKeys.value,
+  ),
+);
+
+const hasPositions = computed(() => positionItems.value.length > 0);
+
+const positionSignalSummary = computed<GroupSignalSummary>(() =>
+  summarizeGroupSignals(
+    positionItems.value,
+    (code, market) => strategyStore.getSignal(code, market),
+  ),
+);
+
 watch(
-  [() => watchlist.groups.map((g) => g.id).join(','), () => settings.tickerActiveGroupId],
+  [() => watchlist.groups.map((g) => g.id).join(','), () => settings.tickerActiveGroupId, hasPositions],
   () => {
     if (activeGroupId.value === SIGNALS_GROUP_ID && watchlist.groups.length > 0) {
       return;
     }
+    if (activeGroupId.value === POSITIONS_GROUP_ID && hasPositions.value && watchlist.groups.length > 0) {
+      return;
+    }
     if (
-      activeGroupId.value === 0 ||
+      activeGroupId.value <= 0 ||
       !watchlist.groups.some((g) => g.id === activeGroupId.value)
     ) {
       activeGroupId.value = resolveInitialGroupId();
@@ -182,6 +219,8 @@ function selectGroup(groupId: number) {
     if (groupId === SIGNALS_GROUP_ID) {
       strategyStore.markAlertsRead();
       if (stockListEl.value) stockListEl.value.scrollTop = 0;
+    } else if (groupId === POSITIONS_GROUP_ID) {
+      if (stockListEl.value) stockListEl.value.scrollTop = 0;
     }
     return;
   }
@@ -197,7 +236,9 @@ function selectGroup(groupId: number) {
     if (wasSignals) {
       strategyStore.clearRecentAlerts();
     }
-    void settings.setTickerActiveGroupId(groupId);
+    if (groupId > 0) {
+      void settings.setTickerActiveGroupId(groupId);
+    }
   }
   void nextTick(() => {
     scrollActiveGroupTabIntoView();
@@ -219,8 +260,6 @@ function onGroupTabsWheel(e: WheelEvent) {
 
 // ── 跨分组买卖点汇总 & 盘中动态提醒 ──
 
-const alertMode = computed(() => settings.tickerSignalAlertMode);
-
 const allSignalSummary = computed<GroupSignalSummary>(() =>
   summarizeGroupSignals(watchlist.items, (code, market) => strategyStore.getSignal(code, market)),
 );
@@ -238,9 +277,6 @@ const groupSignalMap = computed<Map<number, GroupSignalSummary>>(() => {
   }
   return map;
 });
-
-const unreadAlertKeys = computed(() => strategyStore.getUnreadAlertKeys(alertMode.value));
-const recentAlertKeys = computed(() => strategyStore.getRecentAlertKeys(alertMode.value));
 
 const alertBanner = computed(() => {
   if (!heightReady.value || initFailed.value || retryHintVisible.value || openError.value) {
@@ -331,14 +367,14 @@ function groupTooltipOf(gId: number, gName: string): string {
 }
 
 function stockGroupsTitle(item: TickerEntry): string | undefined {
-  if (!isSignalsView.value || item.kind !== 'stock') return undefined;
+  if ((!isSignalsView.value && !isPositionsView.value) || item.kind !== 'stock') return undefined;
   const found = watchlist.items.find((w) => w.code === item.code && w.market === item.market);
   if (!found) return undefined;
   const names = watchlist.groupsOf(found.id).map((g) => g.name);
   return names.length > 0 ? `所属分组：${names.join('、')}` : undefined;
 }
 
-// ── 顶部固定指数 + 当前分组（或跨分组买卖点）自选 ──
+// ── 顶部固定指数 + 当前分组（或跨分组买卖点 / 自动聚合持仓）自选 ──
 
 const indexEntries = computed<TickerEntry[]>(() =>
   buildTickerIndexEntries({
@@ -356,7 +392,9 @@ const stockEntries = computed<TickerEntry[]>(() => {
         (code, market) => strategyStore.getSignal(code, market),
         recentAlertKeys.value,
       )
-    : watchlist.itemsOfGroup(activeGroupId.value);
+    : isPositionsView.value
+      ? positionItems.value
+      : watchlist.itemsOfGroup(activeGroupId.value);
   return buildTickerStockEntries({
     watchlistItems: sourceItems,
     getQuote: (code, market) => quoteStore.getQuote(code, market),
@@ -572,6 +610,7 @@ watch(
     nearbyMaMode,
     effectiveSignalMode,
     isSignalsView,
+    isPositionsView,
     () => alertBanner.value !== null,
     () => strategyStore.liveSignals,
     () => strategyStore.positions,
@@ -974,7 +1013,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
           @mouseenter="onOverviewEnter"
         />
 
-        <!-- 顶部固定指数区 -->
+        <!-- 顶部固定指数区（指数不显示均线警示，保持紧凑单行） -->
         <div
           v-if="indexEntries.length > 0"
           class="ticker-indices"
@@ -989,7 +1028,6 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
             class="ticker-item"
             :class="{
               'with-chart': showChart,
-              'with-ma': Boolean(getNearbyMa(item)),
               'is-transparent': settings.tickerTransparent,
             }"
             @mouseenter="onRowEnter(item)"
@@ -1036,29 +1074,10 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
                 :quote-time="item.quoteTime"
               />
             </div>
-
-            <div
-              v-if="getNearbyMa(item)"
-              class="ticker-ma-row tabular-nums"
-              :class="[
-                `ma-lv-${getNearbyMa(item)!.level}`,
-                `ma-${getNearbyMa(item)!.side}`,
-                `ma-c-${getNearbyMa(item)!.ma.colorIndex}`,
-              ]"
-            >
-              <span class="ma-left">
-                <span class="ma-bar" aria-hidden="true" />
-                <span class="ma-name">{{ getNearbyMa(item)!.ma.label }}</span>
-                <span class="ma-price">{{ formatMaPrice(item, getNearbyMa(item)!.ma.value) }}</span>
-              </span>
-              <span class="ma-pill">
-                <span class="ma-dist">{{ formatMaDistance(getNearbyMa(item)!.distancePct) }}</span>
-              </span>
-            </div>
           </div>
         </div>
 
-        <!-- 自选分组切换栏（左侧固定「⚡买卖点」跨分组聚合 Tab） -->
+        <!-- 自选分组切换栏（左侧固定「⚡买卖点」与有持仓时自动出现的「持仓」聚合 Tab） -->
         <div
           v-if="watchlist.groups.length > 0"
           class="ticker-group-bar"
@@ -1090,6 +1109,29 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
             <span v-if="allSignalSummary.actionableCount > 0" class="tabular-nums">{{
               allSignalSummary.actionableCount
             }}</span>
+          </button>
+          <button
+            v-if="hasPositions"
+            type="button"
+            role="tab"
+            class="ticker-pos-tab"
+            :class="{ active: isPositionsView }"
+            :aria-selected="isPositionsView"
+            :title="
+              positionSignalSummary.actionableCount > 0
+                ? `全部持仓（共 ${positionItems.length} 只，自动跨分组聚合）· ${positionSignalSummary.tooltip}`
+                : `全部持仓（共 ${positionItems.length} 只，自动跨分组聚合）`
+            "
+            @mousedown.stop
+            @click.stop="selectGroup(POSITIONS_GROUP_ID)"
+          >
+            <span>持仓</span>
+            <span
+              v-if="positionSignalSummary.actionableCount > 0"
+              class="group-sig-dot"
+              :class="`tone-${positionSignalSummary.topTone}`"
+              aria-hidden="true"
+            />
           </button>
           <div
             ref="groupTabsEl"
@@ -1262,6 +1304,9 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
         </div>
         <div v-else-if="isSignalsView" class="ticker-empty">
           当前暂无买卖点信号
+        </div>
+        <div v-else-if="isPositionsView" class="ticker-empty">
+          当前暂无持仓
         </div>
         <div v-else-if="!showOverview && indexEntries.length === 0" class="ticker-empty">
           {{ watchlist.items.length === 0 ? '暂无自选' : '当前分组暂无自选' }}
@@ -1501,6 +1546,34 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
 }
 .signal-tab-icon {
   flex-shrink: 0;
+}
+.ticker-pos-tab {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 17px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--color-cost-line) 10%, transparent);
+  color: var(--color-cost-line);
+  font-family: var(--font-sans);
+  font-size: 9.5px;
+  font-weight: var(--font-weight-medium);
+  line-height: 15px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--transition-fast), background var(--transition-fast), border-color var(--transition-fast);
+}
+.ticker-pos-tab:hover {
+  background: color-mix(in srgb, var(--color-cost-line) 18%, transparent);
+}
+.ticker-pos-tab.active {
+  border-color: var(--color-cost-line);
+  background: color-mix(in srgb, var(--color-cost-line) 16%, transparent);
+  font-weight: var(--font-weight-semibold);
 }
 @keyframes signal-tab-pulse {
   0%, 100% {

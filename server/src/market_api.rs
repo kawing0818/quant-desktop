@@ -436,7 +436,14 @@ fn parse_user_feed_prefs(payload: Option<&serde_json::Value>) -> ParsedUserFeedP
 // ── Nearby MA Computation (mirrors src/utils/nearbyMa.ts) ──
 
 const DAILY_MA_PERIODS: &[u32] = &[5, 10, 20, 30, 60, 120];
-const INDEX_NEARBY_MA_PERIODS: &[u32] = &[10, 20, 30, 60, 120];
+
+fn is_index_ticker_item(code: &str, is_index: bool) -> bool {
+    if is_index {
+        return true;
+    }
+    let stripped = code.strip_prefix("s_").unwrap_or(code);
+    cn_category(stripped) == "ZS"
+}
 
 fn compute_nearby_ma(
     daily_bars: &[KLineData],
@@ -448,7 +455,12 @@ fn compute_nearby_ma(
     mode: &str,
     threshold_pct: f64,
 ) -> Option<MobileNearbyMa> {
-    if mode == "off" || !current_price.is_finite() || current_price <= 0.0 || daily_bars.is_empty() {
+    if mode == "off"
+        || is_index_ticker_item(code, is_index)
+        || !current_price.is_finite()
+        || current_price <= 0.0
+        || daily_bars.is_empty()
+    {
         return None;
     }
 
@@ -481,15 +493,8 @@ fn compute_nearby_ma(
         }
     }
 
-    let stripped = code.strip_prefix("s_").unwrap_or(code);
-    let periods = if is_index || cn_category(stripped) == "ZS" {
-        INDEX_NEARBY_MA_PERIODS
-    } else {
-        DAILY_MA_PERIODS
-    };
-
     let mut best: Option<(u32, usize, f64, f64)> = None; // (period, color_idx, value, abs_price_diff)
-    for &period in periods {
+    for &period in DAILY_MA_PERIODS {
         let need = (period as usize).saturating_sub(1);
         if prior.len() < need {
             continue;
@@ -856,19 +861,25 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
         }
     }
 
-    // Optional: nearby daily MA
+    // Optional: nearby daily MA (指数不在行情条展示均线警示，跳过日 K 拉取)
     if prefs.settings.ticker_nearby_ma_mode != "off" && !items.is_empty() {
         let today_bj = beijing_today_dash();
         let mut ma_futs = Vec::with_capacity(items.len());
-        for it in &items {
+        for (idx, it) in items.iter().enumerate() {
+            if is_index_ticker_item(&it.code, it.kind == "index") {
+                continue;
+            }
             let st = state.clone();
             let code = it.code.clone();
             let market = it.market.clone();
-            ma_futs.push(tokio::spawn(async move {
-                fetch_kline_cached(&st, &code, &market, "daily", None, Some(130), session).await
-            }));
+            ma_futs.push((
+                idx,
+                tokio::spawn(async move {
+                    fetch_kline_cached(&st, &code, &market, "daily", None, Some(130), session).await
+                }),
+            ));
         }
-        for (idx, handle) in ma_futs.into_iter().enumerate() {
+        for (idx, handle) in ma_futs {
             if let Ok(bars) = handle.await {
                 let it = &mut items[idx];
                 if let Some(price) = it.price {

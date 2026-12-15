@@ -24,6 +24,7 @@ import {
   isActionableSignal,
   isEligibleAShare,
   matchesSignalAlertMode,
+  sortItemsByPosition,
   sortItemsBySignal,
   summarizeGroupSignals,
   supportsPosition,
@@ -398,11 +399,12 @@ const watchGroups = computed<MobileWatchGroup[]>(() => {
 });
 
 const SIGNALS_GROUP_SENTINEL = '__signals__';
+const POSITIONS_GROUP_SENTINEL = '__positions__';
 
 function loadSavedGroupName(): string {
   try {
     const saved = localStorage.getItem(STORAGE_KEYS.activeGroupName) ?? '';
-    return saved === SIGNALS_GROUP_SENTINEL ? '' : saved;
+    return saved === SIGNALS_GROUP_SENTINEL || saved === POSITIONS_GROUP_SENTINEL ? '' : saved;
   } catch {
     return '';
   }
@@ -410,18 +412,7 @@ function loadSavedGroupName(): string {
 
 const activeGroupName = ref<string>(loadSavedGroupName());
 const isSignalsGroup = computed(() => activeGroupName.value === SIGNALS_GROUP_SENTINEL);
-
-watch(
-  watchGroups,
-  (groups) => {
-    if (groups.length === 0) return;
-    if (activeGroupName.value === SIGNALS_GROUP_SENTINEL) return;
-    if (!groups.some((g) => g.name === activeGroupName.value)) {
-      activeGroupName.value = groups[0].name;
-    }
-  },
-  { immediate: true },
-);
+const isPositionsGroup = computed(() => activeGroupName.value === POSITIONS_GROUP_SENTINEL);
 
 function selectGroup(name: string): void {
   const wasSignals = activeGroupName.value === SIGNALS_GROUP_SENTINEL;
@@ -432,6 +423,9 @@ function selectGroup(name: string): void {
   }
   if (wasSignals) {
     mobileRecentKeys.value = new Set();
+  }
+  if (name === POSITIONS_GROUP_SENTINEL) {
+    return;
   }
   try {
     localStorage.setItem(STORAGE_KEYS.activeGroupName, name);
@@ -500,6 +494,50 @@ const signalStocks = computed<MobileTickerItem[]>(() =>
   ),
 );
 
+const orderedStockItems = computed<MobileTickerItem[]>(() => [
+  ...watchGroups.value.flatMap((g) => resolveGroupStocks(g)),
+  ...allStockItems.value,
+]);
+
+const positionStocks = computed<MobileTickerItem[]>(() =>
+  sortItemsByPosition(
+    orderedStockItems.value,
+    (code, market) => {
+      const it = stockByKey.value.get(`stock:${market}:${code}`);
+      return Boolean(it?.position && it.position.cost_price > 0);
+    },
+    (code, market) => signalBySym.value.get(`${market}:${code}`),
+    mobileRecentKeys.value,
+  ),
+);
+
+const hasPositions = computed(() => positionStocks.value.length > 0);
+
+const positionSignalSummary = computed<GroupSignalSummary>(() =>
+  summarizeGroupSignals(positionStocks.value, (code, market) =>
+    signalBySym.value.get(`${market}:${code}`),
+  ),
+);
+
+watch(
+  [watchGroups, hasPositions],
+  ([groups, hasPos]) => {
+    if (groups.length === 0) return;
+    if (activeGroupName.value === SIGNALS_GROUP_SENTINEL) return;
+    if (activeGroupName.value === POSITIONS_GROUP_SENTINEL) {
+      if (hasPos) return;
+      const saved = loadSavedGroupName();
+      activeGroupName.value =
+        saved && groups.some((g) => g.name === saved) ? saved : groups[0].name;
+      return;
+    }
+    if (!groups.some((g) => g.name === activeGroupName.value)) {
+      activeGroupName.value = groups[0].name;
+    }
+  },
+  { immediate: true },
+);
+
 const activeGroup = computed<MobileWatchGroup | null>(() =>
   watchGroups.value.find((g) => g.name === activeGroupName.value) ?? watchGroups.value[0] ?? null,
 );
@@ -508,9 +546,11 @@ const activeGroupStocks = computed<MobileTickerItem[]>(() =>
   activeGroup.value ? resolveGroupStocks(activeGroup.value) : [],
 );
 
-const displayedStocks = computed<MobileTickerItem[]>(() =>
-  isSignalsGroup.value ? signalStocks.value : activeGroupStocks.value,
-);
+const displayedStocks = computed<MobileTickerItem[]>(() => {
+  if (isSignalsGroup.value) return signalStocks.value;
+  if (isPositionsGroup.value) return positionStocks.value;
+  return activeGroupStocks.value;
+});
 
 const effectiveSignalMode = computed(() => {
   const mode = settings.value.ticker_signal_mode ?? 'active';
@@ -943,7 +983,7 @@ onBeforeUnmount(() => {
         </div>
 
         <template v-else-if="feed">
-          <!-- 顶部固定指数区 -->
+          <!-- 顶部固定指数区（指数不显示均线警示） -->
           <section v-if="indexItems.length > 0" class="indices-section" aria-label="主要指数">
             <MobileTickerRow
               v-for="item in indexItems"
@@ -953,13 +993,13 @@ onBeforeUnmount(() => {
               :show-sparkline="showSparkline"
               :sparkline-style="settings.ticker_chart_style"
               :show-turnover-delta="settings.ticker_show_turnover_delta"
-              :nearby-ma-mode="settings.ticker_nearby_ma_mode"
+              nearby-ma-mode="off"
               :theme-key="themeKey"
               @select="openDetail($event.key, 'minute')"
             />
           </section>
 
-          <!-- 自选分组切换栏（最左侧为跨分组「⚡ 买卖点」聚合视图） -->
+          <!-- 自选分组切换栏（最左侧为跨分组「⚡ 买卖点」与有持仓时自动聚合的「持仓」视图） -->
           <div v-if="watchGroups.length > 0" class="group-tabs-bar" role="tablist" aria-label="自选分组">
             <button
               type="button"
@@ -983,13 +1023,32 @@ onBeforeUnmount(() => {
               </span>
             </button>
             <button
+              v-if="hasPositions"
+              type="button"
+              role="tab"
+              class="group-tab position-group-tab"
+              :class="{ active: isPositionsGroup }"
+              :aria-selected="isPositionsGroup"
+              @click="selectGroup(POSITIONS_GROUP_SENTINEL)"
+            >
+              <Wallet :size="12" aria-hidden="true" />
+              <span>持仓</span>
+              <span
+                v-if="positionSignalSummary.actionableCount > 0"
+                class="group-sig-dot"
+                :class="`tone-${positionSignalSummary.topTone}`"
+                aria-hidden="true"
+              />
+              <span class="group-tab-cnt tabular-nums">{{ positionStocks.length }}</span>
+            </button>
+            <button
               v-for="g in watchGroups"
               :key="g.name"
               type="button"
               role="tab"
               class="group-tab"
-              :class="{ active: !isSignalsGroup && activeGroup?.name === g.name }"
-              :aria-selected="!isSignalsGroup && activeGroup?.name === g.name"
+              :class="{ active: !isSignalsGroup && !isPositionsGroup && activeGroup?.name === g.name }"
+              :aria-selected="!isSignalsGroup && !isPositionsGroup && activeGroup?.name === g.name"
               @click="selectGroup(g.name)"
             >
               <span>{{ g.name }}</span>
@@ -1024,6 +1083,9 @@ onBeforeUnmount(() => {
           </div>
           <div v-else-if="isSignalsGroup" class="empty-state empty-group">
             当前全自选暂无买卖点信号
+          </div>
+          <div v-else-if="isPositionsGroup" class="empty-state empty-group">
+            当前暂无已录持仓
           </div>
           <div v-else-if="activeGroup" class="empty-state empty-group">
             「{{ activeGroup.name }}」分组下暂无自选
@@ -1655,6 +1717,18 @@ onBeforeUnmount(() => {
 }
 .signal-group-tab.is-unread {
   animation: mobile-sig-pulse 1.6s ease-in-out infinite;
+}
+
+.position-group-tab {
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--color-cost-line) 12%, transparent);
+  color: var(--color-cost-line);
+}
+.position-group-tab.active {
+  border-color: var(--color-cost-line);
+  background: color-mix(in srgb, var(--color-cost-line) 18%, transparent);
+  color: var(--color-cost-line);
+  font-weight: 600;
 }
 
 .group-sig-dot {

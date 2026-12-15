@@ -12,9 +12,10 @@ import type { TickerNearbyMaMode } from '@/utils/prefs';
 import { beijingNow, sessionKeyOf } from '@/utils/minuteBars';
 import {
   computeDailyMAs,
+  DAILY_MA_PERIODS,
   evaluateMaProximity,
   extractPriorClosesForQuote,
-  nearbyMaPeriodsFor,
+  isIndexSymbol,
   selectClosestMa,
   type MaProximityInfo,
 } from '@/utils/nearbyMa';
@@ -67,6 +68,8 @@ export function useTickerNearbyMa(options: {
     const seen = new Set<string>();
 
     for (const item of options.visibleItems.value) {
+      // 指数不在行情条展示均线警示，直接跳过日 K 拉取以减少网络开销
+      if (isIndexSymbol(item.code, item.kind)) continue;
       const key = cacheKey(ds, item.market, item.code);
       if (seen.has(key) || inFlight.has(key)) continue;
       seen.add(key);
@@ -147,6 +150,7 @@ export function useTickerNearbyMa(options: {
   function getNearbyMa(item: TickerEntry): MaProximityInfo | null {
     const mode = options.mode.value;
     if (mode === 'off') return null;
+    if (isIndexSymbol(item.code, item.kind)) return null;
     if (item.price === null || !Number.isFinite(item.price) || item.price <= 0) return null;
 
     const ds = options.datasource.value || 'tencent';
@@ -155,11 +159,7 @@ export function useTickerNearbyMa(options: {
 
     const todayBeijing = sessionKeyOf(beijingNow());
     const priorCloses = extractPriorClosesForQuote(entry.bars, todayBeijing, item.prevClose);
-    const levels = computeDailyMAs(
-      priorCloses,
-      item.price,
-      nearbyMaPeriodsFor(item.code, item.kind),
-    );
+    const levels = computeDailyMAs(priorCloses, item.price, DAILY_MA_PERIODS);
     const closest = selectClosestMa(levels, item.price);
     if (!closest) return null;
 

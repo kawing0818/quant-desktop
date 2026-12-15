@@ -1,23 +1,34 @@
 <script setup lang="ts">
-// 行情条顶部固定展示的精简市场概览条（220px 宽内紧凑两到三行）：
-// 第一行：两市成交额 + 较昨同期（有值时显示）
-// 第二行（仅盘中有值时）：预计成交额
-// 末行：涨 / 平 / 跌 家数
+// 行情条顶部固定展示的精简市场概览条（220px 宽内固定两行）：
+// 第 1 行：两市成交额 + 较昨同期（盘中同时有预计成交额时省略「较昨」二字、右侧接「预 X.XX万亿」）
+// 第 2 行：涨 / 平 / 跌 家数
 import { computed } from 'vue';
 import type { MarketSummary } from '@/types';
-import { formatAmount, formatTurnoverDelta } from '@/utils/format';
+import { formatAmount, formatCompactAmount, formatTurnoverDelta } from '@/utils/format';
 
 const props = defineProps<{
   summary: MarketSummary | null;
   transparent?: boolean;
 }>();
 
-const turnoverText = computed(() => formatAmount(props.summary?.turnover));
+const turnoverText = computed(() => formatCompactAmount(props.summary?.turnover));
+const fullTurnoverText = computed(() => formatAmount(props.summary?.turnover));
 const delta = computed(() => props.summary?.turnover_delta ?? null);
 const deltaText = computed(() => formatTurnoverDelta(delta.value));
+const deltaClass = computed(() => {
+  const d = delta.value;
+  if (d == null || deltaText.value === '持平') return '';
+  return d > 0 ? 'up' : d < 0 ? 'down' : '';
+});
 const estimatedText = computed(() => {
   const est = props.summary?.estimated_turnover;
-  return est != null && est > 0 ? formatAmount(est, '') : '';
+  return est != null && est > 0 ? formatCompactAmount(est, '') : '';
+});
+const turnoverLineTitle = computed(() => {
+  const parts = [`两市成交 ${fullTurnoverText.value}`];
+  if (delta.value !== null && deltaText.value) parts.push(`较昨同期 ${deltaText.value}`);
+  if (estimatedText.value) parts.push(`预计全天 ${estimatedText.value}`);
+  return parts.join(' · ');
 });
 const up = computed(() => props.summary?.up ?? 0);
 const flat = computed(() => props.summary?.flat ?? 0);
@@ -27,22 +38,37 @@ const breadthAvailable = computed(() => up.value + flat.value + down.value > 0);
 
 <template>
   <div class="overview-strip" :class="{ 'is-transparent': transparent }">
-    <div class="ov-line">
-      <span class="ov-turnover">
-        <span class="ov-label">两市</span>
-        <span class="ov-val tabular-nums">{{ turnoverText }}</span>
-      </span>
-      <span v-if="delta !== null" class="ov-delta">
-        <span class="ov-label">较昨</span>
-        <span
-          class="ov-delta-val tabular-nums"
-          :class="{ up: delta > 0, down: delta < 0 }"
-        >{{ deltaText }}</span>
-      </span>
-    </div>
-    <div v-if="estimatedText" class="ov-line">
-      <span class="ov-label">预计成交额</span>
-      <span class="ov-est-val tabular-nums">{{ estimatedText }}</span>
+    <div class="ov-line" :title="turnoverLineTitle">
+      <template v-if="estimatedText">
+        <span class="ov-left">
+          <span class="ov-turnover">
+            <span class="ov-label">两市</span>
+            <span class="ov-val tabular-nums">{{ turnoverText }}</span>
+          </span>
+          <span
+            v-if="delta !== null && deltaText"
+            class="ov-delta-val tabular-nums"
+            :class="deltaClass"
+          >{{ deltaText }}</span>
+        </span>
+        <span class="ov-est">
+          <span class="ov-label">预</span>
+          <span class="ov-est-val tabular-nums">{{ estimatedText }}</span>
+        </span>
+      </template>
+      <template v-else>
+        <span class="ov-turnover">
+          <span class="ov-label">两市</span>
+          <span class="ov-val tabular-nums">{{ turnoverText }}</span>
+        </span>
+        <span v-if="delta !== null && deltaText" class="ov-delta">
+          <span class="ov-label">较昨</span>
+          <span
+            class="ov-delta-val tabular-nums"
+            :class="deltaClass"
+          >{{ deltaText }}</span>
+        </span>
+      </template>
     </div>
     <div class="ov-line ov-breadth tabular-nums">
       <template v-if="breadthAvailable">
@@ -76,12 +102,20 @@ const breadthAvailable = computed(() => up.value + flat.value + down.value > 0);
   gap: 4px;
   white-space: nowrap;
 }
-.ov-turnover,
-.ov-delta {
+.ov-left {
   display: inline-flex;
   align-items: baseline;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
+}
+.ov-turnover,
+.ov-delta,
+.ov-est {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  min-width: 0;
+  flex-shrink: 0;
 }
 .ov-label {
   color: var(--color-text-tertiary);

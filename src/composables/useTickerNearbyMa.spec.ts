@@ -104,7 +104,7 @@ describe('useTickerNearbyMa', () => {
     expect(invokeMock).toHaveBeenCalledTimes(1);
   });
 
-  it('指数自动剔除 MA5，从 MA10/20/30/60/120 中选最近均线', async () => {
+  it('指数不展示行情条均线警示，且不发起日 K 拉取', async () => {
     invokeMock.mockResolvedValue(makeDailyBars(3600));
 
     const mode = ref<TickerNearbyMaMode>('always');
@@ -121,13 +121,24 @@ describe('useTickerNearbyMa', () => {
       changePct: -0.14,
       prevClose: 3600,
     };
-    const visibleItems = ref([indexItem]);
+    const indexInWatchlist: TickerEntry = {
+      key: 'stock:CN:sh000001',
+      kind: 'stock',
+      code: 'sh000001',
+      market: 'CN',
+      name: '上证指数',
+      price: 3595,
+      change: -5,
+      changePct: -0.14,
+      prevClose: 3600,
+    };
+    const visibleItems = ref([indexItem, indexInWatchlist]);
 
     const { getNearbyMa } = useTickerNearbyMa({ mode, threshold, datasource, visibleItems });
     await flush();
 
-    const info = getNearbyMa(indexItem);
-    expect(info).not.toBeNull();
-    expect(info!.ma.label).toBe('MA10');
+    expect(invokeMock).not.toHaveBeenCalled();
+    expect(getNearbyMa(indexItem)).toBeNull();
+    expect(getNearbyMa(indexInWatchlist)).toBeNull();
   });
 });

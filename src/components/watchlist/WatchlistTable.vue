@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, defineComponent, h, inject, onMounted, ref } from 'vue';
+import { computed, defineAsyncComponent, defineComponent, h, inject, onMounted, ref, watch } from 'vue';
 import { NButton, NDataTable, NDropdown, useMessage } from 'naive-ui';
 import type { DataTableColumns, DataTableSortState, DropdownOption } from 'naive-ui';
 import { useWatchlistStore } from '@/stores/watchlist';
@@ -8,7 +8,7 @@ import { useMarketStore } from '@/stores/market';
 import { useSettingsStore } from '@/stores/settings';
 import { useStrategyStore } from '@/stores/strategy';
 import type { WatchItem } from '@/types';
-import { Inbox, Plus, Upload, Zap } from '@lucide/vue';
+import { Inbox, Plus, Upload, Wallet, Zap } from '@lucide/vue';
 import { formatPrice, formatVolume, formatCode, cnCategory, getQuotePrecision } from '@/utils/format';
 import { columnLabel, type ColumnKey } from '@/utils/prefs';
 import { computeDropTarget, moveItem } from '@/utils/dragSort';
@@ -19,6 +19,7 @@ import {
   isEligibleAShare,
   signalSortRank,
   signalTone,
+  sortItemsByPosition,
   sortItemsBySignal,
   summarizeGroupSignals,
   supportsPosition,
@@ -78,7 +79,10 @@ onMounted(() => {
 });
 
 const selectedRow = ref<WatchItem | null>(null);
-const showSignalsOnly = ref(false);
+const virtualView = ref<'none' | 'signals' | 'positions'>('none');
+const showSignalsOnly = computed(() => virtualView.value === 'signals');
+const showPositionsOnly = computed(() => virtualView.value === 'positions');
+const isVirtualView = computed(() => virtualView.value !== 'none');
 
 const allSignalSummary = computed(() =>
   summarizeGroupSignals(watchlist.items, (code, market) => strategyStore.getSignal(code, market)),
@@ -90,6 +94,11 @@ const recentAlertKeys = computed(() =>
   strategyStore.getRecentAlertKeys(settings.tickerSignalAlertMode),
 );
 
+const orderedWatchItems = computed<WatchItem[]>(() => [
+  ...watchlist.groups.flatMap((g) => watchlist.itemsOfGroup(g.id)),
+  ...watchlist.items,
+]);
+
 const allSignalItems = computed<WatchItem[]>(() =>
   sortItemsBySignal(
     watchlist.items,
@@ -98,13 +107,42 @@ const allSignalItems = computed<WatchItem[]>(() =>
   ),
 );
 
-const displayedItems = computed<WatchItem[]>(() =>
-  showSignalsOnly.value ? allSignalItems.value : watchlist.visibleItems,
+const positionItems = computed<WatchItem[]>(() =>
+  sortItemsByPosition(
+    orderedWatchItems.value,
+    (code, market) => {
+      const pos = strategyStore.getPosition(code, market);
+      return Boolean(pos && pos.cost_price > 0);
+    },
+    (code, market) => strategyStore.getSignal(code, market),
+    recentAlertKeys.value,
+  ),
 );
 
+const hasPositions = computed(() => positionItems.value.length > 0);
+
+const positionSignalSummary = computed(() =>
+  summarizeGroupSignals(
+    positionItems.value,
+    (code, market) => strategyStore.getSignal(code, market),
+  ),
+);
+
+watch(hasPositions, (has) => {
+  if (!has && virtualView.value === 'positions') {
+    virtualView.value = 'none';
+  }
+});
+
+const displayedItems = computed<WatchItem[]>(() => {
+  if (showSignalsOnly.value) return allSignalItems.value;
+  if (showPositionsOnly.value) return positionItems.value;
+  return watchlist.visibleItems;
+});
+
 function toggleSignalsOnly() {
-  const next = !showSignalsOnly.value;
-  showSignalsOnly.value = next;
+  const next = virtualView.value !== 'signals';
+  virtualView.value = next ? 'signals' : 'none';
   if (next) {
     strategyStore.markAlertsRead();
   } else {
@@ -112,10 +150,21 @@ function toggleSignalsOnly() {
   }
 }
 
-function exitSignalsOnly() {
-  if (!showSignalsOnly.value) return;
-  showSignalsOnly.value = false;
-  strategyStore.clearRecentAlerts();
+function togglePositionsOnly() {
+  const wasSignals = virtualView.value === 'signals';
+  virtualView.value = virtualView.value === 'positions' ? 'none' : 'positions';
+  if (wasSignals) {
+    strategyStore.clearRecentAlerts();
+  }
+}
+
+function exitVirtualView() {
+  if (virtualView.value === 'none') return;
+  const wasSignals = virtualView.value === 'signals';
+  virtualView.value = 'none';
+  if (wasSignals) {
+    strategyStore.clearRecentAlerts();
+  }
 }
 
 // ── 列定义 ──
@@ -171,7 +220,7 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
             h(MarketTag, { code: row.code, category: cnCategory(row.code) }),
             h('span', { class: 'name-text' }, row.name),
           ];
-          if (showSignalsOnly.value) {
+          if (isVirtualView.value) {
             const gNames = watchlist.groupsOf(row.id).map((g) => g.name);
             if (gNames.length > 0) {
               const label = gNames.length > 1 ? `${gNames[0]}+${gNames.length - 1}` : gNames[0];
@@ -478,7 +527,7 @@ const iconStrategy = () => h('svg', { viewBox: '0 0 16 16', width: 14, height: 1
 ]);
 
 const ctxOptions = computed<DropdownOption[]>(() => [
-  ...(showSignalsOnly.value
+  ...(isVirtualView.value
     ? []
     : [
         { label: '置顶', key: 'top', icon: iconTop, disabled: ctxIndex.value <= 0 },
@@ -500,7 +549,7 @@ const ctxOptions = computed<DropdownOption[]>(() => [
   { label: '添加到分组', key: 'groups', icon: iconFolder, children: groupOptions.value },
   { type: 'divider', key: 'd2' },
   // 跨分组聚合视图不对应单一分组，不提供「从本组移除」；只剩一个分组时也不重复列出
-  ...(showSignalsOnly.value || isOnlyGroup.value
+  ...(isVirtualView.value || isOnlyGroup.value
     ? []
     : [{ label: '从本组移除', key: 'remove', icon: iconRemove }]),
   { label: '删除自选', key: 'delete', icon: iconDelete },
@@ -591,7 +640,7 @@ const dragRowId = ref<number | null>(null);
 const overRowId = ref<number | null>(null);
 const dropAfter = ref(false);
 const canDragRows = computed(
-  () => !showSignalsOnly.value && !isColumnSorted.value && watchlist.visibleItems.length > 1,
+  () => !isVirtualView.value && !isColumnSorted.value && watchlist.visibleItems.length > 1,
 );
 
 function onRowDragStart(row: WatchItem, e: DragEvent) {
@@ -638,7 +687,7 @@ function onRowDragEnd() {
 function selectByCode(code: string, market: string) {
   const found = watchlist.items.find((w) => w.code === code && w.market === market);
   if (!found) return;
-  showSignalsOnly.value = false;
+  virtualView.value = 'none';
   const groups = watchlist.groupsOf(found.id);
   if (groups.length > 0 && !groups.some((g) => g.id === watchlist.activeGroupId)) {
     watchlist.activeGroupId = groups[0].id;
@@ -656,7 +705,7 @@ defineExpose({
 <template>
   <div class="watchlist-container">
     <div class="watchlist-header">
-      <GroupTabs :signals-filter-active="showSignalsOnly" @select-group="exitSignalsOnly" />
+      <GroupTabs :signals-filter-active="isVirtualView" @select-group="exitVirtualView" />
       <div class="header-actions">
         <button
           type="button"
@@ -684,6 +733,29 @@ defineExpose({
           }}</span>
         </button>
         <button
+          v-if="hasPositions"
+          type="button"
+          class="positions-toggle-btn"
+          :class="{ active: showPositionsOnly }"
+          :aria-pressed="showPositionsOnly"
+          :title="
+            positionSignalSummary.actionableCount > 0
+              ? `跨分组汇总全部已录持仓（共 ${positionItems.length} 只）· ${positionSignalSummary.tooltip}`
+              : `跨分组汇总全部已录持仓（共 ${positionItems.length} 只）`
+          "
+          @click="togglePositionsOnly"
+        >
+          <Wallet :size="13" aria-hidden="true" />
+          <span>持仓</span>
+          <span
+            v-if="positionSignalSummary.actionableCount > 0"
+            class="pos-sig-dot"
+            :class="`tone-${positionSignalSummary.topTone}`"
+            aria-hidden="true"
+          />
+          <span class="positions-cnt tabular-nums">{{ positionItems.length }}</span>
+        </button>
+        <button
           class="import-btn"
           @click="showImportDialog = true"
           aria-label="导入自选"
@@ -707,7 +779,12 @@ defineExpose({
       <template v-if="showSignalsOnly">
         <p class="empty-text">当前全自选暂无买卖点信号</p>
         <p class="empty-hint">盘中 A 股触发推荐买点、临近买点、卖点或止损时会自动汇总到这里</p>
-        <NButton size="tiny" @click="exitSignalsOnly">返回当前分组</NButton>
+        <NButton size="tiny" @click="exitVirtualView">返回当前分组</NButton>
+      </template>
+      <template v-else-if="showPositionsOnly">
+        <p class="empty-text">当前暂无已录持仓</p>
+        <p class="empty-hint">录入持仓成本后会自动跨分组汇总到这里</p>
+        <NButton size="tiny" @click="exitVirtualView">返回当前分组</NButton>
       </template>
       <!-- 区分「整个自选是空的」与「只是这个分组空」：后者用户会以为数据丢了 -->
       <template v-else-if="watchlist.items.length === 0">
@@ -890,6 +967,51 @@ defineExpose({
   font-weight: var(--font-weight-semibold);
   line-height: 15px;
 }
+.positions-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 9px;
+  height: 28px;
+  border: 1px solid color-mix(in srgb, var(--color-cost-line) 38%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--color-cost-line) 10%, transparent);
+  color: var(--color-cost-line);
+  font-size: var(--text-xs);
+  font-family: var(--font-sans);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
+}
+.positions-toggle-btn:hover {
+  border-color: var(--color-cost-line);
+  background: color-mix(in srgb, var(--color-cost-line) 16%, transparent);
+}
+.positions-toggle-btn.active {
+  border-color: var(--color-cost-line);
+  background: color-mix(in srgb, var(--color-cost-line) 18%, transparent);
+  box-shadow: inset 0 0 0 1px var(--color-cost-line);
+  font-weight: var(--font-weight-semibold);
+}
+.positions-cnt {
+  padding: 0 4px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--color-cost-line) 18%, transparent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 15px;
+}
+.pos-sig-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+.pos-sig-dot.tone-buy { background: var(--color-up); }
+.pos-sig-dot.tone-sell,
+.pos-sig-dot.tone-stop { background: var(--color-down); }
+.pos-sig-dot.tone-watch { background: var(--color-warning); }
 @keyframes signals-btn-pulse {
   0%, 100% {
     box-shadow: 0 0 0 0 color-mix(in srgb, var(--st-color) 45%, transparent);

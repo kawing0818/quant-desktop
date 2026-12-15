@@ -28,7 +28,7 @@ import {
   type SparklinePalette,
 } from '@/utils/tickerSparkline';
 import type { TickerChartStyle, TickerSignalMode } from '@/utils/prefs';
-import { DAILY_MA_PERIODS } from '@/utils/nearbyMa';
+import { DAILY_MA_PERIODS, isIndexSymbol } from '@/utils/nearbyMa';
 import {
   calcPositionPnlPct,
   formatSignedPct,
@@ -197,7 +197,13 @@ function onRowContextMenu() {
  *   L1 虚线常规，L2 实线加粗（无底纹胶囊）。
  */
 const nearbyMa = computed(() => {
-  if (props.nearbyMaMode === 'off' || !props.item.nearby_ma) return null;
+  if (
+    props.nearbyMaMode === 'off' ||
+    isIndexSymbol(props.item.code, props.item.kind) ||
+    !props.item.nearby_ma
+  ) {
+    return null;
+  }
   const ma = props.item.nearby_ma;
   const side: 'support' | 'resistance' = ma.distance_pct >= 0 ? 'support' : 'resistance';
   const level = ma.alert_level >= 2 ? 2 : 1;

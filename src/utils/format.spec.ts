@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatCapitalDelta,
+  formatCompactAmount,
   formatIndexCode,
   formatPrice,
   formatTurnoverDelta,
@@ -55,6 +56,18 @@ describe('formatCapitalDelta / formatVolumeCompact', () => {
     expect(formatVolumeCompact(1_250_000)).toBe('1.3万');
     expect(formatVolumeCompact(150_000_000)).toBe('150万');
     expect(formatVolumeCompact(25_000_000_000)).toBe('2.50亿');
+  });
+
+  it('formatCompactAmount 为 220px 行情条两行概览压缩千亿级冗余小数', () => {
+    expect(formatCompactAmount(9465.34e8)).toBe('9465亿');
+    expect(formatCompactAmount(9999.6e8)).toBe('1.00万亿');
+    expect(formatCompactAmount(1.34e12)).toBe('1.34万亿');
+    expect(formatCompactAmount(884.23e8)).toBe('884.2亿');
+    expect(formatCompactAmount(999.96e8)).toBe('1000亿');
+    expect(formatCompactAmount(56.78e8)).toBe('56.78亿');
+    expect(formatCompactAmount(12.34e4)).toBe('12万');
+    expect(formatCompactAmount(null)).toBe('--');
+    expect(formatCompactAmount(0, '')).toBe('');
   });
 });
 

@@ -185,6 +185,31 @@ export function formatAmount(amount: number | null | undefined, fallback = '--')
 }
 
 /**
+ * 紧凑金额格式化（用于 220px 行情条顶部两行市场概览，减少小数位视觉噪音）。
+ * Display: ≥ 1万亿 → "1.34万亿"; ≥ 1000亿 → "9465亿"; 100–999亿 → "884.2亿"; 1–99亿 → "56.78亿"
+ */
+export function formatCompactAmount(amount: number | null | undefined, fallback = '--'): string {
+  if (amount == null || !Number.isFinite(amount) || amount <= 0) return fallback;
+  const yi = amount / 1e8;
+  if (amount >= 1e12 || Math.round(yi) >= 10000) {
+    return (amount / 1e12).toFixed(2) + '万亿';
+  }
+  if (yi >= 999.95) {
+    return Math.round(yi) + '亿';
+  }
+  if (yi >= 100) {
+    return yi.toFixed(1) + '亿';
+  }
+  if (yi >= 1) {
+    return yi.toFixed(2) + '亿';
+  }
+  if (amount >= 1e4) {
+    return Math.round(amount / 1e4) + '万';
+  }
+  return amount.toFixed(0) + '元';
+}
+
+/**
  * 格式化成交量（输入为股，输出为手/万手/亿手）
  * Stock and index volume are normalized to shares (股) by data source adapters.
  * Display: < 1万手 → "1234手"; ≥ 1万手 → "12.34万手";

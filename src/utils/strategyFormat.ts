@@ -449,6 +449,57 @@ export function sortItemsBySignal<T extends { code: string; market: string }>(
   return matched.map((m) => m.item);
 }
 
+/** 持仓聚合视图的风控置顶权重：破位止损 > 推荐卖点 > 其余保持自选稳定顺位。 */
+function positionExitUrgency(kind: SignalKind | undefined | null): number {
+  if (kind === 'stop_loss') return 2;
+  if (kind === 'sell') return 1;
+  return 0;
+}
+
+/**
+ * 跨分组自动汇总全部已录入持仓成本的标的（含 A 股、ETF/LOF、港美股，自动按 `market:code` 去重并排除指数）。
+ *
+ * 排序规则：触发「破位止损 / 推荐卖点」的强风控信号置顶（止损优先于卖点，刚触发的新提醒排在同级最前）；
+ * 其余持仓严格保留原列表稳定顺位，避免盘中 2 秒刷新时行位来回跳动。
+ */
+export function sortItemsByPosition<T extends { code: string; market: string; kind?: 'index' | 'stock' }>(
+  items: readonly T[],
+  hasPosition: (code: string, market?: string) => boolean,
+  getSignal?: (code: string, market?: string) => LiveSignal | null | undefined,
+  recentKeys?: ReadonlySet<string>,
+): T[] {
+  const seen = new Set<string>();
+  const matched: { item: T; urgency: number; recent: boolean; order: number }[] = [];
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (!supportsPosition(item.code, item.market, item.kind)) continue;
+    const key = `${item.market}:${item.code}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    if (!hasPosition(item.code, item.market)) continue;
+    const sig = isEligibleAShare(item.code, item.market)
+      ? getSignal?.(item.code, item.market)
+      : undefined;
+    const urgency = positionExitUrgency(sig?.kind);
+    matched.push({
+      item,
+      urgency,
+      recent: urgency > 0 && Boolean(recentKeys?.has(key)),
+      order: i,
+    });
+  }
+
+  matched.sort((a, b) => {
+    if (a.urgency !== b.urgency) return b.urgency - a.urgency;
+    if (a.recent !== b.recent) return a.recent ? -1 : 1;
+    return a.order - b.order;
+  });
+
+  return matched.map((m) => m.item);
+}
+
 export interface SignalAlertBannerDisplay {
   /** 极简触发标签：`止损` / `新买` / `新卖` / `临买` */
   badge: string;

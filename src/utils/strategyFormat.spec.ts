@@ -13,6 +13,7 @@ import {
   isStrongSignal,
   matchesSignalAlertMode,
   signalSortRank,
+  sortItemsByPosition,
   sortItemsBySignal,
   summarizeGroupSignals,
   supportsPosition,
@@ -343,5 +344,41 @@ describe('consumePolledSignalAlerts (手机端轮询防刷屏)', () => {
     expect(calcPositionPnlPct(9.5, 10)).toBeCloseTo(-5, 6);
     expect(calcPositionPnlPct(null, 10)).toBeNull();
     expect(calcPositionPnlPct(10, 0)).toBeNull();
+  });
+
+  it('sortItemsByPosition 跨分组去重汇总持仓（含 ETF、排除指数），仅将止损/卖点置顶且其余保持原稳定顺位', () => {
+    const held = new Set(['CN:sh600519', 'CN:sz300750', 'CN:sz002594', 'CN:sh510300', 'CN:s_sh000001']);
+    const signals = new Map<string, LiveSignal>([
+      ['CN:sh600519', sampleSignal({ code: 'sh600519', kind: 'hold' })],
+      ['CN:sz300750', sampleSignal({ code: 'sz300750', kind: 'sell' })],
+      ['CN:sz002594', sampleSignal({ code: 'sz002594', kind: 'stop_loss' })],
+    ]);
+
+    const items = [
+      { code: 's_sh000001', market: 'CN', kind: 'index' as const },
+      { code: 'sh601318', market: 'CN', kind: 'stock' as const }, // 未持仓
+      { code: 'sh510300', market: 'CN', kind: 'stock' as const }, // ETF 持仓（顺位 1）
+      { code: 'sh600519', market: 'CN', kind: 'stock' as const }, // A 股持有（顺位 2）
+      { code: 'sz300750', market: 'CN', kind: 'stock' as const }, // 推荐卖点
+      { code: 'sh510300', market: 'CN', kind: 'stock' as const }, // 跨分组重复项
+      { code: 'sz002594', market: 'CN', kind: 'stock' as const }, // 破位止损
+    ];
+
+    const sorted = sortItemsByPosition(
+      items,
+      (c, m = 'CN') => held.has(`${m}:${c}`),
+      (c, m = 'CN') => signals.get(`${m}:${c}`),
+    );
+    expect(sorted.map((i) => i.code)).toEqual(['sz002594', 'sz300750', 'sh510300', 'sh600519']);
+
+    // 多个同级卖点时，刚触发的新提醒排前面，其余维持原顺位
+    signals.set('CN:sh600519', sampleSignal({ code: 'sh600519', kind: 'sell' }));
+    const withRecent = sortItemsByPosition(
+      items,
+      (c, m = 'CN') => held.has(`${m}:${c}`),
+      (c, m = 'CN') => signals.get(`${m}:${c}`),
+      new Set(['CN:sz300750']),
+    );
+    expect(withRecent.map((i) => i.code)).toEqual(['sz002594', 'sz300750', 'sh600519', 'sh510300']);
   });
 });

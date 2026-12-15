@@ -248,9 +248,7 @@ function previewMaOf(row: PreviewRow): MaProximityInfo | null {
 }
 
 const previewIndexRows = computed(() =>
-  settings.tickerShowIndices
-    ? PREVIEW_INDEX_ROWS.map((row) => ({ row, maInfo: previewMaOf(row) }))
-    : [],
+  settings.tickerShowIndices ? PREVIEW_INDEX_ROWS : [],
 );
 
 function previewSignalOf(row: PreviewRow): PreviewSignal | null {
@@ -328,7 +326,7 @@ function rowTone(pct: string): 'up' | 'down' {
 
         <SettingsRow
           title="显示市场概览"
-          description="在行情条顶部固定显示两市成交额、较昨同期及涨跌平家数"
+          description="在行情条顶部固定以两行显示两市成交额、较昨同期、盘中预计成交额及涨跌平家数"
         >
           <NSwitch
             size="small"
@@ -352,7 +350,7 @@ function rowTone(pct: string): 'up' | 'down' {
 
         <SettingsRow
           title="显示最近均线警示"
-          description="在标的下方显示离现价最近的日线均线（个股 MA5/10/20/30/60/120，指数 MA10/20/30/60/120），均线沿用主图本色，乖离率以上/下边框标明在线下或线上"
+          description="在自选标的下方显示离现价最近的日线均线（MA5/10/20/30/60/120，指数不显示），均线沿用主图本色，乖离率以上/下边框标明在线下或线上"
         >
           <SegmentedControl
             :model-value="settings.tickerNearbyMaMode"
@@ -546,8 +544,11 @@ function rowTone(pct: string): 'up' | 'down' {
 
             <div v-if="settings.tickerShowOverview" class="preview-overview" :class="{ bare: settings.tickerTransparent }">
               <div class="preview-ov-line">
-                <span><span class="ov-muted">两市</span> 1.67万亿</span>
-                <span><span class="ov-muted">较昨</span> <span class="up">+2455亿</span></span>
+                <span class="preview-ov-left">
+                  <span><span class="ov-muted">两市</span> 1.67万亿</span>
+                  <span class="up">+2455亿</span>
+                </span>
+                <span><span class="ov-muted">预</span> <span class="ov-est">2.15万亿</span></span>
               </div>
               <div class="preview-ov-line">
                 <span class="up">涨 4558</span>
@@ -562,12 +563,11 @@ function rowTone(pct: string): 'up' | 'down' {
               :class="{ bare: settings.tickerTransparent }"
             >
               <div
-                v-for="{ row, maInfo } in previewIndexRows"
+                v-for="row in previewIndexRows"
                 :key="row.name"
                 class="preview-item"
                 :class="{
                   'with-chart': settings.tickerChartEnabled,
-                  'with-ma': Boolean(maInfo),
                   'is-transparent': settings.tickerTransparent,
                 }"
               >
@@ -600,24 +600,6 @@ function rowTone(pct: string): 'up' | 'down' {
                     :rising="rowTone(row.pct) === 'up'"
                   />
                 </div>
-                <div
-                  v-if="maInfo"
-                  class="preview-ma-row tabular-nums"
-                  :class="[
-                    `ma-lv-${maInfo.level}`,
-                    `ma-${maInfo.side}`,
-                    `ma-c-${maInfo.ma.colorIndex}`,
-                  ]"
-                >
-                  <span class="ma-left">
-                    <span class="ma-bar" aria-hidden="true" />
-                    <span class="ma-name">{{ maInfo.ma.label }}</span>
-                    <span class="ma-price">{{ maInfo.ma.value.toFixed(2) }}</span>
-                  </span>
-                  <span class="ma-pill">
-                    <span class="ma-dist">{{ formatPreviewMaDistance(maInfo.distancePct) }}</span>
-                  </span>
-                </div>
               </div>
             </div>
 
@@ -626,11 +608,11 @@ function rowTone(pct: string): 'up' | 'down' {
                 <Zap :size="9" aria-hidden="true" />
                 3
               </span>
+              <span class="preview-pos-tab">持仓</span>
               <span class="preview-group-tab active">
                 自选股
                 <span class="preview-sig-dot" aria-hidden="true" />
               </span>
-              <span class="preview-group-tab">持仓</span>
               <span class="preview-group-count tabular-nums">{{ PREVIEW_ROWS.length }}</span>
             </div>
 
@@ -809,6 +791,18 @@ function rowTone(pct: string): 'up' | 'down' {
   font-family: var(--font-mono);
   font-size: 9.5px;
   font-weight: var(--font-weight-semibold);
+  line-height: 14px;
+}
+.preview-pos-tab {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--color-cost-line) 12%, transparent);
+  color: var(--color-cost-line);
+  font-family: var(--font-sans);
+  font-size: 9.5px;
+  font-weight: var(--font-weight-medium);
   line-height: 14px;
 }
 .preview-sig-dot {
@@ -1109,9 +1103,17 @@ function rowTone(pct: string): 'up' | 'down' {
   white-space: nowrap;
   color: var(--color-text-primary);
 }
+.preview-ov-left {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
 .ov-muted {
   color: var(--color-text-tertiary);
   font-family: var(--font-sans);
+}
+.ov-est {
+  color: var(--color-text-secondary);
 }
 .input-with-unit {
   display: inline-flex;
