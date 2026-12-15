@@ -468,7 +468,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn strategy_position_crud_updates_sync_snapshot_and_rejects_etf() {
+    async fn strategy_position_crud_updates_sync_snapshot_allows_etf_and_rejects_index() {
         let (app, _) = test_app(true);
 
         let reg_res = app
@@ -520,8 +520,8 @@ mod tests {
             .unwrap();
         assert_eq!(put_init.status(), StatusCode::OK);
 
-        // ETF position must be rejected with 400
-        let bad_etf = app
+        // Index position must be rejected with 400
+        let bad_index = app
             .clone()
             .oneshot(
                 Request::builder()
@@ -531,9 +531,9 @@ mod tests {
                     .header("content-type", "application/json")
                     .body(Body::from(
                         serde_json::json!({
-                            "code": "sh510300",
+                            "code": "sh000001",
                             "market": "CN",
-                            "cost_price": 3.85
+                            "cost_price": 3200.0
                         })
                         .to_string(),
                     ))
@@ -541,7 +541,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(bad_etf.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(bad_index.status(), StatusCode::BAD_REQUEST);
 
         // Valid A-share position upserts cleanly & bumps snapshot version to 2
         let ok_pos = app
@@ -611,7 +611,31 @@ mod tests {
         assert_eq!(del_res.status(), StatusCode::OK);
         assert_eq!(read_json(del_res).await["version"], 3);
 
-        // ETF detail endpoint immediately returns null profile without hitting network
+        // ETF position is supported (3-decimal cost) and returned by detail endpoint with null profile
+        let ok_etf = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/strategy/position")
+                    .header("authorization", format!("Bearer {}", token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "code": "sh510300",
+                            "market": "CN",
+                            "cost_price": 3.852
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_etf.status(), StatusCode::OK);
+        assert_eq!(read_json(ok_etf).await["version"], 4);
+
+        // ETF detail endpoint immediately returns null profile without hitting network, preserving saved position
         let etf_detail = app
             .oneshot(
                 Request::builder()
@@ -626,5 +650,6 @@ mod tests {
         let etf_json = read_json(etf_detail).await;
         assert!(etf_json["profile"].is_null());
         assert!(etf_json["signal"].is_null());
+        assert_eq!(etf_json["position"]["cost_price"], 3.852);
     }
 }

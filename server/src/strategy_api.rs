@@ -11,8 +11,8 @@ use quant_core::datasource::market_clock::MarketSession;
 use quant_core::domain::{KLineData, MinuteData, Quote};
 use quant_core::strategy::{
     benchmark_index_for, compute_benchmark_regimes, evaluate_live_signal_raw,
-    evaluate_stock_profile, is_eligible_a_share, latest_benchmark_regime, ConfidenceLevel,
-    IntradayContext, LiveSignal, MarketRegime, SignalDebouncer, StockPosition,
+    evaluate_stock_profile, is_eligible_a_share, latest_benchmark_regime, supports_position,
+    ConfidenceLevel, IntradayContext, LiveSignal, MarketRegime, SignalDebouncer, StockPosition,
     StockStrategyProfile, StrategyOverviewResponse, BENCHMARK_INDICES, MIN_BARS_FOR_BACKTEST,
 };
 use serde::{Deserialize, Serialize};
@@ -818,18 +818,6 @@ pub async fn strategy_detail(
         q.market.trim().to_string()
     };
 
-    if !is_eligible_a_share(&code, &market) {
-        return (
-            StatusCode::OK,
-            Json(MobileStockStrategyDetail {
-                profile: None,
-                signal: None,
-                position: None,
-            }),
-        )
-            .into_response();
-    }
-
     let payload_val = state
         .db
         .get_sync_snapshot(user.user_id)
@@ -842,6 +830,18 @@ pub async fn strategy_detail(
         .iter()
         .find(|p| sym_key(&p.market, &p.code) == pos_key)
         .cloned();
+
+    if !is_eligible_a_share(&code, &market) {
+        return (
+            StatusCode::OK,
+            Json(MobileStockStrategyDetail {
+                profile: None,
+                signal: None,
+                position,
+            }),
+        )
+            .into_response();
+    }
     let watch_name = q.name.filter(|s| !s.trim().is_empty()).or_else(|| {
         extract_user_watchlist(payload_val.as_ref())
             .into_iter()
@@ -909,8 +909,8 @@ pub async fn upsert_position(
         req.market.trim().to_string()
     };
 
-    if !is_eligible_a_share(&code, &market) {
-        return json_error(StatusCode::BAD_REQUEST, "仅支持为 A 股个股录入策略持仓");
+    if !supports_position(&code, &market) {
+        return json_error(StatusCode::BAD_REQUEST, "指数不支持设置持仓成本");
     }
     if !req.cost_price.is_finite() || req.cost_price <= 0.0 {
         return json_error(StatusCode::BAD_REQUEST, "持仓成本价必须大于 0");

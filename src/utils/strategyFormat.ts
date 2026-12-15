@@ -13,7 +13,7 @@ import type {
   StrategyTradeRecord,
 } from '@/types';
 import type { TickerSignalAlertMode, TickerSignalMode } from './prefs';
-import { cnCategory } from './format';
+import { cnCategory, formatIndexCode } from './format';
 
 /** 提取首选策略的历史模拟逐笔交易记录（供日 K 标注与策略工作台共用）。 */
 export function bestStrategyTrades(profile: StockStrategyProfile | null | undefined): StrategyTradeRecord[] {
@@ -26,6 +26,39 @@ export function bestStrategyTrades(profile: StockStrategyProfile | null | undefi
 /** 是否纳入策略分析与买卖点系统的 A 股个股（排除 ETF/LOF/指数/B股/港美股）。 */
 export function isEligibleAShare(code: string, market: string): boolean {
   return market.toUpperCase() === 'CN' && cnCategory(code) === 'GP-A';
+}
+
+/** 是否支持录入持仓成本与展示图表成本线（A 股个股、ETF、LOF、B 股及港美股均支持；仅排除指数）。 */
+export function supportsPosition(
+  code: string,
+  market: string,
+  kind?: 'index' | 'stock',
+): boolean {
+  if (kind === 'index') return false;
+  const trimmed = code.trim();
+  if (!trimmed) return false;
+  if (market.toUpperCase() === 'CN' && cnCategory(formatIndexCode(trimmed)) === 'ZS') {
+    return false;
+  }
+  return true;
+}
+
+/** 计算持仓实时浮盈亏百分比；任一价格无效时返回 null。 */
+export function calcPositionPnlPct(
+  price: number | null | undefined,
+  costPrice: number | null | undefined,
+): number | null {
+  if (
+    price == null ||
+    costPrice == null ||
+    !Number.isFinite(price) ||
+    !Number.isFinite(costPrice) ||
+    price <= 0 ||
+    costPrice <= 0
+  ) {
+    return null;
+  }
+  return ((price - costPrice) / costPrice) * 100;
 }
 
 export function isActionableSignal(kind: SignalKind): boolean {

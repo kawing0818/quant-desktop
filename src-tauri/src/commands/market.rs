@@ -37,12 +37,12 @@ pub async fn get_market_overview(
     // 并行发起:五块数据共用一个 10s 超时的 client,串行时一个慢端点会把整份
     // 概览拖到最坏 ~50s;join! 并发等待后总耗时约等于最慢的那一个请求。
     // `fetch_turnover_delta` 自己也不发错 —— 拿不到就是 None,面板隐藏那一段。
-    let (turnover, breadth, industry, concept, turnover_delta) = tokio::join!(
+    let (turnover, breadth, industry, concept, metrics) = tokio::join!(
         client.fetch_total_turnover(),
         client.fetch_market_breadth(),
         client.fetch_sector_ranking("m:90+t:2", &direction, top_n),
         client.fetch_concept_ranking(&direction, top_n),
-        client.fetch_turnover_delta(),
+        client.fetch_turnover_metrics(),
     );
 
     // 概览面板每隔一分钟刷新一次；网络不通时这四块会一起失败，逐次记 warn
@@ -53,6 +53,9 @@ pub async fn get_market_overview(
         });
         0.0
     });
+    let turnover_delta = metrics.delta;
+    let estimated_turnover =
+        crate::datasource::market::reconcile_estimated_turnover(metrics.estimated, turnover);
 
     let (up, down, flat) = breadth.unwrap_or_else(|e| {
         crate::logging::warn_throttled("market.breadth", || {
@@ -78,6 +81,7 @@ pub async fn get_market_overview(
     let summary = MarketSummary {
         turnover,
         turnover_delta,
+        estimated_turnover,
         up,
         down,
         flat,
@@ -88,6 +92,7 @@ pub async fn get_market_overview(
     Ok(MarketOverview {
         turnover,
         turnover_delta,
+        estimated_turnover,
         up,
         down,
         flat,
@@ -96,7 +101,7 @@ pub async fn get_market_overview(
     })
 }
 
-/// 市场概览轻量汇总：仅拉取两市成交额、较昨同期增量与涨跌平家数（跳过行业/概念榜单），
+/// 市场概览轻量汇总：仅拉取两市成交额、较昨同期增量、预计全天成交额与涨跌平家数（跳过行业/概念榜单），
 /// 供行情条顶部展示。若主窗口刚拉过完整概览，直接命中缓存。
 #[tauri::command]
 pub async fn get_market_summary(
@@ -106,10 +111,10 @@ pub async fn get_market_summary(
         return Ok(cached);
     }
 
-    let (turnover, breadth, turnover_delta) = tokio::join!(
+    let (turnover, breadth, metrics) = tokio::join!(
         client.fetch_total_turnover(),
         client.fetch_market_breadth(),
-        client.fetch_turnover_delta(),
+        client.fetch_turnover_metrics(),
     );
 
     let turnover = turnover.unwrap_or_else(|e| {
@@ -118,6 +123,9 @@ pub async fn get_market_summary(
         });
         0.0
     });
+    let turnover_delta = metrics.delta;
+    let estimated_turnover =
+        crate::datasource::market::reconcile_estimated_turnover(metrics.estimated, turnover);
 
     let (up, down, flat) = breadth.unwrap_or_else(|e| {
         crate::logging::warn_throttled("market.breadth", || {
@@ -129,6 +137,7 @@ pub async fn get_market_summary(
     let summary = MarketSummary {
         turnover,
         turnover_delta,
+        estimated_turnover,
         up,
         down,
         flat,

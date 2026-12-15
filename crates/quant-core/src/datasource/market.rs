@@ -18,20 +18,37 @@ use super::headers;
 /// - 涨跌家数:东财 `push2ex.eastmoney.com/getTopicZDFenBu`,返回涨跌分布自算。
 /// - 板块排名:东财 `push2delay.eastmoney.com/api/qt/clist/get`,
 ///   行业 `m:90+t:2`、概念 `m:90+t:3`。
-/// - 较昨日同期的成交额增量:腾讯分时 `ifzq.gtimg.cn/appstock/app/{minute,day}/query`
-///   —— 每行是「时间 点位 累计成交量 累计成交额」,五日那份直接给出前一交易日的曲线。
+/// - 较昨日同期的成交额增量与盘中预计全天成交额:腾讯分时 `ifzq.gtimg.cn/appstock/app/{minute,day}/query`
+///   —— 每行是「时间 点位 累计成交量 累计成交额」,五日那份直接给出近 4 个历史交易日的完整曲线。
 ///
 /// ⚠️ 域名坑:`push2.eastmoney.com` 在本环境被拦截(clist 返回 HTTP 000),
 /// 必须用 `push2delay` / `push2ex` 这两个可用域名。
 pub struct MarketOverviewClient {
-    /// 前一交易日的分时曲线。它是**静态**的(昨天不会变),每天只值得拉一次;
-    /// 当日那条每次轮询都要新值,走 `MINUTE_QUERY` 的小响应。
-    prev_day: Mutex<Option<Arc<PrevDayCurves>>>,
-    /// 轻量汇总缓存(两市成交额 + 较昨同期 + 涨跌平家数)。主窗口拉完
+    /// 严格早于当日的最近最多 4 个历史交易日分时曲线。历史数据在当日内是**静态**的,
+    /// 每天只值得拉一次;当日曲线每次轮询走 `MINUTE_QUERY` 的小响应。
+    history_days: Mutex<Option<Arc<HistoryDayCurves>>>,
+    /// 轻量汇总缓存(两市成交额 + 较昨同期 + 预计成交额 + 涨跌平家数)。主窗口拉完
     /// `get_market_overview` 后写入，行情条短时间内读 `get_market_summary`
     /// 直接命中，避免两个窗口重复打同一组 HTTP 接口。
     summary_cache: Mutex<Option<(Instant, MarketSummary)>>,
 }
+
+/// 基于腾讯分时曲线推算的量能对比指标（与 `fetch_total_turnover` 独立，同源同时刻）。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TurnoverMetrics {
+    /// 较上一交易日同一时点的成交额增量(元)：正=放量，负=缩量。
+    pub delta: Option<f64>,
+    /// 盘中预计全天成交额(元)：仅在交易中（含午休、不含盘前与 15:00 收盘后）返回 Some。
+    pub estimated: Option<f64>,
+}
+
+/// 计算预计全天成交额所需的最低历史同分钟占比阈值（防止极端异常分母引发失真放大）。
+/// 正常交易日 09:30 集合竞价两市占比约 0.8%–1.5%，09:31 已达 ~4%，0.002 留足余量同时挡住坏数据。
+const MIN_ESTIMATE_PROGRESS_RATIO: f64 = 0.002;
+/// 参与占比统计的历史交易日须为完整收盘日（末条分钟 >= 14:55），避免残缺日拉偏分母。
+const COMPLETE_DAY_MIN_HHMM: u32 = 1455;
+/// 参与日内进度占比平均的历史交易日上限（与盘中五日分时给出的 4 个历史日一致）。
+const HISTORY_DAYS_MAX: usize = 4;
 
 /// 新浪指数接口(GBK) —— 成交额用（部分云服务器 IP 会返回 403，失败时回落腾讯接口）
 const SINA_INDEX_URL: &str = "https://hq.sinajs.cn/list=sh000001,sz399106";
@@ -86,7 +103,7 @@ pub fn industry_prefetch_size(top_n: usize) -> usize {
 impl MarketOverviewClient {
     pub fn new() -> Self {
         Self {
-            prev_day: Mutex::new(None),
+            history_days: Mutex::new(None),
             summary_cache: Mutex::new(None),
         }
     }
@@ -162,20 +179,22 @@ impl MarketOverviewClient {
         Ok(parse_tencent_turnover(&body))
     }
 
-    /// 两市成交额较**上一交易日同一时点**的增量(元):正数=放量,负数=缩量。
+    /// 基于腾讯分时曲线一次性算出两个同源同时刻指标：
+    /// 1. `delta`：两市成交额较**上一交易日同一时点**的增量(元)，正=放量，负=缩量；
+    /// 2. `estimated`：盘中**预计全天成交额**(元)，按近 4 个历史交易日同分钟累计占比均值推算。
     ///
-    /// 为什么两边都取腾讯分时、而不是拿上面那个新浪成交额直接减:
-    /// 「增量」是个差值,两边必须同源同时刻才成立 —— 混用两家口径,差值里就混进了
-    /// 换源误差,而那个误差和真实的增减量同一个量级，看起来完全像真的。
+    /// 为什么都取腾讯分时、而不是拿上面那个新浪成交额直接算:
+    /// 「增量」与「占比分子分母」都必须同源同时刻才成立 —— 混用两家口径或跨秒错位,
+    /// 误差和真实增减同一个量级，看起来完全像真的。
     ///
-    /// 盘前、非交易日、接口异常一律返回 `None`(面板据此隐藏这块),不返回 0 ——
-    /// 0 会被读成「与昨日持平」。
-    pub async fn fetch_turnover_delta(&self) -> Option<f64> {
+    /// 盘前、非交易日、接口异常一律返回 `None`(面板据此隐藏对应块),不返回 0 ——
+    /// 0 会被读成「与昨日持平」；收盘后（15:00 及以后）`estimated` 同样返回 `None`。
+    pub async fn fetch_turnover_metrics(&self) -> TurnoverMetrics {
         let now = beijing_now();
         let today = now.format("%Y%m%d").to_string();
         let hhmm = now.hour() * 100 + now.minute();
 
-        let (today_curves, prev) = tokio::join!(
+        let (today_curves, history) = tokio::join!(
             async {
                 let (sh, sz) = tokio::join!(
                     self.fetch_today_curve(TURNOVER_CODES[0], &today),
@@ -183,18 +202,17 @@ impl MarketOverviewClient {
                 );
                 (sh, sz)
             },
-            self.prev_day_curves(&today),
+            self.history_day_curves(&today),
         );
 
         let (Some(sh_today), Some(sz_today)) = today_curves else {
-            return None;
+            return TurnoverMetrics::default();
         };
-        let prev = prev?;
+        let Some(history) = history else {
+            return TurnoverMetrics::default();
+        };
 
-        let today_total =
-            cumulative_at(&sh_today, hhmm)? + cumulative_at(&sz_today, hhmm)?;
-        let prev_total = cumulative_at(&prev.sh, hhmm)? + cumulative_at(&prev.sz, hhmm)?;
-        Some(today_total - prev_total)
+        compute_turnover_metrics(&sh_today, &sz_today, &history.days, hhmm)
     }
 
     /// 当日分时曲线。接口在盘前/休市时给的是**上一交易日**的整天数据 ——
@@ -207,35 +225,38 @@ impl MarketOverviewClient {
         (day.date == today).then_some(day.curve)
     }
 
-    /// 前一交易日的两条分时曲线(沪、深),按 UTC+8 日期缓存 —— 昨天不会变,
-    /// 没必要每 60s 重拉 100KB。
-    async fn prev_day_curves(&self, today: &str) -> Option<Arc<PrevDayCurves>> {
-        if let Some(cached) = self.prev_day.lock().ok().and_then(|g| g.clone()) {
+    /// 严格早于当日的最近最多 4 个交易日的沪深分时曲线，按 UTC+8 日期缓存 ——
+    /// 历史日曲线在当天内静态不变，没必要每 60s 重拉 100KB。
+    async fn history_day_curves(&self, today: &str) -> Option<Arc<HistoryDayCurves>> {
+        if let Some(cached) = self.history_days.lock().ok().and_then(|g| g.clone()) {
             if cached.for_date == today {
                 return Some(cached);
             }
         }
 
-        let (sh, sz) = tokio::join!(
-            self.fetch_prev_curve(TURNOVER_CODES[0], today),
-            self.fetch_prev_curve(TURNOVER_CODES[1], today),
+        let (sh_days, sz_days) = tokio::join!(
+            self.fetch_five_day_curves(TURNOVER_CODES[0]),
+            self.fetch_five_day_curves(TURNOVER_CODES[1]),
         );
-        let curves = Arc::new(PrevDayCurves {
+        let days = pair_history_days(&sh_days?, &sz_days?, today);
+        if days.is_empty() {
+            return None;
+        }
+        let curves = Arc::new(HistoryDayCurves {
             for_date: today.to_string(),
-            sh: sh?,
-            sz: sz?,
+            days,
         });
-        if let Ok(mut guard) = self.prev_day.lock() {
+        if let Ok(mut guard) = self.history_days.lock() {
             *guard = Some(curves.clone());
         }
         Some(curves)
     }
 
-    async fn fetch_prev_curve(&self, code: &str, today: &str) -> Option<AmountCurve> {
+    async fn fetch_five_day_curves(&self, code: &str) -> Option<Vec<DayCurve>> {
         let body = self
             .get_json(&format!("{}{}", TENCENT_DAY_QUERY, code), "五日分时")
             .await?;
-        pick_prev_day(&parse_day_query(&body, code), today).map(|d| d.curve.clone())
+        Some(parse_day_query(&body, code))
     }
 
     async fn get_json(&self, url: &str, what: &str) -> Option<serde_json::Value> {
@@ -515,12 +536,35 @@ struct DayCurve {
     curve: AmountCurve,
 }
 
-/// 前一交易日的沪深两条曲线 —— 口径与 `SINA_INDEX_URL` 相同(沪指 + 深证综指)。
-struct PrevDayCurves {
-    /// 抓取时 UTC+8 的日期。跨日即失效:「昨天」是相对于今天说的。
-    for_date: String,
+/// 将分时曲线推算的预计成交额与实时两市总成交额对齐：
+/// 实时接口（秒级）可能略领先于分时接口（分钟级），临近尾盘时偶发实时值略高，
+/// 兜底保证「预计全天成交额 >= 当前实际成交额」，避免界面出现倒挂。
+pub fn reconcile_estimated_turnover(
+    estimated: Option<f64>,
+    realtime_turnover: f64,
+) -> Option<f64> {
+    let est = estimated.filter(|v| v.is_finite() && *v > 0.0)?;
+    if realtime_turnover.is_finite() && realtime_turnover > est {
+        Some(realtime_turnover)
+    } else {
+        Some(est)
+    }
+}
+
+/// 单个历史交易日的沪深两条分时曲线（同一日期成对出现）。
+#[derive(Debug, Clone)]
+struct PairedDayCurve {
+    date: String,
     sh: AmountCurve,
     sz: AmountCurve,
+}
+
+/// 严格早于当日的历史交易日曲线集合 —— 口径与 `SINA_INDEX_URL` 相同(沪指 + 深证综指)。
+struct HistoryDayCurves {
+    /// 抓取时 UTC+8 的日期。跨日即失效:「昨天」和「近几日」都是相对于今天说的。
+    for_date: String,
+    /// 按日期倒序排列，最多 `HISTORY_DAYS_MAX` 天，`[0]` 是上一交易日。
+    days: Vec<PairedDayCurve>,
 }
 
 /// UTC+8 的当前时间 —— 盘中判断与时间戳都按北京时间,不看本机时区。
@@ -573,24 +617,135 @@ fn parse_day_query(body: &serde_json::Value, code: &str) -> Vec<DayCurve> {
         .collect()
 }
 
-/// 取 `hhmm` 时点的累计成交额 —— 最后一条时间 ≤ hhmm 的记录。
-/// 午休时 11:30 之后没有新行,自然停在 11:30,正是要和昨天 11:30 对比的那个数。
-fn cumulative_at(curve: &[(u32, f64)], hhmm: u32) -> Option<f64> {
-    curve
-        .iter()
-        .rev()
-        .find(|(t, _)| *t <= hhmm)
-        .map(|(_, amount)| *amount)
+/// 取 `<= hhmm`（且常规交易时段 `<= 1500`）的最后一条 `(HHMM, 当日累计成交额)`。
+/// 午休时 11:30 之后没有新行,自然停在 11:30,正是要和历史 11:30 对比的那个数。
+fn cumulative_point_at(curve: &[(u32, f64)], hhmm: u32) -> Option<(u32, f64)> {
+    let cap = hhmm.min(1500);
+    curve.iter().rev().find(|(t, _)| *t <= cap).copied()
 }
 
-/// 从五日分时里挑**前一交易日**。接口按时间**倒序**给(最新的一天在前):
-/// 今天已经出现时,昨天就在它后一条;今天还没出现(盘前 / 休市)时最新那条就是
-/// 前一交易日 —— 那种情况下今天本来也拿不到曲线,调用方会放弃对比。
-fn pick_prev_day<'a>(days: &'a [DayCurve], today: &str) -> Option<&'a DayCurve> {
-    match days.iter().position(|d| d.date == today) {
-        Some(i) => days.get(i + 1),
-        None => days.first(),
-    }
+/// 取 `hhmm` 时点的累计成交额 —— 最后一条时间 ≤ hhmm 的记录。
+fn cumulative_at(curve: &[(u32, f64)], hhmm: u32) -> Option<f64> {
+    cumulative_point_at(curve, hhmm).map(|(_, amount)| amount)
+}
+
+/// 将沪、深五日分时按日期交集配对，只保留严格早于 `today` 且双边非空的交易日，
+/// 按日期倒序排列并截断至 `HISTORY_DAYS_MAX`（`[0]` 即上一交易日）。
+fn pair_history_days(
+    sh_days: &[DayCurve],
+    sz_days: &[DayCurve],
+    today: &str,
+) -> Vec<PairedDayCurve> {
+    let sz_map: HashMap<&str, &AmountCurve> = sz_days
+        .iter()
+        .filter(|d| d.date.as_str() < today && !d.curve.is_empty())
+        .map(|d| (d.date.as_str(), &d.curve))
+        .collect();
+
+    let mut paired: Vec<PairedDayCurve> = sh_days
+        .iter()
+        .filter(|d| d.date.as_str() < today && !d.curve.is_empty())
+        .filter_map(|sh| {
+            let sz = sz_map.get(sh.date.as_str())?;
+            Some(PairedDayCurve {
+                date: sh.date.clone(),
+                sh: sh.curve.clone(),
+                sz: (*sz).clone(),
+            })
+        })
+        .collect();
+
+    paired.sort_by(|a, b| b.date.cmp(&a.date));
+    paired.dedup_by(|a, b| a.date == b.date);
+    paired.truncate(HISTORY_DAYS_MAX);
+    paired
+}
+
+/// 根据今日沪深分时曲线与历史交易日曲线，在 `hhmm` 时点同时计算：
+/// - `delta`：较上一交易日同一分钟的两市累计成交额差值；
+/// - `estimated`：盘中预计全天成交额（基于近多个完整历史交易日同分钟累计占比均值推算；
+///   盘前 `< 09:30` 与收盘后 `>= 15:00` 返回 `None`）。
+fn compute_turnover_metrics(
+    sh_today: &[(u32, f64)],
+    sz_today: &[(u32, f64)],
+    history: &[PairedDayCurve],
+    hhmm: u32,
+) -> TurnoverMetrics {
+    let Some(prev) = history.first() else {
+        return TurnoverMetrics::default();
+    };
+    let (Some((t_sh, sh_now)), Some((t_sz, sz_now))) = (
+        cumulative_point_at(sh_today, hhmm),
+        cumulative_point_at(sz_today, hhmm),
+    ) else {
+        return TurnoverMetrics::default();
+    };
+    let today_total = sh_now + sz_now;
+
+    // 较昨同期：按今日实际命中的分钟刻度 (t_sh, t_sz) 查昨日同分钟，
+    // 避免整分刚过、今日分时尚未推新点时多算昨天 1 分钟。
+    let delta = match (cumulative_at(&prev.sh, t_sh), cumulative_at(&prev.sz, t_sz)) {
+        (Some(p_sh), Some(p_sz)) => Some(today_total - (p_sh + p_sz)),
+        _ => None,
+    };
+
+    // 预计全天成交额：只在盘中（09:30–14:59，含午休 11:30–13:00）产出；
+    // 盘前未开盘、15:00 收盘后（或曲线已达 15:00）均已是终值，无需再预测。
+    let estimated = if hhmm < 930
+        || hhmm >= 1500
+        || (t_sh >= 1500 && t_sz >= 1500)
+        || !today_total.is_finite()
+        || today_total <= 0.0
+    {
+        None
+    } else {
+        let mut ratio_sum = 0.0f64;
+        let mut ratio_count = 0usize;
+
+        for day in history {
+            let (Some((sh_end_t, sh_full)), Some((sz_end_t, sz_full))) = (
+                cumulative_point_at(&day.sh, 1500),
+                cumulative_point_at(&day.sz, 1500),
+            ) else {
+                continue;
+            };
+            if sh_end_t < COMPLETE_DAY_MIN_HHMM
+                || sz_end_t < COMPLETE_DAY_MIN_HHMM
+                || !sh_full.is_finite()
+                || !sz_full.is_finite()
+                || sh_full <= 0.0
+                || sz_full <= 0.0
+            {
+                continue;
+            }
+            let (Some(d_sh), Some(d_sz)) =
+                (cumulative_at(&day.sh, t_sh), cumulative_at(&day.sz, t_sz))
+            else {
+                continue;
+            };
+            let full = sh_full + sz_full;
+            let at_t = d_sh + d_sz;
+            if !at_t.is_finite() || at_t <= 0.0 || at_t > full * 1.001 {
+                continue;
+            }
+            ratio_sum += (at_t / full).clamp(0.0, 1.0);
+            ratio_count += 1;
+        }
+
+        if ratio_count > 0 {
+            let avg_ratio = ratio_sum / ratio_count as f64;
+            if avg_ratio.is_finite() && avg_ratio >= MIN_ESTIMATE_PROGRESS_RATIO {
+                let est = (today_total / avg_ratio).max(today_total);
+                est.is_finite().then_some(est)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    TurnoverMetrics { delta, estimated }
 }
 
 /// 解析东财涨跌分布响应,自算涨/跌/平家数。
@@ -1010,29 +1165,119 @@ var hq_str_sz399106="深证综指,1,2,3,4,5,0,0,57760736028,951499754726.529,0";
         assert_eq!(cumulative_at(&[], 1000), None);
     }
 
-    /// 五日分时按时间倒序,「昨天」在今天**后面**一条;今天还没出现时最新那条就是昨天。
+    /// 历史日配对：按日期交集保留严格早于今日的交易日，倒序排列并截到 4 天（`[0]` 为上一交易日）。
     #[test]
-    fn picks_previous_trading_day() {
-        let days = vec![
+    fn pairs_history_days_strictly_before_today_in_descending_order() {
+        let sh = vec![
             day("20261027", vec![(930, 1.0)]),
             day("20261026", vec![(930, 2.0)]),
             day("20261023", vec![(930, 3.0)]),
+            day("20261022", vec![(930, 4.0)]),
+            day("20261021", vec![(930, 5.0)]),
+            day("20261020", vec![(930, 6.0)]),
         ];
-        assert_eq!(
-            pick_prev_day(&days, "20261027").map(|d| d.date.as_str()),
-            Some("20261026")
+        // 故意缺 20261023 以验证按日期交集配对、不发生沪深错位
+        let sz = vec![
+            day("20261027", vec![(930, 10.0)]),
+            day("20261026", vec![(930, 20.0)]),
+            day("20261022", vec![(930, 40.0)]),
+            day("20261021", vec![(930, 50.0)]),
+            day("20261020", vec![(930, 60.0)]),
+        ];
+
+        let paired = pair_history_days(&sh, &sz, "20261027");
+        let dates: Vec<&str> = paired.iter().map(|d| d.date.as_str()).collect();
+        assert_eq!(dates, vec!["20261026", "20261022", "20261021", "20261020"]);
+
+        // 今天尚未出现（盘前）时最新那条就是昨天，并同样截断至 4 天
+        let preopen = pair_history_days(&sh, &sz, "20261028");
+        let pre_dates: Vec<&str> = preopen.iter().map(|d| d.date.as_str()).collect();
+        assert_eq!(pre_dates, vec!["20261027", "20261026", "20261022", "20261021"]);
+
+        // 只有今天一条时没有历史基准
+        assert!(pair_history_days(&sh[..1], &sz[..1], "20261027").is_empty());
+    }
+
+    #[test]
+    fn computes_delta_and_estimated_turnover_across_intraday_lunch_and_close() {
+        // 历史 2 个完整交易日：
+        // - 昨天 (20261026)：10:30 占 40% (8000亿 / 2万亿)，11:30 占 60% (1.2万亿 / 2万亿)
+        // - 前天 (20261023)：10:30 占 50% (9000亿 / 1.8万亿)，11:30 占 60% (1.08万亿 / 1.8万亿)
+        let history = vec![
+            PairedDayCurve {
+                date: "20261026".to_string(),
+                sh: vec![(930, 100e8), (1030, 3500e8), (1130, 5500e8), (1500, 9000e8)],
+                sz: vec![(930, 100e8), (1030, 4500e8), (1130, 6500e8), (1500, 11000e8)],
+            },
+            PairedDayCurve {
+                date: "20261023".to_string(),
+                sh: vec![(930, 90e8), (1030, 4000e8), (1130, 4800e8), (1500, 8000e8)],
+                sz: vec![(930, 90e8), (1030, 5000e8), (1130, 6000e8), (1500, 10000e8)],
+            },
+        ];
+
+        // 1) 早盘 10:30：今日累计 9000 亿（沪 4000 + 深 5000）
+        //    - 较昨同期：9000 - 8000 = +1000 亿
+        //    - 历史两日 10:30 平均占比：(0.40 + 0.50) / 2 = 0.45
+        //    - 预计全天：9000 / 0.45 = 20000 亿 (2万亿)
+        let sh_morning = vec![(930, 120e8), (1030, 4000e8)];
+        let sz_morning = vec![(930, 120e8), (1030, 5000e8)];
+        let m_1030 = compute_turnover_metrics(&sh_morning, &sz_morning, &history, 1030);
+        assert!((m_1030.delta.unwrap() - 1000e8).abs() < 1.0);
+        assert!((m_1030.estimated.unwrap() - 20000e8).abs() < 1.0);
+
+        // 2) 整分刚过 (10:31)，今日分时尚停在 10:30，应严格对齐历史 10:30 而非多算昨天下一分钟
+        let m_1031 = compute_turnover_metrics(&sh_morning, &sz_morning, &history, 1031);
+        assert!((m_1031.delta.unwrap() - 1000e8).abs() < 1.0);
+        assert!((m_1031.estimated.unwrap() - 20000e8).abs() < 1.0);
+
+        // 3) 午休 12:00：停在 11:30，今日 1.26 万亿（沪 5600 + 深 7000），历史均占 60% -> 预计 2.1 万亿
+        let sh_lunch = vec![(930, 120e8), (1130, 5600e8)];
+        let sz_lunch = vec![(930, 120e8), (1130, 7000e8)];
+        let m_lunch = compute_turnover_metrics(&sh_lunch, &sz_lunch, &history, 1200);
+        assert!((m_lunch.delta.unwrap() - 600e8).abs() < 1.0);
+        assert!((m_lunch.estimated.unwrap() - 21000e8).abs() < 1.0);
+
+        // 4) 收盘 15:00 及之后：delta 保留（全天对比），estimated 隐藏（返回 None）
+        let sh_close = vec![(930, 120e8), (1130, 5600e8), (1500, 9500e8)];
+        let sz_close = vec![(930, 120e8), (1130, 7000e8), (1500, 11500e8)];
+        let m_close = compute_turnover_metrics(&sh_close, &sz_close, &history, 1500);
+        assert!((m_close.delta.unwrap() - 1000e8).abs() < 1.0);
+        assert_eq!(m_close.estimated, None);
+        let m_after = compute_turnover_metrics(&sh_close, &sz_close, &history, 1600);
+        assert_eq!(m_after.estimated, None);
+
+        // 5) 盘前 09:25：未开盘，两者都为 None
+        let m_pre = compute_turnover_metrics(&sh_morning, &sz_morning, &history, 925);
+        assert_eq!(m_pre, TurnoverMetrics::default());
+    }
+
+    #[test]
+    fn skips_incomplete_history_days_and_prevents_inversion_with_realtime() {
+        // 残缺历史日（仅到 11:30）应被剔除，避免分母过小导致预计值偏低
+        let incomplete = PairedDayCurve {
+            date: "20261026".to_string(),
+            sh: vec![(1030, 4000e8), (1130, 5000e8)],
+            sz: vec![(1030, 4000e8), (1130, 5000e8)],
+        };
+        let complete = PairedDayCurve {
+            date: "20261023".to_string(),
+            sh: vec![(1030, 4000e8), (1500, 10000e8)],
+            sz: vec![(1030, 4000e8), (1500, 10000e8)],
+        };
+        let m = compute_turnover_metrics(
+            &[(1030, 4500e8)],
+            &[(1030, 4500e8)],
+            &[incomplete, complete],
+            1030,
         );
-        assert_eq!(
-            pick_prev_day(&days, "20261026").map(|d| d.date.as_str()),
-            Some("20261023")
-        );
-        // 今天还没出现在五日分时里 → 最新那条就是「昨天」
-        assert_eq!(
-            pick_prev_day(&days, "20261028").map(|d| d.date.as_str()),
-            Some("20261027")
-        );
-        assert!(pick_prev_day(&[], "20261027").is_none());
-        assert!(pick_prev_day(&days[..1], "20261027").is_none(), "只有今天一条时没有基准");
+        // 仅 complete 生效（占比 8000/20000 = 0.40）-> 9000 / 0.40 = 22500 亿
+        assert!((m.estimated.unwrap() - 22500e8).abs() < 1.0);
+
+        // 实时快照领先于分时导致 realtime > estimated 时，兜底抬到 realtime 防止倒挂
+        assert_eq!(reconcile_estimated_turnover(Some(18000e8), 18200e8), Some(18200e8));
+        assert_eq!(reconcile_estimated_turnover(Some(21000e8), 18200e8), Some(21000e8));
+        assert_eq!(reconcile_estimated_turnover(None, 18200e8), None);
     }
 
     #[test]

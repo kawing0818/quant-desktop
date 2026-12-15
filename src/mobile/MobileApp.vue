@@ -2,24 +2,31 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   Activity,
+  BarChart3,
   LogOut,
   RefreshCw,
   Server,
+  Trash2,
   TrendingUp,
+  Wallet,
   X,
   Zap,
 } from '@lucide/vue';
-import type { PeriodType, SignalAlertEvent } from '@/types';
+import type { LiveSignal, PeriodType, SignalAlertEvent, StockPosition } from '@/types';
 import { ApiError, mobileApi, STORAGE_KEYS } from './api';
-import { formatIndexCode } from '@/utils/format';
+import { formatCode, formatIndexCode, formatPrice, getQuotePrecision } from '@/utils/format';
 import {
+  calcPositionPnlPct,
   consumePolledSignalAlerts,
   createPolledAlertState,
   formatSignalAlertBanner,
+  formatSignedPct,
   isActionableSignal,
+  isEligibleAShare,
   matchesSignalAlertMode,
   sortItemsBySignal,
   summarizeGroupSignals,
+  supportsPosition,
   type GroupSignalSummary,
 } from '@/utils/strategyFormat';
 import { syncMobileChartSettings } from './mobileSettingsStore';
@@ -29,6 +36,7 @@ import { resolveNavigableItems } from './detailSwipe';
 import MobileDetailDrawer from './MobileDetailDrawer.vue';
 import MobileOverviewDrawer from './MobileOverviewDrawer.vue';
 import MobileOverviewStrip from './MobileOverviewStrip.vue';
+import MobilePositionSheet, { type MobilePositionTarget } from './MobilePositionSheet.vue';
 import MobileStrategyDrawer from './MobileStrategyDrawer.vue';
 import MobileTickerRow from './MobileTickerRow.vue';
 import type {
@@ -76,6 +84,142 @@ const selectedKey = ref<string | null>(null);
 const detailInitialPeriod = ref<PeriodType>('minute');
 const overviewDrawerOpen = ref(false);
 const strategyDrawerOpen = ref(false);
+const quickPositionTarget = ref<MobilePositionTarget | null>(null);
+const actionSheetKey = ref<string | null>(null);
+const clearingActionPosition = ref(false);
+const actionSheetError = ref('');
+
+const actionSheetItem = computed<MobileTickerItem | null>(() => {
+  if (!actionSheetKey.value || !feed.value) return null;
+  return feed.value.items.find((i) => i.key === actionSheetKey.value) ?? null;
+});
+
+const actionSheetCanPosition = computed(() =>
+  Boolean(
+    actionSheetItem.value &&
+      actionSheetItem.value.kind === 'stock' &&
+      supportsPosition(actionSheetItem.value.code, actionSheetItem.value.market),
+  ),
+);
+
+const actionSheetIsEligible = computed(() =>
+  Boolean(
+    actionSheetItem.value &&
+      actionSheetItem.value.kind === 'stock' &&
+      isEligibleAShare(actionSheetItem.value.code, actionSheetItem.value.market),
+  ),
+);
+
+const actionSheetMeta = computed(() => {
+  const it = actionSheetItem.value;
+  if (!it) return null;
+  const precision = getQuotePrecision(it.code, it.price ?? it.position?.cost_price ?? undefined);
+  const priceText = formatPrice(it.price, '--', precision);
+  const pct = it.change_pct;
+  const pctText =
+    pct != null && Number.isFinite(pct) ? `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%` : '--';
+  const pctTone = pct == null || Math.abs(pct) < 1e-6 ? 'flat' : pct > 0 ? 'up' : 'down';
+  const cost = it.position?.cost_price;
+  const pnl = calcPositionPnlPct(it.price, cost);
+  return {
+    codeText: formatCode(it.code),
+    priceText,
+    pctText,
+    pctTone,
+    costText: cost && cost > 0 ? cost.toFixed(precision) : null,
+    pnlText: pnl !== null ? formatSignedPct(pnl, 1) : '',
+    pnlTone: pnl == null || Math.abs(pnl) < 1e-6 ? 'flat' : pnl > 0 ? 'up' : 'down',
+  };
+});
+
+function openQuickPosition(item: MobileTickerItem) {
+  if (item.kind !== 'stock' || !supportsPosition(item.code, item.market)) return;
+  actionSheetKey.value = null;
+  actionSheetError.value = '';
+  quickPositionTarget.value = {
+    code: item.code,
+    market: item.market,
+    name: item.name,
+    price: item.price,
+    position: item.position ?? null,
+    signal: item.signal ?? null,
+  };
+}
+
+function openQuickActionSheet(item: MobileTickerItem) {
+  actionSheetError.value = '';
+  actionSheetKey.value = item.key;
+}
+
+function closeQuickActionSheet() {
+  if (clearingActionPosition.value) return;
+  actionSheetKey.value = null;
+  actionSheetError.value = '';
+}
+
+function patchFeedPosition(ev: {
+  code: string;
+  market: string;
+  position: StockPosition | null;
+  signal: LiveSignal | null;
+}) {
+  if (!feed.value) return;
+  feed.value = {
+    ...feed.value,
+    items: feed.value.items.map((it) => {
+      if (it.kind !== 'stock' || it.code !== ev.code || it.market !== ev.market) return it;
+      return {
+        ...it,
+        position: ev.position,
+        signal: ev.signal ?? it.signal,
+      };
+    }),
+  };
+}
+
+function handleQuickPositionSaved(ev: {
+  code: string;
+  market: string;
+  position: StockPosition | null;
+  signal: LiveSignal | null;
+}) {
+  patchFeedPosition(ev);
+  handleManualRefresh();
+}
+
+async function handleClearPositionFromSheet() {
+  const it = actionSheetItem.value;
+  if (!it || !it.position || clearingActionPosition.value) return;
+  clearingActionPosition.value = true;
+  actionSheetError.value = '';
+  try {
+    const res = await mobileApi.deletePosition(it.code, it.market);
+    patchFeedPosition({
+      code: it.code,
+      market: it.market,
+      position: null,
+      signal: res.signal ?? null,
+    });
+    actionSheetKey.value = null;
+    handleManualRefresh();
+  } catch (err) {
+    actionSheetError.value = err instanceof Error ? err.message : '清除持仓失败';
+  } finally {
+    clearingActionPosition.value = false;
+  }
+}
+
+function openDetailFromSheet(period: PeriodType) {
+  const it = actionSheetItem.value;
+  if (!it) return;
+  actionSheetKey.value = null;
+  openDetail(it.key, period);
+}
+
+function openStrategyFromSheet() {
+  actionSheetKey.value = null;
+  openStrategyDrawer();
+}
 
 // ── 盘中动态新信号提醒（由轮询差分产出，规则与桌面 Rust 后端保持一致） ──
 let polledAlertState = createPolledAlertState();
@@ -544,6 +688,8 @@ async function handleLogout(): Promise<void> {
   selectedKey.value = null;
   overviewDrawerOpen.value = false;
   strategyDrawerOpen.value = false;
+  quickPositionTarget.value = null;
+  actionSheetKey.value = null;
   feed.value = null;
   feedError.value = '';
   lastUpdatedAt.value = null;
@@ -572,6 +718,8 @@ onMounted(() => {
     selectedKey.value = null;
     overviewDrawerOpen.value = false;
     strategyDrawerOpen.value = false;
+    quickPositionTarget.value = null;
+    actionSheetKey.value = null;
     authenticated.value = false;
     authError.value = '登录状态已过期，请重新登录';
   });
@@ -870,6 +1018,8 @@ onBeforeUnmount(() => {
               :is-new="mobileRecentKeys.has(`${item.market}:${item.code}`)"
               :theme-key="themeKey"
               @select="openDetail($event.key, isSignalsGroup ? 'daily' : 'minute')"
+              @edit-position="openQuickPosition($event)"
+              @quick-action="openQuickActionSheet($event)"
             />
           </div>
           <div v-else-if="isSignalsGroup" class="empty-state empty-group">
@@ -882,7 +1032,7 @@ onBeforeUnmount(() => {
       </main>
 
       <footer v-if="lastUpdatedText" class="feed-footer tabular-nums">
-        更新于 {{ lastUpdatedText }}
+        更新于 {{ lastUpdatedText }} · 长按标的快捷设持仓
       </footer>
 
       <MobileDetailDrawer
@@ -908,6 +1058,108 @@ onBeforeUnmount(() => {
         :top-n="settings.sector_top_n ?? 5"
         @close="overviewDrawerOpen = false"
       />
+
+      <MobilePositionSheet
+        :open="Boolean(quickPositionTarget)"
+        :target="quickPositionTarget"
+        @close="quickPositionTarget = null"
+        @saved="handleQuickPositionSaved"
+      />
+
+      <!-- 长按/右键快捷操作面板 -->
+      <Teleport to="body">
+        <Transition name="sheet-fade">
+          <div
+            v-if="actionSheetItem && actionSheetMeta"
+            class="quick-sheet-backdrop"
+            @click.self="closeQuickActionSheet"
+          >
+            <div class="quick-sheet" role="dialog" aria-modal="true" :aria-label="`${actionSheetItem.name} 快捷操作`">
+              <div class="quick-sheet-handle" aria-hidden="true" />
+              <div class="quick-sheet-head tabular-nums">
+                <div class="qs-title-row">
+                  <span class="qs-name">{{ actionSheetItem.name }}</span>
+                  <span class="qs-code">{{ actionSheetMeta.codeText }}</span>
+                </div>
+                <div class="qs-quote-row">
+                  <span class="qs-price" :class="actionSheetMeta.pctTone">{{ actionSheetMeta.priceText }}</span>
+                  <span class="qs-pct" :class="actionSheetMeta.pctTone">{{ actionSheetMeta.pctText }}</span>
+                  <span v-if="actionSheetMeta.costText" class="qs-pos-summary">
+                    成本 {{ actionSheetMeta.costText }}
+                    <span v-if="actionSheetMeta.pnlText" :class="actionSheetMeta.pnlTone">
+                      ({{ actionSheetMeta.pnlText }})
+                    </span>
+                  </span>
+                </div>
+              </div>
+
+              <div v-if="actionSheetError" class="qs-error" role="alert">
+                {{ actionSheetError }}
+              </div>
+
+              <div class="quick-sheet-actions">
+                <button
+                  v-if="actionSheetCanPosition"
+                  type="button"
+                  class="qs-btn is-primary"
+                  @click="openQuickPosition(actionSheetItem)"
+                >
+                  <Wallet :size="16" aria-hidden="true" />
+                  <span>{{ actionSheetItem.position ? '编辑持仓成本' : '设置持仓成本' }}</span>
+                </button>
+
+                <button
+                  v-if="actionSheetItem.position"
+                  type="button"
+                  class="qs-btn is-danger"
+                  :disabled="clearingActionPosition"
+                  @click="handleClearPositionFromSheet"
+                >
+                  <Trash2 :size="16" aria-hidden="true" />
+                  <span>{{ clearingActionPosition ? '清除中...' : '清除持仓' }}</span>
+                </button>
+
+                <button
+                  type="button"
+                  class="qs-btn"
+                  @click="openDetailFromSheet('minute')"
+                >
+                  <Activity :size="16" aria-hidden="true" />
+                  <span>查看分时图</span>
+                </button>
+
+                <button
+                  type="button"
+                  class="qs-btn"
+                  @click="openDetailFromSheet('daily')"
+                >
+                  <BarChart3 :size="16" aria-hidden="true" />
+                  <span>查看日 K 线</span>
+                </button>
+
+                <button
+                  v-if="actionSheetIsEligible"
+                  type="button"
+                  class="qs-btn"
+                  @click="openStrategyFromSheet"
+                >
+                  <TrendingUp :size="16" aria-hidden="true" />
+                  <span>查看波段策略</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                class="qs-cancel"
+                :disabled="clearingActionPosition"
+                @click="closeQuickActionSheet"
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        </Transition>
+      </Teleport>
     </template>
   </div>
 </template>
@@ -1456,5 +1708,168 @@ onBeforeUnmount(() => {
   to {
     transform: rotate(360deg);
   }
+}
+
+/* ── 长按快捷操作面板 ── */
+.quick-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 360;
+  background: rgba(0, 0, 0, 0.56);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.quick-sheet {
+  background: var(--color-surface-1);
+  border-top: 1px solid var(--color-border-1);
+  border-radius: 16px 16px 0 0;
+  padding: 8px 14px calc(14px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: var(--shadow-md);
+}
+
+.quick-sheet-handle {
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--color-border-1);
+  margin: 0 auto 2px;
+}
+
+.quick-sheet-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0 2px 6px;
+  border-bottom: 1px solid var(--color-border-0);
+}
+
+.qs-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.qs-name {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.qs-code {
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  color: var(--color-text-tertiary);
+}
+
+.qs-quote-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.qs-price {
+  font-weight: 600;
+}
+
+.qs-pos-summary {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--color-cost-line);
+}
+
+.qs-error {
+  padding: 7px 10px;
+  border-radius: var(--radius-md);
+  background: var(--color-error-bg);
+  border: 1px solid var(--color-error-border);
+  color: var(--color-error);
+  font-size: 12px;
+}
+
+.quick-sheet-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.qs-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--color-border-0);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-0);
+  color: var(--color-text-primary);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+
+.qs-btn:active {
+  background: var(--color-surface-2);
+}
+
+.qs-btn.is-primary {
+  border-color: color-mix(in srgb, var(--color-cost-line) 48%, transparent);
+  background: color-mix(in srgb, var(--color-cost-line) 12%, transparent);
+  color: var(--color-cost-line);
+  font-weight: 600;
+}
+
+.qs-btn.is-danger {
+  border-color: var(--color-error-border);
+  background: var(--color-error-bg);
+  color: var(--color-error);
+}
+
+.qs-btn:disabled,
+.qs-cancel:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.qs-cancel {
+  height: 42px;
+  width: 100%;
+  border: 1px solid var(--color-border-1);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.up { color: var(--color-up); }
+.down { color: var(--color-down); }
+.flat { color: var(--color-text-secondary); }
+
+.sheet-fade-enter-active,
+.sheet-fade-leave-active {
+  transition: opacity 180ms ease;
+}
+.sheet-fade-enter-active .quick-sheet,
+.sheet-fade-leave-active .quick-sheet {
+  transition: transform 200ms ease;
+}
+.sheet-fade-enter-from,
+.sheet-fade-leave-to {
+  opacity: 0;
+}
+.sheet-fade-enter-from .quick-sheet,
+.sheet-fade-leave-to .quick-sheet {
+  transform: translateY(100%);
 }
 </style>

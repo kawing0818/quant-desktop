@@ -61,6 +61,7 @@ export interface MobileTickerSettings {
 export interface MobileOverview {
   turnover: number;
   turnover_delta: number | null;
+  estimated_turnover?: number | null;
   up: number;
   down: number;
   flat: number;

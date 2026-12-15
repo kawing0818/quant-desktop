@@ -93,6 +93,10 @@ const summarySource = computed(() => overview.value ?? props.initialSummary);
 const turnoverText = computed(() => formatAmount(summarySource.value?.turnover));
 const turnoverDelta = computed(() => summarySource.value?.turnover_delta ?? null);
 const turnoverDeltaText = computed(() => formatTurnoverDelta(turnoverDelta.value));
+const estimatedText = computed(() => {
+  const est = summarySource.value?.estimated_turnover;
+  return est != null && est > 0 ? formatAmount(est, '') : '';
+});
 const up = computed(() => summarySource.value?.up ?? 0);
 const flat = computed(() => summarySource.value?.flat ?? 0);
 const down = computed(() => summarySource.value?.down ?? 0);
@@ -143,6 +147,10 @@ function barWidth(pct: number): string {
                     class="delta-val"
                     :class="{ up: turnoverDelta > 0, down: turnoverDelta < 0 }"
                   >{{ turnoverDeltaText }}</span>
+                </span>
+                <span v-if="estimatedText" class="estimated-group">
+                  <span class="label">预计成交额</span>
+                  <span class="estimated-val">{{ estimatedText }}</span>
                 </span>
               </div>
               <div v-if="breadthAvailable" class="breadth-block">
@@ -340,7 +348,8 @@ function barWidth(pct: number): string {
 }
 
 .turnover-group,
-.delta-group {
+.delta-group,
+.estimated-group {
   display: inline-flex;
   align-items: baseline;
   gap: 5px;
@@ -359,7 +368,8 @@ function barWidth(pct: number): string {
   color: var(--color-text-primary);
 }
 
-.delta-val {
+.delta-val,
+.estimated-val {
   font-size: 12px;
   font-weight: var(--font-weight-medium);
   font-family: var(--font-mono);

@@ -6,15 +6,18 @@ import { useStrategyStore } from '@/stores/strategy';
 import { useMinuteKUnavailable } from '@/composables/minutePeriod';
 import { useEscapeKey } from '@/composables/useEscapeKey';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
-import { formatCode, cnCategory } from '@/utils/format';
+import { formatCode, cnCategory, getQuotePrecision } from '@/utils/format';
 import {
   bestStrategyTrades,
+  calcPositionPnlPct,
   confidenceLabel,
   formatSignedPct,
   isEligibleAShare,
   regimeLabel,
   signalTone,
+  supportsPosition,
 } from '@/utils/strategyFormat';
+import { Wallet } from '@lucide/vue';
 import { OPEN_STRATEGY_PAGE_KEY, type OpenStrategyTarget } from '@/utils/keys';
 import MarketTag from '@/components/watchlist/MarketTag.vue';
 import PositionDialog from '@/components/watchlist/PositionDialog.vue';
@@ -43,6 +46,7 @@ const openStrategyPage = inject<((target?: OpenStrategyTarget) => void) | undefi
 
 const quote = computed(() => quoteStore.getQuote(props.item.code, props.item.market));
 const isEligible = computed(() => isEligibleAShare(props.item.code, props.item.market));
+const canPosition = computed(() => supportsPosition(props.item.code, props.item.market));
 const liveSignal = computed(() =>
   isEligible.value ? strategyStore.getSignal(props.item.code, props.item.market) ?? null : null,
 );
@@ -50,7 +54,13 @@ const strategyProfile = computed(() =>
   isEligible.value ? strategyStore.getProfile(props.item.code, props.item.market) ?? null : null,
 );
 const position = computed(() =>
-  isEligible.value ? strategyStore.getPosition(props.item.code, props.item.market) ?? null : null,
+  canPosition.value ? strategyStore.getPosition(props.item.code, props.item.market) ?? null : null,
+);
+const positionPnlPct = computed(() =>
+  calcPositionPnlPct(quote.value?.price, position.value?.cost_price),
+);
+const pricePrecision = computed(() =>
+  getQuotePrecision(props.item.code, quote.value?.price ?? position.value?.cost_price),
 );
 
 const { data: volumeCompare } = useVolumeCompare({
@@ -92,6 +102,27 @@ useEscapeKey(() => emit('close'));
           <span class="detail-name">{{ item.name }}</span>
         </span>
         <span class="detail-code">{{ formatCode(item.code) }}</span>
+        <button
+          v-if="canPosition"
+          type="button"
+          class="detail-pos-btn tabular-nums"
+          :class="{ 'has-pos': Boolean(position) }"
+          :title="position ? '编辑持仓成本' : '设置持仓成本（分时与K线将显示成本线）'"
+          @click="showPositionDialog = true"
+        >
+          <Wallet :size="12" aria-hidden="true" />
+          <template v-if="position">
+            <span>成本 {{ position.cost_price.toFixed(pricePrecision) }}</span>
+            <span
+              v-if="positionPnlPct != null"
+              class="detail-pos-pnl"
+              :class="positionPnlPct >= 0 ? 'up' : 'down'"
+            >{{ formatSignedPct(positionPnlPct, 1) }}</span>
+          </template>
+          <template v-else>
+            <span>设持仓</span>
+          </template>
+        </button>
       </div>
       <button class="detail-close" @click="emit('close')" aria-label="关闭详情">&times;</button>
     </div>
@@ -180,6 +211,7 @@ useEscapeKey(() => emit('close'));
           :name="item.name"
           :prev-close="quote ? quote.price - quote.change : undefined"
           :volume-compare="volumeCompare"
+          :position-cost="position?.cost_price ?? null"
         />
         <KLineChart
           v-else
@@ -257,6 +289,41 @@ useEscapeKey(() => emit('close'));
   font-size: 12px;
   color: var(--color-text-tertiary);
 }
+.detail-pos-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border-1);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-family: var(--font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
+}
+.detail-pos-btn:hover {
+  border-color: var(--color-cost-line);
+  color: var(--color-cost-line);
+  background: color-mix(in srgb, var(--color-cost-line) 10%, transparent);
+}
+.detail-pos-btn.has-pos {
+  border-color: color-mix(in srgb, var(--color-cost-line) 42%, transparent);
+  background: color-mix(in srgb, var(--color-cost-line) 10%, transparent);
+  color: var(--color-text-primary);
+  font-family: var(--font-mono);
+}
+.detail-pos-btn.has-pos svg {
+  color: var(--color-cost-line);
+}
+.detail-pos-pnl {
+  font-weight: var(--font-weight-semibold);
+}
+.detail-pos-pnl.up { color: var(--color-up); }
+.detail-pos-pnl.down { color: var(--color-down); }
 .detail-close {
   background: none;
   border: none;

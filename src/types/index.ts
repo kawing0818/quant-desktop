@@ -48,6 +48,8 @@ export interface MarketOverview {
   turnover: number;
   /** 较上一交易日同一时点的成交额增量(元):正=放量,负=缩量;盘前/休市时为 null */
   turnover_delta: number | null;
+  /** 盘中预计全天成交额(元)：基于近多个交易日同分钟累计占比推算；盘前/收盘后/休市时为 null */
+  estimated_turnover: number | null;
   up: number;
   down: number;
   flat: number;
@@ -58,6 +60,7 @@ export interface MarketOverview {
 export interface MarketSummary {
   turnover: number;
   turnover_delta: number | null;
+  estimated_turnover: number | null;
   up: number;
   down: number;
   flat: number;

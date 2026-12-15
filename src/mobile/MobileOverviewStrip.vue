@@ -14,6 +14,11 @@ const emit = defineEmits<{
 const turnoverText = computed(() => formatAmount(props.overview.turnover));
 const delta = computed(() => props.overview.turnover_delta ?? null);
 const deltaText = computed(() => formatTurnoverDelta(delta.value));
+const estimatedText = computed(() => {
+  const est = props.overview.estimated_turnover;
+  return est != null && est > 0 ? formatAmount(est, '') : '';
+});
+const hasSubMetrics = computed(() => Boolean((delta.value !== null && deltaText.value) || estimatedText.value));
 const deltaClass = computed(() => {
   const d = delta.value;
   if (d == null || Math.abs(d) < 0.5e8) return 'flat';
@@ -48,9 +53,15 @@ const downPct = computed(() =>
         <span class="ov-label">两市</span>
         <span class="ov-val tabular-nums">{{ turnoverText }}</span>
       </span>
-      <span v-if="delta !== null && deltaText" class="ov-delta">
-        <span class="ov-label">较昨</span>
-        <span class="ov-delta-val tabular-nums" :class="deltaClass">{{ deltaText }}</span>
+      <span v-if="hasSubMetrics" class="ov-metrics">
+        <span v-if="delta !== null && deltaText" class="ov-delta">
+          <span class="ov-label">较昨</span>
+          <span class="ov-delta-val tabular-nums" :class="deltaClass">{{ deltaText }}</span>
+        </span>
+        <span v-if="estimatedText" class="ov-est">
+          <span class="ov-label">预计</span>
+          <span class="ov-est-val tabular-nums">{{ estimatedText }}</span>
+        </span>
       </span>
       <span v-else class="ov-breadth tabular-nums">
         <template v-if="totalCount > 0">
@@ -62,7 +73,7 @@ const downPct = computed(() =>
       </span>
     </div>
 
-    <div v-if="delta !== null && deltaText" class="ov-line ov-breadth-row tabular-nums">
+    <div v-if="hasSubMetrics" class="ov-line ov-breadth-row tabular-nums">
       <template v-if="totalCount > 0">
         <span class="up">涨 {{ overview.up }}</span>
         <span class="flat">平 {{ overview.flat }}</span>
@@ -107,8 +118,16 @@ const downPct = computed(() =>
   white-space: nowrap;
 }
 
+.ov-metrics {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
 .ov-turnover,
-.ov-delta {
+.ov-delta,
+.ov-est {
   display: inline-flex;
   align-items: baseline;
   gap: 4px;
@@ -127,10 +146,15 @@ const downPct = computed(() =>
   color: var(--color-text-primary);
 }
 
-.ov-delta-val {
+.ov-delta-val,
+.ov-est-val {
   font-size: 12px;
   font-weight: var(--font-weight-medium);
   font-family: var(--font-mono);
+}
+
+.ov-est-val {
+  color: var(--color-text-secondary);
 }
 
 .ov-breadth,

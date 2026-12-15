@@ -9,8 +9,8 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { NConfigProvider, darkTheme, lightTheme } from 'naive-ui';
-import { Activity, X } from '@lucide/vue';
+import { NConfigProvider, NMessageProvider, darkTheme, lightTheme } from 'naive-ui';
+import { Activity, Wallet, X } from '@lucide/vue';
 
 import type { PeriodType, SubIndicatorType, MainOverlayType, DailyBarSelection } from '@/types';
 import { useSettingsStore } from '@/stores/settings';
@@ -20,11 +20,13 @@ import { useStrategyStore } from '@/stores/strategy';
 import { useMinuteKUnavailable } from '@/composables/minutePeriod';
 import {
   bestStrategyTrades,
+  calcPositionPnlPct,
   confidenceLabel,
   formatSignedPct,
   isEligibleAShare,
   regimeLabel,
   signalTone,
+  supportsPosition,
 } from '@/utils/strategyFormat';
 import { useEscapeKey } from '@/composables/useEscapeKey';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
@@ -40,6 +42,7 @@ import {
   getQuotePrecision,
 } from '@/utils/format';
 import MarketTag from '@/components/watchlist/MarketTag.vue';
+import PositionDialog from '@/components/watchlist/PositionDialog.vue';
 import MarketOverviewSectors from '@/components/market/MarketOverviewSectors.vue';
 import ChartSwitcher from '@/components/detail/ChartSwitcher.vue';
 import MainOverlaySwitcher from '@/components/detail/MainOverlaySwitcher.vue';
@@ -55,6 +58,7 @@ interface TickerDetailTarget {
   code: string;
   market: string;
   name: string;
+  open_position?: boolean;
 }
 
 const settings = useSettingsStore();
@@ -69,6 +73,10 @@ const isOverview = computed(() => target.value?.kind === 'overview');
 const overviewTurnoverText = computed(() => formatAmount(marketStore.overview?.turnover));
 const overviewDelta = computed(() => marketStore.overview?.turnover_delta ?? null);
 const overviewDeltaText = computed(() => formatTurnoverDelta(overviewDelta.value));
+const overviewEstimatedText = computed(() => {
+  const est = marketStore.overview?.estimated_turnover;
+  return est != null && est > 0 ? formatAmount(est, '') : '';
+});
 const overviewUp = computed(() => marketStore.overview?.up ?? 0);
 const overviewFlat = computed(() => marketStore.overview?.flat ?? 0);
 const overviewDown = computed(() => marketStore.overview?.down ?? 0);
@@ -94,17 +102,25 @@ const klinePeriod = ref<PeriodType>('daily');
 const activeSubIndicator = ref<SubIndicatorType>('VOL');
 const activeMainOverlay = ref<MainOverlayType>('MA');
 const historicalSelection = ref<DailyBarSelection | null>(null);
+const showPositionDialog = ref(false);
+const positionDialogTarget = ref<{ code: string; market: string; name: string } | null>(null);
 
 watch(
   () => [target.value?.code, target.value?.market, visible.value],
   () => {
     historicalSelection.value = null;
+    if (!visible.value) {
+      showPositionDialog.value = false;
+    }
   },
 );
 
 useMinuteKUnavailable(singlePeriod);
 useMinuteKUnavailable(klinePeriod);
-useEscapeKey(() => closeNow());
+useEscapeKey(() => {
+  if (showPositionDialog.value || historicalSelection.value !== null) return;
+  closeNow();
+});
 
 const themeOverrides = computed(() => buildNaiveThemeOverrides(settings.theme === 'dark'));
 
@@ -172,11 +188,36 @@ const hoverProfile = computed(() => {
   return strategyStore.getProfile(t.code, t.market) ?? null;
 });
 
-const hoverPositionCost = computed(() => {
+const canPosition = computed(() => {
   const t = target.value;
-  if (!t || t.kind !== 'stock' || !isEligibleAShare(t.code, t.market)) return null;
-  return strategyStore.getPosition(t.code, t.market)?.cost_price ?? null;
+  return Boolean(t && t.kind === 'stock' && supportsPosition(t.code, t.market));
 });
+
+const hoverPosition = computed(() => {
+  const t = target.value;
+  if (!t || !canPosition.value) return null;
+  return strategyStore.getPosition(t.code, t.market) ?? null;
+});
+
+const hoverPositionCost = computed(() => hoverPosition.value?.cost_price ?? null);
+
+const hoverPositionPrecision = computed(() => {
+  const t = target.value;
+  if (!t) return 2;
+  return getQuotePrecision(t.code, liveInfo.value?.price ?? hoverPositionCost.value ?? undefined);
+});
+
+const hoverPositionPnlPct = computed(() =>
+  calcPositionPnlPct(liveInfo.value?.price, hoverPositionCost.value),
+);
+
+function openPositionDialog(explicit?: { code: string; market: string; name: string }) {
+  const t = explicit ?? target.value;
+  if (!t || !supportsPosition(t.code, t.market)) return;
+  void invoke('cancel_hide_ticker_detail').catch(() => {});
+  positionDialogTarget.value = { code: t.code, market: t.market, name: t.name };
+  showPositionDialog.value = true;
+}
 
 watch(
   () => [target.value?.code, target.value?.market, target.value?.kind, visible.value] as const,
@@ -248,7 +289,13 @@ function onMouseEnter() {
 }
 
 function onMouseLeave() {
-  if (Date.now() < ignoreLeaveUntil || historicalSelection.value !== null) return;
+  if (
+    Date.now() < ignoreLeaveUntil ||
+    historicalSelection.value !== null ||
+    showPositionDialog.value
+  ) {
+    return;
+  }
   void invoke('schedule_hide_ticker_detail', { delayMs: 250 }).catch(() => {});
 }
 
@@ -276,16 +323,23 @@ onMounted(async () => {
     settings.applyColorScheme(settings.colorScheme);
     await quoteStore.startListening();
     await strategyStore.startListening({ full: false });
-    void strategyStore.fetchPositions();
+
+    const applyIncomingTarget = (incoming: TickerDetailTarget) => {
+      target.value = incoming;
+      if (incoming.open_position && incoming.kind === 'stock' && supportsPosition(incoming.code, incoming.market)) {
+        openPositionDialog({ code: incoming.code, market: incoming.market, name: incoming.name });
+      }
+    };
 
     unlistenTarget = await listen<TickerDetailTarget>('ticker-detail-target', (event) => {
-      target.value = event.payload;
+      applyIncomingTarget(event.payload);
     });
     unlistenVis = await listen<boolean>('ticker-detail-visibility', (event) => {
       visible.value = event.payload;
       if (!event.payload) {
         singlePeriod.value = 'minute';
         klinePeriod.value = 'daily';
+        showPositionDialog.value = false;
       }
     });
     unlistenSettings = await listen<{ key: string; value: string }>('settings-changed', (event) => {
@@ -300,8 +354,8 @@ onMounted(async () => {
     const [initialTarget, initialVis] = await invoke<[TickerDetailTarget | null, boolean]>(
       'get_ticker_detail_target',
     );
-    if (initialTarget) target.value = initialTarget;
     visible.value = initialVis;
+    if (initialTarget) applyIncomingTarget(initialTarget);
   } catch (e) {
     console.error('[TickerDetailApp] init failed:', e);
   }
@@ -320,6 +374,7 @@ onUnmounted(() => {
 
 <template>
   <NConfigProvider :theme="settings.theme === 'dark' ? darkTheme : lightTheme" :theme-overrides="themeOverrides">
+    <NMessageProvider>
     <div
       class="detail-popover"
       @mouseenter="onMouseEnter"
@@ -341,6 +396,14 @@ onUnmounted(() => {
                   class="ov-delta-val tabular-nums"
                   :class="{ up: overviewDelta > 0, down: overviewDelta < 0 }"
                 >{{ overviewDeltaText }}</span>
+              </span>
+              <span
+                v-if="overviewEstimatedText"
+                class="ov-estimated"
+                title="按近 4 个交易日同分钟累计成交占比推算的全天预计成交额"
+              >
+                <span class="ov-label">预计成交</span>
+                <span class="ov-estimated-val tabular-nums">{{ overviewEstimatedText }}</span>
               </span>
             </span>
 
@@ -392,6 +455,28 @@ onUnmounted(() => {
               <span class="q-change">{{ isUp ? '+' : '' }}{{ formatPrice(liveInfo.change, '--', liveInfo.precision) }}</span>
               <span class="q-pct">{{ isUp ? '+' : '' }}{{ liveInfo.changePct.toFixed(2) }}%</span>
             </div>
+
+            <button
+              v-if="canPosition"
+              type="button"
+              class="popover-pos-btn tabular-nums"
+              :class="{ 'has-pos': Boolean(hoverPosition) }"
+              :title="hoverPosition ? '点击编辑持仓成本' : '设置持仓成本（分时与K线将显示成本线）'"
+              @click="openPositionDialog()"
+            >
+              <Wallet :size="11" aria-hidden="true" />
+              <template v-if="hoverPosition">
+                <span>成本 {{ hoverPosition.cost_price.toFixed(hoverPositionPrecision) }}</span>
+                <span
+                  v-if="hoverPositionPnlPct != null"
+                  class="popover-pos-pnl"
+                  :class="hoverPositionPnlPct >= 0 ? 'up' : 'down'"
+                >{{ formatSignedPct(hoverPositionPnlPct, 1) }}</span>
+              </template>
+              <template v-else>
+                <span>设持仓</span>
+              </template>
+            </button>
 
             <div class="layout-toggle" role="radiogroup" aria-label="浮窗布局切换">
               <button
@@ -529,6 +614,7 @@ onUnmounted(() => {
                 :name="target.name"
                 :prev-close="liveInfo?.prevClose"
                 :volume-compare="volumeCompare"
+                :position-cost="hoverPositionCost"
               />
             </div>
           </section>
@@ -569,6 +655,7 @@ onUnmounted(() => {
               :name="target.name"
               :prev-close="liveInfo?.prevClose"
               :volume-compare="volumeCompare"
+              :position-cost="hoverPositionCost"
             />
             <KLineChart
               v-else-if="visible"
@@ -588,6 +675,11 @@ onUnmounted(() => {
           </div>
         </div>
 
+        <PositionDialog
+          v-model:show="showPositionDialog"
+          :target="positionDialogTarget"
+        />
+
         <HistoricalMinuteDialog
           :visible="historicalSelection !== null"
           :code="target.code"
@@ -598,6 +690,7 @@ onUnmounted(() => {
         />
       </template>
     </div>
+    </NMessageProvider>
   </NConfigProvider>
 </template>
 
@@ -684,6 +777,46 @@ onUnmounted(() => {
 
 .up { color: var(--color-up); }
 .down { color: var(--color-down); }
+
+.popover-pos-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--color-border-1);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-family: var(--font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
+}
+
+.popover-pos-btn:hover {
+  border-color: var(--color-cost-line);
+  color: var(--color-cost-line);
+  background: color-mix(in srgb, var(--color-cost-line) 12%, transparent);
+}
+
+.popover-pos-btn.has-pos {
+  border-color: color-mix(in srgb, var(--color-cost-line) 42%, transparent);
+  background: color-mix(in srgb, var(--color-cost-line) 10%, transparent);
+  color: var(--color-text-primary);
+  font-family: var(--font-mono);
+}
+
+.popover-pos-btn.has-pos svg {
+  color: var(--color-cost-line);
+}
+
+.popover-pos-pnl {
+  font-weight: var(--font-weight-semibold);
+}
+.popover-pos-pnl.up { color: var(--color-up); }
+.popover-pos-pnl.down { color: var(--color-down); }
 
 .layout-toggle {
   display: inline-flex;
@@ -827,7 +960,7 @@ onUnmounted(() => {
 }
 
 .overview-popover-right {
-  gap: 14px;
+  gap: 10px;
 }
 
 .ov-turnover {
@@ -859,6 +992,18 @@ onUnmounted(() => {
   color: var(--color-text-secondary);
 }
 
+.ov-estimated {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  font-size: var(--text-xs);
+}
+
+.ov-estimated-val {
+  color: var(--color-text-secondary);
+  font-weight: var(--font-weight-medium);
+}
+
 .ov-breadth {
   display: inline-flex;
   align-items: center;
@@ -874,7 +1019,7 @@ onUnmounted(() => {
 
 .ov-breadth-bar {
   display: flex;
-  width: 96px;
+  width: 72px;
   height: 6px;
   border-radius: var(--radius-full);
   overflow: hidden;

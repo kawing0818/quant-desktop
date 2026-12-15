@@ -753,4 +753,125 @@ describe('K 线蜡烛涨跌色（resolveCandleColor）', () => {
     delete (mocks.chart as Record<string, unknown>).getVisibleRange;
     delete (mocks.chart as Record<string, unknown>).scrollToDataIndex;
   });
+
+  it('持仓成本线与策略开关解耦：关掉买卖点标注、切到周 K / 分钟 K 时均常驻显示，且支持超界贴边与止损防重叠', async () => {
+    setActivePinia(createPinia());
+    mocks.state.loader = null;
+    mocks.state.actionListeners.clear();
+    vi.clearAllMocks();
+
+    const bars = [
+      { date: '2025-12-08', open: 10.0, high: 10.4, low: 9.8, close: 10.2, volume: 1000 },
+      { date: '2025-12-09', open: 10.2, high: 11.2, low: 10.1, close: 11.0, volume: 1200 },
+    ];
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_kline') return bars;
+      return undefined;
+    });
+
+    const positionCost = ref<number | null>(10.0);
+    const showSignals = ref(false);
+    const liveQuote = ref<LiveKlineQuote | null>({ price: 11.0 });
+    const liveSignal = ref<LiveSignal | null>({
+      code: 'sh600000',
+      market: 'cn',
+      name: '浦发银行',
+      strategy: 'trend_pullback',
+      strategy_name: '均线回踩',
+      kind: 'hold',
+      confidence: 'high',
+      score: 78,
+      win_rate: 60,
+      oos_win_rate: 55,
+      current_price: 11.0,
+      reference_price: 10.5,
+      // 止损 10.1 与成本 10.0 仅差 1% (< 2.5%)，开启信号后止损胶囊应自动右移防重叠
+      stop_loss_price: 10.1,
+      target_price: 12.5,
+      volume_ratio: 1.0,
+      vwap_diff_pct: 0.2,
+      market_regime: 'bullish',
+      position_pnl_pct: 10.0,
+      has_position: true,
+      reason: '持股',
+      badge_text: '持股',
+      updated_at: 1733711400,
+    });
+
+    const { api } = mountChart({ positionCost, showSignals, liveQuote, liveSignal });
+    await api.initChart('daily');
+    await api.loadData('daily');
+
+    const createOverlay = (mocks.chart as Record<string, ReturnType<typeof vi.fn>>).createOverlay;
+    const removeOverlay = (mocks.chart as Record<string, ReturnType<typeof vi.fn>>).removeOverlay;
+
+    // showSignals=false 时仍然绘制独立分组的持仓成本线，并带实时盈亏%
+    const costCall = createOverlay.mock.calls
+      .map((c) => c[0] as Array<{ groupId?: string; extendData?: Record<string, unknown> }>)
+      .find((arr) => arr.some((o) => o.groupId === 'quant_position_cost_overlay'));
+    expect(costCall).toBeDefined();
+    expect(costCall![0].extendData?.label).toBe('成本 10.00 (+10.0%)');
+    expect(costCall![0].extendData?.emphasized).toBe(true);
+    expect(costCall![0].extendData?.pinOutOfRange).toBe(true);
+
+    // 切到周 K / 5 分钟 K 均继续保留持仓成本线
+    createOverlay.mockClear();
+    await api.initChart('weekly');
+    await api.loadData('weekly');
+    expect(
+      createOverlay.mock.calls.some((c) =>
+        (c[0] as Array<{ groupId?: string }>).some((o) => o.groupId === 'quant_position_cost_overlay'),
+      ),
+    ).toBe(true);
+
+    createOverlay.mockClear();
+    await api.initChart('5min');
+    await api.loadData('5min');
+    expect(
+      createOverlay.mock.calls.some((c) =>
+        (c[0] as Array<{ groupId?: string }>).some((o) => o.groupId === 'quant_position_cost_overlay'),
+      ),
+    ).toBe(true);
+
+    // 回到日 K 并打开策略信号：止损 10.10 与成本 10.00 接近，止损 xOffset 自动右移避免压住成本胶囊
+    createOverlay.mockClear();
+    await api.initChart('daily');
+    await api.loadData('daily');
+    createOverlay.mockClear();
+    showSignals.value = true;
+    await Promise.resolve();
+    const strategyCall = createOverlay.mock.calls
+      .map((c) => c[0] as Array<{ groupId?: string; extendData?: Record<string, unknown> }>)
+      .find((arr) => arr.some((o) => o.groupId === 'quant_strategy_overlay'));
+    expect(strategyCall).toBeDefined();
+    const stopOverlay = strategyCall!.find((o) => String(o.extendData?.label ?? '').startsWith('止损'));
+    const targetOverlay = strategyCall!.find((o) => String(o.extendData?.label ?? '').startsWith('目标'));
+    expect(Number(stopOverlay?.extendData?.xOffset)).toBeGreaterThan(6);
+    expect(targetOverlay?.extendData?.xOffset).toBe(6);
+
+    // 验证持仓成本线超界贴顶/贴底渲染
+    const levelTpl = mocks.state.overlays.get('quantPriceLevel');
+    const bounding = { width: 600, height: 300 };
+    const pinnedTop = levelTpl.createPointFigures({
+      coordinates: [{ x: 500, y: -15 }],
+      bounding,
+      overlay: { extendData: { label: '成本 25.00 (-56.0%)', color: '#fb923c', pinOutOfRange: true } },
+    });
+    expect(pinnedTop).toHaveLength(1);
+    expect(pinnedTop[0].attrs.text).toBe('↑ 成本 25.00 (-56.0%)');
+
+    const pinnedBottom = levelTpl.createPointFigures({
+      coordinates: [{ x: 500, y: 340 }],
+      bounding,
+      overlay: { extendData: { label: '成本 5.00 (+120.0%)', color: '#fb923c', pinOutOfRange: true } },
+    });
+    expect(pinnedBottom).toHaveLength(1);
+    expect(pinnedBottom[0].attrs.text).toBe('↓ 成本 5.00 (+120.0%)');
+
+    // 清空持仓成本后清理独立分组
+    removeOverlay.mockClear();
+    positionCost.value = null;
+    await Promise.resolve();
+    expect(removeOverlay).toHaveBeenCalledWith({ groupId: 'quant_position_cost_overlay' });
+  });
 });

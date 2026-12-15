@@ -23,6 +23,8 @@ const props = defineProps<{
   historicalBars?: MinuteData[] | null;
   /** 历史模式下的日 K 线列表（用于还原该历史交易日当时的 MA5/10/20/30/60/120 最近均线） */
   historicalDailyBars?: KLineData[] | null;
+  /** 持仓成本价（> 0 时展示分时持仓成本虚线与顶部盈亏提示） */
+  positionCost?: number | null;
 }>();
 
 const chartRef = ref<HTMLElement | null>(null);
@@ -47,6 +49,8 @@ const {
   error,
   nearbyMaDisplay,
   setHoveredNearbyMa,
+  costDisplay,
+  setHoveredPositionCost,
   initChart,
   loadData,
 } = useMinuteChart({
@@ -58,6 +62,7 @@ const {
   volumeCompare: resolvedCompare,
   historicalBars: computed(() => props.historicalBars),
   historicalDailyBars: computed(() => props.historicalDailyBars),
+  positionCost: computed(() => props.positionCost ?? null),
 });
 
 const nearbyMaItems = computed<NearbyMaDisplayItem[]>(() => {
@@ -73,6 +78,16 @@ function maChipTitle(ma: NearbyMaDisplayItem): string {
     return `${role} ${ma.label}（${ma.priceText}），已超出当前分时纵轴可视范围`;
   }
   return `${role} ${ma.label}（${ma.priceText}），悬停可高亮图内参考线`;
+}
+
+function costChipTitle(): string {
+  const c = costDisplay.value;
+  if (!c) return '';
+  if (!c.inRange) {
+    const dir = c.direction === 'above' ? '高于当前分时纵轴上界' : '低于当前分时纵轴下界';
+    return `持仓成本 ${c.priceText}${c.pnlText ? `（当前 ${c.pnlText}）` : ''}，${dir}`;
+  }
+  return `持仓成本 ${c.priceText}${c.pnlText ? `（当前 ${c.pnlText}）` : ''}，悬停可高亮图内成本线`;
 }
 
 onMounted(async () => {
@@ -92,11 +107,29 @@ watch(() => [props.code, props.market], async () => {
 <template>
   <div class="minute-chart">
     <div
-      v-if="nearbyMaItems.length > 0"
+      v-if="costDisplay !== null || nearbyMaItems.length > 0"
       class="nearby-ma-bar tabular-nums"
       role="group"
-      aria-label="最近日线均线参考"
+      aria-label="分时参考线"
     >
+      <span
+        v-if="costDisplay !== null"
+        class="nearby-ma-chip cost-chip"
+        :class="{ 'is-out-of-range': !costDisplay.inRange }"
+        :title="costChipTitle()"
+        @mouseenter="costDisplay.inRange && setHoveredPositionCost(true)"
+        @mouseleave="setHoveredPositionCost(false)"
+      >
+        <span v-if="!costDisplay.inRange" class="ma-dir" aria-hidden="true">{{ costDisplay.direction === 'above' ? '↑' : '↓' }}</span>
+        <span v-else class="ma-dash" aria-hidden="true" />
+        <span class="ma-label">成本</span>
+        <span class="ma-price">{{ costDisplay.priceText }}</span>
+        <span
+          v-if="costDisplay.pnlText"
+          class="cost-pnl"
+          :class="costDisplay.tone"
+        >({{ costDisplay.pnlText }})</span>
+      </span>
       <span
         v-for="ma in nearbyMaItems"
         :key="`${ma.side}-${ma.period}`"
@@ -185,6 +218,29 @@ watch(() => [props.code, props.market], async () => {
 .nearby-ma-chip.ma-c-3 { --ma-color: var(--color-ma-30); }
 .nearby-ma-chip.ma-c-4 { --ma-color: var(--color-ma-60); }
 .nearby-ma-chip.ma-c-5 { --ma-color: var(--color-ma-120); }
+
+.cost-chip {
+  --ma-color: var(--color-cost-line);
+  background: color-mix(in srgb, var(--color-cost-line) 10%, transparent);
+  border-color: color-mix(in srgb, var(--color-cost-line) 28%, transparent);
+}
+
+.cost-chip:not(.is-out-of-range):hover {
+  background: color-mix(in srgb, var(--color-cost-line) 18%, transparent);
+  border-color: color-mix(in srgb, var(--color-cost-line) 50%, transparent);
+}
+
+.cost-chip.is-out-of-range {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--color-cost-line) 55%, transparent);
+}
+
+.cost-pnl {
+  font-weight: var(--font-weight-semibold);
+}
+.cost-pnl.up { color: var(--color-up); }
+.cost-pnl.down { color: var(--color-down); }
+.cost-pnl.flat { color: var(--color-text-secondary); }
 
 .ma-dash {
   width: 11px;

@@ -872,7 +872,7 @@ function regimeClass(r: string): string {
                 class="signal-overlay-toggle"
                 :class="{ active: showSignalMarkers }"
                 :aria-pressed="showSignalMarkers"
-                title="在日 K 主图叠加近 1 年历史 B/S 买卖点及参考止损/目标/成本线"
+                title="在日 K 主图叠加近 1 年历史 B/S 买卖点及参考止损/目标线（持仓成本线在各周期常驻）"
                 @click="showSignalMarkers = !showSignalMarkers"
               >
                 买卖点标注
@@ -889,6 +889,7 @@ function regimeClass(r: string): string {
               :market="selectedRow.profile.market"
               :name="selectedRow.name"
               :prev-close="selectedRow.quote ? selectedRow.quote.price - selectedRow.quote.change : undefined"
+              :position-cost="selectedRow.position?.cost_price ?? null"
             />
             <KLineChart
               v-else

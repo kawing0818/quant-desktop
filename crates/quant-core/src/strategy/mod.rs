@@ -25,7 +25,7 @@ pub use regime::{
 };
 pub use templates::{ExitReason, StrategyId};
 pub use universe::{
-    benchmark_index_for, is_eligible_a_share, limit_rate_for, BENCHMARK_INDICES,
+    benchmark_index_for, is_eligible_a_share, limit_rate_for, supports_position, BENCHMARK_INDICES,
 };
 
 /// 单只 A 股的 1 年综合策略画像（落盘 `strategy_profiles` 并返回给前端策略工作台）。

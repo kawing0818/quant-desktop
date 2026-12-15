@@ -1,13 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 
-const { invokeMock, listenMock } = vi.hoisted(() => ({
+const { invokeMock, listenMock, emitMock } = vi.hoisted(() => ({
   invokeMock: vi.fn(),
   listenMock: vi.fn(),
+  emitMock: vi.fn(),
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }));
-vi.mock('@tauri-apps/api/event', () => ({ listen: listenMock }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: listenMock, emit: emitMock }));
 
 import { useStrategyStore } from './strategy';
 
@@ -16,6 +17,8 @@ describe('useStrategyStore', () => {
     setActivePinia(createPinia());
     invokeMock.mockReset();
     listenMock.mockReset();
+    emitMock.mockReset();
+    emitMock.mockResolvedValue(undefined);
   });
 
   it('启动监听并正确接收实时信号推送与持仓 IPC 参数名', async () => {
@@ -203,6 +206,57 @@ describe('useStrategyStore', () => {
 
     await store.removePosition('sh600519', 'CN');
     expect(store.getPosition('sh600519', 'CN')).toBeUndefined();
+    expect(emitMock).toHaveBeenCalledWith('request-auto-sync');
+
+    store.stopListening();
+  });
+
+  it('行情条/悬停浮窗 full=false 模式也会加载持仓并监听 positions-changed 实时同步', async () => {
+    const handlers = new Map<string, (ev: { payload: unknown }) => void>();
+    listenMock.mockImplementation(async (event: string, cb: (ev: { payload: unknown }) => void) => {
+      handlers.set(event, cb);
+      return () => {};
+    });
+
+    let positionsResult = [
+      {
+        code: 'sh510300',
+        market: 'CN',
+        cost_price: 3.852,
+        quantity: null,
+        stop_loss_pct: null,
+        take_profit_pct: null,
+        updated_at: '2026-12-14T10:00:00',
+      },
+    ];
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_live_signals') return [];
+      if (cmd === 'get_positions') return positionsResult;
+      throw new Error(`unexpected cmd in full=false mode: ${cmd}`);
+    });
+
+    const store = useStrategyStore();
+    await store.startListening({ full: false });
+    expect(store.getPosition('sh510300', 'CN')?.cost_price).toBe(3.852);
+    expect(handlers.has('positions-changed')).toBe(true);
+    expect(handlers.has('strategy-profiles-updated')).toBe(false);
+
+    // 另一窗口改了持仓成本后触发 positions-changed，本窗口自动刷新
+    positionsResult = [
+      {
+        code: 'sh510300',
+        market: 'CN',
+        cost_price: 3.91,
+        quantity: null,
+        stop_loss_pct: null,
+        take_profit_pct: null,
+        updated_at: '2026-12-14T10:05:00',
+      },
+    ];
+    handlers.get('positions-changed')?.({ payload: null });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.getPosition('sh510300', 'CN')?.cost_price).toBe(3.91);
 
     store.stopListening();
   });

@@ -13,6 +13,7 @@ import { formatPrice, formatVolume, formatCode, cnCategory, getQuotePrecision } 
 import { columnLabel, type ColumnKey } from '@/utils/prefs';
 import { computeDropTarget, moveItem } from '@/utils/dragSort';
 import {
+  calcPositionPnlPct,
   formatSignedPct,
   isActionableSignal,
   isEligibleAShare,
@@ -20,6 +21,7 @@ import {
   signalTone,
   sortItemsBySignal,
   summarizeGroupSignals,
+  supportsPosition,
 } from '@/utils/strategyFormat';
 import AddStockDialog from './AddStockDialog.vue';
 import ImportWatchlistDialog from './ImportWatchlistDialog.vue';
@@ -306,12 +308,15 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
         key,
         width,
         sorter: (a: WatchItem, b: WatchItem) => {
-          const pa = strategyStore.getSignal(a.code, a.market)?.position_pnl_pct ?? -9999;
-          const pb = strategyStore.getSignal(b.code, b.market)?.position_pnl_pct ?? -9999;
-          return pa - pb;
+          const pnlOf = (row: WatchItem) => {
+            const pos = strategyStore.getPosition(row.code, row.market);
+            const q = quoteStore.getQuote(row.code, row.market);
+            return calcPositionPnlPct(q?.price, pos?.cost_price) ?? -9999;
+          };
+          return pnlOf(a) - pnlOf(b);
         },
         render: (row) => {
-          if (!isEligibleAShare(row.code, row.market)) {
+          if (!supportsPosition(row.code, row.market)) {
             return h('span', { class: 'sig-muted' }, '--');
           }
           const pos = strategyStore.getPosition(row.code, row.market);
@@ -330,14 +335,13 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
             );
           }
           const q = quoteStore.getQuote(row.code, row.market);
-          const pnl = q && q.price > 0 && pos.cost_price > 0
-            ? ((q.price - pos.cost_price) / pos.cost_price) * 100
-            : null;
+          const prec = getQuotePrecision(row.code, q?.price ?? pos.cost_price);
+          const pnl = calcPositionPnlPct(q?.price, pos.cost_price);
           return h(
             'button',
             {
               class: 'pos-cell-btn tabular-nums',
-              title: `成本 ${pos.cost_price.toFixed(2)}${pos.quantity != null && pos.quantity > 0 ? ` · ${pos.quantity}股` : ''}，点击修改`,
+              title: `成本 ${pos.cost_price.toFixed(prec)}${pos.quantity != null && pos.quantity > 0 ? ` · ${pos.quantity}股` : ''}，点击修改`,
               onClick: (e: MouseEvent) => {
                 e.stopPropagation();
                 openPositionFor(row);
@@ -347,7 +351,7 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
               pnl !== null
                 ? h('span', { class: `pos-pnl ${pnl >= 0 ? 'up' : 'down'}` }, formatSignedPct(pnl, 1))
                 : h('span', { class: 'sig-muted' }, '--'),
-              h('span', { class: 'pos-cost' }, pos.cost_price.toFixed(2)),
+              h('span', { class: 'pos-cost' }, pos.cost_price.toFixed(prec)),
             ],
           );
         },
@@ -457,6 +461,9 @@ const groupOptions = computed<DropdownOption[]>(() => {
 const ctxEligible = computed(() =>
   ctxItem.value ? isEligibleAShare(ctxItem.value.code, ctxItem.value.market) : false,
 );
+const ctxSupportsPosition = computed(() =>
+  ctxItem.value ? supportsPosition(ctxItem.value.code, ctxItem.value.market) : false,
+);
 const ctxHasPosition = computed(() =>
   ctxItem.value ? Boolean(strategyStore.getPosition(ctxItem.value.code, ctxItem.value.market)) : false,
 );
@@ -479,10 +486,14 @@ const ctxOptions = computed<DropdownOption[]>(() => [
         { label: '下移', key: 'down', icon: iconDown, disabled: ctxIndex.value >= watchlist.visibleItems.length - 1 },
         { type: 'divider' as const, key: 'd1' },
       ]),
-  ...(ctxEligible.value
+  ...(ctxSupportsPosition.value || ctxEligible.value
     ? [
-        { label: ctxHasPosition.value ? '编辑持仓成本…' : '设置持仓成本…', key: 'position', icon: iconPosition },
-        ...(openStrategyPage ? [{ label: '查看策略回测详情', key: 'strategy', icon: iconStrategy }] : []),
+        ...(ctxSupportsPosition.value
+          ? [{ label: ctxHasPosition.value ? '编辑持仓成本…' : '设置持仓成本…', key: 'position', icon: iconPosition }]
+          : []),
+        ...(ctxEligible.value && openStrategyPage
+          ? [{ label: '查看策略回测详情', key: 'strategy', icon: iconStrategy }]
+          : []),
         { type: 'divider' as const, key: 'd_strat' },
       ]
     : []),
@@ -624,7 +635,22 @@ function onRowDragEnd() {
   dropAfter.value = false;
 }
 
-defineExpose({ clearSelection: () => { selectedRow.value = null; } });
+function selectByCode(code: string, market: string) {
+  const found = watchlist.items.find((w) => w.code === code && w.market === market);
+  if (!found) return;
+  showSignalsOnly.value = false;
+  const groups = watchlist.groupsOf(found.id);
+  if (groups.length > 0 && !groups.some((g) => g.id === watchlist.activeGroupId)) {
+    watchlist.activeGroupId = groups[0].id;
+  }
+  indexDetailCoord?.clearIndexDetail?.();
+  selectedRow.value = found;
+}
+
+defineExpose({
+  clearSelection: () => { selectedRow.value = null; },
+  selectByCode,
+});
 </script>
 
 <template>

@@ -17,9 +17,9 @@ use crate::events::emit_or_warn;
 
 use quant_core::strategy::{
     benchmark_index_for, compute_benchmark_regimes, day_key, evaluate_live_signal_raw,
-    evaluate_stock_profile, is_eligible_a_share, latest_benchmark_regime, ConfidenceLevel,
-    IntradayContext, LiveSignal, MarketRegime, SignalDebouncer, SignalKind, StockPosition,
-    StockStrategyProfile, StrategyId, StrategyOverviewResponse, BENCHMARK_INDICES,
+    evaluate_stock_profile, is_eligible_a_share, latest_benchmark_regime, supports_position,
+    ConfidenceLevel, IntradayContext, LiveSignal, MarketRegime, SignalDebouncer, SignalKind,
+    StockPosition, StockStrategyProfile, StrategyId, StrategyOverviewResponse, BENCHMARK_INDICES,
 };
 
 /// 每次同步前复权日 K 拉取根数：覆盖近 1 年（~242 交易日）+ 120 根指标预热期。
@@ -222,7 +222,7 @@ impl StrategyEngine {
             }
         }
         for pos in positions {
-            if is_eligible_a_share(&pos.code, &pos.market) {
+            if supports_position(&pos.code, &pos.market) {
                 st.positions.insert(Self::sym_key(&pos.market, &pos.code), pos);
             }
         }
@@ -897,8 +897,8 @@ impl StrategyEngine {
         stop_loss_pct: Option<f64>,
         take_profit_pct: Option<f64>,
     ) -> Result<StockPosition, String> {
-        if !is_eligible_a_share(&code, &market) {
-            return Err("仅支持为 A 股个股设置持仓策略（ETF/指数不纳入）".to_string());
+        if !supports_position(&code, &market) {
+            return Err("指数不支持设置持仓成本".to_string());
         }
         if !cost_price.is_finite() || cost_price <= 0.0 {
             return Err("成本价必须大于 0".to_string());
@@ -1005,7 +1005,9 @@ impl StrategyEngine {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.positions.clear();
             for pos in positions {
-                st.positions.insert(Self::sym_key(&pos.market, &pos.code), pos);
+                if supports_position(&pos.code, &pos.market) {
+                    st.positions.insert(Self::sym_key(&pos.market, &pos.code), pos);
+                }
             }
         }
         emit_or_warn(app_handle, "positions-changed", ());

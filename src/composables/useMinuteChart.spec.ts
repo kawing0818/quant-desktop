@@ -181,6 +181,7 @@ function mountMinuteChart(opts?: {
   volumeCompare?: Ref<VolumeCompareData | null>;
   historicalBars?: Ref<MinuteData[] | null>;
   prevClose?: Ref<number | undefined>;
+  positionCost?: Ref<number | null | undefined>;
 }) {
   const code = opts?.code ?? ref('sh600000');
   const market = ref('CN');
@@ -199,6 +200,7 @@ function mountMinuteChart(opts?: {
         prevClose: opts?.prevClose,
         volumeCompare: opts?.volumeCompare,
         historicalBars: opts?.historicalBars,
+        positionCost: opts?.positionCost,
       });
       return () => null;
     },
@@ -1191,5 +1193,101 @@ describe('useMinuteChart 纵轴对称缩放、涨跌停吸附与 0% 锚定刻度
       defaultTicks: [],
     });
     expect(rightTicks[2].text).toBe('3,600.00');
+  });
+});
+
+describe('useMinuteChart 持仓成本线叠加', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    clearMinuteNearbyMaCache();
+    mocks.createdIndicators.length = 0;
+    mocks.actionListeners.clear();
+    mocks.yAxes.length = 0;
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    teardown?.();
+    teardown = null;
+  });
+
+  it('有持仓成本时自动挂载 MINUTE_POSITION_COST、温和扩展纵轴并计算实时盈亏；清空成本后卸载', async () => {
+    // 昨收 10.00，当日小幅波动 10.05..10.10，成本 10.45（+4.5%，落在温和扩展范围内）
+    const bars: MinuteData[] = [
+      { time: '2025-12-10 15:00', price: 10.0, open: 10.0, high: 10.0, low: 10.0, volume: 100, avg_price: 10.0 },
+      { time: '2025-12-11 09:31', price: 10.05, open: 10.05, high: 10.05, low: 10.05, volume: 100, avg_price: 10.05 },
+      { time: '2025-12-11 09:32', price: 10.1, open: 10.05, high: 10.1, low: 10.05, volume: 120, avg_price: 10.08 },
+    ];
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_intraday') return bars;
+      return [];
+    });
+
+    const positionCost = ref<number | null>(10.45);
+    const { api } = mountMinuteChart({ positionCost });
+    api.initChart();
+    await api.loadData();
+
+    const ind = mocks.createdIndicators.find((i) => i.name === 'MINUTE_POSITION_COST');
+    expect(ind).toBeDefined();
+    expect(ind!.paneId).toBe('candle_pane');
+    expect(ind!.extendData.costPrice).toBe(10.45);
+    expect(ind!.extendData.label).toBe('成本 10.45');
+
+    // 纵轴应温和扩展到覆盖 10.45
+    const priceAxis = mocks.yAxes.find((a) => a.paneId === 'candle_pane' && a.id !== 'minute_percent')!;
+    const range = priceAxis.createRange({ defaultRange: {} });
+    expect(range.to).toBeGreaterThanOrEqual(10.45);
+    expect(api.costDisplay.value?.inRange).toBe(true);
+    expect(api.costDisplay.value?.priceText).toBe('10.45');
+    expect(api.costDisplay.value?.tone).toBe('down');
+
+    // 悬停成本芯片会高亮线
+    api.setHoveredPositionCost(true);
+    expect(ind!.extendData.emphasized).toBe(true);
+    api.setHoveredPositionCost(false);
+    expect(ind!.extendData.emphasized).toBe(false);
+
+    // 清空持仓成本后立即移除指标并清空 costDisplay
+    positionCost.value = null;
+    await flushMicrotasks();
+    expect(mocks.createdIndicators.some((i) => i.name === 'MINUTE_POSITION_COST')).toBe(false);
+    expect(api.costDisplay.value).toBeNull();
+  });
+
+  it('远端持仓成本（如深套 +35%）不撑爆纵轴，costDisplay 标记为超界并给出向上箭头方向', async () => {
+    const bars: MinuteData[] = [
+      { time: '2025-12-10 15:00', price: 10.0, open: 10.0, high: 10.0, low: 10.0, volume: 100, avg_price: 10.0 },
+      { time: '2025-12-11 09:31', price: 10.1, open: 10.1, high: 10.1, low: 10.1, volume: 100, avg_price: 10.1 },
+    ];
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_intraday') return bars;
+      return [];
+    });
+
+    const positionCost = ref<number | null>(13.5);
+    const { api } = mountMinuteChart({ positionCost });
+    api.initChart();
+    await api.loadData();
+
+    const priceAxis = mocks.yAxes.find((a) => a.paneId === 'candle_pane' && a.id !== 'minute_percent')!;
+    const range = priceAxis.createRange({ defaultRange: {} });
+    expect(range.to).toBeLessThan(11.1);
+    expect(api.costDisplay.value?.inRange).toBe(false);
+    expect(api.costDisplay.value?.direction).toBe('above');
+  });
+
+  it('历史只读分时模式即使传入 positionCost 也不叠加当前持仓成本线', async () => {
+    const histBars = ref<MinuteData[] | null>([
+      { time: '2025-10-08 15:00', price: 10.0, open: 10.0, high: 10.0, low: 10.0, volume: 100, avg_price: 10.0 },
+      { time: '2025-10-09 09:31', price: 10.2, open: 10.1, high: 10.2, low: 10.1, volume: 100, avg_price: 10.15 },
+    ]);
+    const positionCost = ref<number | null>(10.15);
+    const { api } = mountMinuteChart({ historicalBars: histBars, positionCost });
+    api.initChart();
+    await api.loadData();
+
+    expect(mocks.createdIndicators.some((i) => i.name === 'MINUTE_POSITION_COST')).toBe(false);
+    expect(api.costDisplay.value).toBeNull();
   });
 });

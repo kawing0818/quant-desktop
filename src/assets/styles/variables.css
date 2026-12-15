@@ -67,6 +67,8 @@
   --color-ma-30: #4c9aff;
   --color-ma-60: #32cd32;
   --color-ma-120: #01c5c4;
+  /* 持仓成本线强调色（与均线 6 色及涨跌红绿区分，和 src/utils/costLine.ts 同源） */
+  --color-cost-line: #fb923c;
 
   /* ── Brand / Accent ── */
   --color-accent: #58a6ff;
@@ -179,6 +181,7 @@
   --color-ma-30: #1d6fd8;
   --color-ma-60: #1e8c4a;
   --color-ma-120: #0a8a8a;
+  --color-cost-line: #ea580c;
 
   --color-accent: #0969da;
   --color-accent-dim: rgba(9, 105, 218, 0.08);

@@ -108,6 +108,10 @@ pub struct MarketOverview {
     /// 较上一交易日**同一时点**的两市成交额增量(元):正=放量,负=缩量。
     /// 盘前、休市、数据缺失时为 None —— 界面据此隐藏,而不是显示成 0(那会被读成持平)。
     pub turnover_delta: Option<f64>,
+    /// 盘中预计全天成交额(元)：基于近多个交易日同分钟累计占比推算。
+    /// 盘前、收盘后（15:00 及以后）、休市或数据缺失时为 None —— 界面据此隐藏。
+    #[serde(default)]
+    pub estimated_turnover: Option<f64>,
     /// 上涨家数(沪深京三市)
     pub up: u32,
     /// 下跌家数(沪深京三市)
@@ -125,6 +129,8 @@ pub struct MarketOverview {
 pub struct MarketSummary {
     pub turnover: f64,
     pub turnover_delta: Option<f64>,
+    #[serde(default)]
+    pub estimated_turnover: Option<f64>,
     pub up: u32,
     pub down: u32,
     pub flat: u32,

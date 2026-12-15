@@ -6,7 +6,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   LiveSignal,
   MarketRegime,
@@ -326,6 +326,8 @@ export const useStrategyStore = defineStore('strategy', () => {
     next.set(symKey(saved.market, saved.code), saved);
     positions.value = next;
     useSyncStore().scheduleAutoPush();
+    // 行情条/悬停浮窗各自独立 Pinia 实例，未持登录态；向主窗口发事件触发防抖自动云同步。
+    void emit('request-auto-sync').catch(() => {});
     return saved;
   }
 
@@ -335,6 +337,7 @@ export const useStrategyStore = defineStore('strategy', () => {
     next.delete(symKey(market, code));
     positions.value = next;
     useSyncStore().scheduleAutoPush();
+    void emit('request-auto-sync').catch(() => {});
   }
 
   async function startListening(options?: { full?: boolean }) {
@@ -342,9 +345,10 @@ export const useStrategyStore = defineStore('strategy', () => {
     if (listening) return;
     listening = true;
 
-    const tasks: Promise<unknown>[] = [fetchSignals()];
+    // 持仓列表轻量且三端都需要实时展示成本线与盈亏，不论 full 与否都拉取并订阅 positions-changed
+    const tasks: Promise<unknown>[] = [fetchSignals(), fetchPositions()];
     if (full) {
-      tasks.push(fetchOverview(), fetchPositions());
+      tasks.push(fetchOverview());
     }
     await Promise.all(tasks);
 
@@ -359,6 +363,9 @@ export const useStrategyStore = defineStore('strategy', () => {
           applyTriggeredAlerts(ev.payload);
         }
       });
+      unlistenPositions = await listen('positions-changed', () => {
+        void fetchPositions();
+      });
       if (full) {
         unlistenProfiles = await listen('strategy-profiles-updated', () => {
           void fetchOverview();
@@ -371,9 +378,6 @@ export const useStrategyStore = defineStore('strategy', () => {
             progressTotal.value = ev.payload.total;
           },
         );
-        unlistenPositions = await listen('positions-changed', () => {
-          void fetchPositions();
-        });
       }
     } catch (e) {
       console.warn('[strategy] startListening failed:', e);

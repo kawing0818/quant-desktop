@@ -65,6 +65,8 @@ const themeOverrides = computed(() => buildNaiveThemeOverrides(settings.theme ==
 
 let unlistenTickerVis: UnlistenFn | null = null;
 let unlistenSettings: UnlistenFn | null = null;
+let unlistenWatchlist: UnlistenFn | null = null;
+let unlistenAutoSync: UnlistenFn | null = null;
 
 onMounted(async () => {
   try {
@@ -84,6 +86,14 @@ onMounted(async () => {
     // applyRemoteSetting 同值早退、不写库不重播，收到主窗口自己的广播也是安全 no-op。
     unlistenSettings = await listen<{ key: string; value: string }>('settings-changed', (event) => {
       settings.applyRemoteSetting(event.payload.key, event.payload.value);
+    });
+    // 同步来自行情条原生右键菜单（置顶/移除自选）的列表变更
+    unlistenWatchlist = await listen('watchlist-changed', () => {
+      void watchlist.fetchWatchlist();
+    });
+    // 行情条/悬停浮窗本身不持有云同步登录态，由主窗口集中防抖触发自动推送
+    unlistenAutoSync = await listen('request-auto-sync', () => {
+      sync.scheduleAutoPush();
     });
     initReady.value = true;
 
@@ -107,6 +117,10 @@ onUnmounted(() => {
   unlistenTickerVis = null;
   unlistenSettings?.();
   unlistenSettings = null;
+  unlistenWatchlist?.();
+  unlistenWatchlist = null;
+  unlistenAutoSync?.();
+  unlistenAutoSync = null;
   quote.stopListening();
   strategy.stopListening();
 });

@@ -8,6 +8,19 @@ pub fn is_eligible_a_share(code: &str, market: &str) -> bool {
     market.eq_ignore_ascii_case("CN") && cn_category(code) == "GP-A"
 }
 
+/// 是否支持记录持仓成本与展示图表成本线（A 股个股、ETF、LOF、B 股及港美股均支持；仅排除指数）。
+pub fn supports_position(code: &str, market: &str) -> bool {
+    let trimmed = code.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let normalized = trimmed.strip_prefix("s_").unwrap_or(trimmed);
+    if market.eq_ignore_ascii_case("CN") && cn_category(normalized) == "ZS" {
+        return false;
+    }
+    true
+}
+
 /// 为 A 股个股匹配对应的基准大盘指数代码（腾讯/系统标准全码，无 `s_` 前缀）。
 ///
 /// - 创业板（sz30xxxx）→ 创业板指 `sz399006`
@@ -68,6 +81,24 @@ mod tests {
         assert!(!is_eligible_a_share("sh900901", "CN"));
         assert!(!is_eligible_a_share("00700", "HK"));
         assert!(!is_eligible_a_share("AAPL", "US"));
+    }
+
+    #[test]
+    fn supports_position_allows_etf_lof_and_stocks_but_excludes_indices() {
+        assert!(supports_position("sh600519", "CN"));
+        assert!(supports_position("sh510300", "CN"));
+        assert!(supports_position("sh588000", "CN"));
+        assert!(supports_position("sz159915", "CN"));
+        assert!(supports_position("sz161725", "CN"));
+        assert!(supports_position("sh900901", "CN"));
+        assert!(supports_position("00700", "HK"));
+        assert!(supports_position("AAPL", "US"));
+
+        assert!(!supports_position("sh000001", "CN"));
+        assert!(!supports_position("s_sh000001", "CN"));
+        assert!(!supports_position("sz399006", "CN"));
+        assert!(!supports_position("bj899050", "CN"));
+        assert!(!supports_position("", "CN"));
     }
 
     #[test]

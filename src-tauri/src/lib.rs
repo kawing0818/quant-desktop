@@ -306,6 +306,38 @@ pub struct TickerDetailTarget {
     pub code: String,
     pub market: String,
     pub name: String,
+    /// 打开浮窗后立即弹出「持仓成本」设置框（供行情条右键菜单与持仓行快捷编辑使用）。
+    #[serde(default)]
+    pub open_position: bool,
+}
+
+/// 行情条原生右键菜单的上下文目标，弹出时暂存在 App State 供菜单事件回调取用。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TickerContextTarget {
+    pub code: String,
+    pub market: String,
+    pub name: String,
+    pub watch_id: Option<i64>,
+    pub group_id: Option<i64>,
+    pub has_position: bool,
+    pub supports_position: bool,
+    pub is_eligible_a_share: bool,
+    pub can_move_top: bool,
+    pub can_remove_from_group: bool,
+    pub is_only_group: bool,
+}
+
+pub struct TickerContextState {
+    pub target: std::sync::Mutex<Option<TickerContextTarget>>,
+}
+
+impl TickerContextState {
+    pub fn new() -> Self {
+        Self {
+            target: std::sync::Mutex::new(None),
+        }
+    }
 }
 
 /// 悬浮详情窗（`ticker-detail`）的跨窗口协调状态。
@@ -528,19 +560,26 @@ pub async fn show_ticker_detail(
     if !was_visible {
         // 必须走 `popup.show()` 而非裸调 Win32 `ShowWindow`：tao 内部用
         // `WindowFlags::VISIBLE` 跟踪显隐，绕过它后下一次改窗口标志（如置顶）
-        // 会按旧标志把窗口重新藏掉。先临时 `set_focusable(false)`（Windows 下
-        // 加 `WS_EX_NOACTIVATE`）让 `show()` 不抢占其他软件焦点，显完再恢复，
-        // 最后在主线程队列尾部补 `WS_EX_TOOLWINDOW`。
-        let _ = popup.set_focusable(false);
+        // 会按旧标志把窗口重新藏掉。普通悬停先临时 `set_focusable(false)`（Windows 下
+        // 加 `WS_EX_NOACTIVATE`）不抢占其他软件焦点；显式请求打开持仓编辑框时聚焦浮窗，
+        // 让用户能直接键入成本价。最后在主线程队列尾部补 `WS_EX_TOOLWINDOW`。
+        if !target.open_position {
+            let _ = popup.set_focusable(false);
+        }
         popup.show().map_err(|e| e.to_string())?;
         let _ = popup.set_always_on_top(true);
         let _ = popup.set_skip_taskbar(true);
         let _ = popup.set_focusable(true);
+        if target.open_position {
+            let _ = popup.set_focus();
+        }
         let popup_for_style = popup.clone();
         let _ = app.run_on_main_thread(move || {
             apply_tool_window_style(&popup_for_style);
         });
         events::emit_or_warn(app, "ticker-detail-visibility", true);
+    } else if target.open_position {
+        let _ = popup.set_focus();
     }
     Ok(())
 }
@@ -576,6 +615,129 @@ pub fn hide_ticker_detail_now(app: &tauri::AppHandle) {
     }
     if was_visible {
         events::emit_or_warn(app, "ticker-detail-visibility", false);
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+struct OpenMainStockPayload {
+    code: String,
+    market: String,
+}
+
+/// 处理行情条原生右键菜单（`ticker_ctx_*`）的点击事件。
+fn handle_ticker_context_menu_event(app: &tauri::AppHandle, menu_id: &str) {
+    if !menu_id.starts_with("ticker_ctx_") {
+        return;
+    }
+    let target = {
+        let state = app.state::<Arc<TickerContextState>>();
+        let guard = state.target.lock().unwrap_or_else(|e| e.into_inner());
+        guard.clone()
+    };
+    let Some(t) = target else {
+        return;
+    };
+
+    match menu_id {
+        "ticker_ctx_position" => {
+            let handle = app.clone();
+            let detail_target = TickerDetailTarget {
+                kind: "stock".to_string(),
+                code: t.code,
+                market: t.market,
+                name: t.name,
+                open_position: true,
+            };
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = show_ticker_detail(&handle, detail_target).await {
+                    log::warn!("[ticker-menu] open position popover failed: {}", e);
+                }
+            });
+        }
+        "ticker_ctx_clear_position" => {
+            let engine = app.state::<Arc<strategy::StrategyEngine>>();
+            if let Err(e) = engine.delete_position(app, &t.code, &t.market) {
+                log::warn!("[ticker-menu] delete_position failed: {}", e);
+            } else {
+                events::emit_or_warn(app, "request-auto-sync", ());
+            }
+        }
+        "ticker_ctx_detail" => {
+            let handle = app.clone();
+            let detail_target = TickerDetailTarget {
+                kind: "stock".to_string(),
+                code: t.code,
+                market: t.market,
+                name: t.name,
+                open_position: false,
+            };
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = show_ticker_detail(&handle, detail_target).await {
+                    log::warn!("[ticker-menu] open detail popover failed: {}", e);
+                }
+            });
+        }
+        "ticker_ctx_strategy" => {
+            hide_ticker_detail_now(app);
+            if let Err(e) = show_main_window(app) {
+                log::warn!("[ticker-menu] show_main_window(strategy) failed: {}", e);
+            }
+            events::emit_or_warn(
+                app,
+                "open-strategy",
+                OpenMainStockPayload {
+                    code: t.code,
+                    market: t.market,
+                },
+            );
+        }
+        "ticker_ctx_main_detail" => {
+            hide_ticker_detail_now(app);
+            if let Err(e) = show_main_window(app) {
+                log::warn!("[ticker-menu] show_main_window(detail) failed: {}", e);
+            }
+            events::emit_or_warn(
+                app,
+                "open-stock-detail",
+                OpenMainStockPayload {
+                    code: t.code,
+                    market: t.market,
+                },
+            );
+        }
+        "ticker_ctx_move_top" => {
+            if let (Some(group_id), Some(watch_id)) = (t.group_id, t.watch_id) {
+                let db = app.state::<Arc<Database>>();
+                if let Err(e) = db.move_group_member_top(group_id, watch_id) {
+                    log::warn!("[ticker-menu] move_group_member_top failed: {}", e);
+                } else {
+                    events::emit_or_warn(app, "watchlist-changed", ());
+                    events::emit_or_warn(app, "request-auto-sync", ());
+                }
+            }
+        }
+        "ticker_ctx_remove_group" => {
+            if let (Some(group_id), Some(watch_id)) = (t.group_id, t.watch_id) {
+                let db = app.state::<Arc<Database>>();
+                match db.remove_watch_from_group(group_id, watch_id) {
+                    Ok(deleted) => {
+                        events::emit_or_warn(app, "watchlist-changed", ());
+                        events::emit_or_warn(app, "request-auto-sync", ());
+                        if deleted {
+                            strategy::notify_watchlist_changed(app);
+                            log::info!(
+                                "[ticker-menu] removed watch {} from last group {} — deleted",
+                                watch_id, group_id
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("[ticker-menu] remove_watch_from_group failed: {}", e);
+                    }
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1002,8 +1164,14 @@ pub fn run() {
                 crate::datasource::leading::IndexLeadingClient::new(),
             ));
             app.manage(Arc::new(TickerDetailState::new()));
+            app.manage(Arc::new(TickerContextState::new()));
             app.manage(MainWindowState::new());
             app.manage(PortableMode(is_portable));
+
+            // 行情条原生右键弹出菜单事件处理（window.popup_menu 走 app 级菜单事件总线）
+            app.on_menu_event(|app, event| {
+                handle_ticker_context_menu_event(app, event.id().as_ref());
+            });
 
             // 启动顺序：托盘 → 主窗口 show → 代理探测 → 调度器 → 行情条 → 老板键。
             // 代理探测（本机实测 ~265ms）与调度器启动都不影响首屏，故意放在
@@ -1377,6 +1545,7 @@ pub fn run() {
             commands::window::hide_ticker_detail_now,
             commands::window::get_ticker_detail_target,
             commands::window::open_strategy_in_main,
+            commands::window::show_ticker_context_menu,
             commands::updater::check_update,
             commands::updater::install_update,
             commands::updater::is_trading_session,

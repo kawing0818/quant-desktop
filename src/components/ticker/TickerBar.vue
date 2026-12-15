@@ -15,10 +15,14 @@ import { useTickerTurnoverDelta } from '@/composables/useTickerTurnoverDelta';
 import { useTickerNearbyMa } from '@/composables/useTickerNearbyMa';
 import { formatPrice, getQuotePrecision } from '@/utils/format';
 import {
+  calcPositionPnlPct,
   formatSignalAlertBanner,
+  formatSignedPct,
   formatTickerSignal,
+  isEligibleAShare,
   sortItemsBySignal,
   summarizeGroupSignals,
+  supportsPosition,
   type GroupSignalSummary,
   type TickerSignalDisplay,
 } from '@/utils/strategyFormat';
@@ -492,6 +496,74 @@ function getTickerSignal(item: TickerEntry): TickerSignalDisplay | null {
   return formatTickerSignal(sig, effectiveSignalMode.value);
 }
 
+interface TickerPositionDisplay {
+  costText: string;
+  pnlText: string;
+  tone: 'up' | 'down' | 'flat';
+}
+
+function getTickerPosition(item: TickerEntry): TickerPositionDisplay | null {
+  if (item.kind !== 'stock') return null;
+  const pos = strategyStore.getPosition(item.code, item.market);
+  if (!pos || !(pos.cost_price > 0)) return null;
+  const precision = getQuotePrecision(item.code, item.price ?? pos.cost_price);
+  const pnl = calcPositionPnlPct(item.price, pos.cost_price);
+  const tone: 'up' | 'down' | 'flat' =
+    pnl === null || Math.abs(pnl) < 1e-6 ? 'flat' : pnl > 0 ? 'up' : 'down';
+  return {
+    costText: pos.cost_price.toFixed(precision),
+    pnlText: pnl !== null ? formatSignedPct(pnl, 1) : '--',
+    tone,
+  };
+}
+
+function openQuickPosition(item: TickerEntry) {
+  if (item.kind !== 'stock' || !supportsPosition(item.code, item.market)) return;
+  clearHoverTimer();
+  detailRequested = true;
+  void invoke('show_ticker_detail', {
+    target: {
+      kind: 'stock',
+      code: item.code,
+      market: item.market,
+      name: item.name,
+      open_position: true,
+    },
+  }).catch((e) => {
+    detailRequested = false;
+    console.warn('[TickerBar] openQuickPosition failed:', e);
+  });
+}
+
+function onRowContextMenu(item: TickerEntry) {
+  if (item.kind !== 'stock' || initFailed.value) return;
+  clearHoverTimer();
+  const watch = watchlist.items.find((w) => w.code === item.code && w.market === item.market);
+  const groupId = !isSignalsView.value && activeGroupId.value > 0 ? activeGroupId.value : null;
+  const groupMembers = groupId !== null ? watchlist.itemsOfGroup(groupId) : [];
+  const memberIdx = watch ? groupMembers.findIndex((w) => w.id === watch.id) : -1;
+  const belongGroups = watch ? watchlist.groupsOf(watch.id) : [];
+  const hasPosition = Boolean(strategyStore.getPosition(item.code, item.market));
+
+  void invoke('show_ticker_context_menu', {
+    target: {
+      code: item.code,
+      market: item.market,
+      name: item.name,
+      watchId: watch?.id ?? null,
+      groupId,
+      hasPosition,
+      supportsPosition: supportsPosition(item.code, item.market),
+      isEligibleAShare: isEligibleAShare(item.code, item.market),
+      canMoveTop: groupId !== null && memberIdx > 0,
+      canRemoveFromGroup: groupId !== null && memberIdx >= 0,
+      isOnlyGroup: belongGroups.length <= 1,
+    },
+  }).catch((e) => {
+    console.warn('[TickerBar] show_ticker_context_menu failed:', e);
+  });
+}
+
 watch(
   [
     () => stockEntries.value.map((e) => e.key).join(','),
@@ -502,6 +574,7 @@ watch(
     isSignalsView,
     () => alertBanner.value !== null,
     () => strategyStore.liveSignals,
+    () => strategyStore.positions,
     showTurnoverDelta,
     heightReady,
   ],
@@ -1073,10 +1146,11 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
               class="ticker-item"
               :class="{
                 'with-chart': showChart,
-                'with-ma': Boolean(getNearbyMa(item) || getTickerSignal(item)),
+                'with-ma': Boolean(getNearbyMa(item) || getTickerSignal(item) || getTickerPosition(item)),
                 'is-transparent': settings.tickerTransparent,
               }"
               @mouseenter="onRowEnter(item)"
+              @contextmenu.prevent.stop="onRowContextMenu(item)"
             >
               <div
                 class="ticker-row"
@@ -1165,6 +1239,24 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
                   {{ getTickerSignal(item)!.rightText }}
                 </span>
               </div>
+
+              <button
+                v-if="getTickerPosition(item)"
+                type="button"
+                class="ticker-pos-row tabular-nums"
+                :title="`持仓成本 ${getTickerPosition(item)!.costText} · 点击快捷编辑，右键更多操作`"
+                @mousedown.stop
+                @click.stop="openQuickPosition(item)"
+              >
+                <span class="pos-left">
+                  <span class="pos-bar" aria-hidden="true" />
+                  <span class="pos-tag">持仓</span>
+                  <span class="pos-cost">{{ getTickerPosition(item)!.costText }}</span>
+                </span>
+                <span class="pos-pnl" :class="getTickerPosition(item)!.tone">
+                  {{ getTickerPosition(item)!.pnlText }}
+                </span>
+              </button>
             </div>
           </div>
         </div>
@@ -1739,6 +1831,59 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   color: var(--sig-color);
   font-weight: var(--font-weight-semibold);
 }
+
+/* ── 持仓成本与实时盈亏副行（支持个股与 ETF/LOF，点击直达快捷编辑） ── */
+.ticker-pos-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  margin-top: 1px;
+  padding: 1px 3px;
+  border: none;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--color-cost-line) 8%, transparent);
+  color: var(--color-text-secondary);
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--transition-fast);
+}
+.ticker-pos-row:hover {
+  background: color-mix(in srgb, var(--color-cost-line) 18%, transparent);
+}
+.pos-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.pos-bar {
+  width: 2.5px;
+  height: 9px;
+  border-radius: 1px;
+  background: var(--color-cost-line);
+  flex-shrink: 0;
+}
+.pos-tag {
+  color: var(--color-cost-line);
+  font-family: var(--font-sans);
+  font-weight: var(--font-weight-semibold);
+}
+.pos-cost {
+  color: var(--color-text-primary);
+}
+.pos-pnl {
+  flex-shrink: 0;
+  font-weight: var(--font-weight-semibold);
+}
+.pos-pnl.up { color: var(--color-up); }
+.pos-pnl.down { color: var(--color-down); }
+.pos-pnl.flat { color: var(--color-text-secondary); }
 .ticker-text {
   display: contents;
 }

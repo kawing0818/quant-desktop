@@ -7,6 +7,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import TickerDetailApp from './components/ticker/TickerDetailApp.vue';
 import './assets/styles/variables.css';
 import './assets/styles/dark.css';
+import './assets/styles/buttons.css';
 
 document.addEventListener('contextmenu', (e) => e.preventDefault());
 

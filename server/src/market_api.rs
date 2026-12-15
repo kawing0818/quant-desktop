@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{FixedOffset, Utc};
 use quant_core::datasource::hist_minute::fetch_historical_minute;
-use quant_core::datasource::market::clamp_top_n;
+use quant_core::datasource::market::{clamp_top_n, reconcile_estimated_turnover};
 use quant_core::datasource::market_clock::MarketSession;
 use quant_core::datasource::{cn_category, DEFAULT_INDEX_CODES, INDEX_POOL_NAMES};
 use quant_core::domain::{
@@ -74,6 +74,7 @@ pub struct MobileTickerSettings {
 pub struct MobileOverview {
     pub turnover: f64,
     pub turnover_delta: Option<f64>,
+    pub estimated_turnover: Option<f64>,
     pub up: u32,
     pub down: u32,
     pub flat: u32,
@@ -695,22 +696,25 @@ async fn fetch_overview_summary_cached(
         return Some(MobileOverview {
             turnover: summary.turnover,
             turnover_delta: summary.turnover_delta,
+            estimated_turnover: summary.estimated_turnover,
             up: summary.up,
             down: summary.down,
             flat: summary.flat,
         });
     }
-    let (turnover_res, breadth_res, delta_res) = tokio::join!(
+    let (turnover_res, breadth_res, metrics) = tokio::join!(
         state.overview_client.fetch_total_turnover(),
         state.overview_client.fetch_market_breadth(),
-        state.overview_client.fetch_turnover_delta(),
+        state.overview_client.fetch_turnover_metrics(),
     );
     let turnover = turnover_res.unwrap_or(0.0);
     let (up, down, flat) = breadth_res.unwrap_or((0, 0, 0));
-    let turnover_delta = delta_res;
+    let turnover_delta = metrics.delta;
+    let estimated_turnover = reconcile_estimated_turnover(metrics.estimated, turnover);
     let summary = MarketSummary {
         turnover,
         turnover_delta,
+        estimated_turnover,
         up,
         down,
         flat,
@@ -719,6 +723,7 @@ async fn fetch_overview_summary_cached(
     Some(MobileOverview {
         turnover: summary.turnover,
         turnover_delta: summary.turnover_delta,
+        estimated_turnover: summary.estimated_turnover,
         up: summary.up,
         down: summary.down,
         flat: summary.flat,
@@ -947,8 +952,17 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
             }
             let sk = sym_key(&it.market, &it.code);
             it.signal = live_signals.get(&sk).cloned();
-            it.position = positions_map.get(&sk).cloned();
         }
+    }
+
+    // Attach positions to all non-index stock items (including ETF/LOF/HK/US),
+    // independent of whether any A-share strategy entries exist.
+    for it in &mut items {
+        if it.kind != "stock" {
+            continue;
+        }
+        let sk = sym_key(&it.market, &it.code);
+        it.position = positions_map.get(&sk).cloned();
     }
 
     let feed = MobileTickerFeed {
@@ -978,7 +992,7 @@ pub async fn market_overview(
         return (StatusCode::OK, Json(cached)).into_response();
     }
 
-    let (turnover_res, breadth_res, industry_res, concept_res, turnover_delta) = tokio::join!(
+    let (turnover_res, breadth_res, industry_res, concept_res, metrics) = tokio::join!(
         state.overview_client.fetch_total_turnover(),
         state.overview_client.fetch_market_breadth(),
         state
@@ -987,13 +1001,15 @@ pub async fn market_overview(
         state
             .overview_client
             .fetch_concept_ranking(direction, top_n),
-        state.overview_client.fetch_turnover_delta(),
+        state.overview_client.fetch_turnover_metrics(),
     );
 
     let turnover = turnover_res.unwrap_or_else(|e| {
         tracing::warn!("market_overview turnover failed: {}", e);
         0.0
     });
+    let turnover_delta = metrics.delta;
+    let estimated_turnover = reconcile_estimated_turnover(metrics.estimated, turnover);
     let (up, down, flat) = breadth_res.unwrap_or_else(|e| {
         tracing::warn!("market_overview breadth failed: {}", e);
         (0, 0, 0)
@@ -1010,6 +1026,7 @@ pub async fn market_overview(
     state.overview_client.store_summary(MarketSummary {
         turnover,
         turnover_delta,
+        estimated_turnover,
         up,
         down,
         flat,
@@ -1018,6 +1035,7 @@ pub async fn market_overview(
     let overview = MarketOverview {
         turnover,
         turnover_delta,
+        estimated_turnover,
         up,
         down,
         flat,

@@ -109,11 +109,19 @@ pub fn hide_ticker_detail_now(app: tauri::AppHandle) {
 }
 
 /// 浮窗首次挂载后主动拉取当前目标与可见状态，消除懒创建时的事件竞态。
+/// 若初始目标带 `open_position = true`，拉取后清除状态中的一次性标志避免后续重复触发。
 #[tauri::command]
 pub fn get_ticker_detail_target(
     state: State<'_, Arc<crate::TickerDetailState>>,
 ) -> (Option<crate::TickerDetailTarget>, bool) {
-    let target = state.target.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let target = {
+        let mut guard = state.target.lock().unwrap_or_else(|e| e.into_inner());
+        let cloned = guard.clone();
+        if let Some(ref mut t) = *guard {
+            t.open_position = false;
+        }
+        cloned
+    };
     let visible = state.visible.load(std::sync::atomic::Ordering::SeqCst);
     (target, visible)
 }
@@ -138,4 +146,92 @@ pub fn open_strategy_in_main(
     })?;
     crate::events::emit_or_warn(&app, "open-strategy", OpenStrategyPayload { code, market });
     Ok(())
+}
+
+/// 在行情条上弹出原生操作系统右键菜单（不依赖 webview 视口尺寸，220px 窄条也不会裁切）。
+#[tauri::command]
+pub fn show_ticker_context_menu(
+    app: tauri::AppHandle,
+    ctx_state: State<'_, Arc<crate::TickerContextState>>,
+    target: crate::TickerContextTarget,
+) -> Result<(), String> {
+    use tauri::menu::{MenuBuilder, MenuItemBuilder};
+
+    crate::hide_ticker_detail_now(&app);
+
+    let window = app
+        .get_webview_window("ticker")
+        .ok_or_else(|| "Ticker window not found".to_string())?;
+
+    let mut builder = MenuBuilder::new(&app);
+
+    if target.supports_position {
+        let pos_label = if target.has_position {
+            "编辑持仓成本..."
+        } else {
+            "设置持仓成本..."
+        };
+        let pos_item = MenuItemBuilder::with_id("ticker_ctx_position", pos_label)
+            .build(&app)
+            .map_err(|e| e.to_string())?;
+        builder = builder.item(&pos_item);
+
+        if target.has_position {
+            let clear_item = MenuItemBuilder::with_id("ticker_ctx_clear_position", "清除持仓")
+                .build(&app)
+                .map_err(|e| e.to_string())?;
+            builder = builder.item(&clear_item);
+        }
+        builder = builder.separator();
+    }
+
+    let detail_item = MenuItemBuilder::with_id("ticker_ctx_detail", "打开图表浮窗")
+        .build(&app)
+        .map_err(|e| e.to_string())?;
+    builder = builder.item(&detail_item);
+
+    if target.is_eligible_a_share {
+        let strategy_item =
+            MenuItemBuilder::with_id("ticker_ctx_strategy", "在主界面查看策略详情")
+                .build(&app)
+                .map_err(|e| e.to_string())?;
+        builder = builder.item(&strategy_item);
+    }
+
+    let main_detail_item = MenuItemBuilder::with_id("ticker_ctx_main_detail", "在主界面查看详情")
+        .build(&app)
+        .map_err(|e| e.to_string())?;
+    builder = builder.item(&main_detail_item);
+
+    if target.can_move_top || target.can_remove_from_group {
+        builder = builder.separator();
+        if target.can_move_top {
+            let top_item = MenuItemBuilder::with_id("ticker_ctx_move_top", "置顶到本组顶部")
+                .build(&app)
+                .map_err(|e| e.to_string())?;
+            builder = builder.item(&top_item);
+        }
+        if target.can_remove_from_group {
+            let remove_label = if target.is_only_group {
+                "从自选删除"
+            } else {
+                "从本组移除"
+            };
+            let remove_item = MenuItemBuilder::with_id("ticker_ctx_remove_group", remove_label)
+                .build(&app)
+                .map_err(|e| e.to_string())?;
+            builder = builder.item(&remove_item);
+        }
+    }
+
+    let menu = builder.build().map_err(|e| e.to_string())?;
+    {
+        let mut guard = ctx_state.target.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(target);
+    }
+
+    window.popup_menu(&menu).map_err(|e| {
+        log::warn!("[window] show_ticker_context_menu failed: {}", e);
+        e.to_string()
+    })
 }

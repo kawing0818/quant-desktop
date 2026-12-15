@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { X } from '@lucide/vue';
 import type { LiveSignal, StockPosition } from '@/types';
 import { formatCode, formatPrice, getQuotePrecision } from '@/utils/format';
-import { formatSignedPct } from '@/utils/strategyFormat';
+import { formatSignedPct, isEligibleAShare } from '@/utils/strategyFormat';
 import { mobileApi } from './api';
 
 export interface MobilePositionTarget {
@@ -33,7 +33,16 @@ const saving = ref(false);
 const errorMsg = ref('');
 
 const precision = computed(() =>
-  props.target ? getQuotePrecision(props.target.code, props.target.price ?? 10) : 2,
+  props.target
+    ? getQuotePrecision(
+        props.target.code,
+        props.target.price ?? props.target.position?.cost_price ?? 10,
+      )
+    : 2,
+);
+
+const isStrategyEligible = computed(() =>
+  props.target ? isEligibleAShare(props.target.code, props.target.market) : false,
 );
 
 watch(
@@ -240,7 +249,12 @@ async function handleClear() {
             </div>
 
             <p class="pos-hint">
-              保存后会实时写入云端并同步到桌面端，实时信号引擎将结合成本价与自定义/ATR 规则跟踪止损止盈。
+              <template v-if="isStrategyEligible">
+                保存后会实时写入云端并同步到桌面端，分时与全周期 K 线图自动绘制成本线，并结合自定义或 ATR 规则跟踪止损止盈。
+              </template>
+              <template v-else>
+                保存后会实时写入云端并同步到桌面端，行情条与分时 / 全周期 K 线图将自动展示浮盈亏与成本线。
+              </template>
             </p>
 
             <footer class="pos-foot">

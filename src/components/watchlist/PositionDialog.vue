@@ -4,7 +4,7 @@ import { NModal, NCard, NInputNumber, useMessage } from 'naive-ui';
 import { useStrategyStore } from '@/stores/strategy';
 import { useQuoteStore } from '@/stores/quote';
 import { formatCode, formatPrice, getQuotePrecision } from '@/utils/format';
-import { formatSignedPct } from '@/utils/strategyFormat';
+import { formatSignedPct, isEligibleAShare } from '@/utils/strategyFormat';
 
 export interface PositionDialogTarget {
   code: string;
@@ -19,6 +19,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:show': [val: boolean];
+  saved: [];
 }>();
 
 const strategyStore = useStrategyStore();
@@ -44,7 +45,15 @@ const signal = computed(() =>
 );
 
 const precision = computed(() =>
-  props.target ? getQuotePrecision(props.target.code, quote.value?.price ?? 10) : 2,
+  props.target
+    ? getQuotePrecision(props.target.code, quote.value?.price ?? existing.value?.cost_price ?? 10)
+    : 2,
+);
+
+const priceStep = computed(() => (precision.value >= 3 ? 0.001 : 0.01));
+
+const isStrategyEligible = computed(() =>
+  props.target ? isEligibleAShare(props.target.code, props.target.market) : false,
 );
 
 watch(
@@ -109,6 +118,7 @@ async function handleSave() {
       takeProfitPct: takeProfitPct.value != null && takeProfitPct.value > 0 ? takeProfitPct.value : null,
     });
     message.success(`已保存 ${props.target.name} 持仓配置`);
+    emit('saved');
     close();
   } catch (e) {
     message.error(`保存失败: ${String(e).slice(0, 80)}`);
@@ -123,6 +133,7 @@ async function handleClear() {
   try {
     await strategyStore.removePosition(props.target.code, props.target.market);
     message.success(`已清除 ${props.target.name} 持仓记录`);
+    emit('saved');
     close();
   } catch (e) {
     message.error(`清除失败: ${String(e).slice(0, 80)}`);
@@ -168,7 +179,7 @@ async function handleClear() {
           <NInputNumber
             v-model:value="costPrice"
             :min="0.001"
-            :step="0.1"
+            :step="priceStep"
             :precision="precision"
             placeholder="例如 18.60"
             size="small"
@@ -228,7 +239,12 @@ async function handleClear() {
         </div>
 
         <p class="pos-note">
-          录入持仓后，实时引擎将在行情条与自选表中自动跟踪浮盈亏，并融合自定义或 ATR 动态止盈/止损触发卖出提示（仅对 A 股个股生效）。
+          <template v-if="isStrategyEligible">
+            录入持仓后，将在行情条、自选表及分时 / 全周期 K 线图中自动展示浮盈亏与成本线，并融合自定义或 ATR 动态止盈/止损触发卖出提示。
+          </template>
+          <template v-else>
+            录入持仓后，将在行情条、自选表及分时 / 全周期 K 线图中自动跟踪浮盈亏并叠加成本线（波段策略卖点仅针对 A 股个股生效）。
+          </template>
         </p>
       </div>
 

@@ -11,6 +11,13 @@ const turnoverText = computed(() => formatAmount(market.overview?.turnover));
 /** 较昨日同期的增量：后端拿不到（盘前 / 休市 / 接口异常）时是 null，整块隐藏 */
 const turnoverDelta = computed(() => market.overview?.turnover_delta ?? null);
 const turnoverDeltaText = computed(() => formatTurnoverDelta(turnoverDelta.value));
+/** 盘中预计全天成交额：盘前 / 15:00 收盘后 / 休市 / 接口异常时是 null，整块隐藏 */
+const estimatedTurnover = computed(() => market.overview?.estimated_turnover ?? null);
+const estimatedTurnoverText = computed(() =>
+  estimatedTurnover.value != null && estimatedTurnover.value > 0
+    ? formatAmount(estimatedTurnover.value, '')
+    : '',
+);
 const up = computed(() => market.overview?.up ?? 0);
 const down = computed(() => market.overview?.down ?? 0);
 const flat = computed(() => market.overview?.flat ?? 0);
@@ -62,6 +69,15 @@ onUnmounted(() => {
               class="turnover-delta-value tabular-nums"
               :class="{ 'is-up': turnoverDelta > 0, 'is-down': turnoverDelta < 0 }"
             >{{ turnoverDeltaText }}</span>
+          </span>
+          <!-- 盘中按近 4 个交易日同分钟累计占比推算的全天预计成交额 -->
+          <span
+            v-if="estimatedTurnoverText"
+            class="turnover-estimated"
+            title="按近 4 个交易日同分钟累计成交占比推算的全天预计成交额"
+          >
+            <span class="turnover-estimated-label">预计成交额</span>
+            <span class="turnover-estimated-value tabular-nums">{{ estimatedTurnoverText }}</span>
           </span>
         </span>
 
@@ -187,6 +203,23 @@ onUnmounted(() => {
 }
 .turnover-delta-value.is-down {
   color: var(--color-down);
+}
+
+/* 预计全天成交额 —— 与「较昨同期」同级，只在盘中（含午休）显示 */
+.turnover-estimated {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  margin-left: var(--space-1);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.turnover-estimated-label {
+  color: var(--color-text-tertiary);
+}
+.turnover-estimated-value {
+  color: var(--color-text-secondary);
+  font-weight: var(--font-weight-medium);
 }
 
 /* 涨跌分布条 */

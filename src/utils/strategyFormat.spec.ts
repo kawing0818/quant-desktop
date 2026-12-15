@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { LiveSignal, SignalAlertEvent } from '@/types';
 import {
   STRATEGY_LOGIC_DOCS,
+  calcPositionPnlPct,
   consumePolledSignalAlerts,
   createPolledAlertState,
   formatSignalAlertBanner,
@@ -14,6 +15,7 @@ import {
   signalSortRank,
   sortItemsBySignal,
   summarizeGroupSignals,
+  supportsPosition,
 } from './strategyFormat';
 
 function sampleSignal(overrides: Partial<LiveSignal> = {}): LiveSignal {
@@ -320,5 +322,26 @@ describe('consumePolledSignalAlerts (手机端轮询防刷屏)', () => {
       ],
     });
     expect(r5).toHaveLength(1);
+  });
+
+  it('supportsPosition 允许非指数标的（含 ETF/LOF/港美股）且排除指数，calcPositionPnlPct 正确计算浮盈亏', () => {
+    expect(supportsPosition('sh600519', 'CN')).toBe(true);
+    expect(supportsPosition('sh510300', 'CN')).toBe(true);
+    expect(supportsPosition('sz159915', 'CN')).toBe(true);
+    expect(supportsPosition('sz161725', 'CN')).toBe(true);
+    expect(supportsPosition('00700', 'HK')).toBe(true);
+    expect(supportsPosition('AAPL', 'US')).toBe(true);
+
+    expect(supportsPosition('sh000001', 'CN')).toBe(false);
+    expect(supportsPosition('s_sh000001', 'CN')).toBe(false);
+    expect(supportsPosition('sz399006', 'CN')).toBe(false);
+    expect(supportsPosition('bj899050', 'CN')).toBe(false);
+    expect(supportsPosition('sh600519', 'CN', 'index')).toBe(false);
+    expect(supportsPosition('', 'CN')).toBe(false);
+
+    expect(calcPositionPnlPct(10.5, 10)).toBeCloseTo(5, 6);
+    expect(calcPositionPnlPct(9.5, 10)).toBeCloseTo(-5, 6);
+    expect(calcPositionPnlPct(null, 10)).toBeNull();
+    expect(calcPositionPnlPct(10, 0)).toBeNull();
   });
 });

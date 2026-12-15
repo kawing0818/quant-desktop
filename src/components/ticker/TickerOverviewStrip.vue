@@ -1,7 +1,8 @@
 <script setup lang="ts">
-// 行情条顶部固定展示的精简市场概览条（220px 宽内紧凑两行）：
+// 行情条顶部固定展示的精简市场概览条（220px 宽内紧凑两到三行）：
 // 第一行：两市成交额 + 较昨同期（有值时显示）
-// 第二行：涨 / 平 / 跌 家数
+// 第二行（仅盘中有值时）：预计成交额
+// 末行：涨 / 平 / 跌 家数
 import { computed } from 'vue';
 import type { MarketSummary } from '@/types';
 import { formatAmount, formatTurnoverDelta } from '@/utils/format';
@@ -14,6 +15,10 @@ const props = defineProps<{
 const turnoverText = computed(() => formatAmount(props.summary?.turnover));
 const delta = computed(() => props.summary?.turnover_delta ?? null);
 const deltaText = computed(() => formatTurnoverDelta(delta.value));
+const estimatedText = computed(() => {
+  const est = props.summary?.estimated_turnover;
+  return est != null && est > 0 ? formatAmount(est, '') : '';
+});
 const up = computed(() => props.summary?.up ?? 0);
 const flat = computed(() => props.summary?.flat ?? 0);
 const down = computed(() => props.summary?.down ?? 0);
@@ -34,6 +39,10 @@ const breadthAvailable = computed(() => up.value + flat.value + down.value > 0);
           :class="{ up: delta > 0, down: delta < 0 }"
         >{{ deltaText }}</span>
       </span>
+    </div>
+    <div v-if="estimatedText" class="ov-line">
+      <span class="ov-label">预计成交额</span>
+      <span class="ov-est-val tabular-nums">{{ estimatedText }}</span>
     </div>
     <div class="ov-line ov-breadth tabular-nums">
       <template v-if="breadthAvailable">
@@ -83,6 +92,10 @@ const breadthAvailable = computed(() => up.value + flat.value + down.value > 0);
   font-family: var(--font-mono);
 }
 .ov-delta-val {
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+}
+.ov-est-val {
   color: var(--color-text-secondary);
   font-family: var(--font-mono);
 }

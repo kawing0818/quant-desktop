@@ -29,7 +29,13 @@ import {
 } from '@/utils/tickerSparkline';
 import type { TickerChartStyle, TickerSignalMode } from '@/utils/prefs';
 import { DAILY_MA_PERIODS } from '@/utils/nearbyMa';
-import { formatTickerSignal } from '@/utils/strategyFormat';
+import {
+  calcPositionPnlPct,
+  formatSignedPct,
+  formatTickerSignal,
+  supportsPosition,
+} from '@/utils/strategyFormat';
+import { Wallet } from '@lucide/vue';
 import { getCachedSparkline, loadSparkline } from './sparklineCache';
 import type { MarketSession, MobileTickerItem } from './types';
 
@@ -47,6 +53,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   select: [item: MobileTickerItem];
+  editPosition: [item: MobileTickerItem];
+  quickAction: [item: MobileTickerItem];
 }>();
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
@@ -104,6 +112,83 @@ const signalDisplay = computed(() => {
   if (props.item.kind !== 'stock') return null;
   return formatTickerSignal(props.item.signal, props.signalMode ?? 'active');
 });
+
+const positionDisplay = computed(() => {
+  if (props.item.kind !== 'stock' || !props.item.position) return null;
+  const cost = props.item.position.cost_price;
+  if (!(cost > 0) || !Number.isFinite(cost)) return null;
+  const pnl = calcPositionPnlPct(props.item.price, cost);
+  const tone: 'up' | 'down' | 'flat' =
+    pnl === null || Math.abs(pnl) < 1e-6 ? 'flat' : pnl > 0 ? 'up' : 'down';
+  return {
+    costText: cost.toFixed(precision.value),
+    pnlText: pnl !== null ? formatSignedPct(pnl, 1) : '--',
+    tone,
+  };
+});
+
+// ── 长按 / 右键快捷菜单（滑动超过 10px 立即取消，不干扰正常上下滚动） ──
+const LONG_PRESS_MS = 420;
+const LONG_PRESS_MOVE_PX = 10;
+let longPressTimer: ReturnType<typeof setTimeout> | null = null;
+let touchStartX = 0;
+let touchStartY = 0;
+let suppressNextClick = false;
+
+function clearLongPress() {
+  if (longPressTimer !== null) {
+    clearTimeout(longPressTimer);
+    longPressTimer = null;
+  }
+}
+
+function canQuickAction(): boolean {
+  return props.item.kind === 'stock' && supportsPosition(props.item.code, props.item.market);
+}
+
+function onRowTouchStart(e: TouchEvent) {
+  clearLongPress();
+  if (!canQuickAction() || e.touches.length !== 1) return;
+  const target = e.target as Element | null;
+  if (target?.closest('.ticker-pos-row')) return;
+  const t = e.touches[0];
+  touchStartX = t.clientX;
+  touchStartY = t.clientY;
+  longPressTimer = setTimeout(() => {
+    longPressTimer = null;
+    suppressNextClick = true;
+    emit('quickAction', props.item);
+  }, LONG_PRESS_MS);
+}
+
+function onRowTouchMove(e: TouchEvent) {
+  if (longPressTimer === null || e.touches.length !== 1) return;
+  const t = e.touches[0];
+  if (
+    Math.abs(t.clientX - touchStartX) > LONG_PRESS_MOVE_PX ||
+    Math.abs(t.clientY - touchStartY) > LONG_PRESS_MOVE_PX
+  ) {
+    clearLongPress();
+  }
+}
+
+function onRowTouchEnd() {
+  clearLongPress();
+}
+
+function onRowClick() {
+  if (suppressNextClick) {
+    suppressNextClick = false;
+    return;
+  }
+  emit('select', props.item);
+}
+
+function onRowContextMenu() {
+  if (!canQuickAction()) return;
+  clearLongPress();
+  emit('quickAction', props.item);
+}
 
 /**
  * 与桌面 TickerBar.vue 完全同源的最近日线均线副行数据：
@@ -213,6 +298,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  clearLongPress();
 });
 
 watch(
@@ -243,16 +329,25 @@ watch(
 </script>
 
 <template>
-  <button
-    type="button"
+  <div
+    role="button"
+    tabindex="0"
     class="ticker-row"
     :class="{
       'with-ma': Boolean(nearbyMa),
       'with-signal': Boolean(signalDisplay),
+      'with-pos': Boolean(positionDisplay),
       'with-chart': showSparkline,
       'with-delta': showTurnoverDelta,
     }"
-    @click="emit('select', item)"
+    @click="onRowClick"
+    @keydown.enter="emit('select', item)"
+    @keydown.space.prevent="emit('select', item)"
+    @touchstart.passive="onRowTouchStart"
+    @touchmove.passive="onRowTouchMove"
+    @touchend="onRowTouchEnd"
+    @touchcancel="onRowTouchEnd"
+    @contextmenu.prevent="onRowContextMenu"
   >
     <div class="row-main">
       <!-- 有迷你分时线时，遵循桌面 TickerBar.vue 的左列双行 + 右侧 88×30 分时图布局 -->
@@ -348,7 +443,27 @@ watch(
         <span class="ma-dist">{{ nearbyMa.distText }}</span>
       </span>
     </div>
-  </button>
+
+    <!-- 已持仓紧凑盈亏行：单指点按直达持仓成本编辑，不绕详情抽屉 -->
+    <button
+      v-if="positionDisplay"
+      type="button"
+      class="ticker-pos-row tabular-nums"
+      :aria-label="`编辑 ${item.name} 持仓成本 ${positionDisplay.costText}`"
+      @click.stop="emit('editPosition', item)"
+    >
+      <span class="pos-left">
+        <span class="pos-bar" aria-hidden="true" />
+        <Wallet :size="11" class="pos-icon" aria-hidden="true" />
+        <span class="pos-tag">持仓</span>
+        <span class="pos-cost">{{ positionDisplay.costText }}</span>
+      </span>
+      <span class="pos-right">
+        <span class="pos-pnl" :class="positionDisplay.tone">{{ positionDisplay.pnlText }}</span>
+        <span class="pos-edit-hint">改成本</span>
+      </span>
+    </button>
+  </div>
 </template>
 
 <style scoped>
@@ -364,6 +479,8 @@ watch(
   padding: 9px 12px 8px;
   cursor: pointer;
   color: inherit;
+  user-select: none;
+  -webkit-touch-callout: none;
   transition: background-color var(--transition-fast);
 }
 
@@ -713,4 +830,77 @@ watch(
 .up { color: var(--color-up); }
 .down { color: var(--color-down); }
 .flat { color: var(--color-text-tertiary); }
+
+/* ── 持仓成本与实时盈亏副行（一键直达编辑成本） ── */
+.ticker-pos-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 3px 6px;
+  border: 1px solid color-mix(in srgb, var(--color-cost-line) 28%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--color-cost-line) 8%, transparent);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-family: var(--font-mono);
+  line-height: 1.3;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.ticker-pos-row:active {
+  background: color-mix(in srgb, var(--color-cost-line) 18%, transparent);
+  border-color: color-mix(in srgb, var(--color-cost-line) 52%, transparent);
+}
+
+.pos-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.pos-bar {
+  width: 2.5px;
+  height: 10px;
+  border-radius: 1px;
+  background: var(--color-cost-line);
+  flex-shrink: 0;
+}
+
+.pos-icon {
+  color: var(--color-cost-line);
+  flex-shrink: 0;
+}
+
+.pos-tag {
+  color: var(--color-cost-line);
+  font-family: var(--font-sans);
+  font-weight: 600;
+}
+
+.pos-cost {
+  color: var(--color-text-primary);
+  font-weight: 500;
+}
+
+.pos-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.pos-pnl {
+  font-weight: 600;
+}
+
+.pos-edit-hint {
+  font-family: var(--font-sans);
+  font-size: 10px;
+  color: var(--color-text-tertiary);
+}
 </style>

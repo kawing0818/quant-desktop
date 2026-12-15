@@ -22,9 +22,12 @@ import {
   marketTag,
 } from '@/utils/format';
 import {
+  calcPositionPnlPct,
+  formatSignedPct,
   isEligibleAShare,
   signalKindLabel,
   signalTone,
+  supportsPosition,
 } from '@/utils/strategyFormat';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import MinuteChart from '@/components/detail/MinuteChart.vue';
@@ -97,16 +100,28 @@ const isEligibleStock = computed(() =>
   ),
 );
 
+const canPosition = computed(() =>
+  Boolean(
+    props.item &&
+      props.item.kind === 'stock' &&
+      supportsPosition(props.item.code, props.item.market),
+  ),
+);
+
 const effectiveSignal = computed<LiveSignal | null>(() => {
   if (!isEligibleStock.value) return null;
   return strategySignalOverride.value ?? props.item?.signal ?? null;
 });
 
 const effectivePosition = computed<StockPosition | null>(() => {
-  if (!isEligibleStock.value) return null;
+  if (!canPosition.value) return null;
   if (strategyPositionOverride.value !== undefined) return strategyPositionOverride.value;
   return props.item?.position ?? null;
 });
+
+const positionPnlPct = computed(() =>
+  calcPositionPnlPct(props.item?.price, effectivePosition.value?.cost_price),
+);
 
 async function loadStrategyDetail(item: MobileTickerItem) {
   strategyAbort?.abort();
@@ -147,7 +162,7 @@ async function loadStrategyDetail(item: MobileTickerItem) {
 }
 
 function openPositionSheet() {
-  if (!props.item || !isEligibleStock.value) return;
+  if (!props.item || !canPosition.value) return;
   posTarget.value = {
     code: props.item.code,
     market: props.item.market,
@@ -319,7 +334,7 @@ const swipeHint = computed<{ label: string; edge: boolean; ready: boolean; side:
 // 键盘左右方向键 / Esc 辅助切换与关闭（历史分时弹窗打开时让位给它自身监听）
 let keyListenerAttached = false;
 function onKeydown(e: KeyboardEvent) {
-  if (!props.item || historicalSelection.value !== null) return;
+  if (!props.item || historicalSelection.value !== null || posTarget.value !== null) return;
   if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === 'Escape') {
     e.preventDefault();
@@ -370,6 +385,7 @@ watch(
     if (next !== prev) {
       historicalSelection.value = null;
       hoveredDailyBar.value = null;
+      strategyPositionOverride.value = undefined;
       swipeTracker.cancel();
       resetSwipeVisual();
     }
@@ -528,44 +544,53 @@ const bestStrategyTrades = computed<StrategyTradeRecord[]>(() => {
                 </div>
               </div>
 
-              <button
-                type="button"
-                class="drawer-close"
-                aria-label="关闭详情"
-                @click="emit('close')"
-              >
-                <X :size="18" />
-              </button>
+              <div class="drawer-header-actions">
+                <button
+                  v-if="canPosition"
+                  type="button"
+                  class="drawer-pos-btn tabular-nums"
+                  :class="{ active: Boolean(effectivePosition) }"
+                  :title="effectivePosition ? '编辑持仓成本' : '设置持仓成本'"
+                  @click="openPositionSheet"
+                >
+                  <Wallet :size="13" aria-hidden="true" />
+                  <template v-if="effectivePosition">
+                    <span>{{ effectivePosition.cost_price.toFixed(precision) }}</span>
+                    <span
+                      v-if="positionPnlPct != null"
+                      class="drawer-pos-pnl"
+                      :class="positionPnlPct >= 0 ? 'up' : 'down'"
+                    >{{ formatSignedPct(positionPnlPct, 1) }}</span>
+                  </template>
+                  <span v-else>设持仓</span>
+                </button>
+
+                <button
+                  type="button"
+                  class="drawer-close"
+                  aria-label="关闭详情"
+                  @click="emit('close')"
+                >
+                  <X :size="18" />
+                </button>
+              </div>
             </header>
 
-            <!-- A 股策略实时信号条 + 持仓快捷入口 -->
-            <div v-if="isEligibleStock && (effectiveSignal || effectivePosition)" class="signal-strip tabular-nums">
+            <!-- A 股策略实时信号条（持仓入口已在顶部常驻，这里专注展示信号依据） -->
+            <div v-if="isEligibleStock && effectiveSignal" class="signal-strip tabular-nums">
               <span
-                v-if="effectiveSignal"
                 class="strip-badge"
                 :class="`sig-${signalTone(effectiveSignal.kind)}`"
               >
                 {{ effectiveSignal.badge_text || signalKindLabel(effectiveSignal.kind) }}
               </span>
-              <span v-if="effectiveSignal" class="strip-text">
+              <span class="strip-text">
                 {{ effectiveSignal.strategy_name }}
                 <template v-if="effectiveSignal.win_rate > 0">
                   {{ Math.round(effectiveSignal.win_rate) }}%
                 </template>
                 · {{ effectiveSignal.reason }}
               </span>
-              <span v-else-if="effectivePosition" class="strip-text">
-                持仓成本 {{ effectivePosition.cost_price.toFixed(precision) }}
-              </span>
-              <button
-                type="button"
-                class="strip-pos-btn"
-                :class="{ active: Boolean(effectivePosition) }"
-                @click="openPositionSheet"
-              >
-                <Wallet :size="12" aria-hidden="true" />
-                <span>{{ effectivePosition ? '持仓' : '录持仓' }}</span>
-              </button>
             </div>
 
             <!-- 周期切换栏：与桌面端完整一致（分时 + 日/周/月K + 1/5/15/30/60分K） -->
@@ -645,6 +670,7 @@ const bestStrategyTrades = computed<StrategyTradeRecord[]>(() => {
                 :name="item.name"
                 :prev-close="item.prev_close ?? undefined"
                 :volume-compare="volumeCompare"
+                :position-cost="effectivePosition?.cost_price ?? null"
               />
               <KLineChart
                 v-else
@@ -899,6 +925,44 @@ const bestStrategyTrades = computed<StrategyTradeRecord[]>(() => {
 .compare-badge.down {
   color: var(--color-down);
   background: var(--color-down-bg);
+}
+
+.drawer-header-actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.drawer-pos-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border-1);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.drawer-pos-btn.active {
+  border-color: color-mix(in srgb, var(--color-cost-line) 48%, transparent);
+  background: color-mix(in srgb, var(--color-cost-line) 12%, transparent);
+  color: var(--color-text-primary);
+  font-family: var(--font-mono);
+}
+
+.drawer-pos-btn.active svg {
+  color: var(--color-cost-line);
+}
+
+.drawer-pos-pnl {
+  font-weight: 600;
 }
 
 .drawer-close {

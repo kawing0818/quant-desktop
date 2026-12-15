@@ -17,6 +17,11 @@ import { DAILY_MA_PERIODS } from '@/utils/nearbyMa';
 import { fetchDailyKlineFresh } from '@/utils/dailyKlineCache';
 import { formatBeijingDate, mergeLiveQuoteIntoLastBar, type LiveKlineQuote } from '@/utils/klineLive';
 import { hexToRgba } from '@/utils/color';
+import {
+  costLineColor,
+  formatCostLevelLabel,
+  resolvePriceLevelTagX,
+} from '@/utils/costLine';
 import { minuteKSpan } from './minutePeriod';
 import { useChartCore } from './useChartCore';
 
@@ -26,6 +31,8 @@ export type { DailyBarItem, DailyBarSelection, LiveKlineQuote };
 const SUB_PANE_ID = 'sub_indicator_pane';
 /** 策略买卖点与参考价位 overlay 分组 ID，切股/切周期/开关时按组一键清理 */
 const STRATEGY_OVERLAY_GROUP = 'quant_strategy_overlay';
+/** 持仓成本线独立 overlay 分组 ID：与策略开关解耦，在所有 K 线周期常驻 */
+const POSITION_COST_OVERLAY_GROUP = 'quant_position_cost_overlay';
 
 interface SignalMarkerExt {
   side: 'buy' | 'sell';
@@ -38,6 +45,12 @@ interface SignalMarkerExt {
 interface PriceLevelExt {
   label: string;
   color: string;
+  /** 标签左侧起点像素（默认 6；当成本/止损/目标价位贴近时向右错开防遮挡） */
+  xOffset?: number;
+  /** 视觉强调（持仓成本线使用更清晰的虚线与更高对比度胶囊） */
+  emphasized?: boolean;
+  /** 超出当前纵轴可见区间时是否贴顶/贴底显示 ↑/↓ 提示胶囊（持仓成本线开启，止损/目标隐藏） */
+  pinOutOfRange?: boolean;
 }
 
 let strategyOverlaysRegistered = false;
@@ -162,14 +175,50 @@ function ensureStrategyOverlaysRegistered() {
       const pt = coordinates[0];
       const ext = overlay.extendData;
       if (!pt || !ext) return [];
-      // 超出当前纵轴可见价格区间时隐藏，不强行贴边误导
-      if (pt.y < 30 || pt.y > bounding.height - 8) {
-        return [];
+      const tagX = ext.xOffset ?? 6;
+      const topLimit = 30;
+      const bottomLimit = bounding.height - 8;
+
+      // 超出当前纵轴可见价格区间时：
+      // - 止损/目标保持隐藏（避免误导）；
+      // - 持仓成本线（pinOutOfRange）改为贴顶/贴底展示带 ↑/↓ 箭头的紧凑胶囊，方便随时感知浮盈亏位置。
+      if (pt.y < topLimit || pt.y > bottomLimit) {
+        if (!ext.pinOutOfRange) return [];
+        const isAbove = pt.y < topLimit;
+        return [
+          {
+            type: 'text',
+            attrs: {
+              x: tagX,
+              y: isAbove ? topLimit + 2 : Math.max(topLimit + 16, bottomLimit),
+              text: `${isAbove ? '↑' : '↓'} ${ext.label}`,
+              align: 'left',
+              baseline: isAbove ? 'top' : 'bottom',
+            },
+            styles: {
+              style: 'stroke_fill',
+              color: ext.color,
+              backgroundColor: hexToRgba(ext.color, 0.16),
+              borderColor: hexToRgba(ext.color, 0.72),
+              borderSize: 1,
+              borderRadius: 3,
+              paddingLeft: 5,
+              paddingRight: 5,
+              paddingTop: 1,
+              paddingBottom: 1,
+              size: 10,
+              weight: 600,
+            },
+            ignoreEvent: true,
+          },
+        ];
       }
+
       // 虚线止于右侧内嵌 Y 轴刻度前（留约 52px 给刻度与十字线价格胶囊），
-      // 标签以轻量半透明描边胶囊放在左侧边缘，彻底避免遮挡右侧最新 K 线、Y 轴刻度与十字线。
+      // 标签以半透明描边胶囊放在左侧边缘，彻底避免遮挡右侧最新 K 线、Y 轴刻度与十字线。
       const lineEndX = Math.max(80, bounding.width - 52);
       const putBelow = pt.y < 48;
+      const emphasized = Boolean(ext.emphasized);
       return [
         {
           type: 'line',
@@ -181,16 +230,16 @@ function ensureStrategyOverlaysRegistered() {
           },
           styles: {
             style: 'dashed',
-            color: hexToRgba(ext.color, 0.48),
-            size: 1,
-            dashedValue: [3, 4],
+            color: hexToRgba(ext.color, emphasized ? 0.86 : 0.48),
+            size: emphasized ? 1.5 : 1,
+            dashedValue: emphasized ? [6, 3] : [3, 4],
           },
           ignoreEvent: true,
         },
         {
           type: 'text',
           attrs: {
-            x: 6,
+            x: tagX,
             y: putBelow ? pt.y + 2 : pt.y - 2,
             text: ext.label,
             align: 'left',
@@ -199,8 +248,8 @@ function ensureStrategyOverlaysRegistered() {
           styles: {
             style: 'stroke_fill',
             color: ext.color,
-            backgroundColor: hexToRgba(ext.color, 0.12),
-            borderColor: hexToRgba(ext.color, 0.45),
+            backgroundColor: hexToRgba(ext.color, emphasized ? 0.18 : 0.12),
+            borderColor: hexToRgba(ext.color, emphasized ? 0.72 : 0.45),
             borderSize: 1,
             borderRadius: 3,
             paddingLeft: 5,
@@ -652,9 +701,75 @@ export function useChart(options: {
 
   const klineData = ref<KCLineData[]>([]);
 
+  let lastCostOverlaySig = '';
+
   /**
-   * 同步日 K 主图上的历史买卖点（B/S）与参考止损/目标/成本虚线。
+   * 同步 K 线主图上的「持仓成本线」：
+   * - 与 `showSignals` 策略开关完全解耦，在日/周/月/分钟所有 K 线周期常驻；
+   * - 采用独立琥珀橙强调色与 `[6, 3]` 虚线，并在胶囊中实时展示盈亏百分比；
+   * - 滚出可视纵轴区间时自动贴顶/贴底展示 `↑`/`↓` 提示。
+   */
+  function syncPositionCostOverlay(force = false) {
+    if (!chart.value) return;
+    const ch = chart.value as unknown as {
+      removeOverlay?: (filter?: { groupId?: string }) => boolean;
+      createOverlay?: (value: unknown) => unknown;
+    };
+
+    const posCost = unref(options.positionCost);
+    const list = allData.value;
+    if (
+      posCost == null ||
+      !Number.isFinite(posCost) ||
+      posCost <= 0 ||
+      list.length === 0 ||
+      !ch.createOverlay
+    ) {
+      if (lastCostOverlaySig !== '' || force) {
+        ch.removeOverlay?.({ groupId: POSITION_COST_OVERLAY_GROUP });
+        lastCostOverlaySig = '';
+      }
+      return;
+    }
+
+    ensureStrategyOverlaysRegistered();
+    const precision = chart.value.getSymbol()?.pricePrecision ?? 2;
+    const livePrice = unref(options.liveQuote)?.price;
+    const latestPrice =
+      typeof livePrice === 'number' && Number.isFinite(livePrice) && livePrice > 0
+        ? livePrice
+        : list[list.length - 1]?.close ?? null;
+    const anchorBar = list[Math.max(0, list.length - 30)];
+    const label = formatCostLevelLabel(posCost, latestPrice, precision);
+    const color = costLineColor(settings.theme);
+    const sig = `${currentPeriod.value}|${anchorBar.timestamp}|${label}|${color}`;
+
+    if (!force && sig === lastCostOverlaySig) return;
+    lastCostOverlaySig = sig;
+
+    ch.removeOverlay?.({ groupId: POSITION_COST_OVERLAY_GROUP });
+    ch.createOverlay([
+      {
+        name: 'quantPriceLevel',
+        groupId: POSITION_COST_OVERLAY_GROUP,
+        paneId: 'candle_pane',
+        lock: true,
+        points: [{ timestamp: anchorBar.timestamp, value: posCost }],
+        extendData: {
+          label,
+          color,
+          xOffset: 6,
+          emphasized: true,
+          pinOutOfRange: true,
+        } satisfies PriceLevelExt,
+      },
+    ]);
+  }
+
+  /**
+   * 同步日 K 主图上的历史买卖点（B/S）与参考止损/目标虚线。
    * 仅在 `daily` 周期且 `showSignals` 打开时绘制；其余周期或切换标的时清空。
+   * （持仓成本线由 `syncPositionCostOverlay` 独立维护，不受此开关与周期限制。）
    */
   function syncStrategyOverlays() {
     if (!chart.value) return;
@@ -724,27 +839,35 @@ export function useChart(options: {
       }
     }
 
-    // 参考止损 / 目标 / 持仓成本水平虚线（锚定在最近约 30 根 K 线右侧）
+    // 参考止损 / 目标水平虚线（锚定在最近约 30 根 K 线右侧；与持仓成本价贴近时自动向右错开胶囊）
     const anchorBar = list[Math.max(0, list.length - 30)];
     const sig = unref(options.liveSignal);
     const posCost = unref(options.positionCost);
     const precision = chart.value.getSymbol()?.pricePrecision ?? 2;
 
+    const placedPrices: number[] = [];
+    if (typeof posCost === 'number' && Number.isFinite(posCost) && posCost > 0) {
+      placedPrices.push(posCost);
+    }
+
     const addLevel = (price: number | null | undefined, label: string, color: string) => {
       if (price == null || !Number.isFinite(price) || price <= 0) return;
+      const xOffset = resolvePriceLevelTagX(price, placedPrices);
+      placedPrices.push(price);
       overlays.push({
         name: 'quantPriceLevel',
         groupId: STRATEGY_OVERLAY_GROUP,
         paneId: 'candle_pane',
         lock: true,
         points: [{ timestamp: anchorBar.timestamp, value: price }],
-        extendData: { label: `${label} ${price.toFixed(precision)}`, color } satisfies PriceLevelExt,
+        extendData: {
+          label: `${label} ${price.toFixed(precision)}`,
+          color,
+          xOffset,
+        } satisfies PriceLevelExt,
       });
     };
 
-    if (posCost && posCost > 0) {
-      addLevel(posCost, '成本', colors.lineColor);
-    }
     if (sig && sig.kind !== 'neutral') {
       addLevel(sig.stop_loss_price, '止损', colors.down);
       addLevel(sig.target_price, '目标', colors.up);
@@ -763,6 +886,7 @@ export function useChart(options: {
           backward: false,
         });
         syncStrategyOverlays();
+        syncPositionCostOverlay(true);
       } else if (params.type === 'forward') {
         const epoch = dataEpoch;
         if (!hasMoreForward.value) {
@@ -778,6 +902,7 @@ export function useChart(options: {
           backward: false,
         });
         syncStrategyOverlays();
+        syncPositionCostOverlay();
       } else {
         params.callback([], {
           forward: hasMoreForward.value,
@@ -860,6 +985,7 @@ export function useChart(options: {
           } else if (chart.value) {
             chart.value.setDataLoader(dataLoader);
           }
+          syncPositionCostOverlay();
         }
       } catch (e) {
         console.error('[useChart] incremental update failed:', e);
@@ -1012,6 +1138,7 @@ export function useChart(options: {
         applySubPaneHeight();
         syncPrecisionCore(klineData.value);
         syncStrategyOverlays();
+        syncPositionCostOverlay(true);
       }
       startAutoRefresh(period);
     } catch (e) {
@@ -1064,6 +1191,7 @@ export function useChart(options: {
     stopAutoRefresh();
     detachDailySelectListeners();
     barSubscriber = null;
+    lastCostOverlaySig = '';
     paneResizeObserver?.disconnect();
     paneResizeObserver = null;
     if (abortController) {
@@ -1091,6 +1219,7 @@ export function useChart(options: {
       chart.value.overrideIndicator(volIndicatorConfig(SUB_PANE_ID) as any);
     }
     syncStrategyOverlays();
+    syncPositionCostOverlay(true);
   });
 
   if (options.showSignals || options.strategyTrades || options.liveSignal || options.positionCost) {
@@ -1107,6 +1236,15 @@ export function useChart(options: {
       ],
       () => {
         syncStrategyOverlays();
+      },
+    );
+  }
+
+  if (options.positionCost !== undefined) {
+    watch(
+      () => unref(options.positionCost) ?? null,
+      () => {
+        syncPositionCostOverlay(true);
       },
     );
   }
@@ -1136,13 +1274,15 @@ export function useChart(options: {
           currentPeriod.value,
           unref(options.liveQuote),
         );
-        if (!updated) return;
-        allData.value = [...allData.value.slice(0, -1), updated];
-        klineData.value = allData.value;
-        syncHoveredDay();
-        if (barSubscriber) {
-          barSubscriber(updated);
+        if (updated) {
+          allData.value = [...allData.value.slice(0, -1), updated];
+          klineData.value = allData.value;
+          syncHoveredDay();
+          if (barSubscriber) {
+            barSubscriber(updated);
+          }
         }
+        syncPositionCostOverlay();
       },
     );
   }

@@ -4,7 +4,7 @@ import IndexBar from '@/components/index/IndexBar.vue';
 import MarketOverviewPanel from '@/components/market/MarketOverviewPanel.vue';
 import WatchlistTable from '@/components/watchlist/WatchlistTable.vue';
 import StatusBar from './StatusBar.vue';
-import { defineAsyncComponent, onMounted, onUnmounted, provide, ref } from 'vue';
+import { defineAsyncComponent, nextTick, onMounted, onUnmounted, provide, ref } from 'vue';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { useSettingsStore } from '@/stores/settings';
 import { CircleAlert, RefreshCw, TriangleAlert } from '@lucide/vue';
@@ -57,6 +57,7 @@ const settings = useSettingsStore();
 const showSettings = ref(false);
 const showStrategy = ref(false);
 const strategyTarget = ref<OpenStrategyTarget | null>(null);
+const watchlistTableRef = ref<InstanceType<typeof WatchlistTable> | null>(null);
 
 function openStrategyPage(target?: OpenStrategyTarget) {
   showSettings.value = false;
@@ -67,6 +68,13 @@ function openStrategyPage(target?: OpenStrategyTarget) {
 function openSettingsPage() {
   showStrategy.value = false;
   showSettings.value = true;
+}
+
+async function openStockDetailInWatchlist(target: { code: string; market: string }) {
+  showSettings.value = false;
+  showStrategy.value = false;
+  await nextTick();
+  watchlistTableRef.value?.selectByCode(target.code, target.market);
 }
 
 const clearIndexDetailFn = ref<(() => void) | null>(null);
@@ -87,6 +95,7 @@ provide(OPEN_STRATEGY_PAGE_KEY, openStrategyPage);
  */
 let unlistenOpenSettings: UnlistenFn | null = null;
 let unlistenOpenStrategy: UnlistenFn | null = null;
+let unlistenOpenStockDetail: UnlistenFn | null = null;
 
 onMounted(async () => {
   prefetchWhenIdle(loadSettingsPage);
@@ -105,11 +114,22 @@ onMounted(async () => {
   } catch (e) {
     console.error('[AppLayout] Failed to listen open-strategy:', e);
   }
+  try {
+    unlistenOpenStockDetail = await listen<{ code: string; market: string }>(
+      'open-stock-detail',
+      (event) => {
+        void openStockDetailInWatchlist(event.payload);
+      },
+    );
+  } catch (e) {
+    console.error('[AppLayout] Failed to listen open-stock-detail:', e);
+  }
 });
 
 onUnmounted(() => {
   if (unlistenOpenSettings) unlistenOpenSettings();
   if (unlistenOpenStrategy) unlistenOpenStrategy();
+  if (unlistenOpenStockDetail) unlistenOpenStockDetail();
 });
 
 defineProps<{
@@ -168,7 +188,7 @@ defineEmits<{
       <IndexBar />
       <MarketOverviewPanel v-if="settings.marketOverviewVisible" />
       <main class="main-content">
-        <WatchlistTable />
+        <WatchlistTable ref="watchlistTableRef" />
       </main>
     </template>
     <StatusBar :settings-open="showSettings" @open-settings="openSettingsPage" />
