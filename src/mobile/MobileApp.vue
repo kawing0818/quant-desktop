@@ -1031,7 +1031,6 @@ onBeforeUnmount(() => {
               :aria-selected="isPositionsGroup"
               @click="selectGroup(POSITIONS_GROUP_SENTINEL)"
             >
-              <Wallet :size="12" aria-hidden="true" />
               <span>持仓</span>
               <span
                 v-if="positionSignalSummary.actionableCount > 0"
@@ -1666,16 +1665,20 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 5px;
   padding: 4px 10px;
-  border: none;
-  border-radius: var(--radius-full);
-  background: var(--color-surface-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
   color: var(--color-text-secondary);
   font-family: var(--font-sans);
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: background var(--transition-fast), color var(--transition-fast);
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.group-tab:active {
+  background: var(--color-surface-2);
 }
 
 .group-tab.active {
@@ -1686,7 +1689,7 @@ onBeforeUnmount(() => {
 
 .signal-group-tab {
   --sg-color: var(--color-text-secondary);
-  --sg-bg: var(--color-surface-2);
+  --sg-bg: transparent;
   --pulse-color: var(--sg-color);
   border: 1px solid transparent;
   background: var(--sg-bg);
@@ -1703,7 +1706,7 @@ onBeforeUnmount(() => {
 }
 .signal-group-tab.has-signals.tone-watch {
   --sg-color: var(--color-warning);
-  --sg-bg: var(--color-warning-bg);
+  --sg-bg: color-mix(in srgb, var(--color-warning) 14%, transparent);
 }
 .signal-group-tab.active {
   border-color: var(--sg-color);
@@ -1721,12 +1724,15 @@ onBeforeUnmount(() => {
 
 .position-group-tab {
   border: 1px solid transparent;
-  background: color-mix(in srgb, var(--color-cost-line) 12%, transparent);
+  background: transparent;
   color: var(--color-cost-line);
+}
+.position-group-tab:active {
+  background: var(--color-surface-2);
 }
 .position-group-tab.active {
   border-color: var(--color-cost-line);
-  background: color-mix(in srgb, var(--color-cost-line) 18%, transparent);
+  background: transparent;
   color: var(--color-cost-line);
   font-weight: 600;
 }

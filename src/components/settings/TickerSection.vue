@@ -633,6 +633,11 @@ function rowTone(pct: string): 'up' | 'down' {
                 <span class="ov-muted">平 106</span>
                 <span class="down">跌 722</span>
               </div>
+              <div class="preview-breadth-bar" aria-hidden="true">
+                <span class="bar-up" style="width: 84.6%" />
+                <span class="bar-flat" style="width: 2.0%" />
+                <span class="bar-down" style="width: 13.4%" />
+              </div>
             </div>
 
             <div
@@ -853,7 +858,7 @@ function rowTone(pct: string): 'up' | 'down' {
   align-items: center;
   gap: 3px;
   padding: 1px 5px;
-  border-radius: 3px;
+  border-radius: var(--radius-sm);
   font-size: 10px;
   line-height: 14px;
   color: var(--color-text-tertiary);
@@ -863,7 +868,7 @@ function rowTone(pct: string): 'up' | 'down' {
   align-items: center;
   gap: 2px;
   padding: 1px 4px;
-  border-radius: 3px;
+  border-radius: var(--radius-sm);
   background: var(--color-up-bg);
   color: var(--color-up);
   font-family: var(--font-mono);
@@ -875,8 +880,8 @@ function rowTone(pct: string): 'up' | 'down' {
   display: inline-flex;
   align-items: center;
   padding: 1px 4px;
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--color-cost-line) 12%, transparent);
+  border-radius: var(--radius-sm);
+  background: transparent;
   color: var(--color-cost-line);
   font-family: var(--font-sans);
   font-size: 9.5px;
@@ -1011,7 +1016,7 @@ function rowTone(pct: string): 'up' | 'down' {
   justify-content: space-between;
   gap: 6px;
   margin-top: 1px;
-  padding: 1px 0;
+  padding: 2px 0 0;
   font-size: 9.5px;
   font-family: var(--font-mono);
   line-height: 1.3;
@@ -1203,6 +1208,21 @@ function rowTone(pct: string): 'up' | 'down' {
 .ov-est {
   color: var(--color-text-secondary);
 }
+.preview-breadth-bar {
+  display: flex;
+  height: 2px;
+  margin-top: 2px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--color-surface-2);
+  gap: 1px;
+}
+.preview-overview.bare .preview-breadth-bar {
+  background: rgba(128, 128, 128, 0.2);
+}
+.preview-breadth-bar .bar-up { background: var(--color-up); }
+.preview-breadth-bar .bar-flat { background: var(--color-text-tertiary); }
+.preview-breadth-bar .bar-down { background: var(--color-down); }
 .input-with-unit {
   display: inline-flex;
   align-items: center;

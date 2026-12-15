@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// 行情条顶部固定展示的精简市场概览条（220px 宽内固定两行）：
+// 行情条顶部固定展示的精简市场概览条（220px 宽内两行文字 + 2px 涨跌比例条）：
 // 第 1 行：两市成交额 + 较昨同期（盘中同时有预计成交额时省略「较昨」二字、右侧接「预 X.XX万亿」）
-// 第 2 行：涨 / 平 / 跌 家数
+// 第 2 行：涨 / 平 / 跌 家数，下方接三色涨跌家数比例条
 import { computed } from 'vue';
 import type { MarketSummary } from '@/types';
 import { formatAmount, formatCompactAmount, formatTurnoverDelta } from '@/utils/format';
@@ -33,7 +33,17 @@ const turnoverLineTitle = computed(() => {
 const up = computed(() => props.summary?.up ?? 0);
 const flat = computed(() => props.summary?.flat ?? 0);
 const down = computed(() => props.summary?.down ?? 0);
-const breadthAvailable = computed(() => up.value + flat.value + down.value > 0);
+const totalCount = computed(() => up.value + flat.value + down.value);
+const breadthAvailable = computed(() => totalCount.value > 0);
+const upPct = computed(() =>
+  totalCount.value > 0 ? `${((up.value / totalCount.value) * 100).toFixed(1)}%` : '0%',
+);
+const flatPct = computed(() =>
+  totalCount.value > 0 ? `${((flat.value / totalCount.value) * 100).toFixed(1)}%` : '0%',
+);
+const downPct = computed(() =>
+  totalCount.value > 0 ? `${((down.value / totalCount.value) * 100).toFixed(1)}%` : '0%',
+);
 </script>
 
 <template>
@@ -77,6 +87,11 @@ const breadthAvailable = computed(() => up.value + flat.value + down.value > 0);
         <span class="down">跌 {{ down }}</span>
       </template>
       <span v-else class="flat">涨 --  平 --  跌 --</span>
+    </div>
+    <div v-if="breadthAvailable" class="ov-breadth-bar" aria-hidden="true">
+      <span class="bar-up" :style="{ width: upPct }" />
+      <span class="bar-flat" :style="{ width: flatPct }" />
+      <span class="bar-down" :style="{ width: downPct }" />
     </div>
   </div>
 </template>
@@ -135,6 +150,30 @@ const breadthAvailable = computed(() => up.value + flat.value + down.value > 0);
 }
 .ov-breadth {
   font-family: var(--font-mono);
+}
+.ov-breadth-bar {
+  display: flex;
+  height: 2px;
+  margin-top: 2px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--color-surface-2);
+  gap: 1px;
+}
+.overview-strip.is-transparent .ov-breadth-bar {
+  background: rgba(128, 128, 128, 0.2);
+}
+.bar-up {
+  background: var(--color-up);
+  transition: width var(--transition-normal);
+}
+.bar-flat {
+  background: var(--color-text-tertiary);
+  transition: width var(--transition-normal);
+}
+.bar-down {
+  background: var(--color-down);
+  transition: width var(--transition-normal);
 }
 .up { color: var(--color-up); }
 .down { color: var(--color-down); }

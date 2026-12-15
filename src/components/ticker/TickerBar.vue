@@ -1509,7 +1509,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   height: 17px;
   padding: 0 4px;
   border: 1px solid transparent;
-  border-radius: 3px;
+  border-radius: var(--radius-sm);
   background: var(--tab-sig-bg);
   color: var(--tab-sig-color);
   font-family: var(--font-mono);
@@ -1534,7 +1534,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
 }
 .ticker-signal-tab.has-signals.tone-watch {
   --tab-sig-color: var(--color-warning);
-  --tab-sig-bg: color-mix(in srgb, var(--color-warning) 15%, transparent);
+  --tab-sig-bg: color-mix(in srgb, var(--color-warning) 14%, transparent);
 }
 .ticker-signal-tab.active {
   border-color: var(--tab-sig-color);
@@ -1561,8 +1561,8 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   height: 17px;
   padding: 0 4px;
   border: 1px solid transparent;
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--color-cost-line) 10%, transparent);
+  border-radius: var(--radius-sm);
+  background: transparent;
   color: var(--color-cost-line);
   font-family: var(--font-sans);
   font-size: 9.5px;
@@ -1573,11 +1573,11 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   transition: color var(--transition-fast), background var(--transition-fast), border-color var(--transition-fast);
 }
 .ticker-pos-tab:hover {
-  background: color-mix(in srgb, var(--color-cost-line) 18%, transparent);
+  background: var(--color-bg-elevated);
 }
 .ticker-pos-tab.active {
   border-color: var(--color-cost-line);
-  background: color-mix(in srgb, var(--color-cost-line) 16%, transparent);
+  background: transparent;
   font-weight: var(--font-weight-semibold);
 }
 @keyframes signal-tab-pulse {
@@ -1613,9 +1613,10 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 1px 5px;
-  border: none;
-  border-radius: 3px;
+  height: 17px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-text-tertiary);
   font-family: var(--font-sans);
@@ -1732,7 +1733,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   justify-content: space-between;
   gap: 6px;
   margin-top: 1px;
-  padding: 1px 0;
+  padding: 2px 0 0;
   font-size: 9.5px;
   font-family: var(--font-mono);
   line-height: 1.3;
@@ -1932,7 +1933,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   padding: 1px 0;
   border: none;
   border-radius: 3px;
-  background: color-mix(in srgb, var(--color-cost-line) 8%, transparent);
+  background: transparent;
   color: var(--color-text-secondary);
   font-size: 9.5px;
   font-family: var(--font-mono);
@@ -1943,7 +1944,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   transition: background var(--transition-fast);
 }
 .ticker-pos-row:hover {
-  background: color-mix(in srgb, var(--color-cost-line) 18%, transparent);
+  background: var(--color-bg-elevated);
 }
 .pos-left {
   display: inline-flex;

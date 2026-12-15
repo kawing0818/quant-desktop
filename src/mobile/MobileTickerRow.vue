@@ -35,7 +35,6 @@ import {
   formatTickerSignal,
   supportsPosition,
 } from '@/utils/strategyFormat';
-import { Wallet } from '@lucide/vue';
 import { getCachedSparkline, loadSparkline } from './sparklineCache';
 import type { MarketSession, MobileTickerItem } from './types';
 
@@ -415,21 +414,6 @@ watch(
       </template>
     </div>
 
-    <!-- 桌面行情条同款「A 股波段实时买卖信号」副行 -->
-    <div
-      v-if="signalDisplay"
-      class="ticker-signal-row tabular-nums"
-      :class="[`sig-${signalDisplay.tone}`, { 'sig-strong': signalDisplay.strong }]"
-      :title="signalDisplay.title"
-    >
-      <span class="sig-left">
-        <span v-if="isNew" class="sig-new">新</span>
-        <span class="sig-badge">{{ signalDisplay.badge }}</span>
-        <span v-if="signalDisplay.meta" class="sig-meta">{{ signalDisplay.meta }}</span>
-      </span>
-      <span v-if="signalDisplay.rightText" class="sig-right">{{ signalDisplay.rightText }}</span>
-    </div>
-
     <!-- 桌面行情条同款「最近日线均线」副行：左侧本色竖条+名称+均线价，右侧正红负绿+上/下边框 -->
     <div
       v-if="nearbyMa"
@@ -450,6 +434,22 @@ watch(
       </span>
     </div>
 
+    <!-- 桌面行情条同款「A 股波段实时买卖信号」副行 -->
+    <div
+      v-if="signalDisplay"
+      class="ticker-signal-row tabular-nums"
+      :class="[`sig-${signalDisplay.tone}`, { 'sig-strong': signalDisplay.strong }]"
+      :title="signalDisplay.title"
+    >
+      <span class="sig-left">
+        <span class="sig-dot" aria-hidden="true" />
+        <span v-if="isNew" class="sig-new">新</span>
+        <span class="sig-badge">{{ signalDisplay.badge }}</span>
+        <span v-if="signalDisplay.meta" class="sig-meta">{{ signalDisplay.meta }}</span>
+      </span>
+      <span v-if="signalDisplay.rightText" class="sig-right">{{ signalDisplay.rightText }}</span>
+    </div>
+
     <!-- 已持仓紧凑盈亏行：单指点按直达持仓成本编辑，不绕详情抽屉 -->
     <button
       v-if="positionDisplay"
@@ -460,14 +460,10 @@ watch(
     >
       <span class="pos-left">
         <span class="pos-bar" aria-hidden="true" />
-        <Wallet :size="11" class="pos-icon" aria-hidden="true" />
         <span class="pos-tag">持仓</span>
         <span class="pos-cost">{{ positionDisplay.costText }}</span>
       </span>
-      <span class="pos-right">
-        <span class="pos-pnl" :class="positionDisplay.tone">{{ positionDisplay.pnlText }}</span>
-        <span class="pos-edit-hint">改成本</span>
-      </span>
+      <span class="pos-pnl" :class="positionDisplay.tone">{{ positionDisplay.pnlText }}</span>
     </button>
   </div>
 </template>
@@ -650,15 +646,47 @@ watch(
 
 /* ── A 股波段策略买卖信号副行（与桌面 TickerBar.vue 同口径） ── */
 .ticker-signal-row {
+  --sig-color: var(--color-text-tertiary);
+  --sig-bg: transparent;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 1px 0 0;
+  padding: 1px 0;
+  border-radius: 3px;
+  background: var(--sig-bg);
   font-size: 11px;
   font-family: var(--font-mono);
   line-height: 1.3;
   white-space: nowrap;
+}
+.ticker-signal-row.sig-strong {
+  margin: 0 -4px;
+  padding: 2px 4px;
+  border-radius: var(--radius-sm);
+}
+.ticker-signal-row.sig-buy {
+  --sig-color: var(--color-up);
+}
+.ticker-signal-row.sig-buy.sig-strong {
+  --sig-bg: var(--color-up-bg);
+}
+.ticker-signal-row.sig-watch {
+  --sig-color: var(--color-warning);
+}
+.ticker-signal-row.sig-sell,
+.ticker-signal-row.sig-stop {
+  --sig-color: var(--color-down);
+}
+.ticker-signal-row.sig-sell.sig-strong,
+.ticker-signal-row.sig-stop.sig-strong {
+  --sig-bg: var(--color-down-bg);
+}
+.ticker-signal-row.sig-hold {
+  --sig-color: var(--color-accent);
+}
+.ticker-signal-row.sig-neutral {
+  --sig-color: var(--color-text-tertiary);
 }
 .sig-left {
   display: inline-flex;
@@ -666,70 +694,41 @@ watch(
   gap: 5px;
   min-width: 0;
 }
-.sig-badge {
-  padding: 1px 5px;
-  border-radius: 3px;
-  font-size: 10.5px;
-  font-weight: var(--font-weight-semibold);
-  font-family: var(--font-sans);
-  background: var(--color-surface-2);
-  color: var(--color-text-secondary);
+.sig-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--sig-color);
+  flex-shrink: 0;
 }
 .sig-new {
   flex-shrink: 0;
-  padding: 1px 4px;
-  border-radius: 3px;
+  padding: 0 3px;
+  border-radius: 2px;
+  background: var(--sig-color);
+  color: #ffffff;
+  font-family: var(--font-sans);
   font-size: 9.5px;
   font-weight: var(--font-weight-semibold);
-  font-family: var(--font-sans);
-  background: var(--color-accent);
-  color: #ffffff;
+  line-height: 14px;
 }
-.ticker-signal-row.sig-buy .sig-new { background: var(--color-up); }
-.ticker-signal-row.sig-watch .sig-new { background: var(--color-warning); }
-.ticker-signal-row.sig-sell .sig-new,
-.ticker-signal-row.sig-stop .sig-new { background: var(--color-down); }
+.sig-badge {
+  color: var(--sig-color);
+  font-family: var(--font-sans);
+  font-weight: var(--font-weight-semibold);
+}
 .sig-meta {
   font-size: 10.5px;
-  color: var(--color-text-tertiary);
+  color: var(--color-text-secondary);
 }
 .sig-right {
   flex-shrink: 0;
   font-size: 11px;
   color: var(--color-text-secondary);
 }
-.ticker-signal-row.sig-buy .sig-badge {
-  background: var(--color-up-bg);
-  color: var(--color-up);
-}
-.ticker-signal-row.sig-buy.sig-strong .sig-badge {
-  background: var(--color-up);
-  color: #ffffff;
-}
-.ticker-signal-row.sig-buy .sig-right {
-  color: var(--color-up);
-}
-.ticker-signal-row.sig-watch .sig-badge {
-  background: var(--color-warning-bg);
-  color: var(--color-warning);
-}
-.ticker-signal-row.sig-sell .sig-badge,
-.ticker-signal-row.sig-stop .sig-badge {
-  background: var(--color-down-bg);
-  color: var(--color-down);
-}
-.ticker-signal-row.sig-sell.sig-strong .sig-badge,
-.ticker-signal-row.sig-stop.sig-strong .sig-badge {
-  background: var(--color-down);
-  color: #ffffff;
-}
-.ticker-signal-row.sig-sell .sig-right,
-.ticker-signal-row.sig-stop .sig-right {
-  color: var(--color-down);
-}
-.ticker-signal-row.sig-hold .sig-badge {
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
+.ticker-signal-row.sig-strong .sig-right {
+  color: var(--sig-color);
+  font-weight: var(--font-weight-semibold);
 }
 
 /* ── 最近日线均线副行（与桌面 TickerBar.vue 一致：左侧均线本色+价位，右侧正红负绿+上/下边框，无底纹） ── */
@@ -770,11 +769,21 @@ watch(
 }
 
 .ma-bar {
+  width: 6px;
+  height: 10px;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.ma-bar::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
   width: 2.5px;
   height: 10px;
   border-radius: 1px;
   background: var(--ma-color);
-  flex-shrink: 0;
 }
 
 .ma-name {
@@ -787,7 +796,7 @@ watch(
   align-items: center;
   justify-content: flex-end;
   flex-shrink: 0;
-  padding: 1px 3px;
+  padding: 1px 0;
   background: transparent;
   color: var(--ma-dist-color);
   line-height: 14px;
@@ -795,16 +804,16 @@ watch(
 
 /* L1（常规未触线）：柔和均线色 + 1px 虚线上/下边框（线下阻力上边、线上支撑底边） */
 .ticker-ma-row.ma-lv-1 .ma-bar {
-  opacity: 0.58;
+  opacity: 0.52;
 }
 .ticker-ma-row.ma-lv-1 .ma-name {
-  opacity: 0.84;
+  opacity: 0.78;
 }
 .ticker-ma-row.ma-lv-1 .ma-price {
   color: var(--color-text-secondary);
 }
 .ticker-ma-row.ma-lv-1 .ma-pill {
-  opacity: 0.84;
+  opacity: 0.78;
 }
 .ticker-ma-row.ma-lv-1.ma-resistance .ma-pill {
   border-top: 1px dashed var(--ma-dist-color);
@@ -825,11 +834,11 @@ watch(
   font-weight: var(--font-weight-bold);
 }
 .ticker-ma-row.ma-lv-2.ma-resistance .ma-pill {
-  padding: 1px 3px 0;
+  padding: 1px 0 0;
   border-top: 2px solid var(--ma-dist-color);
 }
 .ticker-ma-row.ma-lv-2.ma-support .ma-pill {
-  padding: 0 3px 1px;
+  padding: 0 0 1px;
   border-bottom: 2px solid var(--ma-dist-color);
 }
 
@@ -837,29 +846,29 @@ watch(
 .down { color: var(--color-down); }
 .flat { color: var(--color-text-tertiary); }
 
-/* ── 持仓成本与实时盈亏副行（一键直达编辑成本） ── */
+/* ── 持仓成本与实时盈亏副行（一键直达编辑成本，与桌面 TickerBar.vue 同口径无底纹） ── */
 .ticker-pos-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   width: 100%;
-  padding: 3px 6px;
-  border: 1px solid color-mix(in srgb, var(--color-cost-line) 28%, transparent);
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--color-cost-line) 8%, transparent);
+  padding: 1px 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
   color: var(--color-text-secondary);
   font-size: 11px;
   font-family: var(--font-mono);
   line-height: 1.3;
+  white-space: nowrap;
   cursor: pointer;
   text-align: left;
-  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+  transition: background-color var(--transition-fast);
 }
 
 .ticker-pos-row:active {
-  background: color-mix(in srgb, var(--color-cost-line) 18%, transparent);
-  border-color: color-mix(in srgb, var(--color-cost-line) 52%, transparent);
+  background: var(--color-surface-2);
 }
 
 .pos-left {
@@ -870,16 +879,21 @@ watch(
 }
 
 .pos-bar {
+  width: 6px;
+  height: 10px;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.pos-bar::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
   width: 2.5px;
   height: 10px;
   border-radius: 1px;
   background: var(--color-cost-line);
-  flex-shrink: 0;
-}
-
-.pos-icon {
-  color: var(--color-cost-line);
-  flex-shrink: 0;
 }
 
 .pos-tag {
@@ -893,20 +907,12 @@ watch(
   font-weight: 500;
 }
 
-.pos-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
 .pos-pnl {
+  flex-shrink: 0;
   font-weight: 600;
 }
 
-.pos-edit-hint {
-  font-family: var(--font-sans);
-  font-size: 10px;
-  color: var(--color-text-tertiary);
+.pos-pnl.flat {
+  color: var(--color-text-secondary);
 }
 </style>
