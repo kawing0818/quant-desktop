@@ -564,17 +564,12 @@ function getTickerPosition(item: TickerEntry): TickerPositionDisplay | null {
 function openQuickPosition(item: TickerEntry) {
   if (item.kind !== 'stock' || !supportsPosition(item.code, item.market)) return;
   clearHoverTimer();
-  detailRequested = true;
-  void invoke('show_ticker_detail', {
-    target: {
-      kind: 'stock',
-      code: item.code,
-      market: item.market,
-      name: item.name,
-      open_position: true,
-    },
+  // 走主窗口的编辑框。悬浮图表跟悬停绑定，点开后会被 mouseleave 收掉。
+  void invoke('open_position_in_main', {
+    code: item.code,
+    market: item.market,
+    name: item.name,
   }).catch((e) => {
-    detailRequested = false;
     console.warn('[TickerBar] openQuickPosition failed:', e);
   });
 }
@@ -829,6 +824,8 @@ function isPointerOnStockScrollbar(e: MouseEvent): boolean {
 
 function onMouseDown(e: MouseEvent) {
   if (e.button !== 0) return;
+  // 持仓行自己处理按下：这里若 preventDefault，按钮的 click 不会再发出。
+  if ((e.target as HTMLElement | null)?.closest?.('.ticker-pos-row')) return;
   clearHoverTimer();
   if (detailVisible.value || detailRequested) {
     detailRequested = false;
@@ -1291,9 +1288,9 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
                 v-if="getTickerPosition(item)"
                 type="button"
                 class="ticker-pos-row tabular-nums"
-                :title="`持仓成本 ${getTickerPosition(item)!.costText} · 点击快捷编辑，右键更多操作`"
-                @mousedown.stop
-                @click.stop="openQuickPosition(item)"
+                :title="`持仓成本 ${getTickerPosition(item)!.costText} · 点击编辑成本，右键更多操作`"
+                @mousedown.left.stop="openQuickPosition(item)"
+                @click.stop
               >
                 <span class="pos-left">
                   <span class="pos-bar" aria-hidden="true" />

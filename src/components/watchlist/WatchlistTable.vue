@@ -71,6 +71,12 @@ function openPositionFor(row: WatchItem) {
   showPositionDialog.value = true;
 }
 
+function openPositionByCode(code: string, market: string, name: string) {
+  const found = watchlist.items.find((w) => w.code === code && w.market === market);
+  positionTarget.value = { code, market, name: found?.name || name };
+  showPositionDialog.value = true;
+}
+
 onMounted(() => {
   indexDetailCoord?.registerClearStockFn?.(() => {
     selectedRow.value = null;
@@ -699,6 +705,7 @@ function selectByCode(code: string, market: string) {
 defineExpose({
   clearSelection: () => { selectedRow.value = null; },
   selectByCode,
+  openPositionByCode,
 });
 </script>
 

@@ -77,6 +77,13 @@ async function openStockDetailInWatchlist(target: { code: string; market: string
   watchlistTableRef.value?.selectByCode(target.code, target.market);
 }
 
+async function openPositionEditor(target: { code: string; market: string; name: string }) {
+  showSettings.value = false;
+  showStrategy.value = false;
+  await nextTick();
+  watchlistTableRef.value?.openPositionByCode(target.code, target.market, target.name);
+}
+
 const clearIndexDetailFn = ref<(() => void) | null>(null);
 const clearStockDetailFn = ref<(() => void) | null>(null);
 
@@ -96,6 +103,7 @@ provide(OPEN_STRATEGY_PAGE_KEY, openStrategyPage);
 let unlistenOpenSettings: UnlistenFn | null = null;
 let unlistenOpenStrategy: UnlistenFn | null = null;
 let unlistenOpenStockDetail: UnlistenFn | null = null;
+let unlistenOpenPosition: UnlistenFn | null = null;
 
 onMounted(async () => {
   prefetchWhenIdle(loadSettingsPage);
@@ -124,12 +132,23 @@ onMounted(async () => {
   } catch (e) {
     console.error('[AppLayout] Failed to listen open-stock-detail:', e);
   }
+  try {
+    unlistenOpenPosition = await listen<{ code: string; market: string; name: string }>(
+      'open-position-editor',
+      (event) => {
+        void openPositionEditor(event.payload);
+      },
+    );
+  } catch (e) {
+    console.error('[AppLayout] Failed to listen open-position-editor:', e);
+  }
 });
 
 onUnmounted(() => {
   if (unlistenOpenSettings) unlistenOpenSettings();
   if (unlistenOpenStrategy) unlistenOpenStrategy();
   if (unlistenOpenStockDetail) unlistenOpenStockDetail();
+  if (unlistenOpenPosition) unlistenOpenPosition();
 });
 
 defineProps<{

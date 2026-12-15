@@ -716,19 +716,14 @@ fn handle_ticker_context_menu_event(app: &tauri::AppHandle, menu_id: &str) {
 
     match menu_id {
         "ticker_ctx_position" => {
-            let handle = app.clone();
-            let detail_target = TickerDetailTarget {
-                kind: "stock".to_string(),
-                code: t.code,
-                market: t.market,
-                name: t.name,
-                open_position: true,
-            };
-            tauri::async_runtime::spawn(async move {
-                if let Err(e) = show_ticker_detail(&handle, detail_target).await {
-                    log::warn!("[ticker-menu] open position popover failed: {}", e);
-                }
-            });
+            if let Err(e) = crate::commands::window::open_position_in_main(
+                app.clone(),
+                t.code.clone(),
+                t.market.clone(),
+                t.name.clone(),
+            ) {
+                log::warn!("[ticker-menu] open position editor failed: {}", e);
+            }
         }
         "ticker_ctx_clear_position" => {
             let engine = app.state::<Arc<strategy::StrategyEngine>>();
@@ -1622,6 +1617,7 @@ pub fn run() {
             commands::window::set_ticker_detail_position_hold,
             commands::window::get_ticker_detail_target,
             commands::window::open_strategy_in_main,
+            commands::window::open_position_in_main,
             commands::window::show_ticker_context_menu,
             commands::updater::check_update,
             commands::updater::install_update,

@@ -154,6 +154,91 @@ pub fn open_strategy_in_main(
     Ok(())
 }
 
+#[derive(Clone, serde::Serialize)]
+struct OpenPositionPayload {
+    code: String,
+    market: String,
+    name: String,
+}
+
+/// 唤出主窗口并打开「持仓成本」编辑框。
+///
+/// 不走行情条悬浮图表：那扇窗跟悬停绑定，鼠标一离开或浮窗还没标成可见，
+/// 编辑框就会被清掉。主窗口的编辑框不参与这套显隐。
+#[tauri::command]
+pub fn open_position_in_main(
+    app: tauri::AppHandle,
+    code: String,
+    market: String,
+    name: String,
+) -> Result<(), String> {
+    crate::hide_ticker_detail_now(&app);
+    crate::show_main_window(&app).map_err(|e| {
+        log::warn!("[window] open_position_in_main show_main_window failed: {}", e);
+        e
+    })?;
+    crate::events::emit_or_warn(
+        &app,
+        "open-position-editor",
+        OpenPositionPayload { code, market, name },
+    );
+    Ok(())
+}
+
+/// 行情条是 `WS_EX_TOOLWINDOW`，自己往往不是前台窗口。
+/// 这种情况下 `TrackPopupMenu` 能画出菜单，但点选会直接关掉、不返回命令。
+/// 把行情条所在线程接到当前前台线程上再 `SetForegroundWindow`，并保持到菜单关闭。
+#[cfg(target_os = "windows")]
+struct TickerForegroundAttach {
+    window_thread: u32,
+    foreground_thread: u32,
+}
+
+#[cfg(target_os = "windows")]
+impl TickerForegroundAttach {
+    fn acquire(window: &tauri::WebviewWindow) -> Option<Self> {
+        use std::ffi::c_void;
+        type HWND = *mut c_void;
+        type DWORD = u32;
+        extern "system" {
+            fn GetForegroundWindow() -> HWND;
+            fn GetWindowThreadProcessId(hwnd: HWND, process_id: *mut DWORD) -> DWORD;
+            fn AttachThreadInput(id_attach: DWORD, id_attach_to: DWORD, attach: i32) -> i32;
+            fn SetForegroundWindow(hwnd: HWND) -> i32;
+        }
+        let raw = window.hwnd().ok()?;
+        let hwnd = raw.0 as HWND;
+        unsafe {
+            let foreground = GetForegroundWindow();
+            let foreground_thread = GetWindowThreadProcessId(foreground, std::ptr::null_mut());
+            let window_thread = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
+            if foreground_thread == 0 || window_thread == 0 {
+                let _ = SetForegroundWindow(hwnd);
+                return None;
+            }
+            let attached = foreground_thread != window_thread
+                && AttachThreadInput(window_thread, foreground_thread, 1) != 0;
+            let _ = SetForegroundWindow(hwnd);
+            attached.then_some(Self {
+                window_thread,
+                foreground_thread,
+            })
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for TickerForegroundAttach {
+    fn drop(&mut self) {
+        extern "system" {
+            fn AttachThreadInput(id_attach: u32, id_attach_to: u32, attach: i32) -> i32;
+        }
+        unsafe {
+            let _ = AttachThreadInput(self.window_thread, self.foreground_thread, 0);
+        }
+    }
+}
+
 /// 在行情条上弹出原生操作系统右键菜单（不依赖 webview 视口尺寸，220px 窄条也不会裁切）。
 #[tauri::command]
 pub fn show_ticker_context_menu(
@@ -235,6 +320,10 @@ pub fn show_ticker_context_menu(
         let mut guard = ctx_state.target.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some(target);
     }
+
+    #[cfg(target_os = "windows")]
+    let _foreground = TickerForegroundAttach::acquire(&window);
+    let _ = window.set_focus();
 
     window.popup_menu(&menu).map_err(|e| {
         log::warn!("[window] show_ticker_context_menu failed: {}", e);
