@@ -1716,7 +1716,7 @@ export function useMinuteChart(options: {
       } as any, true);
     }
     if (c.getIndicators({ paneId: VOLUME_PANE_ID, name: 'VOL' }).length === 0) {
-      c.createIndicator(volIndicatorConfig(VOLUME_PANE_ID, []) as any, false);
+      c.createIndicator(volIndicatorConfig(VOLUME_PANE_ID, [], { shareVolumeText: true }) as any, false);
       c.setPaneOptions({
         id: VOLUME_PANE_ID,
         order: 1,
@@ -1740,7 +1740,7 @@ export function useMinuteChart(options: {
       styles: { lines: [{ color: themeColors().avgLineColor, size: 1 }] },
     } as any);
     if (c.getIndicators({ paneId: VOLUME_PANE_ID, name: 'VOL' }).length > 0) {
-      c.overrideIndicator(volIndicatorConfig(VOLUME_PANE_ID, []) as any);
+      c.overrideIndicator(volIndicatorConfig(VOLUME_PANE_ID, [], { shareVolumeText: true }) as any);
     }
     if (c.getIndicators({ paneId: COMPARE_PANE_ID }).length > 0) {
       c.overrideIndicator(compareCumIndicatorConfig() as any);

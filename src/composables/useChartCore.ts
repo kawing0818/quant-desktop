@@ -12,7 +12,7 @@ import type {
 } from 'klinecharts';
 import type { PeriodType } from '@/types';
 import { useSettingsStore } from '@/stores/settings';
-import { getPricePrecision } from '@/utils/format';
+import { formatVolumeCompact, getPricePrecision } from '@/utils/format';
 import { hexToRgba } from '@/utils/color';
 import { percentText } from '@/utils/minuteAxis';
 import { isMinuteK, minuteKSpan } from './minutePeriod';
@@ -25,6 +25,26 @@ import { isMinuteK, minuteKSpan } from './minutePeriod';
  */
 function tooltipPriceText(value: number, precision: number): string {
   return value.toFixed(precision).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+/**
+ * 分时图例的时间。bar 时间戳按数据源钟点在本机时区拼出（见 minuteBars.stamp），
+ * 直接读本地时分就是图上的钟点。当天只留 `HH:mm`；看别的交易日时带上日期。
+ */
+function minuteLegendTime(timestamp: number | undefined, now: Date = new Date()): string {
+  if (timestamp == null || !Number.isFinite(timestamp)) return '--';
+  const d = new Date(timestamp);
+  const clock = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  if (
+    d.getFullYear() === now.getFullYear()
+    && d.getMonth() === now.getMonth()
+    && d.getDate() === now.getDate()
+  ) {
+    return clock;
+  }
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${mo}-${day} ${clock}`;
 }
 
 export interface CandlePalette {
@@ -139,13 +159,41 @@ export function useChartCore(options: {
    * 只通过 `styles.bars[0]` 传柱子配色，保留内置 figures/calc。
    * 分时图传 `calcParams: []`（只要量柱，不要均量线），K 线用默认的 [5, 10, 20]。
    */
-  function volIndicatorConfig(paneId: string, calcParams: number[] = [5, 10, 20]) {
+  function volIndicatorConfig(
+    paneId: string,
+    calcParams: number[] = [5, 10, 20],
+    options?: { shareVolumeText?: boolean },
+  ) {
     const colors = themeColors();
     return {
       name: 'VOL',
       paneId,
       shortName: '成交量',
       calcParams,
+      // 分时副图图例与主图「量」、每小时胶囊、今昨成交比同一口径（股 → 手/万手），
+      // 替换内置的 `VOLUME: 166K`。
+      ...(options?.shareVolumeText
+        ? {
+            createTooltipDataSource: (params: {
+              indicator: { result?: Array<{ volume?: number }> };
+              crosshair?: { dataIndex?: number };
+            }) => {
+              const result = params.indicator.result ?? [];
+              let idx = params.crosshair?.dataIndex ?? -1;
+              if (idx < 0 || idx >= result.length) idx = result.length - 1;
+              const volume = result[idx]?.volume;
+              const text = typeof volume === 'number' && Number.isFinite(volume)
+                ? formatVolumeCompact(volume)
+                : '--';
+              return {
+                name: '',
+                calcParamsText: '',
+                features: [],
+                legends: [{ title: '成交量 ', value: text }],
+              };
+            },
+          }
+        : {}),
       styles: {
         bars: [
           { upColor: colors.volumeBarUp, downColor: colors.volumeBarDown, noChangeColor: colors.volumeBarNoChange },
@@ -169,32 +217,51 @@ export function useChartCore(options: {
         bar: makeCandleBarStyle(c),
         area: { lineSize: 1.5, lineColor: '#58a6ff' },
         tooltip: {
-          // 均价并入蜡烛 tooltip 的同一行（放在「量」后面），不再让均价指标单独占一行。
-          // 指标自身的那行图例在 useMinuteChart 里通过「空短名 + 无 title 的 figure」关掉。
+          // 分时折线只画每分钟收盘价，图例报这一分钟的现价、相对昨收涨跌幅、均价和成交量。
+          // 开高低收是 1 分钟 K 的字段，摆在这里会被读成当天的汇总价。
+          // 均价并入这一行；指标自身那行在 useMinuteChart 里用空短名关掉。
+          // 标题自带尾空格：klinecharts 把 title 和 value 直接拼在一起。
           legend: {
             template: ((data) => {
-              const current = data.current as (KCLineData & { leadingPrice?: number }) | undefined;
+              const current = data.current as (KCLineData & { leadingPrice?: number; volume?: number }) | undefined;
               const precision = chart.value?.getSymbol()?.pricePrecision ?? 2;
+              const prev = options.getPrevClose?.() ?? 0;
               const isLeading =
                 typeof current?.leadingPrice === 'number' && Number.isFinite(current.leadingPrice);
               const avgValue = current?.avgPrice;
-              let avg = typeof avgValue === 'number' ? tooltipPriceText(avgValue, precision) : '--';
-              if (isLeading && typeof avgValue === 'number') {
-                const prev = options.getPrevClose?.() ?? 0;
+              let avg = typeof avgValue === 'number' && Number.isFinite(avgValue)
+                ? tooltipPriceText(avgValue, precision)
+                : '--';
+              if (isLeading && typeof avgValue === 'number' && Number.isFinite(avgValue)) {
                 const pct = prev > 0 ? percentText(avgValue, prev) : '';
                 if (pct) avg = `${avg} (${pct})`;
               }
+
+              const close = current?.close;
+              const hasClose = typeof close === 'number' && Number.isFinite(close);
+              let priceText = hasClose ? tooltipPriceText(close, precision) : '--';
+              let priceColor = c.tooltipText;
+              if (hasClose && prev > 0) {
+                const pct = percentText(close, prev);
+                if (pct) priceText = `${priceText} (${pct})`;
+                if (close > prev) priceColor = c.up;
+                else if (close < prev) priceColor = c.down;
+                else priceColor = c.noChange;
+              }
+
+              const vol = current?.volume;
+              const volText = typeof vol === 'number' && Number.isFinite(vol)
+                ? formatVolumeCompact(vol)
+                : '--';
+
               return [
-                { title: '时间', value: '{time}' },
-                { title: '开', value: '{open}' },
-                { title: '高', value: '{high}' },
-                { title: '低', value: '{low}' },
-                { title: '收', value: '{close}' },
-                { title: '量', value: '{volume}' },
+                { title: '时间 ', value: minuteLegendTime(current?.timestamp) },
+                { title: '价 ', value: { text: priceText, color: priceColor } },
                 {
-                  title: { text: isLeading ? '领先' : '均价', color: c.avgLineColor },
+                  title: { text: isLeading ? '领先 ' : '均价 ', color: c.avgLineColor },
                   value: { text: avg, color: c.avgLineColor },
                 },
+                { title: '量 ', value: volText },
               ];
             }) as CandleTooltipLegendsCustomCallback,
           },

@@ -498,13 +498,13 @@ function rowTone(pct: string): 'up' | 'down' {
         </SettingsRow>
 
         <SettingsRow
-          title="自选最多显示条数"
-          :description="`自选区一屏最多展示几只股票，可选 ${TICKER_ITEMS_MIN}–${TICKER_ITEMS_MAX} 条；分组内超出该条数时可滚动查看`"
+          title="自选显示条数"
+          :description="`按设定条数固定自选区高度（切换分组时窗口不再上下跳动），可选 ${TICKER_ITEMS_MIN}–${TICKER_ITEMS_MAX} 条；内容超出可视高度时可滚轮滚动查看`"
         >
           <SegmentedControl
             :model-value="itemsMode"
             :options="itemOptions"
-            label="自选最多显示条数"
+            label="自选显示条数"
             @update:model-value="onItemsModeChange"
           />
           <input
@@ -514,7 +514,7 @@ function rowTone(pct: string): 'up' | 'down' {
             type="text"
             inputmode="numeric"
             maxlength="2"
-            aria-label="自定义自选最多显示条数"
+            aria-label="自定义自选显示条数"
             :placeholder="String(settings.tickerItemsPerPage)"
             @blur="commitCustomItems"
             @keydown.enter="commitCustomItems"
@@ -955,11 +955,21 @@ function rowTone(pct: string): 'up' | 'down' {
   color: var(--color-text-secondary);
 }
 .preview-ma-row .ma-bar {
+  --mark: var(--ma-color);
+  width: 5px;
+  height: 9px;
+  flex-shrink: 0;
+  position: relative;
+}
+.preview-ma-row .ma-bar::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
   width: 2.5px;
   height: 9px;
   border-radius: 1px;
-  background: var(--ma-color);
-  flex-shrink: 0;
+  background: var(--mark);
 }
 .preview-ma-row .ma-name {
   color: var(--ma-color);
@@ -970,7 +980,7 @@ function rowTone(pct: string): 'up' | 'down' {
   align-items: center;
   justify-content: flex-end;
   flex-shrink: 0;
-  padding: 1px 2px;
+  padding: 1px 0;
   background: transparent;
   color: var(--ma-dist-color);
   line-height: 13px;
@@ -986,11 +996,11 @@ function rowTone(pct: string): 'up' | 'down' {
 .preview-ma-row.ma-lv-2 .ma-price { color: var(--color-text-primary); }
 .preview-ma-row.ma-lv-2 .ma-pill { font-weight: var(--font-weight-bold); }
 .preview-ma-row.ma-lv-2.ma-resistance .ma-pill {
-  padding: 1px 2px 0;
+  padding: 1px 0 0;
   border-top: 2px solid var(--ma-dist-color);
 }
 .preview-ma-row.ma-lv-2.ma-support .ma-pill {
-  padding: 0 2px 1px;
+  padding: 0 0 1px;
   border-bottom: 2px solid var(--ma-dist-color);
 }
 .preview-text {
@@ -1132,7 +1142,7 @@ function rowTone(pct: string): 'up' | 'down' {
   justify-content: space-between;
   gap: 6px;
   margin-top: 1px;
-  padding: 1px 3px;
+  padding: 1px 0;
   border-radius: 3px;
   background: var(--sig-bg);
   font-size: 9.5px;

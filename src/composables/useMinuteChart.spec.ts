@@ -5,7 +5,13 @@ import { createPinia, setActivePinia } from 'pinia';
 import type { MinuteData, VolumeCompareData } from '@/types';
 
 const mocks = vi.hoisted(() => {
-  const createdIndicators: Array<{ name: string; paneId: string; yAxisId?: string; extendData?: any }> = [];
+  const createdIndicators: Array<{
+    name: string;
+    paneId: string;
+    yAxisId?: string;
+    extendData?: any;
+    createTooltipDataSource?: (params: any) => any;
+  }> = [];
   const registeredIndicators = new Map<string, any>();
   const actionListeners = new Map<string, Set<(data: unknown) => void>>();
   const yAxes: Array<Record<string, any>> = [];
@@ -37,6 +43,7 @@ const mocks = vi.hoisted(() => {
           paneId,
           yAxisId,
           extendData: cfg.extendData,
+          createTooltipDataSource: cfg.createTooltipDataSource,
         });
         if (!yAxes.some((a) => a.paneId === paneId && a.id === yAxisId)) {
           yAxes.push({ id: yAxisId, paneId });
@@ -1051,16 +1058,53 @@ describe('useMinuteChart 指数领先指标（黄线）', () => {
     expect(styleCall).toBeDefined();
     const template = styleCall![0].candle.tooltip.legend.template as (data: any) => any[];
 
+    const textOf = (item: { title: string | { text: string }; value: string | { text: string } }) => {
+      const title = typeof item.title === 'string' ? item.title : item.title.text;
+      const value = typeof item.value === 'string' ? item.value : item.value.text;
+      return `${title}${value}`;
+    };
+
     const leadingLegends = template({ current: loaded[0] });
-    const yellowLegend = leadingLegends[leadingLegends.length - 1];
-    expect(yellowLegend.title.text).toBe('领先');
+    // 非当天的 bar 保留日期；价是这一分钟的收盘相对昨收，不再报开高低收
+    expect(leadingLegends.map(textOf)).toEqual([
+      '时间 2025-12-11 09:31',
+      '价 3,610.00 (+0.28%)',
+      '领先 3,636.00 (+1.00%)',
+      '量 1手',
+    ]);
+    const yellowLegend = leadingLegends[2];
+    expect(yellowLegend.title.text).toBe('领先 ');
     expect(yellowLegend.value.text).toBe('3,636.00 (+1.00%)');
 
-    // 无 leadingPrice（个股/降级/历史）退回「均价」
+    const now = new Date();
+    const todayLegends = template({
+      current: {
+        timestamp: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 13, 58).getTime(),
+        close: 86.33,
+        avgPrice: 84.24,
+        volume: 166_000,
+      },
+    });
+    // 当天只留钟点。这个用例的昨收是指数样本的 3600，涨跌幅按它计算
+    expect(textOf(todayLegends[0])).toBe('时间 13:58');
+    expect(textOf(todayLegends[2])).toBe('均价 84.24');
+    expect(textOf(todayLegends[3])).toBe('量 1660手');
+    expect(textOf(todayLegends[1])).toMatch(/^价 86\.33 \([+-]\d+\.\d+%\)$/);
+
+    // 无 leadingPrice（个股/降级/历史）退回「均价」；缺时间与量时留空，不回退成 0
     const vwapLegends = template({ current: { close: 10.5, avgPrice: 10.25 } });
-    const vwapLegend = vwapLegends[vwapLegends.length - 1];
-    expect(vwapLegend.title.text).toBe('均价');
+    const vwapLegend = vwapLegends[2];
+    expect(vwapLegend.title.text).toBe('均价 ');
     expect(vwapLegend.value.text).toBe('10.25');
+    expect(textOf(vwapLegends[0])).toBe('时间 --');
+    expect(textOf(vwapLegends[3])).toBe('量 --');
+
+    const volInd = mocks.createdIndicators.find((i) => i.name === 'VOL' && i.paneId === 'minute_volume_pane');
+    const volTooltip = volInd?.createTooltipDataSource?.({
+      indicator: { result: [{ volume: 166_000 }, { volume: 1_250_000 }] },
+      crosshair: { dataIndex: 1 },
+    });
+    expect(volTooltip?.legends).toEqual([{ title: '成交量 ', value: '1.3万' }]);
   });
 
   it('5 秒轮询从无领先指标恢复为有领先指标时触发全量 setDataLoader 重挂', async () => {

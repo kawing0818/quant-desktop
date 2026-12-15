@@ -1,22 +1,101 @@
 import { describe, expect, it } from 'vitest';
-import { computeCappedListHeight } from './tickerScroll';
+import { computeFixedStockListHeight } from './tickerScroll';
 
-describe('computeCappedListHeight', () => {
-  it('条目数未超过上限时返回 null（不封顶，窗口紧贴内容）', () => {
-    expect(computeCappedListHeight([], 2)).toBeNull();
-    expect(computeCappedListHeight([18], 2)).toBeNull();
-    expect(computeCappedListHeight([18, 36], 2)).toBeNull();
+describe('computeFixedStockListHeight', () => {
+  it('纯紧凑模式下按设定条数给出稳定固定高度', () => {
+    expect(
+      computeFixedStockListHeight({
+        rows: 1,
+        showChart: false,
+        nearbyMaMode: 'off',
+        signalMode: 'off',
+      }),
+    ).toBe(18);
+    expect(
+      computeFixedStockListHeight({
+        rows: 4,
+        showChart: false,
+        nearbyMaMode: 'off',
+        signalMode: 'off',
+      }),
+    ).toBe(72);
   });
 
-  it('条目数超过上限时返回第 maxRows 条的底边向上取整高度', () => {
-    // 含变高行（如某些行展开了均线副行或分时线）
-    expect(computeCappedListHeight([18, 52.4, 70, 88], 2)).toBe(53);
-    expect(computeCappedListHeight([34, 72, 110, 148], 3)).toBe(110);
+  it('开启迷你分时图、均线警示与买卖点信号时自动按档位抬高，保持单调递增', () => {
+    const base = computeFixedStockListHeight({
+      rows: 4,
+      showChart: false,
+      nearbyMaMode: 'off',
+      signalMode: 'off',
+    })!;
+    const withChart = computeFixedStockListHeight({
+      rows: 4,
+      showChart: true,
+      nearbyMaMode: 'off',
+      signalMode: 'off',
+    })!;
+    const withNearbyMa = computeFixedStockListHeight({
+      rows: 4,
+      showChart: false,
+      nearbyMaMode: 'nearby',
+      signalMode: 'off',
+    })!;
+    const withAlwaysMa = computeFixedStockListHeight({
+      rows: 4,
+      showChart: false,
+      nearbyMaMode: 'always',
+      signalMode: 'off',
+    })!;
+    const withAlwaysMaAndActiveSignal = computeFixedStockListHeight({
+      rows: 4,
+      showChart: false,
+      nearbyMaMode: 'always',
+      signalMode: 'active',
+    })!;
+    const withAlwaysMaAndAlwaysSignal = computeFixedStockListHeight({
+      rows: 4,
+      showChart: false,
+      nearbyMaMode: 'always',
+      signalMode: 'always',
+    })!;
+
+    expect(withChart).toBe(148);
+    expect(withNearbyMa).toBe(124);
+    expect(withAlwaysMa).toBe(169);
+    expect(withAlwaysMaAndActiveSignal).toBe(209);
+    expect(withAlwaysMaAndAlwaysSignal).toBe(233);
+
+    expect(withChart).toBeGreaterThan(base);
+    expect(withNearbyMa).toBeGreaterThan(base);
+    expect(withAlwaysMa).toBeGreaterThan(withNearbyMa);
+    expect(withAlwaysMaAndActiveSignal).toBeGreaterThan(withAlwaysMa);
+    expect(withAlwaysMaAndAlwaysSignal).toBeGreaterThan(withAlwaysMaAndActiveSignal);
   });
 
-  it('非法上限或无效高度返回 null', () => {
-    expect(computeCappedListHeight([18, 36, 54], 0)).toBeNull();
-    expect(computeCappedListHeight([18, 0, 54], 2)).toBeNull();
-    expect(computeCappedListHeight([18, Number.NaN, 54], 2)).toBeNull();
+  it('非法或非正条数返回 null', () => {
+    expect(
+      computeFixedStockListHeight({
+        rows: 0,
+        showChart: false,
+        nearbyMaMode: 'off',
+        signalMode: 'off',
+      }),
+    ).toBeNull();
+    expect(
+      computeFixedStockListHeight({
+        rows: -2,
+        showChart: true,
+        nearbyMaMode: 'always',
+        signalMode: 'always',
+      }),
+    ).toBeNull();
+    expect(
+      computeFixedStockListHeight({
+        rows: Number.NaN,
+        showChart: false,
+        nearbyMaMode: 'off',
+        signalMode: 'off',
+      }),
+    ).toBeNull();
   });
 });

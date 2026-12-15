@@ -33,7 +33,7 @@ import {
   buildTickerStockEntries,
   type TickerEntry,
 } from '@/utils/tickerItems';
-import { computeCappedListHeight } from '@/utils/tickerScroll';
+import { computeFixedStockListHeight } from '@/utils/tickerScroll';
 import { SPARKLINE_CANVAS_HEIGHT, SPARKLINE_CANVAS_WIDTH } from '@/utils/tickerSparkline';
 import TickerSparkline from './TickerSparkline.vue';
 import TickerOverviewStrip from './TickerOverviewStrip.vue';
@@ -242,7 +242,7 @@ function selectGroup(groupId: number) {
   }
   void nextTick(() => {
     scrollActiveGroupTabIntoView();
-    updateStockListCap();
+    updateStockOverflow();
     rebuildVisibilityObserver();
   });
 }
@@ -402,36 +402,43 @@ const stockEntries = computed<TickerEntry[]>(() => {
   });
 });
 
-const isStockOverflowing = computed(
-  () => stockEntries.value.length > maxVisibleStocks.value,
-);
-
-// ── 自选滚动区高度封顶 ──
+// ── 自选滚动区固定高度（按设定条数 + 显示档位锁死，切换分组零跳动） ──
 
 const stockListEl = ref<HTMLElement | null>(null);
 const stockInnerEl = ref<HTMLElement | null>(null);
-const stockListMaxHeight = ref<number | null>(null);
+const isStockOverflowing = ref(false);
 let stockInnerObserver: ResizeObserver | null = null;
 
-function updateStockListCap() {
-  const inner = stockInnerEl.value;
-  if (!inner) {
-    stockListMaxHeight.value = null;
-    return;
-  }
-  const items = inner.querySelectorAll<HTMLElement>(':scope > .ticker-item');
-  const bottoms: number[] = [];
-  items.forEach((el) => {
-    bottoms.push(el.offsetTop + el.offsetHeight);
+const stockListFixedHeight = computed<number | null>(() => {
+  if (watchlist.items.length === 0) return null;
+  return computeFixedStockListHeight({
+    rows: maxVisibleStocks.value,
+    showChart: settings.tickerChartEnabled,
+    nearbyMaMode: settings.tickerNearbyMaMode,
+    signalMode: settings.tickerSignalMode,
   });
-  stockListMaxHeight.value = computeCappedListHeight(bottoms, maxVisibleStocks.value);
-}
+});
 
 const stockListStyle = computed(() =>
-  stockListMaxHeight.value !== null
-    ? { maxHeight: `${stockListMaxHeight.value}px` }
+  stockListFixedHeight.value !== null
+    ? { height: `${stockListFixedHeight.value}px` }
     : undefined,
 );
+
+const emptyStockListText = computed(() => {
+  if (isSignalsView.value) return '当前暂无买卖点信号';
+  if (isPositionsView.value) return '当前暂无持仓';
+  return '当前分组暂无自选';
+});
+
+function updateStockOverflow() {
+  const list = stockListEl.value;
+  if (!list || stockEntries.value.length === 0) {
+    isStockOverflowing.value = false;
+    return;
+  }
+  isStockOverflowing.value = list.scrollHeight > list.clientHeight + 1;
+}
 
 // ── 视口按需拉取（防长分组并发风暴） ──
 
@@ -605,7 +612,7 @@ function onRowContextMenu(item: TickerEntry) {
 watch(
   [
     () => stockEntries.value.map((e) => e.key).join(','),
-    maxVisibleStocks,
+    stockListFixedHeight,
     showChart,
     nearbyMaMode,
     effectiveSignalMode,
@@ -619,7 +626,7 @@ watch(
   ],
   async () => {
     await nextTick();
-    updateStockListCap();
+    updateStockOverflow();
     rebuildVisibilityObserver();
   },
 );
@@ -628,9 +635,9 @@ watch(stockInnerEl, (el) => {
   stockInnerObserver?.disconnect();
   stockInnerObserver = null;
   if (el && typeof ResizeObserver !== 'undefined') {
-    stockInnerObserver = new ResizeObserver(() => updateStockListCap());
+    stockInnerObserver = new ResizeObserver(() => updateStockOverflow());
     stockInnerObserver.observe(el);
-    void nextTick(updateStockListCap);
+    void nextTick(updateStockOverflow);
   }
 });
 
@@ -667,7 +674,7 @@ onMounted(async () => {
     startSettingsListen();
     startDetailVisListen();
     await nextTick();
-    updateStockListCap();
+    updateStockOverflow();
     rebuildVisibilityObserver();
     heightReady.value = true;
   } catch (e) {
@@ -915,7 +922,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
       startDetailVisListen();
       retryHintVisible.value = false;
       await nextTick();
-      updateStockListCap();
+      updateStockOverflow();
       rebuildVisibilityObserver();
       heightReady.value = true;
     } catch (e) {
@@ -1168,9 +1175,9 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
           >{{ stockEntries.length }}</span>
         </div>
 
-        <!-- 自选列表区（按条数封顶高度，超出手动滚动） -->
+        <!-- 自选列表区（按设定条数固定高度，切换分组窗口不跳动；内容超出时滚轮滚动） -->
         <div
-          v-if="stockEntries.length > 0"
+          v-if="watchlist.items.length > 0 && watchlist.groups.length > 0"
           ref="stockListEl"
           class="ticker-stock-list"
           :class="{
@@ -1180,7 +1187,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
           :style="stockListStyle"
           @scroll.passive="onStockListScroll"
         >
-          <div ref="stockInnerEl" class="ticker-stock-inner">
+          <div v-if="stockEntries.length > 0" ref="stockInnerEl" class="ticker-stock-inner">
             <div
               v-for="item in stockEntries"
               :key="item.key"
@@ -1301,18 +1308,18 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
               </button>
             </div>
           </div>
+          <div v-else class="ticker-empty ticker-empty-centered">
+            {{ emptyStockListText }}
+          </div>
         </div>
         <div v-else-if="isSignalsView" class="ticker-empty">
           当前暂无买卖点信号
         </div>
-        <div v-else-if="isPositionsView" class="ticker-empty">
-          当前暂无持仓
-        </div>
         <div v-else-if="!showOverview && indexEntries.length === 0" class="ticker-empty">
-          {{ watchlist.items.length === 0 ? '暂无自选' : '当前分组暂无自选' }}
+          暂无自选
         </div>
         <div v-else-if="watchlist.groups.length > 0" class="ticker-empty">
-          当前分组暂无自选
+          暂无自选
         </div>
       </template>
     </div>
@@ -1653,30 +1660,29 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   line-height: 15px;
 }
 
-/* ── 自选滚动区 ── */
+/* ── 自选滚动区（固定视口高度，内容超出时内部滚动） ── */
 .ticker-stock-list {
   overflow-x: hidden;
-  overflow-y: visible;
-}
-.ticker-stock-list.is-scrollable {
   overflow-y: auto;
   overscroll-behavior-y: contain;
+}
+.ticker-stock-list.is-scrollable {
   padding-right: 2px;
 }
-.ticker-stock-list.is-scrollable::-webkit-scrollbar {
+.ticker-stock-list::-webkit-scrollbar {
   width: 4px;
 }
-.ticker-stock-list.is-scrollable::-webkit-scrollbar-track {
+.ticker-stock-list::-webkit-scrollbar-track {
   background: transparent;
 }
-.ticker-stock-list.is-scrollable::-webkit-scrollbar-thumb {
+.ticker-stock-list::-webkit-scrollbar-thumb {
   background: var(--color-border-1);
   border-radius: 9999px;
 }
-.ticker-stock-list.is-scrollable::-webkit-scrollbar-thumb:hover {
+.ticker-stock-list::-webkit-scrollbar-thumb:hover {
   background: var(--color-text-tertiary);
 }
-.ticker-stock-list.is-transparent.is-scrollable::-webkit-scrollbar-thumb {
+.ticker-stock-list.is-transparent::-webkit-scrollbar-thumb {
   background: rgba(128, 128, 128, 0.38);
 }
 .ticker-stock-inner {
@@ -1758,12 +1764,23 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   min-width: 0;
   color: var(--color-text-secondary);
 }
+/* 与信号圆点共用 5px 槽、竖条贴左：三行文字起点才能对齐 */
 .ma-bar {
+  --mark: var(--ma-color);
+  width: 5px;
+  height: 9px;
+  flex-shrink: 0;
+  position: relative;
+}
+.ma-bar::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
   width: 2.5px;
   height: 9px;
   border-radius: 1px;
-  background: var(--ma-color);
-  flex-shrink: 0;
+  background: var(--mark);
 }
 .ma-name {
   color: var(--ma-color);
@@ -1775,7 +1792,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   align-items: center;
   justify-content: flex-end;
   flex-shrink: 0;
-  padding: 1px 2px;
+  padding: 1px 0;
   background: transparent;
   color: var(--ma-dist-color);
   line-height: 13px;
@@ -1814,15 +1831,16 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   font-weight: var(--font-weight-bold);
 }
 .ticker-ma-row.ma-lv-2.ma-resistance .ma-pill {
-  padding: 1px 2px 0;
+  padding: 1px 0 0;
   border-top: 2px solid var(--ma-dist-color);
 }
 .ticker-ma-row.ma-lv-2.ma-support .ma-pill {
-  padding: 0 2px 1px;
+  padding: 0 0 1px;
   border-bottom: 2px solid var(--ma-dist-color);
 }
 
 /* ── 实时买卖点信号副行（仅 A 股个股，220px 宽紧凑排版） ── */
+/* 水平 padding 与均线行、持仓行同为 0。3px 是底色圆角的内边距，临买没有底色时会把圆点单独缩进。 */
 .ticker-signal-row {
   --sig-color: var(--color-text-tertiary);
   --sig-bg: transparent;
@@ -1831,7 +1849,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   justify-content: space-between;
   gap: 6px;
   margin-top: 1px;
-  padding: 1px 3px;
+  padding: 1px 0;
   border-radius: 3px;
   background: var(--sig-bg);
   font-size: 9.5px;
@@ -1913,7 +1931,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   gap: 6px;
   width: 100%;
   margin-top: 1px;
-  padding: 1px 3px;
+  padding: 1px 0;
   border: none;
   border-radius: 3px;
   background: color-mix(in srgb, var(--color-cost-line) 8%, transparent);
@@ -1936,11 +1954,21 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   min-width: 0;
 }
 .pos-bar {
+  --mark: var(--color-cost-line);
+  width: 5px;
+  height: 9px;
+  flex-shrink: 0;
+  position: relative;
+}
+.pos-bar::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
   width: 2.5px;
   height: 9px;
   border-radius: 1px;
-  background: var(--color-cost-line);
-  flex-shrink: 0;
+  background: var(--mark);
 }
 .pos-tag {
   color: var(--color-cost-line);
@@ -2070,6 +2098,13 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   text-align: center;
   width: 100%;
   padding: 2px 0;
+}
+.ticker-empty-centered {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
 }
 .ticker-error-row {
   justify-content: center;
