@@ -41,6 +41,7 @@ const props = defineProps<{
   showTurnoverDelta: boolean;
   nearbyMaMode: 'off' | 'nearby' | 'always';
   signalMode?: TickerSignalMode;
+  isNew?: boolean;
   themeKey: string;
 }>();
 
@@ -321,6 +322,7 @@ watch(
       :title="signalDisplay.title"
     >
       <span class="sig-left">
+        <span v-if="isNew" class="sig-new">新</span>
         <span class="sig-badge">{{ signalDisplay.badge }}</span>
         <span v-if="signalDisplay.meta" class="sig-meta">{{ signalDisplay.meta }}</span>
       </span>
@@ -550,6 +552,20 @@ watch(
   background: var(--color-surface-2);
   color: var(--color-text-secondary);
 }
+.sig-new {
+  flex-shrink: 0;
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: var(--font-weight-semibold);
+  font-family: var(--font-sans);
+  background: var(--color-accent);
+  color: #ffffff;
+}
+.ticker-signal-row.sig-buy .sig-new { background: var(--color-up); }
+.ticker-signal-row.sig-watch .sig-new { background: var(--color-warning); }
+.ticker-signal-row.sig-sell .sig-new,
+.ticker-signal-row.sig-stop .sig-new { background: var(--color-down); }
 .sig-meta {
   font-size: 10.5px;
   color: var(--color-text-tertiary);
@@ -574,15 +590,18 @@ watch(
   background: var(--color-warning-bg);
   color: var(--color-warning);
 }
-.ticker-signal-row.sig-sell .sig-badge {
+.ticker-signal-row.sig-sell .sig-badge,
+.ticker-signal-row.sig-stop .sig-badge {
   background: var(--color-down-bg);
   color: var(--color-down);
 }
-.ticker-signal-row.sig-sell.sig-strong .sig-badge {
+.ticker-signal-row.sig-sell.sig-strong .sig-badge,
+.ticker-signal-row.sig-stop.sig-strong .sig-badge {
   background: var(--color-down);
   color: #ffffff;
 }
-.ticker-signal-row.sig-sell .sig-right {
+.ticker-signal-row.sig-sell .sig-right,
+.ticker-signal-row.sig-stop .sig-right {
   color: var(--color-down);
 }
 .ticker-signal-row.sig-hold .sig-badge {

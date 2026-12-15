@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { X, Zap } from '@lucide/vue';
 
 import { useQuoteStore } from '@/stores/quote';
 import { useWatchlistStore } from '@/stores/watchlist';
@@ -13,7 +14,14 @@ import { useTickerOverview } from '@/composables/useTickerOverview';
 import { useTickerTurnoverDelta } from '@/composables/useTickerTurnoverDelta';
 import { useTickerNearbyMa } from '@/composables/useTickerNearbyMa';
 import { formatPrice, getQuotePrecision } from '@/utils/format';
-import { formatTickerSignal, type TickerSignalDisplay } from '@/utils/strategyFormat';
+import {
+  formatSignalAlertBanner,
+  formatTickerSignal,
+  sortItemsBySignal,
+  summarizeGroupSignals,
+  type GroupSignalSummary,
+  type TickerSignalDisplay,
+} from '@/utils/strategyFormat';
 import {
   buildTickerIndexEntries,
   buildTickerStockEntries,
@@ -116,10 +124,12 @@ watch(
   },
 );
 
-// ── 分组选择（独立于主界面，记住上次选中的分组） ──
+// ── 分组选择（独立于主界面，记住上次选中的实体分组；-1 为跨分组「买卖点」虚拟视图） ──
 
+const SIGNALS_GROUP_ID = -1;
 const activeGroupId = ref(0);
 const groupTabsEl = ref<HTMLElement | null>(null);
+const isSignalsView = computed(() => activeGroupId.value === SIGNALS_GROUP_ID);
 
 function resolveInitialGroupId(): number {
   const saved = settings.tickerActiveGroupId;
@@ -135,6 +145,9 @@ function resolveInitialGroupId(): number {
 watch(
   [() => watchlist.groups.map((g) => g.id).join(','), () => settings.tickerActiveGroupId],
   () => {
+    if (activeGroupId.value === SIGNALS_GROUP_ID && watchlist.groups.length > 0) {
+      return;
+    }
     if (
       activeGroupId.value === 0 ||
       !watchlist.groups.some((g) => g.id === activeGroupId.value)
@@ -161,13 +174,27 @@ function scrollActiveGroupTabIntoView() {
 }
 
 function selectGroup(groupId: number) {
-  if (activeGroupId.value === groupId) return;
+  if (activeGroupId.value === groupId) {
+    if (groupId === SIGNALS_GROUP_ID) {
+      strategyStore.markAlertsRead();
+      if (stockListEl.value) stockListEl.value.scrollTop = 0;
+    }
+    return;
+  }
   clearHoverTimer();
+  const wasSignals = activeGroupId.value === SIGNALS_GROUP_ID;
   activeGroupId.value = groupId;
   if (stockListEl.value) {
     stockListEl.value.scrollTop = 0;
   }
-  void settings.setTickerActiveGroupId(groupId);
+  if (groupId === SIGNALS_GROUP_ID) {
+    strategyStore.markAlertsRead();
+  } else {
+    if (wasSignals) {
+      strategyStore.clearRecentAlerts();
+    }
+    void settings.setTickerActiveGroupId(groupId);
+  }
   void nextTick(() => {
     scrollActiveGroupTabIntoView();
     updateStockListCap();
@@ -186,7 +213,128 @@ function onGroupTabsWheel(e: WheelEvent) {
   el.scrollLeft = next;
 }
 
-// ── 顶部固定指数 + 当前分组自选 ──
+// ── 跨分组买卖点汇总 & 盘中动态提醒 ──
+
+const alertMode = computed(() => settings.tickerSignalAlertMode);
+
+const allSignalSummary = computed<GroupSignalSummary>(() =>
+  summarizeGroupSignals(watchlist.items, (code, market) => strategyStore.getSignal(code, market)),
+);
+
+const groupSignalMap = computed<Map<number, GroupSignalSummary>>(() => {
+  const map = new Map<number, GroupSignalSummary>();
+  for (const g of watchlist.groups) {
+    map.set(
+      g.id,
+      summarizeGroupSignals(
+        watchlist.itemsOfGroup(g.id),
+        (code, market) => strategyStore.getSignal(code, market),
+      ),
+    );
+  }
+  return map;
+});
+
+const unreadAlertKeys = computed(() => strategyStore.getUnreadAlertKeys(alertMode.value));
+const recentAlertKeys = computed(() => strategyStore.getRecentAlertKeys(alertMode.value));
+
+const alertBanner = computed(() => {
+  if (!heightReady.value || initFailed.value || retryHintVisible.value || openError.value) {
+    return null;
+  }
+  return formatSignalAlertBanner(strategyStore.getVisibleAlerts(alertMode.value));
+});
+
+const ALERT_AUTO_HIDE_MS = 18000;
+const ALERT_RESUME_HIDE_MS = 5000;
+let alertAutoHideTimer: ReturnType<typeof setTimeout> | null = null;
+let alertBannerHovering = false;
+
+function clearAlertAutoHide() {
+  if (alertAutoHideTimer) {
+    clearTimeout(alertAutoHideTimer);
+    alertAutoHideTimer = null;
+  }
+}
+
+function scheduleAlertAutoHide(delayMs: number) {
+  clearAlertAutoHide();
+  if (!alertBanner.value || alertBannerHovering) return;
+  alertAutoHideTimer = setTimeout(() => {
+    alertAutoHideTimer = null;
+    if (!alertBannerHovering) {
+      strategyStore.dismissAlerts();
+    }
+  }, delayMs);
+}
+
+watch(
+  [() => strategyStore.lastAlertAt, () => alertBanner.value !== null],
+  ([, visible]) => {
+    if (visible) {
+      scheduleAlertAutoHide(ALERT_AUTO_HIDE_MS);
+    } else {
+      clearAlertAutoHide();
+    }
+  },
+);
+
+function onAlertBannerEnter() {
+  alertBannerHovering = true;
+  clearAlertAutoHide();
+  const primary = alertBanner.value?.primary;
+  if (!primary) return;
+  const q = quoteStore.getQuote(primary.code, primary.market);
+  onRowEnter({
+    key: `stock:${primary.market}:${primary.code}`,
+    kind: 'stock',
+    code: primary.code,
+    market: primary.market,
+    name: primary.name,
+    price: q?.price ?? primary.current_price,
+    change: q?.change ?? null,
+    changePct: q?.change_pct ?? null,
+    quoteTime: q?.timestamp,
+    prevClose: q ? q.price - q.change : undefined,
+  });
+}
+
+function onAlertBannerLeave() {
+  alertBannerHovering = false;
+  scheduleAlertAutoHide(ALERT_RESUME_HIDE_MS);
+}
+
+function openSignalsFromAlert() {
+  clearAlertAutoHide();
+  alertBannerHovering = false;
+  selectGroup(SIGNALS_GROUP_ID);
+}
+
+function dismissAlertBanner() {
+  clearAlertAutoHide();
+  alertBannerHovering = false;
+  strategyStore.dismissAlerts();
+}
+
+function isRecentAlertItem(item: TickerEntry): boolean {
+  return item.kind === 'stock' && recentAlertKeys.value.has(`${item.market}:${item.code}`);
+}
+
+function groupTooltipOf(gId: number, gName: string): string {
+  const sum = groupSignalMap.value.get(gId);
+  if (!sum || sum.actionableCount === 0) return gName;
+  return `${gName} · ${sum.tooltip}`;
+}
+
+function stockGroupsTitle(item: TickerEntry): string | undefined {
+  if (!isSignalsView.value || item.kind !== 'stock') return undefined;
+  const found = watchlist.items.find((w) => w.code === item.code && w.market === item.market);
+  if (!found) return undefined;
+  const names = watchlist.groupsOf(found.id).map((g) => g.name);
+  return names.length > 0 ? `所属分组：${names.join('、')}` : undefined;
+}
+
+// ── 顶部固定指数 + 当前分组（或跨分组买卖点）自选 ──
 
 const indexEntries = computed<TickerEntry[]>(() =>
   buildTickerIndexEntries({
@@ -197,13 +345,20 @@ const indexEntries = computed<TickerEntry[]>(() =>
   }),
 );
 
-const stockEntries = computed<TickerEntry[]>(() =>
-  buildTickerStockEntries({
-    watchlistItems: watchlist.itemsOfGroup(activeGroupId.value),
+const stockEntries = computed<TickerEntry[]>(() => {
+  const sourceItems = isSignalsView.value
+    ? sortItemsBySignal(
+        watchlist.items,
+        (code, market) => strategyStore.getSignal(code, market),
+        recentAlertKeys.value,
+      )
+    : watchlist.itemsOfGroup(activeGroupId.value);
+  return buildTickerStockEntries({
+    watchlistItems: sourceItems,
     getQuote: (code, market) => quoteStore.getQuote(code, market),
     excludeIndexCodes: indexEntries.value.map((e) => e.code),
-  }),
-);
+  });
+});
 
 const isStockOverflowing = computed(
   () => stockEntries.value.length > maxVisibleStocks.value,
@@ -327,10 +482,14 @@ const signalMode = computed(() =>
     : 'off',
 );
 
+const effectiveSignalMode = computed(() =>
+  isSignalsView.value && signalMode.value === 'off' ? 'active' : signalMode.value,
+);
+
 function getTickerSignal(item: TickerEntry): TickerSignalDisplay | null {
-  if (item.kind !== 'stock' || signalMode.value === 'off') return null;
+  if (item.kind !== 'stock' || effectiveSignalMode.value === 'off') return null;
   const sig = strategyStore.getSignal(item.code, item.market);
-  return formatTickerSignal(sig, signalMode.value);
+  return formatTickerSignal(sig, effectiveSignalMode.value);
 }
 
 watch(
@@ -339,7 +498,9 @@ watch(
     maxVisibleStocks,
     showChart,
     nearbyMaMode,
-    signalMode,
+    effectiveSignalMode,
+    isSignalsView,
+    () => alertBanner.value !== null,
     () => strategyStore.liveSignals,
     showTurnoverDelta,
     heightReady,
@@ -407,6 +568,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   clearHoverTimer();
+  clearAlertAutoHide();
   stopMouseTracking?.();
   clearOpenError();
   stockInnerObserver?.disconnect();
@@ -696,6 +858,42 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
         </div>
       </template>
       <template v-else>
+        <!-- 盘中新信号内联提醒条（悬停看双图、点击切入买卖点汇总、× 忽略） -->
+        <div
+          v-if="alertBanner"
+          class="ticker-alert-banner tabular-nums"
+          :class="[
+            `sig-${alertBanner.tone}`,
+            { 'is-transparent': settings.tickerTransparent },
+          ]"
+          role="status"
+          aria-live="polite"
+          :title="`${alertBanner.title}\n点击切入买卖点汇总，悬停预览双图`"
+          @mousedown.stop
+          @mouseenter="onAlertBannerEnter"
+          @mouseleave="onAlertBannerLeave"
+          @click.stop="openSignalsFromAlert"
+        >
+          <span class="alert-left">
+            <Zap class="alert-icon" :size="10" aria-hidden="true" />
+            <span class="alert-badge">{{ alertBanner.badge }}</span>
+            <span class="alert-text">{{ alertBanner.text }}</span>
+          </span>
+          <span class="alert-actions">
+            <span v-if="alertBanner.rightText" class="alert-right">{{ alertBanner.rightText }}</span>
+            <button
+              type="button"
+              class="alert-close"
+              aria-label="关闭提醒"
+              title="关闭提醒"
+              @mousedown.stop
+              @click.stop="dismissAlertBanner"
+            >
+              <X :size="10" />
+            </button>
+          </span>
+        </div>
+
         <TickerOverviewStrip
           v-if="showOverview"
           :summary="marketSummary"
@@ -787,13 +985,39 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
           </div>
         </div>
 
-        <!-- 自选分组切换栏 -->
+        <!-- 自选分组切换栏（左侧固定「⚡买卖点」跨分组聚合 Tab） -->
         <div
           v-if="watchlist.groups.length > 0"
           class="ticker-group-bar"
           :class="{ 'is-transparent': settings.tickerTransparent }"
           @mouseenter="clearHoverTimer"
         >
+          <button
+            type="button"
+            role="tab"
+            class="ticker-signal-tab"
+            :class="[
+              `tone-${allSignalSummary.topTone}`,
+              {
+                active: isSignalsView,
+                'has-signals': allSignalSummary.actionableCount > 0,
+                'is-unread': unreadAlertKeys.size > 0,
+              },
+            ]"
+            :aria-selected="isSignalsView"
+            :title="
+              allSignalSummary.actionableCount > 0
+                ? `跨分组买卖点汇总：${allSignalSummary.tooltip}`
+                : '跨分组买卖点汇总（当前暂无信号）'
+            "
+            @mousedown.stop
+            @click.stop="selectGroup(SIGNALS_GROUP_ID)"
+          >
+            <Zap :size="10" class="signal-tab-icon" aria-hidden="true" />
+            <span v-if="allSignalSummary.actionableCount > 0" class="tabular-nums">{{
+              allSignalSummary.actionableCount
+            }}</span>
+          </button>
           <div
             ref="groupTabsEl"
             class="ticker-group-tabs"
@@ -809,9 +1033,18 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
               class="ticker-group-tab"
               :class="{ active: activeGroupId === g.id }"
               :aria-selected="activeGroupId === g.id"
+              :title="groupTooltipOf(g.id, g.name)"
               @mousedown.stop
               @click.stop="selectGroup(g.id)"
-            >{{ g.name }}</button>
+            >
+              <span class="group-tab-label">{{ g.name }}</span>
+              <span
+                v-if="(groupSignalMap.get(g.id)?.actionableCount ?? 0) > 0"
+                class="group-sig-dot"
+                :class="`tone-${groupSignalMap.get(g.id)!.topTone}`"
+                aria-hidden="true"
+              />
+            </button>
           </div>
           <span
             v-if="stockEntries.length > 0"
@@ -851,7 +1084,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
               >
                 <div class="ticker-text">
                   <div class="ticker-name-row">
-                    <span class="ticker-name">{{ item.name }}</span>
+                    <span class="ticker-name" :title="stockGroupsTitle(item)">{{ item.name }}</span>
                     <span
                       v-if="showChart && showTurnoverDelta && getDelta(item)"
                       class="ticker-delta tabular-nums"
@@ -924,6 +1157,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
               >
                 <span class="sig-left">
                   <span class="sig-dot" aria-hidden="true" />
+                  <span v-if="isRecentAlertItem(item)" class="sig-new">新</span>
                   <span class="sig-badge">{{ getTickerSignal(item)!.badge }}</span>
                   <span v-if="getTickerSignal(item)!.meta" class="sig-meta">{{ getTickerSignal(item)!.meta }}</span>
                 </span>
@@ -933,6 +1167,9 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
               </div>
             </div>
           </div>
+        </div>
+        <div v-else-if="isSignalsView" class="ticker-empty">
+          当前暂无买卖点信号
         </div>
         <div v-else-if="!showOverview && indexEntries.length === 0" class="ticker-empty">
           {{ watchlist.items.length === 0 ? '暂无自选' : '当前分组暂无自选' }}
@@ -975,6 +1212,124 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   padding: var(--space-1) var(--space-2);
 }
 
+/* ── 盘中新信号内联提醒条 ── */
+.ticker-alert-banner {
+  --alert-color: var(--color-up);
+  --alert-bg: var(--color-up-bg);
+  --alert-border: color-mix(in srgb, var(--color-up) 36%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-bottom: 4px;
+  padding: 3px 4px 3px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--alert-border);
+  background: var(--alert-bg);
+  color: var(--color-text-primary);
+  font-size: 10px;
+  line-height: 1.3;
+  cursor: pointer;
+  animation: ticker-alert-in 0.22s ease-out;
+  transition: filter var(--transition-fast), border-color var(--transition-fast);
+}
+.ticker-alert-banner:hover {
+  filter: brightness(1.06);
+}
+.ticker-alert-banner.is-transparent {
+  background: color-mix(in srgb, var(--color-bg-surface) 78%, var(--alert-bg));
+  backdrop-filter: blur(4px);
+}
+.ticker-alert-banner.sig-buy {
+  --alert-color: var(--color-up);
+  --alert-bg: var(--color-up-bg);
+  --alert-border: color-mix(in srgb, var(--color-up) 42%, transparent);
+}
+.ticker-alert-banner.sig-sell,
+.ticker-alert-banner.sig-stop {
+  --alert-color: var(--color-down);
+  --alert-bg: var(--color-down-bg);
+  --alert-border: color-mix(in srgb, var(--color-down) 42%, transparent);
+}
+.ticker-alert-banner.sig-watch {
+  --alert-color: var(--color-warning);
+  --alert-bg: color-mix(in srgb, var(--color-warning) 16%, transparent);
+  --alert-border: color-mix(in srgb, var(--color-warning) 42%, transparent);
+}
+.alert-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+.alert-icon {
+  flex-shrink: 0;
+  color: var(--alert-color);
+}
+.alert-badge {
+  flex-shrink: 0;
+  padding: 0 3px;
+  border-radius: 2px;
+  background: var(--alert-color);
+  color: #ffffff;
+  font-family: var(--font-sans);
+  font-size: 9px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 14px;
+}
+.alert-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-sans);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-primary);
+}
+.alert-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.alert-right {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: var(--font-weight-semibold);
+  color: var(--alert-color);
+  white-space: nowrap;
+}
+.alert-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+  transition: color var(--transition-fast), background var(--transition-fast);
+}
+.alert-close:hover {
+  color: var(--color-text-primary);
+  background: rgba(128, 128, 128, 0.2);
+}
+
+@keyframes ticker-alert-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 /* ── 顶部固定指数区 ── */
 .ticker-indices {
   display: flex;
@@ -993,13 +1348,81 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
 .ticker-group-bar {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   margin-bottom: 3px;
   padding-bottom: 3px;
   border-bottom: 1px solid var(--color-border-0);
 }
 .ticker-group-bar.is-transparent {
   border-bottom-color: rgba(128, 128, 128, 0.24);
+}
+.ticker-signal-tab {
+  --tab-sig-color: var(--color-text-tertiary);
+  --tab-sig-bg: transparent;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 17px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: var(--tab-sig-bg);
+  color: var(--tab-sig-color);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 15px;
+  cursor: pointer;
+  transition: color var(--transition-fast), background var(--transition-fast), border-color var(--transition-fast);
+}
+.ticker-signal-tab:hover {
+  background: var(--color-bg-elevated);
+  color: var(--color-text-primary);
+}
+.ticker-signal-tab.has-signals.tone-buy {
+  --tab-sig-color: var(--color-up);
+  --tab-sig-bg: var(--color-up-bg);
+}
+.ticker-signal-tab.has-signals.tone-sell,
+.ticker-signal-tab.has-signals.tone-stop {
+  --tab-sig-color: var(--color-down);
+  --tab-sig-bg: var(--color-down-bg);
+}
+.ticker-signal-tab.has-signals.tone-watch {
+  --tab-sig-color: var(--color-warning);
+  --tab-sig-bg: color-mix(in srgb, var(--color-warning) 15%, transparent);
+}
+.ticker-signal-tab.active {
+  border-color: var(--tab-sig-color);
+  color: var(--tab-sig-color);
+  background: var(--tab-sig-bg);
+}
+.ticker-signal-tab.active:not(.has-signals) {
+  --tab-sig-color: var(--color-accent);
+  --tab-sig-bg: var(--color-accent-dim);
+  border-color: transparent;
+}
+.ticker-signal-tab.is-unread {
+  animation: signal-tab-pulse 1.6s ease-in-out infinite;
+}
+.signal-tab-icon {
+  flex-shrink: 0;
+}
+@keyframes signal-tab-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--tab-sig-color) 45%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--tab-sig-color) 0%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ticker-alert-banner,
+  .ticker-signal-tab.is-unread {
+    animation: none;
+  }
 }
 .ticker-group-tabs {
   flex: 1;
@@ -1017,6 +1440,9 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
 }
 .ticker-group-tab {
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   padding: 1px 5px;
   border: none;
   border-radius: 3px;
@@ -1037,6 +1463,22 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   color: var(--color-accent);
   background: var(--color-accent-dim);
   font-weight: var(--font-weight-medium);
+}
+.group-sig-dot {
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+.group-sig-dot.tone-buy {
+  background: var(--color-up);
+}
+.group-sig-dot.tone-sell,
+.group-sig-dot.tone-stop {
+  background: var(--color-down);
+}
+.group-sig-dot.tone-watch {
+  background: var(--color-warning);
 }
 .ticker-group-count {
   flex-shrink: 0;
@@ -1272,6 +1714,17 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   color: var(--sig-color);
   font-family: var(--font-sans);
   font-weight: var(--font-weight-semibold);
+}
+.sig-new {
+  flex-shrink: 0;
+  padding: 0 2.5px;
+  border-radius: 2px;
+  background: var(--sig-color);
+  color: #ffffff;
+  font-family: var(--font-sans);
+  font-size: 8.5px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 12px;
 }
 .sig-meta {
   color: var(--color-text-secondary);

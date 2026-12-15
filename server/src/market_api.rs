@@ -62,6 +62,7 @@ pub struct MobileTickerSettings {
     pub ticker_show_turnover_delta: bool,
     pub ticker_nearby_ma_mode: String,
     pub ticker_signal_mode: String,
+    pub ticker_signal_alert_mode: String,
     pub ticker_items_per_page: u32,
     pub ticker_rotate_seconds: u32,
     pub sector_top_n: usize,
@@ -273,6 +274,13 @@ fn parse_user_feed_prefs(payload: Option<&serde_json::Value>) -> ParsedUserFeedP
     }
     .to_string();
 
+    let ticker_signal_alert_mode = match get_str("ticker_signal_alert_mode").as_deref() {
+        Some("off") => "off",
+        Some("actionable") => "actionable",
+        _ => "strong",
+    }
+    .to_string();
+
     let ticker_nearby_ma_threshold = get_str("ticker_nearby_ma_threshold")
         .and_then(|s| s.parse::<f64>().ok())
         .filter(|v| v.is_finite() && *v > 0.0)
@@ -409,6 +417,7 @@ fn parse_user_feed_prefs(payload: Option<&serde_json::Value>) -> ParsedUserFeedP
             ticker_show_turnover_delta,
             ticker_nearby_ma_mode,
             ticker_signal_mode,
+            ticker_signal_alert_mode,
             ticker_items_per_page,
             ticker_rotate_seconds,
             sector_top_n,

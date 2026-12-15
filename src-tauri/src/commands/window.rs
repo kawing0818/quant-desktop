@@ -117,3 +117,25 @@ pub fn get_ticker_detail_target(
     let visible = state.visible.load(std::sync::atomic::Ordering::SeqCst);
     (target, visible)
 }
+
+#[derive(Clone, serde::Serialize)]
+struct OpenStrategyPayload {
+    code: String,
+    market: String,
+}
+
+/// 唤出主窗口并直达「波段策略」工作台中的指定标的（供行情条悬停浮窗一键查看回测详情）。
+#[tauri::command]
+pub fn open_strategy_in_main(
+    app: tauri::AppHandle,
+    code: String,
+    market: String,
+) -> Result<(), String> {
+    crate::hide_ticker_detail_now(&app);
+    crate::show_main_window(&app).map_err(|e| {
+        log::warn!("[window] open_strategy_in_main show_main_window failed: {}", e);
+        e
+    })?;
+    crate::events::emit_or_warn(&app, "open-strategy", OpenStrategyPayload { code, market });
+    Ok(())
+}

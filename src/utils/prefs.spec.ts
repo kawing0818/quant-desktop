@@ -27,6 +27,7 @@ import {
   parseTickerChartStyle,
   parseTickerNearbyMaThreshold,
   parseTickerSignalMode,
+  parseTickerSignalAlertMode,
 } from './prefs';
 
 describe('parseTickerSignalMode', () => {
@@ -36,6 +37,16 @@ describe('parseTickerSignalMode', () => {
     expect(parseTickerSignalMode('active')).toBe('active');
     expect(parseTickerSignalMode('always')).toBe('always');
     expect(parseTickerSignalMode('bogus')).toBe('active');
+  });
+});
+
+describe('parseTickerSignalAlertMode', () => {
+  it('默认 strong，识别 off / strong / actionable，坏值退回 strong', () => {
+    expect(parseTickerSignalAlertMode(undefined)).toBe('strong');
+    expect(parseTickerSignalAlertMode('off')).toBe('off');
+    expect(parseTickerSignalAlertMode('strong')).toBe('strong');
+    expect(parseTickerSignalAlertMode('actionable')).toBe('actionable');
+    expect(parseTickerSignalAlertMode('bogus')).toBe('strong');
   });
 });
 

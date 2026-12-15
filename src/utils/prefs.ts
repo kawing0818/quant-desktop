@@ -180,6 +180,21 @@ export function parseTickerSignalMode(raw: string | undefined): TickerSignalMode
 }
 
 /**
+ * 盘中新触发买卖点信号提醒范围：
+ * - `off`：关闭盘中提醒条
+ * - `strong`：仅强信号（推荐买点 / 卖点 / 破位止损，默认）
+ * - `actionable`：含临近买点
+ */
+export const TICKER_SIGNAL_ALERT_MODES = ['off', 'strong', 'actionable'] as const;
+export type TickerSignalAlertMode = (typeof TICKER_SIGNAL_ALERT_MODES)[number];
+
+export function parseTickerSignalAlertMode(raw: string | undefined): TickerSignalAlertMode {
+  return (TICKER_SIGNAL_ALERT_MODES as readonly string[]).includes(raw ?? '')
+    ? (raw as TickerSignalAlertMode)
+    : 'strong';
+}
+
+/**
  * 解析设置里的 JSON 数组。任何异常（缺键、非法 JSON、类型不符）都退回 `fallback`
  * 而不是抛出 —— 设置值可能被手工改坏或来自旧版本，一个坏键不该让整个界面白屏。
  */

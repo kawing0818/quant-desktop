@@ -17,6 +17,10 @@ const dsDisplayName = computed(() => {
   return found ? found[1] : settings.activeDatasource;
 });
 
+const hasUnreadAlert = computed(
+  () => strategy.getUnreadAlertKeys(settings.tickerSignalAlertMode).size > 0,
+);
+
 const dsOptions = computed(() =>
   settings.datasources.map(([id, name]) => ({
     label: name,
@@ -47,14 +51,24 @@ function handleDsSelect(key: string) {
         <span
           v-if="strategy.strongSignalCount > 0"
           class="strategy-badge strong tabular-nums"
-          :title="`当前 ${strategy.strongSignalCount} 只自选触发强买/卖/止损信号`"
+          :class="{ 'is-unread': hasUnreadAlert }"
+          :title="
+            hasUnreadAlert
+              ? `盘中刚触发新买卖点（当前共 ${strategy.strongSignalCount} 只强信号），点击查看`
+              : `当前 ${strategy.strongSignalCount} 只自选触发强买/卖/止损信号`
+          "
         >
           {{ strategy.strongSignalCount }}
         </span>
         <span
           v-else-if="strategy.actionableSignalCount > 0"
           class="strategy-badge watch tabular-nums"
-          :title="`当前 ${strategy.actionableSignalCount} 只自选临近买点`"
+          :class="{ 'is-unread': hasUnreadAlert }"
+          :title="
+            hasUnreadAlert
+              ? `盘中刚触发新买卖点（当前共 ${strategy.actionableSignalCount} 只可关注），点击查看`
+              : `当前 ${strategy.actionableSignalCount} 只自选临近买点`
+          "
         >
           {{ strategy.actionableSignalCount }}
         </span>
@@ -144,6 +158,22 @@ function handleDsSelect(key: string) {
 .strategy-badge.watch {
   background: var(--color-warning-bg);
   color: var(--color-warning);
+}
+.strategy-badge.is-unread {
+  animation: topbar-badge-pulse 1.6s ease-in-out infinite;
+}
+@keyframes topbar-badge-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-up) 55%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-up) 0%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .strategy-badge.is-unread {
+    animation: none;
+  }
 }
 
 /* ── Data source tag ── */

@@ -62,6 +62,8 @@ pub mod keys {
     pub const TICKER_NEARBY_MA_THRESHOLD: &str = "ticker_nearby_ma_threshold";
     /// 行情条买卖点信号副行模式：off（关）/ active（仅买卖点与临近买点时）/ always（始终显示）。默认 "active"。
     pub const TICKER_SIGNAL_MODE: &str = "ticker_signal_mode";
+    /// 盘中新出买卖点提醒范围：off（关）/ strong（仅强买/卖/止损，默认）/ actionable（含临近买点）。
+    pub const TICKER_SIGNAL_ALERT_MODE: &str = "ticker_signal_alert_mode";
     pub const WATCHLIST_COLUMNS: &str = "watchlist_columns";
     pub const WATCHLIST_DEFAULT_SORT: &str = "watchlist_default_sort";
     pub const COLOR_SCHEME: &str = "color_scheme";
@@ -479,6 +481,8 @@ impl Database {
         (keys::TICKER_NEARBY_MA_THRESHOLD, "2"),
         // 行情条实时买卖点信号：默认 active（仅买卖点与临近买点时显示），可切 off / always。
         (keys::TICKER_SIGNAL_MODE, "active"),
+        // 盘中新出买卖点提醒：默认 strong（仅强买点/卖点/破位止损），可切 off / actionable。
+        (keys::TICKER_SIGNAL_ALERT_MODE, "strong"),
         // 自选列表
         (keys::WATCHLIST_COLUMNS, DEFAULT_WATCHLIST_COLUMNS_JSON),
         (keys::WATCHLIST_DEFAULT_SORT, ""),
@@ -2269,6 +2273,7 @@ mod tests {
                 "ticker_nearby_ma_mode",
                 "ticker_nearby_ma_threshold",
                 "ticker_signal_mode",
+                "ticker_signal_alert_mode",
                 "watchlist_columns",
                 "watchlist_default_sort",
                 "color_scheme",
@@ -2478,10 +2483,14 @@ mod tests {
         assert_eq!(loaded_profile.code, "sh600519");
         assert_eq!(loaded_profile.all_strategies.len(), 3);
 
-        // 默认 ticker_signal_mode 为 active
+        // 默认 ticker_signal_mode 为 active，ticker_signal_alert_mode 为 strong
         assert_eq!(
             db.get_setting(keys::TICKER_SIGNAL_MODE).unwrap().as_deref(),
             Some("active")
+        );
+        assert_eq!(
+            db.get_setting(keys::TICKER_SIGNAL_ALERT_MODE).unwrap().as_deref(),
+            Some("strong")
         );
 
         // 重复打开幂等

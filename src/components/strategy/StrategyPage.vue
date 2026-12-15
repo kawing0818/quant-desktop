@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
-import { useMessage } from 'naive-ui';
+import { NSelect, useMessage } from 'naive-ui';
 import { ArrowLeft, BookOpen, ChevronDown, ChevronUp, RefreshCw, ShieldAlert, TrendingUp, Wallet } from '@lucide/vue';
 import type { DailyBarSelection, MainOverlayType, PeriodType, StrategyId, StrategyTradeRecord, SubIndicatorType } from '@/types';
 import { useStrategyStore } from '@/stores/strategy';
 import { useQuoteStore } from '@/stores/quote';
 import { useWatchlistStore } from '@/stores/watchlist';
+import { useSettingsStore } from '@/stores/settings';
 import { useEscapeKey } from '@/composables/useEscapeKey';
 import { useMinuteKUnavailable } from '@/composables/minutePeriod';
 import type { OpenStrategyTarget } from '@/utils/keys';
@@ -42,12 +43,14 @@ const emit = defineEmits<{
 const strategyStore = useStrategyStore();
 const quoteStore = useQuoteStore();
 const watchlistStore = useWatchlistStore();
+const settingsStore = useSettingsStore();
 const message = useMessage();
 
 type FilterMode = 'all' | 'actionable' | 'buy' | 'high' | 'position';
 type SortKey = 'signal' | 'win_rate' | 'oos_win_rate' | 'expectancy' | 'profit_factor';
 
 const filterMode = ref<FilterMode>('all');
+const groupFilterId = ref<number>(0);
 const sortKey = ref<SortKey>('signal');
 const selectedKey = ref<string>('');
 const selectedStrategyId = ref<StrategyId | null>(null);
@@ -74,6 +77,7 @@ useEscapeKey(() => {
 });
 
 onMounted(async () => {
+  strategyStore.markAlertsRead();
   await Promise.all([
     strategyStore.fetchOverview(),
     strategyStore.fetchSignals(),
@@ -83,6 +87,9 @@ onMounted(async () => {
     selectedKey.value = `${props.initialTarget.market}:${props.initialTarget.code}`;
     detailOpen.value = true;
     void strategyStore.fetchStockDetail(props.initialTarget.code, props.initialTarget.market);
+  } else if (stats.value.actionable > 0) {
+    // 非定向跳转且存在买卖点信号时，默认切到「买卖信号」视图直达机会
+    filterMode.value = 'actionable';
   }
 });
 
@@ -125,7 +132,25 @@ function displayName(code: string, market: string, fallback: string): string {
   return nameMap.value.get(`${market}:${code}`) || fallback || formatCode(code);
 }
 
-const rows = computed(() => {
+const recentAlertKeys = computed(() =>
+  strategyStore.getRecentAlertKeys(settingsStore.tickerSignalAlertMode),
+);
+
+const groupFilterOptions = computed(() => [
+  { label: '全部分组', value: 0 },
+  ...watchlistStore.groups.map((g) => ({ label: g.name, value: g.id })),
+]);
+
+watch(
+  () => watchlistStore.groups.map((g) => g.id).join(','),
+  () => {
+    if (groupFilterId.value !== 0 && !watchlistStore.groups.some((g) => g.id === groupFilterId.value)) {
+      groupFilterId.value = 0;
+    }
+  },
+);
+
+const allRows = computed(() => {
   return strategyStore.profileList.map((profile) => {
     const key = `${profile.market}:${profile.code}`;
     const signal = strategyStore.getSignal(profile.code, profile.market) ?? null;
@@ -140,6 +165,14 @@ const rows = computed(() => {
       name: displayName(profile.code, profile.market, profile.name),
     };
   });
+});
+
+const rows = computed(() => {
+  if (groupFilterId.value === 0) return allRows.value;
+  const allowed = new Set(
+    watchlistStore.itemsOfGroup(groupFilterId.value).map((w) => `${w.market}:${w.code}`),
+  );
+  return allRows.value.filter((r) => allowed.has(r.key));
 });
 
 const stats = computed(() => {
@@ -208,6 +241,9 @@ const filteredRows = computed(() => {
         return b.profile.profit_factor - a.profile.profit_factor;
       case 'signal':
       default: {
+        const na = recentAlertKeys.value.has(a.key) ? 1 : 0;
+        const nb = recentAlertKeys.value.has(b.key) ? 1 : 0;
+        if (na !== nb) return nb - na;
         const ra = a.signal ? signalSortRank(a.signal.kind) : -1;
         const rb = b.signal ? signalSortRank(b.signal.kind) : -1;
         if (ra !== rb) return rb - ra;
@@ -232,7 +268,7 @@ watch(
 const selectedRow = computed(() => {
   const byFiltered = filteredRows.value.find((r) => r.key === selectedKey.value);
   if (byFiltered) return byFiltered;
-  return rows.value.find((r) => r.key === selectedKey.value) ?? null;
+  return allRows.value.find((r) => r.key === selectedKey.value) ?? null;
 });
 
 /** 当前在下方查看的策略（默认首选策略，点击「3 套策略对比」任意行可切换查看非首选策略的历史模拟与日 K 标注）。 */
@@ -422,6 +458,14 @@ function regimeClass(r: string): string {
     <!-- 筛选与排序条 -->
     <div class="sp-toolbar">
       <div class="sp-filters" role="tablist" aria-label="策略标的筛选">
+        <NSelect
+          v-if="watchlistStore.groups.length > 1"
+          v-model:value="groupFilterId"
+          size="tiny"
+          class="group-filter-select"
+          :options="groupFilterOptions"
+          aria-label="按自选分组筛选"
+        />
         <button
           type="button"
           class="filter-chip"
@@ -510,7 +554,7 @@ function regimeClass(r: string): string {
 
       <div v-else-if="filteredRows.length === 0" class="sp-empty">
         <p class="empty-title">当前筛选条件下暂无标的</p>
-        <button type="button" class="filter-reset" @click="filterMode = 'all'">查看全部标的</button>
+        <button type="button" class="filter-reset" @click="filterMode = 'all'; groupFilterId = 0">查看全部标的</button>
       </div>
 
       <table v-else class="sp-table tabular-nums">
@@ -555,12 +599,18 @@ function regimeClass(r: string): string {
               <span v-else class="muted">--</span>
             </td>
             <td>
-              <span
-                v-if="r.signal"
-                class="sig-badge"
-                :class="`sig-${signalTone(r.signal.kind)}`"
-              >
-                {{ r.signal.badge_text }}
+              <span v-if="r.signal" class="sig-badge-wrap">
+                <span
+                  v-if="recentAlertKeys.has(r.key)"
+                  class="sig-new-tag"
+                  :class="`sig-${signalTone(r.signal.kind)}`"
+                >新</span>
+                <span
+                  class="sig-badge"
+                  :class="`sig-${signalTone(r.signal.kind)}`"
+                >
+                  {{ r.signal.badge_text }}
+                </span>
               </span>
               <span v-else class="muted">--</span>
             </td>
@@ -1084,6 +1134,9 @@ function regimeClass(r: string): string {
   align-items: center;
   gap: 6px;
 }
+.group-filter-select {
+  width: 118px;
+}
 .filter-chip,
 .sort-btn,
 .drawer-toggle-btn {
@@ -1218,6 +1271,24 @@ function regimeClass(r: string): string {
   color: var(--color-text-secondary);
 }
 
+.sig-badge-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.sig-new-tag {
+  padding: 0 3.5px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 14px;
+  color: #fff;
+  background: var(--color-accent);
+}
+.sig-new-tag.sig-buy { background: var(--color-up); }
+.sig-new-tag.sig-watch { background: var(--color-warning); }
+.sig-new-tag.sig-sell,
+.sig-new-tag.sig-stop { background: var(--color-down); }
 .sig-badge {
   display: inline-flex;
   align-items: center;

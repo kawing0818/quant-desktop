@@ -5,7 +5,7 @@ import type {
   StockStrategyProfile,
   StrategyOverviewResponse,
 } from '@/types';
-import type { TickerSignalMode } from '@/utils/prefs';
+import type { TickerSignalAlertMode, TickerSignalMode } from '@/utils/prefs';
 
 export type MarketSession =
   | 'PreOpen'
@@ -50,6 +50,7 @@ export interface MobileTickerSettings {
   ticker_show_turnover_delta: boolean;
   ticker_nearby_ma_mode: 'off' | 'nearby' | 'always';
   ticker_signal_mode?: TickerSignalMode;
+  ticker_signal_alert_mode?: TickerSignalAlertMode;
   ticker_items_per_page: number;
   ticker_rotate_seconds: number;
   sector_top_n?: number;

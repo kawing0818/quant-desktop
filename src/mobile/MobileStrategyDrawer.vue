@@ -72,11 +72,23 @@ async function loadBundle(force = false) {
   }
 }
 
+let userPickedFilter = false;
+
+function selectFilter(mode: FilterMode) {
+  userPickedFilter = true;
+  filterMode.value = mode;
+}
+
 watch(
   () => props.open,
-  (visible) => {
-    if (visible && !bundle.value && !loading.value) {
-      void loadBundle(false);
+  async (visible) => {
+    if (!visible) return;
+    userPickedFilter = false;
+    if (!bundle.value && !loading.value) {
+      await loadBundle(false);
+    }
+    if (!userPickedFilter) {
+      filterMode.value = counts.value.actionable > 0 ? 'actionable' : 'all';
     }
   },
   { immediate: true },
@@ -316,7 +328,7 @@ function pctCls(v: number | null | undefined): string {
               type="button"
               class="f-tab"
               :class="{ active: filterMode === 'all' }"
-              @click="filterMode = 'all'"
+              @click="selectFilter('all')"
             >
               全部 ({{ rows.length }})
             </button>
@@ -324,7 +336,7 @@ function pctCls(v: number | null | undefined): string {
               type="button"
               class="f-tab"
               :class="{ active: filterMode === 'actionable' }"
-              @click="filterMode = 'actionable'"
+              @click="selectFilter('actionable')"
             >
               买卖信号 ({{ counts.actionable }})
             </button>
@@ -332,7 +344,7 @@ function pctCls(v: number | null | undefined): string {
               type="button"
               class="f-tab"
               :class="{ active: filterMode === 'buy' }"
-              @click="filterMode = 'buy'"
+              @click="selectFilter('buy')"
             >
               买点关注 ({{ counts.buy }})
             </button>
@@ -340,7 +352,7 @@ function pctCls(v: number | null | undefined): string {
               type="button"
               class="f-tab"
               :class="{ active: filterMode === 'high' }"
-              @click="filterMode = 'high'"
+              @click="selectFilter('high')"
             >
               高置信 ({{ counts.high }})
             </button>
@@ -348,7 +360,7 @@ function pctCls(v: number | null | undefined): string {
               type="button"
               class="f-tab"
               :class="{ active: filterMode === 'position' }"
-              @click="filterMode = 'position'"
+              @click="selectFilter('position')"
             >
               持仓中 ({{ counts.position }})
             </button>
@@ -810,7 +822,8 @@ function pctCls(v: number | null | undefined): string {
   background: var(--color-warning-bg);
   color: var(--color-warning);
 }
-.sig-pill.sig-sell {
+.sig-pill.sig-sell,
+.sig-pill.sig-stop {
   background: var(--color-down);
   color: #ffffff;
 }

@@ -86,6 +86,7 @@ provide(OPEN_STRATEGY_PAGE_KEY, openStrategyPage);
  * 事件。webview 是常驻的(隐藏不等于卸载)，所以这里的监听从挂载起就能收到。
  */
 let unlistenOpenSettings: UnlistenFn | null = null;
+let unlistenOpenStrategy: UnlistenFn | null = null;
 
 onMounted(async () => {
   prefetchWhenIdle(loadSettingsPage);
@@ -97,10 +98,18 @@ onMounted(async () => {
   } catch (e) {
     console.error('[AppLayout] Failed to listen open-settings:', e);
   }
+  try {
+    unlistenOpenStrategy = await listen<OpenStrategyTarget>('open-strategy', (event) => {
+      openStrategyPage(event.payload);
+    });
+  } catch (e) {
+    console.error('[AppLayout] Failed to listen open-strategy:', e);
+  }
 });
 
 onUnmounted(() => {
   if (unlistenOpenSettings) unlistenOpenSettings();
+  if (unlistenOpenStrategy) unlistenOpenStrategy();
 });
 
 defineProps<{

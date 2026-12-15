@@ -377,3 +377,10 @@ export interface StrategyProgressEvent {
   done: number;
   total: number;
 }
+
+/** 盘中实时触发的新买卖点提醒事件（由 Rust 侧 `StrategyEngine` 统一去重并合并推送）。 */
+export interface SignalAlertEvent {
+  signal: LiveSignal;
+  previous_kind: SignalKind | null;
+  triggered_at: number;
+}

@@ -24,7 +24,7 @@ pub struct StockPosition {
 }
 
 /// 盘中实时信号分级。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SignalKind {
     /// 推荐买点（高/中置信策略条件满足且通过大盘/量比/VWAP 过滤与防抖确认）
@@ -47,6 +47,25 @@ impl SignalKind {
             self,
             SignalKind::Buy | SignalKind::WatchBuy | SignalKind::Sell | SignalKind::StopLoss
         )
+    }
+
+    pub fn is_strong(self) -> bool {
+        matches!(
+            self,
+            SignalKind::Buy | SignalKind::Sell | SignalKind::StopLoss
+        )
+    }
+
+    /// 排序权重（数值越大越优先）：止损 > 买点 > 卖点 > 临近买点 > 持仓 > 观望。
+    pub fn sort_rank(self) -> u8 {
+        match self {
+            SignalKind::StopLoss => 60,
+            SignalKind::Buy => 50,
+            SignalKind::Sell => 40,
+            SignalKind::WatchBuy => 30,
+            SignalKind::Hold => 20,
+            SignalKind::Neutral => 10,
+        }
     }
 }
 

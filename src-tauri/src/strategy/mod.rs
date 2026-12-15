@@ -18,7 +18,7 @@ use crate::events::emit_or_warn;
 use quant_core::strategy::{
     benchmark_index_for, compute_benchmark_regimes, day_key, evaluate_live_signal_raw,
     evaluate_stock_profile, is_eligible_a_share, latest_benchmark_regime, ConfidenceLevel,
-    IntradayContext, LiveSignal, MarketRegime, SignalDebouncer, StockPosition,
+    IntradayContext, LiveSignal, MarketRegime, SignalDebouncer, SignalKind, StockPosition,
     StockStrategyProfile, StrategyId, StrategyOverviewResponse, BENCHMARK_INDICES,
 };
 
@@ -40,6 +40,77 @@ pub struct StrategyProgressEvent {
     pub total: usize,
 }
 
+/// 盘中实时触发的新买卖点提醒事件（同一轮合并推送，前端按提醒范围过滤展示）。
+#[derive(Debug, Clone, Serialize)]
+pub struct SignalAlertEvent {
+    pub signal: LiveSignal,
+    pub previous_kind: Option<SignalKind>,
+    pub triggered_at: i64,
+}
+
+/// 盘中提醒状态追踪器：按北京时间自然日维护 `(sym_key, kind)` 当日去重集合。
+///
+/// - 静默基线（启动缓存、首次拿到报价、回测初始化、非交易时段、持仓变更）只记录不提醒；
+/// - 交易时段内仅当标的从既有状态跃迁至新的可操作态且当日同类型尚未提醒过时产出事件；
+/// - 临界价反复抖动 `Buy -> Neutral -> Buy` 当日不再刷屏，但 `WatchBuy -> Buy` 或
+///   升级至 `StopLoss` 等不同等级会立刻提醒。
+#[derive(Debug, Default)]
+struct IntradayAlertTracker {
+    date: String,
+    alerted: HashSet<(String, SignalKind)>,
+}
+
+impl IntradayAlertTracker {
+    fn roll_day(&mut self, today: &str) {
+        if self.date != today {
+            self.date = today.to_string();
+            self.alerted.clear();
+        }
+    }
+
+    fn seed_baseline(&mut self, today: &str, key: &str, kind: SignalKind) {
+        self.roll_day(today);
+        if kind.is_actionable() {
+            self.alerted.insert((key.to_string(), kind));
+        }
+    }
+
+    fn check_and_record(
+        &mut self,
+        today: &str,
+        key: &str,
+        prev_kind: Option<SignalKind>,
+        next: &LiveSignal,
+        triggered_at: i64,
+    ) -> Option<SignalAlertEvent> {
+        self.roll_day(today);
+        if !next.kind.is_actionable() {
+            return None;
+        }
+        // 冷启动或新增标的第一次收到报价时视为静默基线，避免把历史已存在的买点误报为"刚触发"。
+        let Some(prev) = prev_kind else {
+            self.alerted.insert((key.to_string(), next.kind));
+            return None;
+        };
+        if prev == next.kind {
+            return None;
+        }
+        if self.alerted.insert((key.to_string(), next.kind)) {
+            Some(SignalAlertEvent {
+                signal: next.clone(),
+                previous_kind: Some(prev),
+                triggered_at,
+            })
+        } else {
+            None
+        }
+    }
+
+    fn remove(&mut self, key: &str) {
+        self.alerted.retain(|(k, _)| k != key);
+    }
+}
+
 struct EngineState {
     daily_bars: HashMap<String, Vec<KLineData>>,
     bench_bars: HashMap<String, Vec<KLineData>>,
@@ -49,6 +120,7 @@ struct EngineState {
     positions: HashMap<String, StockPosition>,
     live_signals: HashMap<String, LiveSignal>,
     debouncer: SignalDebouncer,
+    alert_tracker: IntradayAlertTracker,
     volume_ratios: HashMap<String, (f64, Instant)>,
     vwap_cache: HashMap<String, (f64, Instant)>,
     market_breadth: (u32, u32),
@@ -68,6 +140,7 @@ impl EngineState {
             positions: HashMap::new(),
             live_signals: HashMap::new(),
             debouncer: SignalDebouncer::new(3, 30),
+            alert_tracker: IntradayAlertTracker::default(),
             volume_ratios: HashMap::new(),
             vwap_cache: HashMap::new(),
             market_breadth: (0, 0),
@@ -177,8 +250,8 @@ impl StrategyEngine {
         }
         drop(st);
 
-        // 基于本地缓存报价生成首帧实时信号（不发事件，等窗口挂载拉取）
-        self.evaluate_all_in_memory(true);
+        // 基于本地缓存报价生成首帧实时信号（不发事件，建立当日静默基线）
+        self.evaluate_all_in_memory(true, false);
     }
 
     /// 启动后台任务：延迟 1.5s 增量补齐缺失的 1 年日 K 并完成回测，随后运行盘中辅助上下文刷新循环。
@@ -209,8 +282,12 @@ impl StrategyEngine {
 
     /// 供 `Scheduler` 在每次 2 秒报价更新后调用（纯内存计算，耗时 < 1ms，绝不阻塞行情抓取）。
     pub fn on_quotes_updated(self: &Arc<Self>, app_handle: &AppHandle, immediate: bool) {
-        if let Some(updated) = self.evaluate_all_in_memory(immediate) {
+        let (signals, alerts) = self.evaluate_all_in_memory(immediate, !immediate);
+        if let Some(updated) = signals {
             emit_or_warn(app_handle, "signals-updated", &updated);
+        }
+        if !alerts.is_empty() {
+            emit_or_warn(app_handle, "signal-triggered", &alerts);
         }
     }
 
@@ -237,6 +314,7 @@ impl StrategyEngine {
                 for k in stale_keys {
                     st.live_signals.remove(&k);
                     st.debouncer.remove(&k);
+                    st.alert_tracker.remove(&k);
                 }
                 for item in &watchlist {
                     if !is_eligible_a_share(&item.code, &item.market) {
@@ -251,7 +329,7 @@ impl StrategyEngine {
 
             if !missing.is_empty() {
                 engine.sync_and_analyze_watchlist(&app_handle, false).await;
-            } else if let Some(signals) = engine.evaluate_all_in_memory(true) {
+            } else if let (Some(signals), _) = engine.evaluate_all_in_memory(true, false) {
                 emit_or_warn(&app_handle, "signals-updated", &signals);
             }
         });
@@ -322,7 +400,7 @@ impl StrategyEngine {
 
         self.set_progress(app_handle, false, total, total);
         emit_or_warn(app_handle, "strategy-profiles-updated", ());
-        if let Some(signals) = self.evaluate_all_in_memory(true) {
+        if let (Some(signals), _) = self.evaluate_all_in_memory(true, false) {
             emit_or_warn(app_handle, "signals-updated", &signals);
         }
     }
@@ -461,8 +539,12 @@ impl StrategyEngine {
             }
         }
 
-        if let Some(signals) = self.evaluate_all_in_memory(false) {
-            emit_or_warn(app_handle, "signals-updated", &signals);
+        let (signals, alerts) = self.evaluate_all_in_memory(false, true);
+        if let Some(updated) = signals {
+            emit_or_warn(app_handle, "signals-updated", &updated);
+        }
+        if !alerts.is_empty() {
+            emit_or_warn(app_handle, "signal-triggered", &alerts);
         }
     }
 
@@ -560,8 +642,35 @@ impl StrategyEngine {
         );
     }
 
-    /// 纯内存重算全部自选 A 股实时信号；返回有更新时的最新信号列表。
-    fn evaluate_all_in_memory(&self, immediate: bool) -> Option<Vec<LiveSignal>> {
+    fn is_trading_session() -> bool {
+        matches!(
+            MarketSession::current(),
+            MarketSession::MorningTrade | MarketSession::AfternoonTrade
+        )
+    }
+
+    fn sort_alert_events(alerts: &mut [SignalAlertEvent]) {
+        alerts.sort_by(|a, b| {
+            b.signal
+                .kind
+                .sort_rank()
+                .cmp(&a.signal.kind.sort_rank())
+                .then_with(|| {
+                    b.signal
+                        .win_rate
+                        .partial_cmp(&a.signal.win_rate)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .then_with(|| b.signal.score.cmp(&a.signal.score))
+        });
+    }
+
+    /// 纯内存重算全部自选 A 股实时信号；返回有更新时的最新信号列表及盘中新触发的提醒事件。
+    fn evaluate_all_in_memory(
+        &self,
+        immediate: bool,
+        allow_alerts: bool,
+    ) -> (Option<Vec<LiveSignal>>, Vec<SignalAlertEvent>) {
         let watchlist = self.db.get_watchlist().unwrap_or_default();
         let quotes: HashMap<String, Quote> = self
             .quote_cache
@@ -573,12 +682,14 @@ impl StrategyEngine {
         let today = Self::beijing_today();
         let now_ts = Utc::now().timestamp();
         let now_inst = Instant::now();
+        let emit_alerts = allow_alerts && !immediate && Self::is_trading_session();
 
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let (m_up, m_down) = st.market_breadth;
 
         let mut changed_any = false;
         let mut results: Vec<LiveSignal> = Vec::new();
+        let mut alerts: Vec<SignalAlertEvent> = Vec::new();
 
         for item in watchlist {
             if !is_eligible_a_share(&item.code, &item.market) {
@@ -650,11 +761,23 @@ impl StrategyEngine {
                 now_ts,
             );
 
+            let prev_kind = st.live_signals.get(&key).map(|s| s.kind);
             let confirmed = if immediate {
                 st.debouncer.apply_immediate(&key, raw)
             } else {
                 st.debouncer.update(&key, raw)
             };
+
+            if emit_alerts {
+                if let Some(ev) = st
+                    .alert_tracker
+                    .check_and_record(&today, &key, prev_kind, &confirmed, now_ts)
+                {
+                    alerts.push(ev);
+                }
+            } else {
+                st.alert_tracker.seed_baseline(&today, &key, confirmed.kind);
+            }
 
             let is_diff = match st.live_signals.get(&key) {
                 Some(prev) => {
@@ -674,11 +797,16 @@ impl StrategyEngine {
             results.push(confirmed);
         }
 
-        if changed_any || immediate {
+        if !alerts.is_empty() {
+            Self::sort_alert_events(&mut alerts);
+        }
+
+        let updated = if changed_any || immediate {
             Some(results)
         } else {
             None
-        }
+        };
+        (updated, alerts)
     }
 
     // ── 对外查询与写操作（供 commands/strategy.rs 调用） ──
@@ -794,7 +922,7 @@ impl StrategyEngine {
                 .insert(Self::sym_key(&market, &code), pos.clone());
         }
         emit_or_warn(app_handle, "positions-changed", ());
-        if let Some(signals) = self.evaluate_all_in_memory(true) {
+        if let (Some(signals), _) = self.evaluate_all_in_memory(true, false) {
             emit_or_warn(app_handle, "signals-updated", &signals);
         }
         Ok(pos)
@@ -814,7 +942,7 @@ impl StrategyEngine {
             st.positions.remove(&Self::sym_key(market, code));
         }
         emit_or_warn(app_handle, "positions-changed", ());
-        if let Some(signals) = self.evaluate_all_in_memory(true) {
+        if let (Some(signals), _) = self.evaluate_all_in_memory(true, false) {
             emit_or_warn(app_handle, "signals-updated", &signals);
         }
         Ok(())
@@ -865,7 +993,7 @@ impl StrategyEngine {
         self.analyze_one_inner(code, market, &name, true, &cutoff)
             .await;
         emit_or_warn(app_handle, "strategy-profiles-updated", ());
-        if let Some(signals) = self.evaluate_all_in_memory(true) {
+        if let (Some(signals), _) = self.evaluate_all_in_memory(true, false) {
             emit_or_warn(app_handle, "signals-updated", &signals);
         }
         Ok(self.get_stock_detail(code, market))
@@ -881,7 +1009,7 @@ impl StrategyEngine {
             }
         }
         emit_or_warn(app_handle, "positions-changed", ());
-        if let Some(signals) = self.evaluate_all_in_memory(true) {
+        if let (Some(signals), _) = self.evaluate_all_in_memory(true, false) {
             emit_or_warn(app_handle, "signals-updated", &signals);
         }
     }
@@ -934,6 +1062,33 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    fn sample_live_signal(code: &str, name: &str, kind: SignalKind, win_rate: f64) -> LiveSignal {
+        LiveSignal {
+            code: code.to_string(),
+            market: "CN".to_string(),
+            name: name.to_string(),
+            kind,
+            strategy: StrategyId::TrendPullback,
+            strategy_name: "顺势回踩".to_string(),
+            confidence: ConfidenceLevel::High,
+            win_rate,
+            oos_win_rate: 60.0,
+            score: 85,
+            current_price: 100.0,
+            reference_price: Some(99.5),
+            stop_loss_price: Some(95.0),
+            target_price: Some(110.0),
+            volume_ratio: Some(1.1),
+            vwap_diff_pct: Some(0.2),
+            market_regime: MarketRegime::Bullish,
+            position_pnl_pct: None,
+            has_position: false,
+            reason: "测试触发".to_string(),
+            badge_text: "买·回踩".to_string(),
+            updated_at: 1_700_000_000,
+        }
+    }
+
     #[tokio::test]
     async fn futures_join_all_does_not_repoll_completed_futures() {
         let completed = Arc::new(AtomicUsize::new(0));
@@ -947,5 +1102,104 @@ mod tests {
         }
         futures_join_all(futs).await;
         assert_eq!(completed.load(Ordering::SeqCst), 5);
+    }
+
+    #[test]
+    fn intraday_alert_tracker_suppresses_baseline_and_first_seen() {
+        let mut tracker = IntradayAlertTracker::default();
+        let today = "2026-12-15";
+        let key = "CN:sh600519";
+
+        // 启动恢复 / 静默基线标记 Buy，后续从 Neutral 再回 Buy 当日不重复提醒
+        tracker.seed_baseline(today, key, SignalKind::Buy);
+        let sig_buy = sample_live_signal("sh600519", "贵州茅台", SignalKind::Buy, 68.0);
+        assert!(tracker
+            .check_and_record(today, key, Some(SignalKind::Neutral), &sig_buy, 100)
+            .is_none());
+
+        // 另一只股首次有报价（prev_kind = None）同样视为静默基线，不误报
+        let key2 = "CN:sz300750";
+        let sig2 = sample_live_signal("sz300750", "宁德时代", SignalKind::Buy, 65.0);
+        assert!(tracker
+            .check_and_record(today, key2, None, &sig2, 101)
+            .is_none());
+    }
+
+    #[test]
+    fn intraday_alert_tracker_emits_distinct_transitions_and_dedupes_same_day() {
+        let mut tracker = IntradayAlertTracker::default();
+        let today = "2026-12-15";
+        let key = "CN:sh600519";
+
+        // Neutral -> WatchBuy 触发
+        let watch = sample_live_signal("sh600519", "贵州茅台", SignalKind::WatchBuy, 68.0);
+        let ev1 = tracker.check_and_record(today, key, Some(SignalKind::Neutral), &watch, 100);
+        assert!(ev1.is_some());
+        assert_eq!(ev1.unwrap().previous_kind, Some(SignalKind::Neutral));
+
+        // 持续保持 WatchBuy 不重复触发
+        assert!(tracker
+            .check_and_record(today, key, Some(SignalKind::WatchBuy), &watch, 102)
+            .is_none());
+
+        // 升级为 Buy 立即触发
+        let buy = sample_live_signal("sh600519", "贵州茅台", SignalKind::Buy, 68.0);
+        let ev2 = tracker.check_and_record(today, key, Some(SignalKind::WatchBuy), &buy, 110);
+        assert!(ev2.is_some());
+        assert_eq!(ev2.unwrap().signal.kind, SignalKind::Buy);
+
+        // 当日跌回 Neutral 再回到 Buy：同类型去重不刷屏
+        assert!(tracker
+            .check_and_record(today, key, Some(SignalKind::Neutral), &buy, 150)
+            .is_none());
+
+        // 若突然触发 StopLoss（不同且更高危类型），立即触发
+        let stop = sample_live_signal("sh600519", "贵州茅台", SignalKind::StopLoss, 68.0);
+        let ev3 = tracker.check_and_record(today, key, Some(SignalKind::Buy), &stop, 200);
+        assert!(ev3.is_some());
+        assert_eq!(ev3.unwrap().signal.kind, SignalKind::StopLoss);
+
+        // 次日跨天自动归零，Buy 允许再次提醒
+        let tomorrow = "2026-12-16";
+        let ev4 = tracker.check_and_record(tomorrow, key, Some(SignalKind::Neutral), &buy, 900);
+        assert!(ev4.is_some());
+    }
+
+    #[test]
+    fn sort_alert_events_prioritizes_stop_loss_then_buy_sell_watch_and_win_rate() {
+        let mut list = vec![
+            SignalAlertEvent {
+                signal: sample_live_signal("sz000001", "平安银行", SignalKind::WatchBuy, 80.0),
+                previous_kind: Some(SignalKind::Neutral),
+                triggered_at: 1,
+            },
+            SignalAlertEvent {
+                signal: sample_live_signal("sh600519", "贵州茅台", SignalKind::Buy, 65.0),
+                previous_kind: Some(SignalKind::Neutral),
+                triggered_at: 1,
+            },
+            SignalAlertEvent {
+                signal: sample_live_signal("sz300750", "宁德时代", SignalKind::StopLoss, 55.0),
+                previous_kind: Some(SignalKind::Hold),
+                triggered_at: 1,
+            },
+            SignalAlertEvent {
+                signal: sample_live_signal("sz002594", "比亚迪", SignalKind::Buy, 75.0),
+                previous_kind: Some(SignalKind::WatchBuy),
+                triggered_at: 1,
+            },
+            SignalAlertEvent {
+                signal: sample_live_signal("sh601318", "中国平安", SignalKind::Sell, 70.0),
+                previous_kind: Some(SignalKind::Hold),
+                triggered_at: 1,
+            },
+        ];
+
+        StrategyEngine::sort_alert_events(&mut list);
+        let codes: Vec<&str> = list.iter().map(|e| e.signal.code.as_str()).collect();
+        assert_eq!(
+            codes,
+            vec!["sz300750", "sz002594", "sh600519", "sh601318", "sz000001"]
+        );
     }
 }

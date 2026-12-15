@@ -10,12 +10,19 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   LiveSignal,
   MarketRegime,
+  SignalAlertEvent,
   StockPosition,
   StockStrategyProfile,
   StrategyOverviewResponse,
   StrategyProgressEvent,
 } from '@/types';
-import { isActionableSignal } from '@/utils/strategyFormat';
+import type { TickerSignalAlertMode } from '@/utils/prefs';
+import {
+  isActionableSignal,
+  isStrongSignal,
+  matchesSignalAlertMode,
+  signalSortRank,
+} from '@/utils/strategyFormat';
 import { useSyncStore } from './sync';
 
 function symKey(market: string, code: string): string {
@@ -28,6 +35,14 @@ export const useStrategyStore = defineStore('strategy', () => {
   const liveSignals = ref<Map<string, LiveSignal>>(new Map());
   const positions = ref<Map<string, StockPosition>>(new Map());
 
+  /** 盘中新触发的提醒横幅队列（按 `market:code` 去重；展示时按设置页提醒范围过滤）。 */
+  const activeAlerts = ref<Map<string, SignalAlertEvent>>(new Map());
+  /** 尚未被用户点开信号视图或工作台查看的新触发标的（用于角标脉冲）。 */
+  const unreadAlerts = ref<Map<string, SignalAlertEvent>>(new Map());
+  /** 刚触发过且仍处于可操作态的新信号标的（用于切入「买卖点」Tab 时置顶并标注「新」）。 */
+  const recentAlerts = ref<Map<string, SignalAlertEvent>>(new Map());
+  const lastAlertAt = ref(0);
+
   const analyzing = ref(false);
   const progressDone = ref(0);
   const progressTotal = ref(0);
@@ -35,6 +50,7 @@ export const useStrategyStore = defineStore('strategy', () => {
   const error = ref<string | null>(null);
 
   let unlistenSignals: UnlistenFn | null = null;
+  let unlistenTriggered: UnlistenFn | null = null;
   let unlistenProfiles: UnlistenFn | null = null;
   let unlistenProgress: UnlistenFn | null = null;
   let unlistenPositions: UnlistenFn | null = null;
@@ -49,7 +65,7 @@ export const useStrategyStore = defineStore('strategy', () => {
   const strongSignalCount = computed(() => {
     let n = 0;
     for (const s of liveSignals.value.values()) {
-      if (s.kind === 'buy' || s.kind === 'sell' || s.kind === 'stop_loss') n += 1;
+      if (isStrongSignal(s.kind)) n += 1;
     }
     return n;
   });
@@ -61,6 +77,101 @@ export const useStrategyStore = defineStore('strategy', () => {
     }
     return n;
   });
+
+  function sortAlerts(list: SignalAlertEvent[]): SignalAlertEvent[] {
+    return list.sort((a, b) => {
+      const rankDiff = signalSortRank(b.signal.kind) - signalSortRank(a.signal.kind);
+      if (rankDiff !== 0) return rankDiff;
+      if (b.signal.win_rate !== a.signal.win_rate) return b.signal.win_rate - a.signal.win_rate;
+      return b.triggered_at - a.triggered_at;
+    });
+  }
+
+  function getVisibleAlerts(mode: TickerSignalAlertMode): SignalAlertEvent[] {
+    if (mode === 'off') return [];
+    const list: SignalAlertEvent[] = [];
+    for (const ev of activeAlerts.value.values()) {
+      if (matchesSignalAlertMode(ev.signal.kind, mode)) {
+        list.push(ev);
+      }
+    }
+    return sortAlerts(list);
+  }
+
+  function getUnreadAlertKeys(mode: TickerSignalAlertMode): Set<string> {
+    const out = new Set<string>();
+    if (mode === 'off') return out;
+    for (const [key, ev] of unreadAlerts.value.entries()) {
+      if (matchesSignalAlertMode(ev.signal.kind, mode)) {
+        out.add(key);
+      }
+    }
+    return out;
+  }
+
+  function getRecentAlertKeys(mode: TickerSignalAlertMode): Set<string> {
+    const out = new Set<string>();
+    if (mode === 'off') return out;
+    for (const [key, ev] of recentAlerts.value.entries()) {
+      if (matchesSignalAlertMode(ev.signal.kind, mode)) {
+        out.add(key);
+      }
+    }
+    return out;
+  }
+
+  function applyTriggeredAlerts(events: SignalAlertEvent[]) {
+    if (events.length === 0) return;
+    const nextActive = new Map(activeAlerts.value);
+    const nextUnread = new Map(unreadAlerts.value);
+    const nextRecent = new Map(recentAlerts.value);
+    for (const ev of events) {
+      if (!isActionableSignal(ev.signal.kind)) continue;
+      const key = symKey(ev.signal.market, ev.signal.code);
+      nextActive.set(key, ev);
+      nextUnread.set(key, ev);
+      nextRecent.set(key, ev);
+    }
+    activeAlerts.value = nextActive;
+    unreadAlerts.value = nextUnread;
+    recentAlerts.value = nextRecent;
+    lastAlertAt.value = Date.now();
+  }
+
+  function dismissAlerts() {
+    if (activeAlerts.value.size > 0) {
+      activeAlerts.value = new Map();
+    }
+  }
+
+  function markAlertsRead() {
+    if (activeAlerts.value.size > 0) {
+      activeAlerts.value = new Map();
+    }
+    if (unreadAlerts.value.size > 0) {
+      unreadAlerts.value = new Map();
+    }
+  }
+
+  function clearRecentAlerts() {
+    if (recentAlerts.value.size > 0) {
+      recentAlerts.value = new Map();
+    }
+  }
+
+  function markStockAlertRead(code: string, market = 'CN') {
+    const key = symKey(market, code);
+    if (activeAlerts.value.has(key)) {
+      const next = new Map(activeAlerts.value);
+      next.delete(key);
+      activeAlerts.value = next;
+    }
+    if (unreadAlerts.value.has(key)) {
+      const next = new Map(unreadAlerts.value);
+      next.delete(key);
+      unreadAlerts.value = next;
+    }
+  }
 
   function getSignal(code: string, market = 'CN'): LiveSignal | undefined {
     return liveSignals.value.get(symKey(market, code));
@@ -74,12 +185,35 @@ export const useStrategyStore = defineStore('strategy', () => {
     return positions.value.get(symKey(market, code));
   }
 
+  function pruneStaleAlertMap(
+    map: Map<string, SignalAlertEvent>,
+    latestSignals: Map<string, LiveSignal>,
+  ): Map<string, SignalAlertEvent> {
+    if (map.size === 0) return map;
+    let changed = false;
+    const next = new Map<string, SignalAlertEvent>();
+    for (const [key, ev] of map.entries()) {
+      const cur = latestSignals.get(key);
+      if (cur && isActionableSignal(cur.kind)) {
+        // 同步最新价格/理由，保留首次触发时间戳
+        next.set(key, cur !== ev.signal ? { ...ev, signal: cur } : ev);
+        if (cur !== ev.signal) changed = true;
+      } else {
+        changed = true;
+      }
+    }
+    return changed ? next : map;
+  }
+
   function applySignalList(list: LiveSignal[]) {
     const next = new Map<string, LiveSignal>();
     for (const s of list) {
       next.set(symKey(s.market, s.code), s);
     }
     liveSignals.value = next;
+    activeAlerts.value = pruneStaleAlertMap(activeAlerts.value, next);
+    unreadAlerts.value = pruneStaleAlertMap(unreadAlerts.value, next);
+    recentAlerts.value = pruneStaleAlertMap(recentAlerts.value, next);
   }
 
   function applyOverview(res: StrategyOverviewResponse) {
@@ -220,6 +354,11 @@ export const useStrategyStore = defineStore('strategy', () => {
           applySignalList(ev.payload);
         }
       });
+      unlistenTriggered = await listen<SignalAlertEvent[]>('signal-triggered', (ev) => {
+        if (Array.isArray(ev.payload) && ev.payload.length > 0) {
+          applyTriggeredAlerts(ev.payload);
+        }
+      });
       if (full) {
         unlistenProfiles = await listen('strategy-profiles-updated', () => {
           void fetchOverview();
@@ -245,6 +384,8 @@ export const useStrategyStore = defineStore('strategy', () => {
     listening = false;
     unlistenSignals?.();
     unlistenSignals = null;
+    unlistenTriggered?.();
+    unlistenTriggered = null;
     unlistenProfiles?.();
     unlistenProfiles = null;
     unlistenProgress?.();
@@ -260,6 +401,10 @@ export const useStrategyStore = defineStore('strategy', () => {
     benchmarkRegimes,
     liveSignals,
     positions,
+    activeAlerts,
+    unreadAlerts,
+    recentAlerts,
+    lastAlertAt,
     analyzing,
     progressDone,
     progressTotal,
@@ -270,6 +415,14 @@ export const useStrategyStore = defineStore('strategy', () => {
     getSignal,
     getProfile,
     getPosition,
+    getVisibleAlerts,
+    getUnreadAlertKeys,
+    getRecentAlertKeys,
+    applyTriggeredAlerts,
+    dismissAlerts,
+    markAlertsRead,
+    clearRecentAlerts,
+    markStockAlertRead,
     fetchSignals,
     fetchOverview,
     fetchPositions,

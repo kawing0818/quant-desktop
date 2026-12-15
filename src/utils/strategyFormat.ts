@@ -6,12 +6,13 @@ import type {
   ExitReason,
   LiveSignal,
   MarketRegime,
+  SignalAlertEvent,
   SignalKind,
   StockStrategyProfile,
   StrategyId,
   StrategyTradeRecord,
 } from '@/types';
-import type { TickerSignalMode } from './prefs';
+import type { TickerSignalAlertMode, TickerSignalMode } from './prefs';
 import { cnCategory } from './format';
 
 /** 提取首选策略的历史模拟逐笔交易记录（供日 K 标注与策略工作台共用）。 */
@@ -29,6 +30,16 @@ export function isEligibleAShare(code: string, market: string): boolean {
 
 export function isActionableSignal(kind: SignalKind): boolean {
   return kind === 'buy' || kind === 'watch_buy' || kind === 'sell' || kind === 'stop_loss';
+}
+
+export function isStrongSignal(kind: SignalKind): boolean {
+  return kind === 'buy' || kind === 'sell' || kind === 'stop_loss';
+}
+
+export function matchesSignalAlertMode(kind: SignalKind, mode: TickerSignalAlertMode): boolean {
+  if (mode === 'off') return false;
+  if (mode === 'strong') return isStrongSignal(kind);
+  return isActionableSignal(kind);
 }
 
 /** 排序权重（数值越大越靠前）：止损 > 买点 > 卖点 > 临近买点 > 持仓 > 观望。 */
@@ -278,4 +289,286 @@ export const STRATEGY_LOGIC_DOCS: readonly StrategyLogicDoc[] = [
 
 export function getStrategyLogicDoc(id: StrategyId): StrategyLogicDoc {
   return STRATEGY_LOGIC_DOCS.find((d) => d.id === id) ?? STRATEGY_LOGIC_DOCS[0];
+}
+
+// ── 跨分组买卖点汇总、分组圆点与盘中提醒格式化（桌面行情条 / 主界面 / 手机端共用） ──
+
+export type GroupSignalTopTone = 'stop' | 'buy' | 'sell' | 'watch' | null;
+
+export interface GroupSignalSummary {
+  strongCount: number;
+  actionableCount: number;
+  stopCount: number;
+  buyCount: number;
+  sellCount: number;
+  watchCount: number;
+  /** 组内最高优先级信号的视觉色调；无任何可操作信号时为 null。 */
+  topTone: GroupSignalTopTone;
+  /** 悬停提示摘要，如 `1 破位止损 · 2 推荐买点`。 */
+  tooltip: string;
+}
+
+/** 统计一组标的（自动按 `market:code` 去重并过滤非 A 股）的买卖点分布与最高优先级色调。 */
+export function summarizeGroupSignals(
+  stocks: readonly { code: string; market: string }[],
+  getSignal: (code: string, market?: string) => LiveSignal | null | undefined,
+): GroupSignalSummary {
+  const seen = new Set<string>();
+  let stopCount = 0;
+  let buyCount = 0;
+  let sellCount = 0;
+  let watchCount = 0;
+
+  for (const s of stocks) {
+    if (!isEligibleAShare(s.code, s.market)) continue;
+    const key = `${s.market}:${s.code}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const sig = getSignal(s.code, s.market);
+    if (!sig) continue;
+    switch (sig.kind) {
+      case 'stop_loss':
+        stopCount += 1;
+        break;
+      case 'buy':
+        buyCount += 1;
+        break;
+      case 'sell':
+        sellCount += 1;
+        break;
+      case 'watch_buy':
+        watchCount += 1;
+        break;
+    }
+  }
+
+  const strongCount = stopCount + buyCount + sellCount;
+  const actionableCount = strongCount + watchCount;
+  const topTone: GroupSignalTopTone =
+    stopCount > 0
+      ? 'stop'
+      : buyCount > 0
+        ? 'buy'
+        : sellCount > 0
+          ? 'sell'
+          : watchCount > 0
+            ? 'watch'
+            : null;
+
+  const parts: string[] = [];
+  if (stopCount > 0) parts.push(`${stopCount} 破位止损`);
+  if (buyCount > 0) parts.push(`${buyCount} 推荐买点`);
+  if (sellCount > 0) parts.push(`${sellCount} 推荐卖点`);
+  if (watchCount > 0) parts.push(`${watchCount} 临近买点`);
+
+  return {
+    strongCount,
+    actionableCount,
+    stopCount,
+    buyCount,
+    sellCount,
+    watchCount,
+    topTone,
+    tooltip: parts.join(' · '),
+  };
+}
+
+/**
+ * 筛选并排序全部出现可操作买卖点的标的（跨分组按 `market:code` 去重）。
+ *
+ * 排序优先级：
+ * 1. `recentKeys` 中刚刚触发的新信号置顶（同为新信号时仍按风控等级排序）；
+ * 2. 风控/信号等级：止损 > 推荐买点 > 推荐卖点 > 临近买点；
+ * 3. 1 年回测胜率降序 → 综合评分降序。
+ */
+export function sortItemsBySignal<T extends { code: string; market: string }>(
+  items: readonly T[],
+  getSignal: (code: string, market?: string) => LiveSignal | null | undefined,
+  recentKeys?: ReadonlySet<string>,
+): T[] {
+  const seen = new Set<string>();
+  const matched: { item: T; sig: LiveSignal; recent: boolean }[] = [];
+
+  for (const item of items) {
+    if (!isEligibleAShare(item.code, item.market)) continue;
+    const key = `${item.market}:${item.code}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const sig = getSignal(item.code, item.market);
+    if (!sig || !isActionableSignal(sig.kind)) continue;
+    matched.push({
+      item,
+      sig,
+      recent: Boolean(recentKeys?.has(key)),
+    });
+  }
+
+  matched.sort((a, b) => {
+    if (a.recent !== b.recent) return a.recent ? -1 : 1;
+    const rankDiff = signalSortRank(b.sig.kind) - signalSortRank(a.sig.kind);
+    if (rankDiff !== 0) return rankDiff;
+    if (b.sig.win_rate !== a.sig.win_rate) return b.sig.win_rate - a.sig.win_rate;
+    return b.sig.score - a.sig.score;
+  });
+
+  return matched.map((m) => m.item);
+}
+
+export interface SignalAlertBannerDisplay {
+  /** 极简触发标签：`止损` / `新买` / `新卖` / `临买` */
+  badge: string;
+  /** 主展示文案：单只显示标的名，多只显示 `标的名 等N只` */
+  text: string;
+  /** 右侧辅助短文：单只显示策略简标或盈亏，多只显示 `N条` */
+  rightText: string;
+  tone: SignalVisualTone;
+  /** 完整悬停提示（列出全部新触发标的与理由） */
+  title: string;
+  /** 最高优先级的主标信号（用于悬停呼出双图浮窗或点击定位） */
+  primary: LiveSignal;
+  count: number;
+}
+
+function alertBadgeText(kind: SignalKind): string {
+  switch (kind) {
+    case 'stop_loss':
+      return '止损';
+    case 'buy':
+      return '新买';
+    case 'sell':
+      return '新卖';
+    case 'watch_buy':
+      return '临买';
+    default:
+      return '信号';
+  }
+}
+
+/** 格式化盘中提醒条展示信息（220px 桌面行情条与手机端横幅共用）。 */
+export function formatSignalAlertBanner(
+  alerts: readonly SignalAlertEvent[],
+): SignalAlertBannerDisplay | null {
+  if (alerts.length === 0) return null;
+
+  const sorted = [...alerts].sort((a, b) => {
+    const rankDiff = signalSortRank(b.signal.kind) - signalSortRank(a.signal.kind);
+    if (rankDiff !== 0) return rankDiff;
+    if (b.signal.win_rate !== a.signal.win_rate) return b.signal.win_rate - a.signal.win_rate;
+    return b.triggered_at - a.triggered_at;
+  });
+
+  const primary = sorted[0].signal;
+  const tone = signalTone(primary.kind);
+  const badge = alertBadgeText(primary.kind);
+  const count = sorted.length;
+
+  const text = count === 1 ? primary.name : `${primary.name} 等${count}只`;
+
+  let rightText = '';
+  if (count > 1) {
+    rightText = `${count}条`;
+  } else if (primary.has_position && primary.position_pnl_pct != null) {
+    const sign = primary.position_pnl_pct >= 0 ? '+' : '';
+    rightText = `盈${sign}${primary.position_pnl_pct.toFixed(1)}%`;
+  } else if (primary.kind === 'buy' && primary.win_rate > 0) {
+    rightText = `${Math.round(primary.win_rate)}%`;
+  } else if (primary.current_price > 0) {
+    rightText = primary.current_price.toFixed(2);
+  }
+
+  const title = sorted
+    .map(
+      (ev) =>
+        `${ev.signal.name} · ${ev.signal.badge_text || signalKindLabel(ev.signal.kind)}（${ev.signal.reason}）`,
+    )
+    .join('\n');
+
+  return {
+    badge,
+    text,
+    rightText,
+    tone,
+    title,
+    primary,
+    count,
+  };
+}
+
+/** 手机端 HTTP 轮询的盘中提醒去重状态（与 Rust `IntradayAlertTracker` 同口径）。 */
+export interface PolledAlertState {
+  initialized: boolean;
+  date: string;
+  prevKinds: Map<string, SignalKind>;
+  alerted: Set<string>;
+}
+
+export function createPolledAlertState(): PolledAlertState {
+  return {
+    initialized: false,
+    date: '',
+    prevKinds: new Map(),
+    alerted: new Set(),
+  };
+}
+
+export function consumePolledSignalAlerts(
+  state: PolledAlertState,
+  input: {
+    session: string | undefined;
+    today: string;
+    items: readonly { code: string; market: string; signal?: LiveSignal | null }[];
+    mode: TickerSignalAlertMode;
+    nowSec: number;
+  },
+): SignalAlertEvent[] {
+  if (state.date !== input.today) {
+    state.date = input.today;
+    state.alerted.clear();
+  }
+
+  const isTrading =
+    input.session === 'MorningTrade' || input.session === 'AfternoonTrade';
+  const nextKinds = new Map<string, SignalKind>();
+  const alerts: SignalAlertEvent[] = [];
+
+  for (const it of input.items) {
+    if (!isEligibleAShare(it.code, it.market) || !it.signal) continue;
+    const key = `${it.market}:${it.code}`;
+    const sig = it.signal;
+    nextKinds.set(key, sig.kind);
+
+    const dedupeKey = `${key}|${sig.kind}`;
+    const prevKind = state.prevKinds.get(key);
+
+    if (!state.initialized || !isTrading || prevKind === undefined) {
+      if (isActionableSignal(sig.kind)) {
+        state.alerted.add(dedupeKey);
+      }
+      continue;
+    }
+
+    if (prevKind === sig.kind) continue;
+    if (!matchesSignalAlertMode(sig.kind, input.mode)) continue;
+    if (state.alerted.has(dedupeKey)) continue;
+
+    state.alerted.add(dedupeKey);
+    alerts.push({
+      signal: sig,
+      previous_kind: prevKind,
+      triggered_at: input.nowSec,
+    });
+  }
+
+  state.prevKinds = nextKinds;
+  state.initialized = true;
+
+  alerts.sort((a, b) => {
+    const rankDiff = signalSortRank(b.signal.kind) - signalSortRank(a.signal.kind);
+    if (rankDiff !== 0) return rankDiff;
+    return b.signal.win_rate - a.signal.win_rate;
+  });
+
+  return alerts;
 }

@@ -1376,6 +1376,7 @@ pub fn run() {
             commands::window::cancel_hide_ticker_detail,
             commands::window::hide_ticker_detail_now,
             commands::window::get_ticker_detail_target,
+            commands::window::open_strategy_in_main,
             commands::updater::check_update,
             commands::updater::install_update,
             commands::updater::is_trading_session,

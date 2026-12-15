@@ -8,7 +8,7 @@ import { useMarketStore } from '@/stores/market';
 import { useSettingsStore } from '@/stores/settings';
 import { useStrategyStore } from '@/stores/strategy';
 import type { WatchItem } from '@/types';
-import { Inbox, Plus, Upload } from '@lucide/vue';
+import { Inbox, Plus, Upload, Zap } from '@lucide/vue';
 import { formatPrice, formatVolume, formatCode, cnCategory, getQuotePrecision } from '@/utils/format';
 import { columnLabel, type ColumnKey } from '@/utils/prefs';
 import { computeDropTarget, moveItem } from '@/utils/dragSort';
@@ -18,6 +18,8 @@ import {
   isEligibleAShare,
   signalSortRank,
   signalTone,
+  sortItemsBySignal,
+  summarizeGroupSignals,
 } from '@/utils/strategyFormat';
 import AddStockDialog from './AddStockDialog.vue';
 import ImportWatchlistDialog from './ImportWatchlistDialog.vue';
@@ -74,6 +76,45 @@ onMounted(() => {
 });
 
 const selectedRow = ref<WatchItem | null>(null);
+const showSignalsOnly = ref(false);
+
+const allSignalSummary = computed(() =>
+  summarizeGroupSignals(watchlist.items, (code, market) => strategyStore.getSignal(code, market)),
+);
+const unreadAlertKeys = computed(() =>
+  strategyStore.getUnreadAlertKeys(settings.tickerSignalAlertMode),
+);
+const recentAlertKeys = computed(() =>
+  strategyStore.getRecentAlertKeys(settings.tickerSignalAlertMode),
+);
+
+const allSignalItems = computed<WatchItem[]>(() =>
+  sortItemsBySignal(
+    watchlist.items,
+    (code, market) => strategyStore.getSignal(code, market),
+    recentAlertKeys.value,
+  ),
+);
+
+const displayedItems = computed<WatchItem[]>(() =>
+  showSignalsOnly.value ? allSignalItems.value : watchlist.visibleItems,
+);
+
+function toggleSignalsOnly() {
+  const next = !showSignalsOnly.value;
+  showSignalsOnly.value = next;
+  if (next) {
+    strategyStore.markAlertsRead();
+  } else {
+    strategyStore.clearRecentAlerts();
+  }
+}
+
+function exitSignalsOnly() {
+  if (!showSignalsOnly.value) return;
+  showSignalsOnly.value = false;
+  strategyStore.clearRecentAlerts();
+}
 
 // ── 列定义 ──
 // 表格列按设置里的 key 顺序动态拼装。宽度写死而不是自适应：金融数据列需要
@@ -128,6 +169,22 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
             h(MarketTag, { code: row.code, category: cnCategory(row.code) }),
             h('span', { class: 'name-text' }, row.name),
           ];
+          if (showSignalsOnly.value) {
+            const gNames = watchlist.groupsOf(row.id).map((g) => g.name);
+            if (gNames.length > 0) {
+              const label = gNames.length > 1 ? `${gNames[0]}+${gNames.length - 1}` : gNames[0];
+              children.push(
+                h(
+                  'span',
+                  {
+                    class: 'row-group-tag',
+                    title: `所属分组：${gNames.join('、')}`,
+                  },
+                  label,
+                ),
+              );
+            }
+          }
           // 老用户若在已保存列配置里未勾选「买卖信号」列，仍对强信号在名称右侧附一颗紧凑徽章，避免漏看
           if (!settings.watchlistColumns.includes('signal') && isEligibleAShare(row.code, row.market)) {
             const sig = strategyStore.getSignal(row.code, row.market);
@@ -228,6 +285,7 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
           }
           const tone = signalTone(sig.kind);
           const winText = sig.win_rate > 0 ? `${sig.win_rate.toFixed(0)}%` : '';
+          const isNew = recentAlertKeys.value.has(`${row.market}:${row.code}`);
           return h(
             'div',
             {
@@ -235,6 +293,7 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
               title: `${sig.strategy_name} | ${sig.reason}${sig.stop_loss_price ? ` | 止损 ${sig.stop_loss_price.toFixed(2)}` : ''}`,
             },
             [
+              isNew ? h('span', { class: 'sig-new-tag' }, '新') : null,
               h('span', { class: 'sig-pill' }, sig.badge_text),
               winText ? h('span', { class: 'sig-wr tabular-nums' }, winText) : null,
             ],
@@ -412,10 +471,14 @@ const iconStrategy = () => h('svg', { viewBox: '0 0 16 16', width: 14, height: 1
 ]);
 
 const ctxOptions = computed<DropdownOption[]>(() => [
-  { label: '置顶', key: 'top', icon: iconTop, disabled: ctxIndex.value <= 0 },
-  { label: '上移', key: 'up', icon: iconUp, disabled: ctxIndex.value <= 0 },
-  { label: '下移', key: 'down', icon: iconDown, disabled: ctxIndex.value >= watchlist.visibleItems.length - 1 },
-  { type: 'divider', key: 'd1' },
+  ...(showSignalsOnly.value
+    ? []
+    : [
+        { label: '置顶', key: 'top', icon: iconTop, disabled: ctxIndex.value <= 0 },
+        { label: '上移', key: 'up', icon: iconUp, disabled: ctxIndex.value <= 0 },
+        { label: '下移', key: 'down', icon: iconDown, disabled: ctxIndex.value >= watchlist.visibleItems.length - 1 },
+        { type: 'divider' as const, key: 'd1' },
+      ]),
   ...(ctxEligible.value
     ? [
         { label: ctxHasPosition.value ? '编辑持仓成本…' : '设置持仓成本…', key: 'position', icon: iconPosition },
@@ -425,8 +488,8 @@ const ctxOptions = computed<DropdownOption[]>(() => [
     : []),
   { label: '添加到分组', key: 'groups', icon: iconFolder, children: groupOptions.value },
   { type: 'divider', key: 'd2' },
-  // 只剩一个分组时「从本组移除」就是删除，不重复列出（见 isOnlyGroup 注释）
-  ...(isOnlyGroup.value
+  // 跨分组聚合视图不对应单一分组，不提供「从本组移除」；只剩一个分组时也不重复列出
+  ...(showSignalsOnly.value || isOnlyGroup.value
     ? []
     : [{ label: '从本组移除', key: 'remove', icon: iconRemove }]),
   { label: '删除自选', key: 'delete', icon: iconDelete },
@@ -516,7 +579,9 @@ function handleSorterChange(sorter: DataTableSortState | DataTableSortState[] | 
 const dragRowId = ref<number | null>(null);
 const overRowId = ref<number | null>(null);
 const dropAfter = ref(false);
-const canDragRows = computed(() => !isColumnSorted.value && watchlist.visibleItems.length > 1);
+const canDragRows = computed(
+  () => !showSignalsOnly.value && !isColumnSorted.value && watchlist.visibleItems.length > 1,
+);
 
 function onRowDragStart(row: WatchItem, e: DragEvent) {
   if (!canDragRows.value) return;
@@ -565,8 +630,33 @@ defineExpose({ clearSelection: () => { selectedRow.value = null; } });
 <template>
   <div class="watchlist-container">
     <div class="watchlist-header">
-      <GroupTabs />
+      <GroupTabs :signals-filter-active="showSignalsOnly" @select-group="exitSignalsOnly" />
       <div class="header-actions">
+        <button
+          type="button"
+          class="signals-toggle-btn"
+          :class="[
+            `tone-${allSignalSummary.topTone}`,
+            {
+              active: showSignalsOnly,
+              'has-signals': allSignalSummary.actionableCount > 0,
+              'is-unread': unreadAlertKeys.size > 0,
+            },
+          ]"
+          :aria-pressed="showSignalsOnly"
+          :title="
+            allSignalSummary.actionableCount > 0
+              ? `跨分组汇总全部有买卖点信号的自选：${allSignalSummary.tooltip}`
+              : '跨分组汇总买卖点信号（当前暂无信号）'
+          "
+          @click="toggleSignalsOnly"
+        >
+          <Zap :size="13" aria-hidden="true" />
+          <span>买卖点</span>
+          <span v-if="allSignalSummary.actionableCount > 0" class="signals-cnt tabular-nums">{{
+            allSignalSummary.actionableCount
+          }}</span>
+        </button>
         <button
           class="import-btn"
           @click="showImportDialog = true"
@@ -586,10 +676,15 @@ defineExpose({ clearSelection: () => { selectedRow.value = null; } });
       <p class="error-text">{{ watchlist.error }}</p>
       <NButton size="tiny" @click="watchlist.fetchWatchlist()">重试</NButton>
     </div>
-    <div v-else-if="watchlist.visibleItems.length === 0" class="empty-state">
+    <div v-else-if="displayedItems.length === 0" class="empty-state">
       <Inbox class="empty-icon" :size="32" aria-hidden="true" />
+      <template v-if="showSignalsOnly">
+        <p class="empty-text">当前全自选暂无买卖点信号</p>
+        <p class="empty-hint">盘中 A 股触发推荐买点、临近买点、卖点或止损时会自动汇总到这里</p>
+        <NButton size="tiny" @click="exitSignalsOnly">返回当前分组</NButton>
+      </template>
       <!-- 区分「整个自选是空的」与「只是这个分组空」：后者用户会以为数据丢了 -->
-      <template v-if="watchlist.items.length === 0">
+      <template v-else-if="watchlist.items.length === 0">
         <p class="empty-text">暂无自选股票</p>
         <p class="empty-hint">点击「添加自选」搜索并添加股票</p>
       </template>
@@ -602,7 +697,7 @@ defineExpose({ clearSelection: () => { selectedRow.value = null; } });
     <NDataTable
       v-else
       :columns="columns"
-      :data="watchlist.visibleItems"
+      :data="displayedItems"
       :bordered="false"
       :single-line="true"
       size="small"
@@ -708,6 +803,79 @@ defineExpose({ clearSelection: () => { selectedRow.value = null; } });
   cursor: pointer;
   transition: border-color var(--transition-fast), color var(--transition-fast),
     background var(--transition-fast);
+}
+.signals-toggle-btn {
+  --st-color: var(--color-text-secondary);
+  --st-bg: transparent;
+  --st-border: var(--color-border-1);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 9px;
+  height: 28px;
+  border: 1px solid var(--st-border);
+  border-radius: var(--radius-sm);
+  background: var(--st-bg);
+  color: var(--st-color);
+  font-size: var(--text-xs);
+  font-family: var(--font-sans);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
+}
+.signals-toggle-btn:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+.signals-toggle-btn.has-signals.tone-buy {
+  --st-color: var(--color-up);
+  --st-bg: var(--color-up-bg);
+  --st-border: color-mix(in srgb, var(--color-up) 35%, transparent);
+}
+.signals-toggle-btn.has-signals.tone-sell,
+.signals-toggle-btn.has-signals.tone-stop {
+  --st-color: var(--color-down);
+  --st-bg: var(--color-down-bg);
+  --st-border: color-mix(in srgb, var(--color-down) 35%, transparent);
+}
+.signals-toggle-btn.has-signals.tone-watch {
+  --st-color: var(--color-warning);
+  --st-bg: var(--color-warning-bg);
+  --st-border: color-mix(in srgb, var(--color-warning) 35%, transparent);
+}
+.signals-toggle-btn.active {
+  border-color: var(--st-color);
+  box-shadow: inset 0 0 0 1px var(--st-color);
+}
+.signals-toggle-btn.active:not(.has-signals) {
+  --st-color: var(--color-accent);
+  --st-bg: var(--color-accent-dim);
+  --st-border: var(--color-accent);
+}
+.signals-toggle-btn.is-unread {
+  animation: signals-btn-pulse 1.6s ease-in-out infinite;
+}
+.signals-cnt {
+  padding: 0 4px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--st-color) 18%, transparent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 15px;
+}
+@keyframes signals-btn-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--st-color) 45%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-color) 0%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .signals-toggle-btn.is-unread {
+    animation: none;
+  }
 }
 .import-btn:hover {
   border-color: var(--color-accent);
@@ -851,6 +1019,25 @@ defineExpose({ clearSelection: () => { selectedRow.value = null; } });
   font-size: 11px;
   font-weight: var(--font-weight-semibold);
   line-height: 1.35;
+}
+:deep(.sig-new-tag) {
+  flex-shrink: 0;
+  padding: 0 3.5px;
+  border-radius: 3px;
+  background: var(--sig-color);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 14px;
+}
+:deep(.row-group-tag) {
+  flex-shrink: 0;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--color-surface-2);
+  color: var(--color-text-tertiary);
+  font-size: 10px;
+  line-height: 15px;
 }
 :deep(.sig-wr) {
   font-family: var(--font-mono);

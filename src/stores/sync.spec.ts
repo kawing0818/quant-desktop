@@ -209,6 +209,7 @@ describe('sync store', () => {
   it('classifies syncable vs device-local setting keys accurately', () => {
     expect(isSyncableSettingKey('theme')).toBe(true);
     expect(isSyncableSettingKey('index_codes')).toBe(true);
+    expect(isSyncableSettingKey('ticker_signal_alert_mode')).toBe(true);
     expect(isSyncableSettingKey('minute_show_compare_avg5')).toBe(true);
     expect(isSyncableSettingKey('window_x')).toBe(false);
     expect(isSyncableSettingKey('boss_key')).toBe(false);

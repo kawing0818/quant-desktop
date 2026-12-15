@@ -13,6 +13,7 @@ import {
   TICKER_NEARBY_MA_THRESHOLD_PRESETS,
   type TickerChartStyle,
   type TickerNearbyMaMode,
+  type TickerSignalAlertMode,
   type TickerSignalMode,
 } from '@/utils/prefs';
 import SparklinePreview from './SparklinePreview.vue';
@@ -26,7 +27,7 @@ import SettingsRow from './SettingsRow.vue';
 import SegmentedControl from './SegmentedControl.vue';
 import HotkeyInput from './HotkeyInput.vue';
 import { NSwitch } from 'naive-ui';
-import { CircleAlert } from '@lucide/vue';
+import { CircleAlert, X, Zap } from '@lucide/vue';
 
 const settings = useSettingsStore();
 
@@ -46,6 +47,12 @@ const signalModeOptions: { value: TickerSignalMode; label: string }[] = [
   { value: 'off', label: '关闭' },
   { value: 'active', label: '仅买卖点' },
   { value: 'always', label: '始终显示' },
+];
+
+const signalAlertModeOptions: { value: TickerSignalAlertMode; label: string }[] = [
+  { value: 'off', label: '关闭' },
+  { value: 'strong', label: '仅强信号' },
+  { value: 'actionable', label: '含临近买点' },
 ];
 
 type HoverDetailLayoutMode = 'dual' | 'single';
@@ -395,6 +402,18 @@ function rowTone(pct: string): 'up' | 'down' {
         </SettingsRow>
 
         <SettingsRow
+          title="盘中出信号提醒"
+          description="仅在交易时段当 A 股首次触发新买卖点时在行情条顶部弹出内联提醒（悬停看图、点击直达跨分组买卖点汇总）；启动与休市不误报，同日同类信号不重复打扰"
+        >
+          <SegmentedControl
+            :model-value="settings.tickerSignalAlertMode"
+            :options="signalAlertModeOptions"
+            label="盘中出信号提醒范围"
+            @update:model-value="settings.setTickerSignalAlertMode($event)"
+          />
+        </SettingsRow>
+
+        <SettingsRow
           title="悬停显示行情图表"
           description="鼠标悬停在行情条的股票或指数上时，弹出分时/K 线详情浮窗"
         >
@@ -509,6 +528,22 @@ function rowTone(pct: string): 'up' | 'down' {
       <div class="preview-wrap">
         <div class="preview" :class="{ transparent: settings.tickerTransparent }">
           <div class="preview-pill" :class="{ bare: settings.tickerTransparent }">
+            <div
+              v-if="settings.tickerSignalAlertMode !== 'off'"
+              class="preview-alert-banner tabular-nums"
+              :class="{ bare: settings.tickerTransparent }"
+            >
+              <span class="preview-alert-left">
+                <Zap :size="10" class="preview-alert-icon" aria-hidden="true" />
+                <span class="preview-alert-badge">新买</span>
+                <span class="preview-alert-text">贵州茅台</span>
+              </span>
+              <span class="preview-alert-right">
+                <span>买·回踩</span>
+                <X :size="9" class="preview-alert-x" aria-hidden="true" />
+              </span>
+            </div>
+
             <div v-if="settings.tickerShowOverview" class="preview-overview" :class="{ bare: settings.tickerTransparent }">
               <div class="preview-ov-line">
                 <span><span class="ov-muted">两市</span> 1.67万亿</span>
@@ -587,7 +622,14 @@ function rowTone(pct: string): 'up' | 'down' {
             </div>
 
             <div class="preview-group-bar" :class="{ bare: settings.tickerTransparent }">
-              <span class="preview-group-tab active">自选股</span>
+              <span class="preview-signal-tab tabular-nums">
+                <Zap :size="9" aria-hidden="true" />
+                3
+              </span>
+              <span class="preview-group-tab active">
+                自选股
+                <span class="preview-sig-dot" aria-hidden="true" />
+              </span>
               <span class="preview-group-tab">持仓</span>
               <span class="preview-group-count tabular-nums">{{ PREVIEW_ROWS.length }}</span>
             </div>
@@ -747,10 +789,83 @@ function rowTone(pct: string): 'up' | 'down' {
   border-bottom-color: rgba(128, 128, 128, 0.24);
 }
 .preview-group-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   padding: 1px 5px;
   border-radius: 3px;
   font-size: 10px;
   line-height: 14px;
+  color: var(--color-text-tertiary);
+}
+.preview-signal-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--color-up-bg);
+  color: var(--color-up);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 14px;
+}
+.preview-sig-dot {
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 9999px;
+  background: var(--color-up);
+}
+.preview-alert-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-bottom: 4px;
+  padding: 2px 4px 2px 5px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--color-up) 40%, transparent);
+  background: var(--color-up-bg);
+  font-size: 9.5px;
+  line-height: 1.3;
+}
+.preview-alert-banner.bare {
+  background: color-mix(in srgb, var(--color-surface-1) 76%, var(--color-up-bg));
+}
+.preview-alert-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+.preview-alert-icon {
+  color: var(--color-up);
+  flex-shrink: 0;
+}
+.preview-alert-badge {
+  padding: 0 3px;
+  border-radius: 2px;
+  background: var(--color-up);
+  color: #fff;
+  font-size: 8.5px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 13px;
+}
+.preview-alert-text {
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-medium);
+}
+.preview-alert-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--color-up);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: var(--font-weight-semibold);
+}
+.preview-alert-x {
   color: var(--color-text-tertiary);
 }
 .preview-group-tab.active {

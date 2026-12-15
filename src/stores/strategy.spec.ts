@@ -100,6 +100,96 @@ describe('useStrategyStore', () => {
     expect(store.strongSignalCount).toBe(1);
     expect(store.getSignal('sh600519', 'CN')?.badge_text).toBe('买·回踩');
 
+    // 模拟盘中新信号触发事件：支持按提醒模式过滤，并在信号回退观望时自动清理过期提醒
+    handlers.get('signal-triggered')?.({
+      payload: [
+        {
+          signal: {
+            code: 'sh600519',
+            market: 'CN',
+            name: '贵州茅台',
+            kind: 'buy',
+            strategy: 'trend_pullback',
+            strategy_name: '顺势回踩',
+            confidence: 'high',
+            win_rate: 70,
+            oos_win_rate: 66.7,
+            score: 90,
+            current_price: 1500,
+            market_regime: 'bullish',
+            has_position: false,
+            reason: '缩量回踩MA10企稳',
+            badge_text: '买·回踩',
+            updated_at: 1700000001,
+          },
+          previous_kind: 'neutral',
+          triggered_at: 1700000001,
+        },
+        {
+          signal: {
+            code: 'sz300750',
+            market: 'CN',
+            name: '宁德时代',
+            kind: 'watch_buy',
+            strategy: 'volume_breakout',
+            strategy_name: '放量突破',
+            confidence: 'medium',
+            win_rate: 64,
+            oos_win_rate: 58,
+            score: 75,
+            current_price: 268,
+            market_regime: 'bullish',
+            has_position: false,
+            reason: '逼近20日突破位',
+            badge_text: '临买',
+            updated_at: 1700000001,
+          },
+          previous_kind: 'neutral',
+          triggered_at: 1700000001,
+        },
+      ],
+    });
+
+    expect(store.getVisibleAlerts('off')).toHaveLength(0);
+    expect(store.getVisibleAlerts('strong').map((a) => a.signal.code)).toEqual(['sh600519']);
+    expect(store.getVisibleAlerts('actionable').map((a) => a.signal.code)).toEqual(['sh600519', 'sz300750']);
+    expect(store.getUnreadAlertKeys('strong').has('CN:sh600519')).toBe(true);
+    expect(store.getRecentAlertKeys('strong').has('CN:sh600519')).toBe(true);
+
+    store.dismissAlerts();
+    expect(store.getVisibleAlerts('actionable')).toHaveLength(0);
+    // 仅关闭横幅时未读角标与刚触发标记仍保留，直到用户查看
+    expect(store.getUnreadAlertKeys('strong').has('CN:sh600519')).toBe(true);
+
+    store.markAlertsRead();
+    expect(store.getUnreadAlertKeys('strong').size).toBe(0);
+    expect(store.getRecentAlertKeys('strong').has('CN:sh600519')).toBe(true);
+
+    // 信号恢复观望后，过期 recent 自动清理
+    handlers.get('signals-updated')?.({
+      payload: [
+        {
+          code: 'sh600519',
+          market: 'CN',
+          name: '贵州茅台',
+          kind: 'neutral',
+          strategy: 'trend_pullback',
+          strategy_name: '顺势回踩',
+          confidence: 'high',
+          win_rate: 70,
+          oos_win_rate: 66.7,
+          score: 30,
+          current_price: 1490,
+          market_regime: 'bullish',
+          has_position: false,
+          reason: '观望',
+          badge_text: '观望',
+          updated_at: 1700000010,
+        },
+      ],
+    });
+    expect(store.getRecentAlertKeys('strong').size).toBe(0);
+
     // 保存并删除持仓
     await store.savePosition({
       code: 'sh600519',

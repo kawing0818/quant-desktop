@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import type { LiveSignal } from '@/types';
+import type { LiveSignal, SignalAlertEvent } from '@/types';
 import {
   STRATEGY_LOGIC_DOCS,
+  consumePolledSignalAlerts,
+  createPolledAlertState,
+  formatSignalAlertBanner,
   formatTickerSignal,
   getStrategyLogicDoc,
   isActionableSignal,
   isEligibleAShare,
+  isStrongSignal,
+  matchesSignalAlertMode,
   signalSortRank,
+  sortItemsBySignal,
+  summarizeGroupSignals,
 } from './strategyFormat';
 
 function sampleSignal(overrides: Partial<LiveSignal> = {}): LiveSignal {
@@ -111,5 +118,207 @@ describe('STRATEGY_LOGIC_DOCS', () => {
       expect(doc.stopLoss.length).toBeGreaterThan(5);
       expect(doc.takeProfit.length).toBeGreaterThan(5);
     }
+  });
+});
+
+describe('summarizeGroupSignals / sortItemsBySignal / formatSignalAlertBanner', () => {
+  it('按优先级统计分组信号并自动去重与排除 ETF', () => {
+    const signals = new Map<string, LiveSignal>([
+      ['CN:sh600519', sampleSignal({ code: 'sh600519', name: '贵州茅台', kind: 'buy', win_rate: 70 })],
+      ['CN:sz300750', sampleSignal({ code: 'sz300750', name: '宁德时代', kind: 'watch_buy', win_rate: 62 })],
+      ['CN:sz002594', sampleSignal({ code: 'sz002594', name: '比亚迪', kind: 'stop_loss', win_rate: 55 })],
+      ['CN:sh510300', sampleSignal({ code: 'sh510300', name: '沪深300ETF', kind: 'buy', win_rate: 99 })],
+    ]);
+    const getSig = (code: string, market = 'CN') => signals.get(`${market}:${code}`);
+
+    // 重复的 sh600519 只算一次，ETF 自动忽略
+    const sum1 = summarizeGroupSignals(
+      [
+        { code: 'sh600519', market: 'CN' },
+        { code: 'sh600519', market: 'CN' },
+        { code: 'sz300750', market: 'CN' },
+        { code: 'sh510300', market: 'CN' },
+      ],
+      getSig,
+    );
+    expect(sum1.strongCount).toBe(1);
+    expect(sum1.actionableCount).toBe(2);
+    expect(sum1.topTone).toBe('buy');
+    expect(sum1.tooltip).toBe('1 推荐买点 · 1 临近买点');
+
+    // 存在破位止损时最高色调为 stop
+    const sum2 = summarizeGroupSignals(
+      [
+        { code: 'sh600519', market: 'CN' },
+        { code: 'sz002594', market: 'CN' },
+      ],
+      getSig,
+    );
+    expect(sum2.topTone).toBe('stop');
+    expect(sum2.strongCount).toBe(2);
+
+    // 仅临买时色调为 watch，强信号数为 0
+    const sum3 = summarizeGroupSignals([{ code: 'sz300750', market: 'CN' }], getSig);
+    expect(sum3.topTone).toBe('watch');
+    expect(sum3.strongCount).toBe(0);
+    expect(sum3.actionableCount).toBe(1);
+  });
+
+  it('跨分组排序优先置顶刚触发的新信号，再按止损 > 买点 > 卖点 > 临买与胜率排序', () => {
+    const signals = new Map<string, LiveSignal>([
+      ['CN:sh600519', sampleSignal({ code: 'sh600519', name: '贵州茅台', kind: 'buy', win_rate: 72 })],
+      ['CN:sz300750', sampleSignal({ code: 'sz300750', name: '宁德时代', kind: 'stop_loss', win_rate: 55 })],
+      ['CN:sz002594', sampleSignal({ code: 'sz002594', name: '比亚迪', kind: 'watch_buy', win_rate: 80 })],
+      ['CN:sh601318', sampleSignal({ code: 'sh601318', name: '中国平安', kind: 'neutral', win_rate: 90 })],
+    ]);
+    const items = [
+      { code: 'sh601318', market: 'CN' },
+      { code: 'sz002594', market: 'CN' },
+      { code: 'sh600519', market: 'CN' },
+      { code: 'sz300750', market: 'CN' },
+      { code: 'sh600519', market: 'CN' }, // 跨分组重复项
+    ];
+
+    const sortedDefault = sortItemsBySignal(items, (c, m = 'CN') => signals.get(`${m}:${c}`));
+    expect(sortedDefault.map((i) => i.code)).toEqual(['sz300750', 'sh600519', 'sz002594']);
+
+    // sh600519 为刚触发新信号时置顶
+    const sortedWithRecent = sortItemsBySignal(
+      items,
+      (c, m = 'CN') => signals.get(`${m}:${c}`),
+      new Set(['CN:sh600519']),
+    );
+    expect(sortedWithRecent.map((i) => i.code)).toEqual(['sh600519', 'sz300750', 'sz002594']);
+  });
+
+  it('matchesSignalAlertMode 与 formatSignalAlertBanner 正确区分单只/多只与提醒范围', () => {
+    expect(isStrongSignal('buy')).toBe(true);
+    expect(isStrongSignal('stop_loss')).toBe(true);
+    expect(isStrongSignal('watch_buy')).toBe(false);
+
+    expect(matchesSignalAlertMode('buy', 'off')).toBe(false);
+    expect(matchesSignalAlertMode('buy', 'strong')).toBe(true);
+    expect(matchesSignalAlertMode('watch_buy', 'strong')).toBe(false);
+    expect(matchesSignalAlertMode('watch_buy', 'actionable')).toBe(true);
+
+    expect(formatSignalAlertBanner([])).toBeNull();
+
+    const single: SignalAlertEvent[] = [
+      {
+        signal: sampleSignal({ code: 'sh600519', name: '贵州茅台', kind: 'buy', win_rate: 68.4 }),
+        previous_kind: 'neutral',
+        triggered_at: 100,
+      },
+    ];
+    const b1 = formatSignalAlertBanner(single)!;
+    expect(b1.badge).toBe('新买');
+    expect(b1.text).toBe('贵州茅台');
+    expect(b1.rightText).toBe('68%');
+    expect(b1.tone).toBe('buy');
+
+    const multi: SignalAlertEvent[] = [
+      ...single,
+      {
+        signal: sampleSignal({ code: 'sz300750', name: '宁德时代', kind: 'stop_loss', badge_text: '止损' }),
+        previous_kind: 'hold',
+        triggered_at: 101,
+      },
+    ];
+    const b2 = formatSignalAlertBanner(multi)!;
+    expect(b2.badge).toBe('止损');
+    expect(b2.text).toBe('宁德时代 等2只');
+    expect(b2.rightText).toBe('2条');
+    expect(b2.primary.code).toBe('sz300750');
+  });
+});
+
+describe('consumePolledSignalAlerts (手机端轮询防刷屏)', () => {
+  it('首帧建立静默基线，交易时段仅在状态跃迁时触发且当日同类型去重', () => {
+    const state = createPolledAlertState();
+    const today = '2026-12-15';
+
+    // 首帧即使有买点也不误报
+    const r0 = consumePolledSignalAlerts(state, {
+      session: 'MorningTrade',
+      today,
+      mode: 'strong',
+      nowSec: 100,
+      items: [
+        { code: 'sh600519', market: 'CN', signal: sampleSignal({ code: 'sh600519', kind: 'buy' }) },
+        { code: 'sz300750', market: 'CN', signal: sampleSignal({ code: 'sz300750', kind: 'neutral' }) },
+      ],
+    });
+    expect(r0).toHaveLength(0);
+
+    // 非交易时段状态变化不提醒
+    const r1 = consumePolledSignalAlerts(state, {
+      session: 'LunchBreak',
+      today,
+      mode: 'strong',
+      nowSec: 120,
+      items: [
+        { code: 'sh600519', market: 'CN', signal: sampleSignal({ code: 'sh600519', kind: 'buy' }) },
+        { code: 'sz300750', market: 'CN', signal: sampleSignal({ code: 'sz300750', kind: 'watch_buy' }) },
+      ],
+    });
+    expect(r1).toHaveLength(0);
+
+    // 午盘交易时段从 watch_buy 跃迁至 buy 立即触发
+    const r2 = consumePolledSignalAlerts(state, {
+      session: 'AfternoonTrade',
+      today,
+      mode: 'strong',
+      nowSec: 200,
+      items: [
+        { code: 'sh600519', market: 'CN', signal: sampleSignal({ code: 'sh600519', kind: 'buy' }) },
+        { code: 'sz300750', market: 'CN', signal: sampleSignal({ code: 'sz300750', name: '宁德时代', kind: 'buy' }) },
+      ],
+    });
+    expect(r2).toHaveLength(1);
+    expect(r2[0].signal.code).toBe('sz300750');
+    expect(r2[0].previous_kind).toBe('watch_buy');
+
+    // 当日震荡 neutral -> buy 不再重复提醒
+    consumePolledSignalAlerts(state, {
+      session: 'AfternoonTrade',
+      today,
+      mode: 'strong',
+      nowSec: 210,
+      items: [
+        { code: 'sz300750', market: 'CN', signal: sampleSignal({ code: 'sz300750', kind: 'neutral' }) },
+      ],
+    });
+    const r3 = consumePolledSignalAlerts(state, {
+      session: 'AfternoonTrade',
+      today,
+      mode: 'strong',
+      nowSec: 220,
+      items: [
+        { code: 'sz300750', market: 'CN', signal: sampleSignal({ code: 'sz300750', kind: 'buy' }) },
+      ],
+    });
+    expect(r3).toHaveLength(0);
+
+    // 跨天后允许再次提醒
+    const r4 = consumePolledSignalAlerts(state, {
+      session: 'MorningTrade',
+      today: '2026-12-16',
+      mode: 'strong',
+      nowSec: 900,
+      items: [
+        { code: 'sz300750', market: 'CN', signal: sampleSignal({ code: 'sz300750', kind: 'neutral' }) },
+      ],
+    });
+    expect(r4).toHaveLength(0);
+    const r5 = consumePolledSignalAlerts(state, {
+      session: 'MorningTrade',
+      today: '2026-12-16',
+      mode: 'strong',
+      nowSec: 910,
+      items: [
+        { code: 'sz300750', market: 'CN', signal: sampleSignal({ code: 'sz300750', kind: 'buy' }) },
+      ],
+    });
+    expect(r5).toHaveLength(1);
   });
 });

@@ -10,7 +10,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { NConfigProvider, darkTheme, lightTheme } from 'naive-ui';
-import { X } from '@lucide/vue';
+import { Activity, X } from '@lucide/vue';
 
 import type { PeriodType, SubIndicatorType, MainOverlayType, DailyBarSelection } from '@/types';
 import { useSettingsStore } from '@/stores/settings';
@@ -256,6 +256,14 @@ function closeNow() {
   void invoke('hide_ticker_detail_now').catch(() => {});
 }
 
+function openStrategyInMain() {
+  const t = target.value;
+  if (!t || t.kind !== 'stock') return;
+  void invoke('open_strategy_in_main', { code: t.code, market: t.market }).catch((e) => {
+    console.warn('[TickerDetailApp] open_strategy_in_main failed:', e);
+  });
+}
+
 let unlistenTarget: UnlistenFn | null = null;
 let unlistenVis: UnlistenFn | null = null;
 let unlistenSettings: UnlistenFn | null = null;
@@ -453,6 +461,15 @@ onUnmounted(() => {
               <span class="ps-level">目标 {{ hoverSignal.target_price.toFixed(2) }}</span>
             </template>
           </span>
+          <button
+            type="button"
+            class="ps-strategy-btn"
+            title="在主界面打开该股完整 1 年回测与策略详情"
+            @click="openStrategyInMain"
+          >
+            <Activity :size="11" aria-hidden="true" />
+            回测
+          </button>
         </div>
 
         <!-- 双图并排模式：左K线（默认日K，可切周/月/分钟K）+ 右分时 -->
@@ -937,5 +954,27 @@ onUnmounted(() => {
 }
 .ps-level {
   white-space: nowrap;
+}
+.ps-strategy-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--color-border-1);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 10.5px;
+  font-family: var(--font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
+}
+.ps-strategy-btn:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-accent-dim);
 }
 </style>

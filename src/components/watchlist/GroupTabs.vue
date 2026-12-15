@@ -6,14 +6,50 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { NDropdown } from 'naive-ui';
 import { useWatchlistStore } from '@/stores/watchlist';
+import { useStrategyStore } from '@/stores/strategy';
 import { GROUP_NAME_MAX_LEN } from '@/utils/prefs';
 import { computeGroupRemovalImpact, type GroupRemovalImpact } from '@/utils/watchGroups';
 import { computeDropTarget, moveByStep, moveItem } from '@/utils/dragSort';
+import { summarizeGroupSignals, type GroupSignalSummary } from '@/utils/strategyFormat';
 import { ChevronLeft, ChevronRight, Plus } from '@lucide/vue';
 import DeleteGroupDialog from './DeleteGroupDialog.vue';
 import type { WatchGroup, WatchItem } from '@/types';
 
+const props = defineProps<{
+  signalsFilterActive?: boolean;
+}>();
+
+const emit = defineEmits<{
+  selectGroup: [id: number];
+}>();
+
 const watchlist = useWatchlistStore();
+const strategyStore = useStrategyStore();
+
+const groupSignalMap = computed<Map<number, GroupSignalSummary>>(() => {
+  const map = new Map<number, GroupSignalSummary>();
+  for (const g of watchlist.groups) {
+    map.set(
+      g.id,
+      summarizeGroupSignals(
+        watchlist.itemsOfGroup(g.id),
+        (code, market) => strategyStore.getSignal(code, market),
+      ),
+    );
+  }
+  return map;
+});
+
+function groupTabTitle(g: WatchGroup): string {
+  const sum = groupSignalMap.value.get(g.id);
+  const sigPart = sum && sum.actionableCount > 0 ? ` · ${sum.tooltip}` : '';
+  return `${g.name}${sigPart}（拖动调序，双击重命名，右键更多操作）`;
+}
+
+function handleSelectGroup(id: number) {
+  watchlist.activeGroupId = id;
+  emit('selectGroup', id);
+}
 
 /** 正在编辑的标签：重命名某个已有分组，或新建一个。 */
 const editing = ref<{ mode: 'rename'; id: number } | { mode: 'create' } | null>(null);
@@ -431,16 +467,16 @@ watch(
                 class="group-tab"
                 type="button"
                 role="tab"
-                :aria-selected="watchlist.activeGroupId === g.id"
+                :aria-selected="!props.signalsFilterActive && watchlist.activeGroupId === g.id"
                 :draggable="canDragGroups"
                 :class="{
-                  active: watchlist.activeGroupId === g.id,
+                  active: !props.signalsFilterActive && watchlist.activeGroupId === g.id,
                   dragging: dragIndex === i,
                   'drop-before': overIndex === i && !dropAfter,
                   'drop-after': overIndex === i && dropAfter,
                 }"
-                :title="`${g.name}（拖动调序，双击重命名，右键更多操作）`"
-                @click="watchlist.activeGroupId = g.id"
+                :title="groupTabTitle(g)"
+                @click="handleSelectGroup(g.id)"
                 @dblclick="startRename(g)"
                 @contextmenu="handleContextMenu($event, g)"
                 @dragstart="onGroupDragStart(i, $event)"
@@ -449,6 +485,12 @@ watch(
                 @dragend="onGroupDragEnd"
               >
                 {{ g.name }}
+                <span
+                  v-if="(groupSignalMap.get(g.id)?.actionableCount ?? 0) > 0"
+                  class="group-sig-dot"
+                  :class="`tone-${groupSignalMap.get(g.id)!.topTone}`"
+                  aria-hidden="true"
+                />
                 <span class="cnt">{{ g.watch_ids.length }}</span>
               </button>
             </template>
@@ -673,6 +715,22 @@ watch(
 .group-tab.active .cnt {
   background: var(--color-accent-dim);
   color: var(--color-accent);
+}
+.group-sig-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+.group-sig-dot.tone-buy {
+  background: var(--color-up);
+}
+.group-sig-dot.tone-sell,
+.group-sig-dot.tone-stop {
+  background: var(--color-down);
+}
+.group-sig-dot.tone-watch {
+  background: var(--color-warning);
 }
 
 .group-tab.editing {
