@@ -14,10 +14,12 @@ use quant_core::domain::{
     HistoricalMinuteData, IndexQuote, KLineData, MarketOverview, MarketSummary, MinuteData, Quote,
     VolumeCompareData,
 };
+use quant_core::strategy::{is_eligible_a_share, LiveSignal, StockPosition};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::{json_error, AuthUser};
 use crate::state::AppState;
+use crate::strategy_api::{compute_vwap_from_bars, extract_user_positions, sym_key};
 
 // ── Mobile Ticker Feed Types (matches src/mobile/types.ts) ──
 
@@ -46,6 +48,8 @@ pub struct MobileTickerItem {
     pub turnover_delta: Option<f64>,
     pub volume_ratio: Option<f64>,
     pub nearby_ma: Option<MobileNearbyMa>,
+    pub signal: Option<LiveSignal>,
+    pub position: Option<StockPosition>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -57,6 +61,7 @@ pub struct MobileTickerSettings {
     pub ticker_show_overview: bool,
     pub ticker_show_turnover_delta: bool,
     pub ticker_nearby_ma_mode: String,
+    pub ticker_signal_mode: String,
     pub ticker_items_per_page: u32,
     pub ticker_rotate_seconds: u32,
     pub sector_top_n: usize,
@@ -261,6 +266,13 @@ fn parse_user_feed_prefs(payload: Option<&serde_json::Value>) -> ParsedUserFeedP
     }
     .to_string();
 
+    let ticker_signal_mode = match get_str("ticker_signal_mode").as_deref() {
+        Some("off") => "off",
+        Some("always") => "always",
+        _ => "active",
+    }
+    .to_string();
+
     let ticker_nearby_ma_threshold = get_str("ticker_nearby_ma_threshold")
         .and_then(|s| s.parse::<f64>().ok())
         .filter(|v| v.is_finite() && *v > 0.0)
@@ -396,6 +408,7 @@ fn parse_user_feed_prefs(payload: Option<&serde_json::Value>) -> ParsedUserFeedP
             ticker_show_overview,
             ticker_show_turnover_delta,
             ticker_nearby_ma_mode,
+            ticker_signal_mode,
             ticker_items_per_page,
             ticker_rotate_seconds,
             sector_top_n,
@@ -784,6 +797,8 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
                 turnover_delta: None,
                 volume_ratio: None,
                 nearby_ma: None,
+                signal: None,
+                position: None,
             });
         }
     }
@@ -806,6 +821,8 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
             turnover_delta: None,
             volume_ratio: None,
             nearby_ma: None,
+            signal: None,
+            position: None,
         });
     }
 
@@ -853,6 +870,75 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
                     );
                 }
             }
+        }
+    }
+
+    // Strategy live signals + positions for eligible A-shares (non-blocking warmup)
+    let positions = extract_user_positions(payload_val.as_ref());
+    let positions_map: HashMap<String, StockPosition> = positions
+        .into_iter()
+        .map(|p| (sym_key(&p.market, &p.code), p))
+        .collect();
+
+    let a_share_entries: Vec<(String, String, String)> = items
+        .iter()
+        .filter(|it| it.kind == "stock" && is_eligible_a_share(&it.code, &it.market))
+        .map(|it| (it.code.clone(), it.market.clone(), it.name.clone()))
+        .collect();
+
+    if !a_share_entries.is_empty() {
+        state
+            .strategy_engine
+            .ensure_warmup_background(&state, a_share_entries.clone());
+
+        let (market_up, market_down) = overview
+            .as_ref()
+            .map(|o| (o.up, o.down))
+            .or_else(|| {
+                state
+                    .overview_client
+                    .cached_summary(Duration::from_secs(session.overview_interval().max(60)))
+                    .map(|s| (s.up, s.down))
+            })
+            .unwrap_or((0, 0));
+
+        let mut volume_ratios: HashMap<String, f64> = HashMap::new();
+        let mut vwap_map: HashMap<String, f64> = HashMap::new();
+        for it in &items {
+            if it.kind != "stock" {
+                continue;
+            }
+            let sk = sym_key(&it.market, &it.code);
+            if let Some(vr) = it.volume_ratio {
+                volume_ratios.insert(sk.clone(), vr);
+            }
+            let ik = format!("intraday:{}:{}", it.market, it.code);
+            if let Some(bars) = state.market_cache.get::<Vec<MinuteData>>(&ik) {
+                if let Some(v) = compute_vwap_from_bars(&bars) {
+                    vwap_map.insert(sk, v);
+                }
+            }
+        }
+
+        let live_signals = state.strategy_engine.evaluate_live_signals_for_user(
+            user.user_id,
+            &a_share_entries,
+            &quote_map,
+            &positions_map,
+            market_up,
+            market_down,
+            &volume_ratios,
+            &vwap_map,
+            false,
+        );
+
+        for it in &mut items {
+            if it.kind != "stock" {
+                continue;
+            }
+            let sk = sym_key(&it.market, &it.code);
+            it.signal = live_signals.get(&sk).cloned();
+            it.position = positions_map.get(&sk).cloned();
         }
     }
 

@@ -3,6 +3,9 @@ import type {
   AuthLoginResponse,
   AuthRefreshResponse,
   AuthUser,
+  MobilePositionMutateResponse,
+  MobileStockStrategyDetail,
+  MobileStrategyBundle,
   MobileTickerFeed,
 } from './types';
 
@@ -458,6 +461,71 @@ export class MobileApiClient {
     return this.requestAuth<HistoricalMinuteData | null>(`/api/market/hist-minute?${qs}`, {
       method: 'GET',
       signal,
+    });
+  }
+
+  fetchStrategyOverview(signal?: AbortSignal): Promise<MobileStrategyBundle> {
+    return this.requestAuth<MobileStrategyBundle>('/api/strategy/overview', {
+      method: 'GET',
+      signal,
+    });
+  }
+
+  refreshStrategy(
+    code?: string,
+    market?: string,
+    signal?: AbortSignal,
+  ): Promise<MobileStrategyBundle> {
+    const body = code ? JSON.stringify({ code, market: market ?? 'CN' }) : JSON.stringify({});
+    return this.requestAuth<MobileStrategyBundle>('/api/strategy/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      signal,
+    });
+  }
+
+  fetchStockStrategyDetail(
+    code: string,
+    market = 'CN',
+    name?: string,
+    signal?: AbortSignal,
+  ): Promise<MobileStockStrategyDetail> {
+    const params: Record<string, string> = { code, market };
+    if (name) params.name = name;
+    const qs = new URLSearchParams(params).toString();
+    return this.requestAuth<MobileStockStrategyDetail>(`/api/strategy/detail?${qs}`, {
+      method: 'GET',
+      signal,
+    });
+  }
+
+  upsertPosition(payload: {
+    code: string;
+    market: string;
+    costPrice: number;
+    quantity?: number | null;
+    stopLossPct?: number | null;
+    takeProfitPct?: number | null;
+  }): Promise<MobilePositionMutateResponse> {
+    return this.requestAuth<MobilePositionMutateResponse>('/api/strategy/position', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        code: payload.code,
+        market: payload.market,
+        cost_price: payload.costPrice,
+        quantity: payload.quantity ?? null,
+        stop_loss_pct: payload.stopLossPct ?? null,
+        take_profit_pct: payload.takeProfitPct ?? null,
+      }),
+    });
+  }
+
+  deletePosition(code: string, market = 'CN'): Promise<MobilePositionMutateResponse> {
+    const qs = new URLSearchParams({ code, market }).toString();
+    return this.requestAuth<MobilePositionMutateResponse>(`/api/strategy/position?${qs}`, {
+      method: 'DELETE',
     });
   }
 }

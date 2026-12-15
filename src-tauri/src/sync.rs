@@ -69,11 +69,26 @@ pub struct SyncWatchlist {
     pub groups: Vec<SyncWatchGroup>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SyncPosition {
+    pub code: String,
+    pub market: String,
+    pub cost_price: f64,
+    #[serde(default)]
+    pub quantity: Option<f64>,
+    #[serde(default)]
+    pub stop_loss_pct: Option<f64>,
+    #[serde(default)]
+    pub take_profit_pct: Option<f64>,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
 /// Cloud sync snapshot payload.
 ///
-/// JSON layout matches `server/src/market_api.rs` (`/watchlist/items` + `/settings`)
+/// JSON layout matches `server/src/market_api.rs` (`/watchlist/items` + `/settings` + `/positions`)
 /// and `server/src/archiver.rs` (`/watchlist/items`).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SyncPayload {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
@@ -81,6 +96,9 @@ pub struct SyncPayload {
     pub watchlist: SyncWatchlist,
     #[serde(default)]
     pub settings: HashMap<String, String>,
+    /// 个股持仓成本与止盈止损配置（旧版快照缺此字段时为 `None`，拉取时不覆盖本地持仓）。
+    #[serde(default)]
+    pub positions: Option<Vec<SyncPosition>>,
 }
 
 /// Normalize and validate a sync server base URL (must be `http://` or `https://`).
@@ -189,10 +207,34 @@ pub fn export_sync_payload(db: &Database) -> Result<SyncPayload, String> {
             }
         }
 
+        let positions: Vec<SyncPosition> = {
+            let mut stmt = conn.prepare(
+                "SELECT code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, updated_at
+                 FROM positions ORDER BY market ASC, code ASC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(SyncPosition {
+                    code: row.get(0)?,
+                    market: row.get(1)?,
+                    cost_price: row.get(2)?,
+                    quantity: row.get(3)?,
+                    stop_loss_pct: row.get(4)?,
+                    take_profit_pct: row.get(5)?,
+                    updated_at: row.get(6)?,
+                })
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        };
+
         Ok(SyncPayload {
             schema_version: 1,
             watchlist: SyncWatchlist { items, groups },
             settings,
+            positions: Some(positions),
         })
     })
     .map_err(|e| format!("导出本地同步数据失败: {}", e))
@@ -318,6 +360,41 @@ pub fn apply_sync_payload(
                     params![key, val],
                 )?;
                 applied_settings.push((key.to_string(), val.clone()));
+            }
+        }
+
+        // Apply synced stock positions only when the snapshot carries the `positions` field.
+        if let Some(ref positions) = payload.positions {
+            tx.execute("DELETE FROM positions", [])?;
+            for pos in positions {
+                let code = pos.code.trim();
+                if code.is_empty() || !pos.cost_price.is_finite() || pos.cost_price <= 0.0 {
+                    continue;
+                }
+                let market = if pos.market.trim().is_empty() {
+                    "CN"
+                } else {
+                    pos.market.trim()
+                };
+                let updated = if pos.updated_at.trim().is_empty() {
+                    now.as_str()
+                } else {
+                    pos.updated_at.trim()
+                };
+                tx.execute(
+                    "INSERT OR REPLACE INTO positions
+                     (code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        code,
+                        market,
+                        pos.cost_price,
+                        pos.quantity,
+                        pos.stop_loss_pct,
+                        pos.take_profit_pct,
+                        updated,
+                    ],
+                )?;
             }
         }
 
@@ -735,6 +812,19 @@ mod tests {
             .reorder_watch_groups(&[tech_group.id, default_gid])
             .unwrap();
 
+        // Syncable stock position on source
+        src_db
+            .upsert_position(&quant_core::strategy::StockPosition {
+                code: "sh600519".to_string(),
+                market: "CN".to_string(),
+                cost_price: 1480.5,
+                quantity: Some(200.0),
+                stop_loss_pct: Some(5.0),
+                take_profit_pct: Some(12.0),
+                updated_at: "2026-12-14T15:00:00".to_string(),
+            })
+            .unwrap();
+
         // Cross-device settings + device-local settings on source
         src_db.set_setting(keys::THEME, "dark").unwrap();
         src_db.set_setting(keys::COLOR_SCHEME, "us").unwrap();
@@ -804,6 +894,19 @@ mod tests {
         assert!(!dst_pingan.ticker_enabled);
         assert!(dst_catl.ticker_enabled);
         assert!(dst_catl.ticker_order < dst_maotai.ticker_order);
+
+        // Verify synced positions transferred intact
+        let dst_positions = dst_db.get_all_positions().unwrap();
+        assert_eq!(dst_positions.len(), 1);
+        assert_eq!(dst_positions[0].code, "sh600519");
+        assert!((dst_positions[0].cost_price - 1480.5).abs() < 1e-6);
+        assert_eq!(dst_positions[0].stop_loss_pct, Some(5.0));
+
+        // Legacy snapshot without `positions` key preserves local positions
+        let mut legacy = payload.clone();
+        legacy.positions = None;
+        apply_sync_payload(&dst_db, &legacy).unwrap();
+        assert_eq!(dst_db.get_all_positions().unwrap().len(), 1);
 
         // Verify synced settings updated
         assert_eq!(dst_db.get_setting(keys::THEME).unwrap().as_deref(), Some("dark"));

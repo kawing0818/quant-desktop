@@ -4,13 +4,14 @@ mod config;
 mod db;
 mod market_api;
 mod state;
+mod strategy_api;
 mod sync_api;
 
 use std::path::Path;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
@@ -64,6 +65,14 @@ pub fn build_router(state: AppState, static_dir: &Path) -> Router {
         .route(
             "/api/market/hist-minute",
             get(market_api::market_hist_minute),
+        )
+        // A-share Strategy Backtest, Live Signals & Positions
+        .route("/api/strategy/overview", get(strategy_api::strategy_overview))
+        .route("/api/strategy/refresh", post(strategy_api::strategy_refresh))
+        .route("/api/strategy/detail", get(strategy_api::strategy_detail))
+        .route(
+            "/api/strategy/position",
+            put(strategy_api::upsert_position).delete(strategy_api::delete_position),
         )
         .fallback_service(static_service)
         .layer(cors)
@@ -456,5 +465,166 @@ mod tests {
         assert_eq!(json["source"], "archive");
         assert_eq!(json["date"], "2026-12-01");
         assert_eq!(json["bars"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn strategy_position_crud_updates_sync_snapshot_and_rejects_etf() {
+        let (app, _) = test_app(true);
+
+        let reg_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/auth/register")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"username": "dave", "password": "password123"})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let token = read_json(reg_res).await["access_token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Seed initial sync snapshot with watchlist & settings
+        let put_init = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/sync/snapshot")
+                    .header("authorization", format!("Bearer {}", token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "base_version": 0,
+                            "payload": {
+                                "schema_version": 1,
+                                "watchlist": {
+                                    "items": [{"code": "sh600519", "market": "CN", "name": "贵州茅台", "ticker_enabled": true, "ticker_order": 0}],
+                                    "groups": []
+                                },
+                                "settings": {"theme": "dark", "ticker_signal_mode": "active"}
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put_init.status(), StatusCode::OK);
+
+        // ETF position must be rejected with 400
+        let bad_etf = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/strategy/position")
+                    .header("authorization", format!("Bearer {}", token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "code": "sh510300",
+                            "market": "CN",
+                            "cost_price": 3.85
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_etf.status(), StatusCode::BAD_REQUEST);
+
+        // Valid A-share position upserts cleanly & bumps snapshot version to 2
+        let ok_pos = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/strategy/position")
+                    .header("authorization", format!("Bearer {}", token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "code": "sh600519",
+                            "market": "CN",
+                            "cost_price": 1500.0,
+                            "quantity": 100.0,
+                            "stop_loss_pct": 5.0
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_pos.status(), StatusCode::OK);
+        let ok_json = read_json(ok_pos).await;
+        assert_eq!(ok_json["version"], 2);
+        assert_eq!(ok_json["position"]["code"], "sh600519");
+
+        // Sync snapshot preserves watchlist & settings AND contains the new position
+        let snap = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/sync/snapshot")
+                    .header("authorization", format!("Bearer {}", token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let snap_json = read_json(snap).await;
+        assert_eq!(snap_json["version"], 2);
+        assert_eq!(snap_json["payload"]["settings"]["theme"], "dark");
+        assert_eq!(
+            snap_json["payload"]["watchlist"]["items"][0]["code"],
+            "sh600519"
+        );
+        assert_eq!(
+            snap_json["payload"]["positions"][0]["cost_price"],
+            1500.0
+        );
+
+        // Delete position bumps snapshot version to 3 and clears positions array
+        let del_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/api/strategy/position?code=sh600519&market=CN")
+                    .header("authorization", format!("Bearer {}", token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_res.status(), StatusCode::OK);
+        assert_eq!(read_json(del_res).await["version"], 3);
+
+        // ETF detail endpoint immediately returns null profile without hitting network
+        let etf_detail = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/strategy/detail?code=sh510300&market=CN")
+                    .header("authorization", format!("Bearer {}", token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(etf_detail.status(), StatusCode::OK);
+        let etf_json = read_json(etf_detail).await;
+        assert!(etf_json["profile"].is_null());
+        assert!(etf_json["signal"].is_null());
     }
 }

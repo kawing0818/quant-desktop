@@ -870,12 +870,34 @@ impl StrategyEngine {
         }
         Ok(self.get_stock_detail(code, market))
     }
+    /// 从 SQLite 重新加载全部持仓（供云端拉取同步快照后刷新内存并重算实时信号）。
+    pub fn reload_positions(&self, app_handle: &AppHandle) {
+        let positions = self.db.get_all_positions().unwrap_or_default();
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.positions.clear();
+            for pos in positions {
+                st.positions.insert(Self::sym_key(&pos.market, &pos.code), pos);
+            }
+        }
+        emit_or_warn(app_handle, "positions-changed", ());
+        if let Some(signals) = self.evaluate_all_in_memory(true) {
+            emit_or_warn(app_handle, "signals-updated", &signals);
+        }
+    }
 }
 
 /// 供自选增删/导入/同步命令调用的安全通知入口：清理已删标的信号并为新增 A 股补跑回测。
 pub fn notify_watchlist_changed(app_handle: &AppHandle) {
     if let Some(engine) = app_handle.try_state::<Arc<StrategyEngine>>() {
         engine.inner().clone().on_watchlist_changed(app_handle.clone());
+    }
+}
+
+/// 供云同步拉取快照后重载持仓与实时信号的安全通知入口。
+pub fn notify_positions_reloaded(app_handle: &AppHandle) {
+    if let Some(engine) = app_handle.try_state::<Arc<StrategyEngine>>() {
+        engine.inner().reload_positions(app_handle);
     }
 }
 

@@ -6,7 +6,8 @@ use chrono::Utc;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
-use quant_core::domain::{HistoricalMinuteData, MinuteData};
+use quant_core::domain::{HistoricalMinuteData, KLineData, MinuteData};
+use quant_core::strategy::{StockPosition, StockStrategyProfile};
 use rusqlite::{params, Connection, OptionalExtension, Result as SqliteResult};
 
 #[derive(Debug, Clone)]
@@ -102,6 +103,23 @@ impl ServerDb {
                  bars_zlib    BLOB NOT NULL,
                  created_at   TEXT NOT NULL,
                  PRIMARY KEY (symbol, trade_date, interval_min)
+             );
+
+             CREATE TABLE IF NOT EXISTS strategy_daily_kline_cache (
+                 code            TEXT NOT NULL,
+                 market          TEXT NOT NULL DEFAULT 'CN',
+                 bars_json       TEXT NOT NULL,
+                 last_bar_date   TEXT NOT NULL,
+                 updated_at      TEXT NOT NULL,
+                 PRIMARY KEY (code, market)
+             );
+
+             CREATE TABLE IF NOT EXISTS strategy_profiles_cache (
+                 code            TEXT NOT NULL,
+                 market          TEXT NOT NULL DEFAULT 'CN',
+                 payload_json    TEXT NOT NULL,
+                 updated_at      TEXT NOT NULL,
+                 PRIMARY KEY (code, market)
              );",
         )?;
         Ok(Self {
@@ -397,5 +415,180 @@ impl ServerDb {
             ],
         )?;
         Ok(())
+    }
+
+    // ── Strategy Daily K-line & Profile Shared Cache ──
+
+    pub fn get_all_strategy_daily_klines(&self) -> SqliteResult<Vec<(String, String, Vec<KLineData>, String)>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare(
+            "SELECT code, market, bars_json, updated_at FROM strategy_daily_kline_cache",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (code, market, json, updated_at) = row?;
+            if let Ok(bars) = serde_json::from_str::<Vec<KLineData>>(&json) {
+                if !bars.is_empty() {
+                    out.push((code, market, bars, updated_at));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_strategy_daily_kline(
+        &self,
+        code: &str,
+        market: &str,
+        bars: &[KLineData],
+        updated_day_bj: &str,
+    ) -> SqliteResult<()> {
+        let Ok(bars_json) = serde_json::to_string(bars) else {
+            return Ok(());
+        };
+        let last_bar_date = bars
+            .last()
+            .map(|b| quant_core::strategy::day_key(&b.date).to_string())
+            .unwrap_or_default();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "INSERT OR REPLACE INTO strategy_daily_kline_cache
+             (code, market, bars_json, last_bar_date, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![code, market, bars_json, last_bar_date, updated_day_bj],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_all_strategy_profiles(&self) -> SqliteResult<Vec<(StockStrategyProfile, String)>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare(
+            "SELECT payload_json, updated_at FROM strategy_profiles_cache",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (json, updated_at) = row?;
+            if let Ok(profile) = serde_json::from_str::<StockStrategyProfile>(&json) {
+                out.push((profile, updated_at));
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_strategy_profile(
+        &self,
+        profile: &StockStrategyProfile,
+        updated_day_bj: &str,
+    ) -> SqliteResult<()> {
+        let Ok(json) = serde_json::to_string(profile) else {
+            return Ok(());
+        };
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "INSERT OR REPLACE INTO strategy_profiles_cache
+             (code, market, payload_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![profile.code, profile.market, json, updated_day_bj],
+        )?;
+        Ok(())
+    }
+
+    /// Atomically upsert or remove a stock position inside `user_sync_state.payload_json`
+    /// and increment `version` so desktop auto-sync pulls mobile edits seamlessly.
+    pub fn mutate_user_position(
+        &self,
+        user_id: i64,
+        code: &str,
+        market: &str,
+        upsert: Option<StockPosition>,
+    ) -> SqliteResult<(i64, Vec<StockPosition>)> {
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction()?;
+
+        let current: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT version, payload_json FROM user_sync_state WHERE user_id = ?1",
+                params![user_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+
+        let (current_version, mut payload_val) = match current {
+            Some((v, raw)) => {
+                let parsed = serde_json::from_str::<serde_json::Value>(&raw).unwrap_or_else(|_| {
+                    serde_json::json!({
+                        "schema_version": 1,
+                        "watchlist": { "items": [], "groups": [] },
+                        "settings": {},
+                        "positions": []
+                    })
+                });
+                (v, parsed)
+            }
+            None => (
+                0,
+                serde_json::json!({
+                    "schema_version": 1,
+                    "watchlist": { "items": [], "groups": [] },
+                    "settings": {},
+                    "positions": []
+                }),
+            ),
+        };
+
+        if !payload_val.is_object() {
+            payload_val = serde_json::json!({
+                "schema_version": 1,
+                "watchlist": { "items": [], "groups": [] },
+                "settings": {},
+                "positions": []
+            });
+        }
+
+        let mut positions: Vec<StockPosition> = payload_val
+            .get("positions")
+            .and_then(|v| serde_json::from_value::<Vec<StockPosition>>(v.clone()).ok())
+            .unwrap_or_default();
+
+        positions.retain(|p| !(p.code == code && p.market.eq_ignore_ascii_case(market)));
+        if let Some(pos) = upsert {
+            positions.push(pos);
+        }
+        positions.sort_by(|a, b| a.market.cmp(&b.market).then_with(|| a.code.cmp(&b.code)));
+
+        if let Some(obj) = payload_val.as_object_mut() {
+            obj.insert(
+                "positions".to_string(),
+                serde_json::to_value(&positions).unwrap_or_else(|_| serde_json::json!([])),
+            );
+        }
+
+        let payload_json = serde_json::to_string(&payload_val).unwrap_or_else(|_| "{}".to_string());
+        let new_version = current_version + 1;
+        let now = Utc::now().to_rfc3339();
+
+        tx.execute(
+            "INSERT INTO user_sync_state (user_id, version, payload_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(user_id) DO UPDATE SET
+               version = excluded.version,
+               payload_json = excluded.payload_json,
+               updated_at = excluded.updated_at",
+            params![user_id, new_version, payload_json, now],
+        )?;
+
+        tx.commit()?;
+        Ok((new_version, positions))
     }
 }

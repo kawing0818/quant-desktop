@@ -11,6 +11,7 @@ use quant_core::datasource::volume_compare::VolumeCompareClient;
 use quant_core::datasource::DataSourceManager;
 
 use crate::db::ServerDb;
+use crate::strategy_api::ServerStrategyEngine;
 
 /// Simple in-memory TTL cache for market proxy endpoints.
 pub struct MarketCache {
@@ -65,6 +66,7 @@ pub struct AppState {
     pub volume_compare_client: Arc<VolumeCompareClient>,
     pub leading_client: Arc<IndexLeadingClient>,
     pub market_cache: Arc<MarketCache>,
+    pub strategy_engine: Arc<ServerStrategyEngine>,
 }
 
 impl AppState {
@@ -77,6 +79,7 @@ impl AppState {
         let mut ds_manager = DataSourceManager::new();
         ds_manager.register(Box::new(TencentAdapter::new()));
         ds_manager.register(Box::new(SinaAdapter::new()));
+        let strategy_engine = Arc::new(ServerStrategyEngine::new(Arc::clone(&db)));
 
         Self {
             db,
@@ -88,6 +91,7 @@ impl AppState {
             volume_compare_client: Arc::new(VolumeCompareClient::new()),
             leading_client: Arc::new(IndexLeadingClient::new()),
             market_cache: Arc::new(MarketCache::new()),
+            strategy_engine,
         }
     }
 }

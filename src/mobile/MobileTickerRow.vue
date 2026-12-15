@@ -27,8 +27,9 @@ import {
   withLiveTail,
   type SparklinePalette,
 } from '@/utils/tickerSparkline';
-import type { TickerChartStyle } from '@/utils/prefs';
+import type { TickerChartStyle, TickerSignalMode } from '@/utils/prefs';
 import { DAILY_MA_PERIODS } from '@/utils/nearbyMa';
+import { formatTickerSignal } from '@/utils/strategyFormat';
 import { getCachedSparkline, loadSparkline } from './sparklineCache';
 import type { MarketSession, MobileTickerItem } from './types';
 
@@ -39,6 +40,7 @@ const props = defineProps<{
   sparklineStyle: TickerChartStyle;
   showTurnoverDelta: boolean;
   nearbyMaMode: 'off' | 'nearby' | 'always';
+  signalMode?: TickerSignalMode;
   themeKey: string;
 }>();
 
@@ -95,6 +97,11 @@ const turnoverDeltaClass = computed(() => {
   const d = props.item.turnover_delta;
   if (d == null || Math.abs(d) < 1e4) return 'flat';
   return d > 0 ? 'up' : 'down';
+});
+
+const signalDisplay = computed(() => {
+  if (props.item.kind !== 'stock') return null;
+  return formatTickerSignal(props.item.signal, props.signalMode ?? 'active');
 });
 
 /**
@@ -240,6 +247,7 @@ watch(
     class="ticker-row"
     :class="{
       'with-ma': Boolean(nearbyMa),
+      'with-signal': Boolean(signalDisplay),
       'with-chart': showSparkline,
       'with-delta': showTurnoverDelta,
     }"
@@ -303,6 +311,20 @@ watch(
           </span>
         </div>
       </template>
+    </div>
+
+    <!-- 桌面行情条同款「A 股波段实时买卖信号」副行 -->
+    <div
+      v-if="signalDisplay"
+      class="ticker-signal-row tabular-nums"
+      :class="[`sig-${signalDisplay.tone}`, { 'sig-strong': signalDisplay.strong }]"
+      :title="signalDisplay.title"
+    >
+      <span class="sig-left">
+        <span class="sig-badge">{{ signalDisplay.badge }}</span>
+        <span v-if="signalDisplay.meta" class="sig-meta">{{ signalDisplay.meta }}</span>
+      </span>
+      <span v-if="signalDisplay.rightText" class="sig-right">{{ signalDisplay.rightText }}</span>
     </div>
 
     <!-- 桌面行情条同款「最近日线均线」副行：左侧本色竖条+名称+均线价，右侧正红负绿+上/下边框 -->
@@ -499,6 +521,73 @@ watch(
   min-width: 54px;
   text-align: right;
   white-space: nowrap;
+}
+
+/* ── A 股波段策略买卖信号副行（与桌面 TickerBar.vue 同口径） ── */
+.ticker-signal-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 1px 0 0;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.sig-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.sig-badge {
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 10.5px;
+  font-weight: var(--font-weight-semibold);
+  font-family: var(--font-sans);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+}
+.sig-meta {
+  font-size: 10.5px;
+  color: var(--color-text-tertiary);
+}
+.sig-right {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+.ticker-signal-row.sig-buy .sig-badge {
+  background: var(--color-up-bg);
+  color: var(--color-up);
+}
+.ticker-signal-row.sig-buy.sig-strong .sig-badge {
+  background: var(--color-up);
+  color: #ffffff;
+}
+.ticker-signal-row.sig-buy .sig-right {
+  color: var(--color-up);
+}
+.ticker-signal-row.sig-watch .sig-badge {
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+}
+.ticker-signal-row.sig-sell .sig-badge {
+  background: var(--color-down-bg);
+  color: var(--color-down);
+}
+.ticker-signal-row.sig-sell.sig-strong .sig-badge {
+  background: var(--color-down);
+  color: #ffffff;
+}
+.ticker-signal-row.sig-sell .sig-right {
+  color: var(--color-down);
+}
+.ticker-signal-row.sig-hold .sig-badge {
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
 }
 
 /* ── 最近日线均线副行（与桌面 TickerBar.vue 一致：左侧均线本色+价位，右侧正红负绿+上/下边框，无底纹） ── */

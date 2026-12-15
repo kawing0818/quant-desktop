@@ -5,9 +5,12 @@ import {
   LogOut,
   RefreshCw,
   Server,
+  TrendingUp,
 } from '@lucide/vue';
+import type { PeriodType } from '@/types';
 import { ApiError, mobileApi, STORAGE_KEYS } from './api';
 import { formatIndexCode } from '@/utils/format';
+import { isActionableSignal } from '@/utils/strategyFormat';
 import { syncMobileChartSettings } from './mobileSettingsStore';
 import { createVisibilityPoller, type VisibilityPoller } from './polling';
 import { clearSparklineCache } from './sparklineCache';
@@ -15,6 +18,7 @@ import { resolveNavigableItems } from './detailSwipe';
 import MobileDetailDrawer from './MobileDetailDrawer.vue';
 import MobileOverviewDrawer from './MobileOverviewDrawer.vue';
 import MobileOverviewStrip from './MobileOverviewStrip.vue';
+import MobileStrategyDrawer from './MobileStrategyDrawer.vue';
 import MobileTickerRow from './MobileTickerRow.vue';
 import type {
   MarketSession,
@@ -32,6 +36,7 @@ const DEFAULT_SETTINGS: MobileTickerSettings = {
   ticker_show_overview: true,
   ticker_show_turnover_delta: false,
   ticker_nearby_ma_mode: 'off',
+  ticker_signal_mode: 'active',
   ticker_items_per_page: 2,
   ticker_rotate_seconds: 3,
   minute_show_nearby_ma: true,
@@ -56,7 +61,29 @@ const feedLoading = ref(false);
 const feedError = ref('');
 const lastUpdatedAt = ref<number | null>(null);
 const selectedKey = ref<string | null>(null);
+const detailInitialPeriod = ref<PeriodType>('minute');
 const overviewDrawerOpen = ref(false);
+const strategyDrawerOpen = ref(false);
+
+const actionableSignalCount = computed(() => {
+  let n = 0;
+  for (const it of feed.value?.items ?? []) {
+    if (it.kind === 'stock' && it.signal && isActionableSignal(it.signal.kind)) {
+      n += 1;
+    }
+  }
+  return n;
+});
+
+function openDetail(key: string, period: PeriodType = 'minute') {
+  detailInitialPeriod.value = period;
+  selectedKey.value = key;
+}
+
+function openChartFromStrategy(key: string) {
+  strategyDrawerOpen.value = false;
+  openDetail(key, 'daily');
+}
 
 // ── Theme & Color Scheme Sync ──
 const systemDark = ref(
@@ -342,6 +369,7 @@ async function handleLogout(): Promise<void> {
   clearSparklineCache();
   selectedKey.value = null;
   overviewDrawerOpen.value = false;
+  strategyDrawerOpen.value = false;
   feed.value = null;
   feedError.value = '';
   lastUpdatedAt.value = null;
@@ -368,6 +396,7 @@ onMounted(() => {
     stopPolling();
     selectedKey.value = null;
     overviewDrawerOpen.value = false;
+    strategyDrawerOpen.value = false;
     authenticated.value = false;
     authError.value = '登录状态已过期，请重新登录';
   });
@@ -492,6 +521,20 @@ onBeforeUnmount(() => {
         <div class="header-actions">
           <button
             type="button"
+            class="strategy-btn"
+            :class="{ active: strategyDrawerOpen }"
+            title="打开 A 股波段策略工作台"
+            @click="strategyDrawerOpen = true"
+          >
+            <TrendingUp :size="14" aria-hidden="true" />
+            <span>策略</span>
+            <span v-if="actionableSignalCount > 0" class="strategy-badge tabular-nums">
+              {{ actionableSignalCount }}
+            </span>
+          </button>
+
+          <button
+            type="button"
             class="icon-btn"
             :class="{ active: showSparkline }"
             :title="showSparkline ? '隐藏迷你分时图' : '显示迷你分时图'"
@@ -558,7 +601,7 @@ onBeforeUnmount(() => {
               :show-turnover-delta="settings.ticker_show_turnover_delta"
               :nearby-ma-mode="settings.ticker_nearby_ma_mode"
               :theme-key="themeKey"
-              @select="selectedKey = $event.key"
+              @select="openDetail($event.key, 'minute')"
             />
           </section>
 
@@ -590,8 +633,9 @@ onBeforeUnmount(() => {
               :sparkline-style="settings.ticker_chart_style"
               :show-turnover-delta="settings.ticker_show_turnover_delta"
               :nearby-ma-mode="settings.ticker_nearby_ma_mode"
+              :signal-mode="settings.ticker_signal_mode ?? 'active'"
               :theme-key="themeKey"
-              @select="selectedKey = $event.key"
+              @select="openDetail($event.key, 'minute')"
             />
           </div>
           <div v-else-if="activeGroup" class="empty-state empty-group">
@@ -607,8 +651,18 @@ onBeforeUnmount(() => {
       <MobileDetailDrawer
         :item="selectedItem"
         :items="detailNavItems"
+        :initial-period="detailInitialPeriod"
         @select="selectedKey = $event"
+        @position-updated="handleManualRefresh"
         @close="selectedKey = null"
+      />
+
+      <MobileStrategyDrawer
+        :open="strategyDrawerOpen"
+        :items="feed?.items ?? []"
+        @open-chart="openChartFromStrategy"
+        @position-updated="handleManualRefresh"
+        @close="strategyDrawerOpen = false"
       />
 
       <MobileOverviewDrawer
@@ -843,6 +897,40 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.strategy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-0);
+  background: var(--color-surface-0);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.strategy-btn.active {
+  background: var(--color-accent-dim);
+  border-color: transparent;
+  color: var(--color-accent);
+}
+.strategy-badge {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius-full);
+  background: var(--color-up);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
 }
 
 .icon-btn {

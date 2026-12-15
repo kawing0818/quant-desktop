@@ -235,3 +235,71 @@ describe('createVisibilityPoller', () => {
     poller.stop();
   });
 });
+
+describe('MobileApiClient strategy & position endpoints', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    localStorage.setItem(STORAGE_KEYS.accessToken, 'tok');
+    localStorage.setItem(STORAGE_KEYS.refreshToken, 'ref');
+  });
+
+  it('sends expected method, URL, and snake_case body for strategy & position calls', async () => {
+    const requests: { method: string; url: string; body: unknown }[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      requests.push({ method, url, body });
+      return jsonResponse({ ok: true });
+    });
+
+    const client = new MobileApiClient({
+      fetchImpl: fetchMock,
+      defaultServerUrl: 'https://quant.test',
+    });
+
+    await client.fetchStrategyOverview();
+    await client.refreshStrategy('sh600519', 'CN');
+    await client.fetchStockStrategyDetail('sh600519', 'CN', '贵州茅台');
+    await client.upsertPosition({
+      code: 'sh600519',
+      market: 'CN',
+      costPrice: 1500,
+      quantity: 100,
+      stopLossPct: 5,
+      takeProfitPct: 12,
+    });
+    await client.deletePosition('sh600519', 'CN');
+
+    expect(requests).toEqual([
+      { method: 'GET', url: 'https://quant.test/api/strategy/overview', body: null },
+      {
+        method: 'POST',
+        url: 'https://quant.test/api/strategy/refresh',
+        body: { code: 'sh600519', market: 'CN' },
+      },
+      {
+        method: 'GET',
+        url: 'https://quant.test/api/strategy/detail?code=sh600519&market=CN&name=%E8%B4%B5%E5%B7%9E%E8%8C%85%E5%8F%B0',
+        body: null,
+      },
+      {
+        method: 'PUT',
+        url: 'https://quant.test/api/strategy/position',
+        body: {
+          code: 'sh600519',
+          market: 'CN',
+          cost_price: 1500,
+          quantity: 100,
+          stop_loss_pct: 5,
+          take_profit_pct: 12,
+        },
+      },
+      {
+        method: 'DELETE',
+        url: 'https://quant.test/api/strategy/position?code=sh600519&market=CN',
+        body: null,
+      },
+    ]);
+  });
+});

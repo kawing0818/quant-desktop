@@ -3,6 +3,7 @@ import { defineStore } from 'pinia';
 import { ref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { useSettingsStore } from './settings';
+import { useStrategyStore } from './strategy';
 import { useWatchlistStore } from './watchlist';
 
 /**
@@ -92,9 +93,13 @@ export const useSyncStore = defineStore('sync', () => {
   async function refreshLocalStores() {
     const watchlistStore = useWatchlistStore();
     const settingsStore = useSettingsStore();
+    const strategyStore = useStrategyStore();
     await Promise.all([
       watchlistStore.fetchWatchlist(),
       settingsStore.fetchSettings(),
+      strategyStore.fetchPositions(),
+      strategyStore.fetchOverview(),
+      strategyStore.fetchSignals(),
     ]);
     settingsStore.applyColorScheme(settingsStore.colorScheme);
   }

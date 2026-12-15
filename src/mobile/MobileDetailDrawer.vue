@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import { ChevronLeft, ChevronRight, History, X } from '@lucide/vue';
+import { ChevronLeft, ChevronRight, History, Wallet, X } from '@lucide/vue';
 import type {
   DailyBarItem,
   DailyBarSelection,
+  LiveSignal,
   MainOverlayType,
   PeriodType,
+  StockPosition,
+  StockStrategyProfile,
+  StrategyTradeRecord,
   SubIndicatorType,
 } from '@/types';
 import {
@@ -17,6 +21,11 @@ import {
   getQuotePrecision,
   marketTag,
 } from '@/utils/format';
+import {
+  isEligibleAShare,
+  signalKindLabel,
+  signalTone,
+} from '@/utils/strategyFormat';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import MinuteChart from '@/components/detail/MinuteChart.vue';
 import KLineChart from '@/components/detail/KLineChart.vue';
@@ -24,21 +33,25 @@ import HistoricalMinuteDialog from '@/components/detail/HistoricalMinuteDialog.v
 import MainOverlaySwitcher from '@/components/detail/MainOverlaySwitcher.vue';
 import MinuteMaToggle from '@/components/detail/MinuteMaToggle.vue';
 import CompareAvg5Toggle from '@/components/detail/CompareAvg5Toggle.vue';
+import { mobileApi } from './api';
+import MobilePositionSheet, { type MobilePositionTarget } from './MobilePositionSheet.vue';
 import {
   createHorizontalSwipeTracker,
   resolveSwipeNeighbors,
   type SwipeDirection,
 } from './detailSwipe';
-import type { MobileTickerItem } from './types';
+import type { MobileStockStrategyDetail, MobileTickerItem } from './types';
 
 const props = defineProps<{
   item: MobileTickerItem | null;
   items?: MobileTickerItem[];
+  initialPeriod?: PeriodType;
 }>();
 
 const emit = defineEmits<{
   close: [];
   select: [key: string];
+  positionUpdated: [];
 }>();
 
 const PERIOD_TABS: { key: PeriodType; label: string }[] = [
@@ -66,6 +79,104 @@ const activeSubIndicator = ref<SubIndicatorType>('VOL');
 const hoveredDailyBar = ref<DailyBarItem | null>(null);
 const historicalSelection = ref<DailyBarSelection | null>(null);
 const klineChartRef = ref<InstanceType<typeof KLineChart> | null>(null);
+const showStrategyMarkers = ref(true);
+const posTarget = ref<MobilePositionTarget | null>(null);
+
+// ── A 股波段策略详情拉取与轻缓存 ──
+const strategyDetailCache = new Map<string, MobileStockStrategyDetail>();
+const strategyProfile = ref<StockStrategyProfile | null>(null);
+const strategySignalOverride = ref<LiveSignal | null>(null);
+const strategyPositionOverride = ref<StockPosition | null | undefined>(undefined);
+let strategyAbort: AbortController | null = null;
+
+const isEligibleStock = computed(() =>
+  Boolean(
+    props.item &&
+      props.item.kind === 'stock' &&
+      isEligibleAShare(props.item.code, props.item.market),
+  ),
+);
+
+const effectiveSignal = computed<LiveSignal | null>(() => {
+  if (!isEligibleStock.value) return null;
+  return strategySignalOverride.value ?? props.item?.signal ?? null;
+});
+
+const effectivePosition = computed<StockPosition | null>(() => {
+  if (!isEligibleStock.value) return null;
+  if (strategyPositionOverride.value !== undefined) return strategyPositionOverride.value;
+  return props.item?.position ?? null;
+});
+
+async function loadStrategyDetail(item: MobileTickerItem) {
+  strategyAbort?.abort();
+  if (item.kind !== 'stock' || !isEligibleAShare(item.code, item.market)) {
+    strategyProfile.value = null;
+    strategySignalOverride.value = null;
+    strategyPositionOverride.value = undefined;
+    return;
+  }
+  const cacheKey = `${item.market}:${item.code}`;
+  const cached = strategyDetailCache.get(cacheKey);
+  if (cached) {
+    strategyProfile.value = cached.profile;
+    strategySignalOverride.value = cached.signal;
+    strategyPositionOverride.value = cached.position;
+  } else {
+    strategyProfile.value = null;
+    strategySignalOverride.value = null;
+    strategyPositionOverride.value = undefined;
+  }
+  const controller = new AbortController();
+  strategyAbort = controller;
+  try {
+    const res = await mobileApi.fetchStockStrategyDetail(
+      item.code,
+      item.market,
+      item.name,
+      controller.signal,
+    );
+    if (controller.signal.aborted) return;
+    strategyDetailCache.set(cacheKey, res);
+    strategyProfile.value = res.profile;
+    strategySignalOverride.value = res.signal;
+    strategyPositionOverride.value = res.position;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') return;
+  }
+}
+
+function openPositionSheet() {
+  if (!props.item || !isEligibleStock.value) return;
+  posTarget.value = {
+    code: props.item.code,
+    market: props.item.market,
+    name: props.item.name,
+    price: props.item.price,
+    position: effectivePosition.value,
+    signal: effectiveSignal.value,
+  };
+}
+
+function handlePositionSaved(ev: {
+  code: string;
+  market: string;
+  position: StockPosition | null;
+  signal: LiveSignal | null;
+}) {
+  const key = `${ev.market}:${ev.code}`;
+  strategyPositionOverride.value = ev.position;
+  if (ev.signal) strategySignalOverride.value = ev.signal;
+  const cached = strategyDetailCache.get(key);
+  if (cached) {
+    strategyDetailCache.set(key, {
+      ...cached,
+      position: ev.position,
+      signal: ev.signal ?? cached.signal,
+    });
+  }
+  emit('positionUpdated');
+}
 
 // ── 左右滑动 / 按钮切换上一个、下一个标的 ──
 const neighbors = computed(() =>
@@ -245,13 +356,14 @@ watch(
 
 onBeforeUnmount(() => {
   setKeyListener(false);
+  strategyAbort?.abort();
   if (switchAnimTimer !== null) {
     clearTimeout(switchAnimTimer);
     switchAnimTimer = null;
   }
 });
 
-// 切标的或关抽屉时重置历史分时弹窗与悬停日
+// 切标的或关抽屉时重置历史分时弹窗与悬停日，并拉取 A 股策略详情
 watch(
   () => props.item?.key,
   (next, prev) => {
@@ -262,9 +374,18 @@ watch(
       resetSwipeVisual();
     }
     if (!next) {
+      strategyAbort?.abort();
       activePeriod.value = 'minute';
+    } else {
+      if (!prev && props.initialPeriod) {
+        activePeriod.value = props.initialPeriod;
+      }
+      if (props.item) {
+        void loadStrategyDetail(props.item);
+      }
     }
   },
+  { immediate: true },
 );
 
 watch(activePeriod, (p) => {
@@ -353,6 +474,15 @@ const hoveredShortDate = computed(() => {
 function openHoveredDayMinute() {
   klineChartRef.value?.selectDailyBar(hoveredDailyBar.value?.date);
 }
+
+const bestStrategyTrades = computed<StrategyTradeRecord[]>(() => {
+  const prof = strategyProfile.value;
+  if (!prof) return [];
+  const best =
+    prof.all_strategies.find((s) => s.strategy === prof.best_strategy) ??
+    prof.all_strategies[0];
+  return best?.trades ?? [];
+});
 </script>
 
 <template>
@@ -408,6 +538,36 @@ function openHoveredDayMinute() {
               </button>
             </header>
 
+            <!-- A 股策略实时信号条 + 持仓快捷入口 -->
+            <div v-if="isEligibleStock && (effectiveSignal || effectivePosition)" class="signal-strip tabular-nums">
+              <span
+                v-if="effectiveSignal"
+                class="strip-badge"
+                :class="`sig-${signalTone(effectiveSignal.kind)}`"
+              >
+                {{ effectiveSignal.badge_text || signalKindLabel(effectiveSignal.kind) }}
+              </span>
+              <span v-if="effectiveSignal" class="strip-text">
+                {{ effectiveSignal.strategy_name }}
+                <template v-if="effectiveSignal.win_rate > 0">
+                  {{ Math.round(effectiveSignal.win_rate) }}%
+                </template>
+                · {{ effectiveSignal.reason }}
+              </span>
+              <span v-else-if="effectivePosition" class="strip-text">
+                持仓成本 {{ effectivePosition.cost_price.toFixed(precision) }}
+              </span>
+              <button
+                type="button"
+                class="strip-pos-btn"
+                :class="{ active: Boolean(effectivePosition) }"
+                @click="openPositionSheet"
+              >
+                <Wallet :size="12" aria-hidden="true" />
+                <span>{{ effectivePosition ? '持仓' : '录持仓' }}</span>
+              </button>
+            </div>
+
             <!-- 周期切换栏：与桌面端完整一致（分时 + 日/周/月K + 1/5/15/30/60分K） -->
             <div class="period-bar" data-swipe-ignore role="tablist" aria-label="周期切换">
               <button
@@ -451,17 +611,28 @@ function openHoveredDayMinute() {
                   </div>
                 </div>
 
-                <button
-                  v-if="activePeriod === 'daily'"
-                  type="button"
-                  class="hist-btn tabular-nums"
-                  :disabled="!hoveredDailyBar"
-                  title="查看该交易日历史分时图（也可双击K线）"
-                  @click="openHoveredDayMinute"
-                >
-                  <History :size="12" aria-hidden="true" />
-                  <span>{{ hoveredShortDate ? `${hoveredShortDate}分时` : '查分时' }}</span>
-                </button>
+                <div v-if="activePeriod === 'daily'" class="daily-right-tools">
+                  <button
+                    v-if="isEligibleStock"
+                    type="button"
+                    class="bs-toggle-btn"
+                    :class="{ active: showStrategyMarkers }"
+                    title="在日K上叠加历史模拟 B/S 买卖点及止损目标参考线"
+                    @click="showStrategyMarkers = !showStrategyMarkers"
+                  >
+                    买卖点
+                  </button>
+                  <button
+                    type="button"
+                    class="hist-btn tabular-nums"
+                    :disabled="!hoveredDailyBar"
+                    title="查看该交易日历史分时图（也可双击K线）"
+                    @click="openHoveredDayMinute"
+                  >
+                    <History :size="12" aria-hidden="true" />
+                    <span>{{ hoveredShortDate ? `${hoveredShortDate}分时` : '查分时' }}</span>
+                  </button>
+                </div>
               </template>
             </div>
 
@@ -485,6 +656,10 @@ function openHoveredDayMinute() {
                 :sub-indicator="activeSubIndicator"
                 :main-overlay="activeMainOverlay"
                 :live-quote="liveKlineQuote"
+                :strategy-trades="bestStrategyTrades"
+                :live-signal="effectiveSignal"
+                :position-cost="effectivePosition?.cost_price ?? null"
+                :show-signals="showStrategyMarkers && activePeriod === 'daily' && isEligibleStock"
                 @select-day="historicalSelection = $event"
                 @hover-day="hoveredDailyBar = $event"
               />
@@ -550,6 +725,13 @@ function openHoveredDayMinute() {
     :name="item.name"
     :selection="historicalSelection"
     @close="historicalSelection = null"
+  />
+
+  <MobilePositionSheet
+    :open="Boolean(posTarget)"
+    :target="posTarget"
+    @close="posTarget = null"
+    @saved="handlePositionSaved"
   />
 </template>
 
@@ -831,6 +1013,94 @@ function openHoveredDayMinute() {
 .hist-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+.daily-right-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.bs-toggle-btn {
+  padding: 3px 7px;
+  border: 1px solid var(--color-border-1);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.bs-toggle-btn.active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  font-weight: 600;
+}
+
+.signal-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-0);
+  border: 1px solid var(--color-border-0);
+  font-size: 11px;
+  line-height: 1.35;
+  flex-shrink: 0;
+}
+.strip-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+}
+.strip-badge.sig-buy {
+  background: var(--color-up);
+  color: #ffffff;
+}
+.strip-badge.sig-watch {
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+}
+.strip-badge.sig-sell {
+  background: var(--color-down);
+  color: #ffffff;
+}
+.strip-badge.sig-hold {
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+}
+.strip-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.strip-pos-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-1);
+  background: var(--color-surface-1);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+.strip-pos-btn.active {
+  border-color: var(--color-warning);
+  color: var(--color-warning);
 }
 
 /* ── 图表容器（由 flex 填满剩余空间，确保分时双副图/K线副图全部清晰可见） ── */

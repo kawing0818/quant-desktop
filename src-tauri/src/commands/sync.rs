@@ -55,6 +55,7 @@ fn apply_and_notify(
     // Emit watchlist-changed so main & ticker windows reload
     events::emit_or_warn(app, "watchlist-changed", ());
     crate::strategy::notify_watchlist_changed(app);
+    crate::strategy::notify_positions_reloaded(app);
 
     // Emit settings-changed for each applied cross-device setting
     for (key, value) in &applied_settings {

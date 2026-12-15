@@ -16,6 +16,7 @@ import type {
   StrategyProgressEvent,
 } from '@/types';
 import { isActionableSignal } from '@/utils/strategyFormat';
+import { useSyncStore } from './sync';
 
 function symKey(market: string, code: string): string {
   return `${market}:${code}`;
@@ -190,6 +191,7 @@ export const useStrategyStore = defineStore('strategy', () => {
     const next = new Map(positions.value);
     next.set(symKey(saved.market, saved.code), saved);
     positions.value = next;
+    useSyncStore().scheduleAutoPush();
     return saved;
   }
 
@@ -198,6 +200,7 @@ export const useStrategyStore = defineStore('strategy', () => {
     const next = new Map(positions.value);
     next.delete(symKey(market, code));
     positions.value = next;
+    useSyncStore().scheduleAutoPush();
   }
 
   async function startListening(options?: { full?: boolean }) {
