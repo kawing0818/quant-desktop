@@ -20,6 +20,7 @@ use quant_core::strategy::{
     evaluate_stock_profile, is_eligible_a_share, latest_benchmark_regime, supports_position,
     ConfidenceLevel, IntradayContext, LiveSignal, MarketRegime, SignalDebouncer, SignalKind,
     StockPosition, StockStrategyProfile, StrategyId, StrategyOverviewResponse, BENCHMARK_INDICES,
+    STRATEGY_ENGINE_VERSION,
 };
 
 /// 每次同步前复权日 K 拉取根数：覆盖近 1 年（~242 交易日）+ 120 根指标预热期。
@@ -321,7 +322,12 @@ impl StrategyEngine {
                         continue;
                     }
                     let key = Self::sym_key(&item.market, &item.code);
-                    if !st.profiles.contains_key(&key) {
+                    let up_to_date = st
+                        .profiles
+                        .get(&key)
+                        .map(|p| p.engine_version == STRATEGY_ENGINE_VERSION)
+                        .unwrap_or(false);
+                    if !up_to_date {
                         missing.push((item.code.clone(), item.market.clone(), item.name.clone()));
                     }
                 }

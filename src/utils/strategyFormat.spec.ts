@@ -3,11 +3,14 @@ import type { LiveSignal, SignalAlertEvent } from '@/types';
 import {
   STRATEGY_LOGIC_DOCS,
   calcPositionPnlPct,
+  compareStrategyTableRows,
   consumePolledSignalAlerts,
   createPolledAlertState,
+  defaultStrategyTableSortDir,
   formatDetailSignalStrip,
   formatSignalAlertBanner,
   formatTickerSignal,
+  formatTrendSummaryBadge,
   getStrategyLogicDoc,
   isActionableSignal,
   isEligibleAShare,
@@ -18,6 +21,7 @@ import {
   sortItemsBySignal,
   summarizeGroupSignals,
   supportsPosition,
+  type StrategyTableSortInput,
 } from './strategyFormat';
 
 function sampleSignal(overrides: Partial<LiveSignal> = {}): LiveSignal {
@@ -108,13 +112,14 @@ describe('formatTickerSignal', () => {
 });
 
 describe('STRATEGY_LOGIC_DOCS', () => {
-  it('完整覆盖 3 套策略并均包含买卖与止损止盈说明', () => {
+  it('完整覆盖 4 套策略并均包含买卖与止损止盈说明', () => {
     expect(STRATEGY_LOGIC_DOCS.map((d) => d.id)).toEqual([
+      'ma_trend_swing',
       'trend_pullback',
       'volume_breakout',
       'oversold_rebound',
     ]);
-    for (const id of ['trend_pullback', 'volume_breakout', 'oversold_rebound'] as const) {
+    for (const id of ['ma_trend_swing', 'trend_pullback', 'volume_breakout', 'oversold_rebound'] as const) {
       const doc = getStrategyLogicDoc(id);
       expect(doc.id).toBe(id);
       expect(doc.summary.length).toBeGreaterThan(10);
@@ -122,6 +127,24 @@ describe('STRATEGY_LOGIC_DOCS', () => {
       expect(doc.stopLoss.length).toBeGreaterThan(5);
       expect(doc.takeProfit.length).toBeGreaterThan(5);
     }
+  });
+
+  it('formatTrendSummaryBadge 格式化趋势段与验证均线摘要', () => {
+    expect(formatTrendSummaryBadge(null)).toBe('');
+    expect(
+      formatTrendSummaryBadge({
+        in_uptrend: true,
+        trend_start_date: '2026-10-19',
+        trend_days: 41,
+        trend_return_pct: 78.6,
+        weekly_bullish: true,
+        validated_ma: 'MA30',
+        ma_above_pct: 87,
+        ma_bounce_count: 6,
+        trend_regime_trade_count: 2,
+        trend_regime_return_pct: 32.5,
+      }),
+    ).toBe('周线多头 · MA30验证6次(线上87%) · 趋势41天(+78.6%)');
   });
 });
 
@@ -471,5 +494,128 @@ describe('formatDetailSignalStrip (详情/浮窗/手机信号条去重与精简)
     const neutralRes = formatDetailSignalStrip(neutralSig, null, { hasHeaderPosition: false });
     expect(neutralRes.meta).toBe('顺势回踩 · 胜率 33% · 弱模型 · 大盘弱');
     expect(neutralRes.reason).toBe('近1年回测未达高胜率门槛，不推荐买点');
+  });
+});
+
+function sortRow(overrides: Partial<StrategyTableSortInput> = {}): StrategyTableSortInput {
+  return {
+    name: '甲',
+    price: 10,
+    changePct: 0,
+    signalKind: 'neutral',
+    recentAlert: false,
+    strategyName: '均线波段',
+    confidence: 'medium',
+    winRate: 50,
+    tradeCount: 4,
+    oosWinRate: 40,
+    oosTradeCount: 2,
+    profitFactor: 1.2,
+    expectancyPct: 0.5,
+    maxDrawdownPct: 8,
+    positionPnlPct: null,
+    ...overrides,
+  };
+}
+
+function order(
+  rows: StrategyTableSortInput[],
+  key: Parameters<typeof compareStrategyTableRows>[2],
+  dir: Parameters<typeof compareStrategyTableRows>[3],
+): string[] {
+  return [...rows].sort((a, b) => compareStrategyTableRows(a, b, key, dir)).map((r) => r.name);
+}
+
+describe('compareStrategyTableRows', () => {
+  it('文字列默认升序，数值列默认降序', () => {
+    expect(defaultStrategyTableSortDir('name')).toBe('asc');
+    expect(defaultStrategyTableSortDir('strategy')).toBe('asc');
+    expect(defaultStrategyTableSortDir('expectancy')).toBe('desc');
+    expect(defaultStrategyTableSortDir('signal')).toBe('desc');
+  });
+
+  it('实时信号降序：新信号置顶，再按止损 > 买点 > 卖点，同级比胜率', () => {
+    const rows = [
+      sortRow({ name: '观望', signalKind: 'neutral', winRate: 90 }),
+      sortRow({ name: '卖点', signalKind: 'sell', winRate: 10 }),
+      sortRow({ name: '新止损', signalKind: 'stop_loss', recentAlert: true, winRate: 1 }),
+      sortRow({ name: '买点低胜率', signalKind: 'buy', winRate: 40 }),
+      sortRow({ name: '买点高胜率', signalKind: 'buy', winRate: 70 }),
+      sortRow({ name: '无信号', signalKind: null, tradeCount: 0 }),
+    ];
+    expect(order(rows, 'signal', 'desc')).toEqual([
+      '新止损',
+      '买点高胜率',
+      '买点低胜率',
+      '卖点',
+      '观望',
+      '无信号',
+    ]);
+    expect(order(rows, 'signal', 'asc')[0]).toBe('无信号');
+    expect(order(rows, 'signal', 'asc').at(-1)).toBe('新止损');
+  });
+
+  it('没有成交样本的胜率、盈亏比、期望收益沉底，不跟真实 0 混排', () => {
+    const rows = [
+      sortRow({ name: '无样本', tradeCount: 0, winRate: 0, profitFactor: 0, expectancyPct: 0 }),
+      sortRow({ name: '亏', tradeCount: 3, winRate: 20, expectancyPct: -1.2, profitFactor: 0.4 }),
+      sortRow({ name: '赚', tradeCount: 6, winRate: 66, expectancyPct: 2.4, profitFactor: 1.8 }),
+      sortRow({ name: '打平', tradeCount: 2, winRate: 0, expectancyPct: 0, profitFactor: 0 }),
+    ];
+    expect(order(rows, 'win_rate', 'desc')).toEqual(['赚', '亏', '打平', '无样本']);
+    expect(order(rows, 'win_rate', 'asc')).toEqual(['打平', '亏', '赚', '无样本']);
+    expect(order(rows, 'expectancy', 'desc')[0]).toBe('赚');
+    expect(order(rows, 'expectancy', 'desc').at(-1)).toBe('无样本');
+    expect(order(rows, 'profit_factor', 'asc')[0]).toBe('打平');
+  });
+
+  it('样本外胜率只认有样本外成交的行', () => {
+    const rows = [
+      sortRow({ name: '无外', oosTradeCount: 0, oosWinRate: 99 }),
+      sortRow({ name: '外低', oosTradeCount: 1, oosWinRate: 20 }),
+      sortRow({ name: '外高', oosTradeCount: 3, oosWinRate: 80 }),
+    ];
+    expect(order(rows, 'oos_win_rate', 'desc')).toEqual(['外高', '外低', '无外']);
+  });
+
+  it('最大回撤按界面上的负百分比排，降序时回撤更小的在前', () => {
+    const rows = [
+      sortRow({ name: '深', maxDrawdownPct: 18 }),
+      sortRow({ name: '浅', maxDrawdownPct: 3 }),
+      sortRow({ name: '无', maxDrawdownPct: 0 }),
+    ];
+    expect(order(rows, 'max_drawdown', 'desc')).toEqual(['无', '浅', '深']);
+    expect(order(rows, 'max_drawdown', 'asc')).toEqual(['深', '浅', '无']);
+  });
+
+  it('最新价、涨跌、持仓盈亏缺数据时沉底', () => {
+    const rows = [
+      sortRow({ name: '无行情', price: null, changePct: null }),
+      sortRow({ name: '跌', price: 8, changePct: -2 }),
+      sortRow({ name: '涨', price: 20, changePct: 3 }),
+    ];
+    expect(order(rows, 'price', 'desc')).toEqual(['涨', '跌', '无行情']);
+    expect(order(rows, 'change_pct', 'desc')).toEqual(['涨', '跌', '无行情']);
+    expect(order(rows, 'change_pct', 'asc')).toEqual(['跌', '涨', '无行情']);
+
+    const pnl = [
+      sortRow({ name: '空仓', positionPnlPct: null }),
+      sortRow({ name: '浮亏', positionPnlPct: -4 }),
+      sortRow({ name: '浮盈', positionPnlPct: 6 }),
+    ];
+    expect(order(pnl, 'position_pnl', 'desc')).toEqual(['浮盈', '浮亏', '空仓']);
+  });
+
+  it('置信度、策略名、标的名按各自方向排，同值再按名称', () => {
+    const rows = [
+      sortRow({ name: '乙中', confidence: 'medium', strategyName: '均线波段' }),
+      sortRow({ name: '甲中', confidence: 'medium', strategyName: '均线波段' }),
+      sortRow({ name: '高', confidence: 'high', strategyName: '放量突破' }),
+      sortRow({ name: '低', confidence: 'low', strategyName: '超跌反弹' }),
+    ];
+    expect(order(rows, 'confidence', 'desc')).toEqual(['高', '甲中', '乙中', '低']);
+    expect(order(rows, 'strategy', 'asc')).toEqual(['低', '高', '甲中', '乙中']);
+    expect(order(rows, 'name', 'asc')).toEqual(['低', '高', '甲中', '乙中']);
+    expect(order(rows, 'name', 'desc')[0]).toBe('乙中');
   });
 });

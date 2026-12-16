@@ -12,6 +12,7 @@ import {
   confidenceLabel,
   exitReasonLabel,
   formatSignedPct,
+  formatTrendSummaryBadge,
   isActionableSignal,
   regimeLabel,
   signalKindLabel,
@@ -464,7 +465,7 @@ function pctCls(v: number | null | undefined): string {
                 >
                   <ChevronUp v-if="expandedKey === row.symKey" :size="13" aria-hidden="true" />
                   <ChevronDown v-else :size="13" aria-hidden="true" />
-                  <span>3 策略与逐笔</span>
+                  <span>{{ row.profile.all_strategies.length }} 策略与逐笔</span>
                 </button>
                 <button
                   type="button"
@@ -477,8 +478,17 @@ function pctCls(v: number | null | undefined): string {
                 </button>
               </div>
 
-              <!-- 展开区：3 套策略横向对比 + 逐笔模拟交易 -->
+              <!-- 展开区：多套策略横向对比 + 逐笔模拟交易 -->
               <div v-if="expandedKey === row.symKey" class="expand-box">
+                <p
+                  v-if="row.profile.trend_summary || activeEval(row)?.active_open_trade"
+                  class="trend-line tabular-nums"
+                >
+                  <span v-if="row.profile.trend_summary">{{ formatTrendSummaryBadge(row.profile.trend_summary) }}</span>
+                  <span v-if="activeEval(row)?.active_open_trade">
+                    {{ row.profile.trend_summary ? ' · ' : '' }}在途 {{ activeEval(row)!.active_open_trade!.holding_days }}日 {{ formatSignedPct(activeEval(row)!.active_open_trade!.unrealized_pnl_pct ?? 0, 1) }}
+                  </span>
+                </p>
                 <table class="mini-tbl tabular-nums">
                   <thead>
                     <tr>
@@ -740,6 +750,12 @@ function pctCls(v: number | null | undefined): string {
   padding: 44px 20px;
   font-size: 13px;
   color: var(--color-text-secondary);
+}
+.trend-line {
+  margin: 0 0 6px;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  line-height: 1.4;
 }
 .stock-card {
   padding: 11px 12px;

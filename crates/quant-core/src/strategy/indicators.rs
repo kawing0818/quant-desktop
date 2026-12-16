@@ -1,4 +1,6 @@
+use chrono::{Datelike, NaiveDate};
 use crate::domain::KLineData;
+use super::regime::day_key;
 
 /// 严格无未来函数的日线技术指标序列：所有索引 `i` 仅依赖 `bars[0..=i]`。
 #[derive(Debug, Clone)]
@@ -6,7 +8,12 @@ pub struct IndicatorSeries {
     pub ma5: Vec<Option<f64>>,
     pub ma10: Vec<Option<f64>>,
     pub ma20: Vec<Option<f64>>,
+    pub ma30: Vec<Option<f64>>,
     pub ma60: Vec<Option<f64>>,
+    /// 滚动周线 MA5（严格无未来函数：由截至当日的已收盘周 + 当周在途收盘合成）
+    pub weekly_ma5: Vec<Option<f64>>,
+    /// 滚动周线 MA10（严格无未来函数）
+    pub weekly_ma10: Vec<Option<f64>>,
     pub atr14: Vec<Option<f64>>,
     pub rsi6: Vec<Option<f64>>,
     pub rsi14: Vec<Option<f64>>,
@@ -38,7 +45,9 @@ impl IndicatorSeries {
         let ma5 = sma(&closes, 5);
         let ma10 = sma(&closes, 10);
         let ma20 = sma(&closes, 20);
+        let ma30 = sma(&closes, 30);
         let ma60 = sma(&closes, 60);
+        let (weekly_ma5, weekly_ma10) = causal_weekly_mas(bars);
         let atr14 = atr(bars, 14);
         let rsi6 = rsi(&closes, 6);
         let rsi14 = rsi(&closes, 14);
@@ -65,7 +74,10 @@ impl IndicatorSeries {
             ma5,
             ma10,
             ma20,
+            ma30,
             ma60,
+            weekly_ma5,
+            weekly_ma10,
             atr14,
             rsi6,
             rsi14,
@@ -356,6 +368,49 @@ fn rolling_percentile(values: &[Option<f64>], window: usize) -> Vec<Option<f64>>
     out
 }
 
+/// 按 ISO 周严格无未来函数地计算每个交易日的滚动周线 MA5 与 MA10。
+///
+/// 对于任意索引 `i`，仅使用 `bars[0..=i]` 中已完成的周收盘价 + 当周截至 `i` 的最新收盘价；
+/// 若日期无法解析为 `YYYY-MM-DD`（如测试合成数据），自动按每 5 个交易日一周兜底。
+pub fn causal_weekly_mas(bars: &[KLineData]) -> (Vec<Option<f64>>, Vec<Option<f64>>) {
+    let n = bars.len();
+    let mut w5 = vec![None; n];
+    let mut w10 = vec![None; n];
+    let mut completed: Vec<f64> = Vec::with_capacity(n / 5 + 2);
+    let mut cur_week: Option<(i32, u32)> = None;
+    let mut cur_close: Option<f64> = None;
+
+    for (i, bar) in bars.iter().enumerate() {
+        let wk = NaiveDate::parse_from_str(day_key(&bar.date), "%Y-%m-%d")
+            .map(|d| {
+                let iso = d.iso_week();
+                (iso.year(), iso.week())
+            })
+            .unwrap_or((0, (i / 5) as u32));
+
+        if let Some(prev_wk) = cur_week {
+            if prev_wk != wk {
+                if let Some(c) = cur_close {
+                    completed.push(c);
+                }
+            }
+        }
+        cur_week = Some(wk);
+        cur_close = Some(bar.close);
+
+        let total_weeks = completed.len() + 1;
+        if total_weeks >= 5 {
+            let tail_sum: f64 = completed[completed.len() - 4..].iter().sum::<f64>() + bar.close;
+            w5[i] = Some(tail_sum / 5.0);
+        }
+        if total_weeks >= 10 {
+            let tail_sum: f64 = completed[completed.len() - 9..].iter().sum::<f64>() + bar.close;
+            w10[i] = Some(tail_sum / 10.0);
+        }
+    }
+    (w5, w10)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,7 +450,10 @@ mod tests {
 
         assert!(eq(full_ind.ma5[cut], trunc_ind.ma5[cut]));
         assert!(eq(full_ind.ma20[cut], trunc_ind.ma20[cut]));
+        assert!(eq(full_ind.ma30[cut], trunc_ind.ma30[cut]));
         assert!(eq(full_ind.ma60[cut], trunc_ind.ma60[cut]));
+        assert!(eq(full_ind.weekly_ma5[cut], trunc_ind.weekly_ma5[cut]));
+        assert!(eq(full_ind.weekly_ma10[cut], trunc_ind.weekly_ma10[cut]));
         assert!(eq(full_ind.atr14[cut], trunc_ind.atr14[cut]));
         assert!(eq(full_ind.rsi6[cut], trunc_ind.rsi6[cut]));
         assert!(eq(full_ind.rsi14[cut], trunc_ind.rsi14[cut]));

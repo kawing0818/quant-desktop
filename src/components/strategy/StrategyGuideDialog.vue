@@ -66,7 +66,7 @@ function close() {
             :class="{ active: activeTab === 'strategies' }"
             @click="activeTab = 'strategies'"
           >
-            3 套短线波段策略规则
+            4 套波段策略规则
           </button>
           <button
             type="button"
@@ -151,11 +151,11 @@ function close() {
           </section>
 
           <section class="engine-block">
-            <h3 class="block-title">3. Walk-Forward 样本外验证与置信度</h3>
+            <h3 class="block-title">3. Walk-Forward 样本外验证与双轨置信度</h3>
             <ul class="block-list">
-              <li><strong>样本切分</strong>：评估期前 <strong>2/3 为样本内</strong>、后 <strong>1/3（约 80 交易日）为样本外</strong>，专门检验策略在最新行情下是否失效。</li>
-              <li><strong class="up">高置信</strong>：全样本 ≥ 6 笔、胜率 ≥ 60%、盈亏比 ≥ 1.2、期望收益 &gt; 0，且样本外 ≥ 2 笔、胜率 ≥ 50%、期望 &gt; 0。</li>
-              <li><strong class="accent">中置信</strong>：全样本 ≥ 4 笔、胜率 ≥ 55%、期望收益 &gt; 0，且样本外未明显恶化（胜率 ≥ 40%、期望 ≥ -0.5%）。</li>
+              <li><strong>样本切分</strong>：保留完整 1 年（前 2/3 样本内、后 1/3 样本外）防幸存者偏差，并额外展示「当前趋势段 &amp; 有效验证均线」作为眼下趋势成色参考。</li>
+              <li><strong class="up">高置信（双轨任一达标）</strong>：① 短打高胜率轨：≥ 6 笔、胜率 ≥ 60%、盈亏比 ≥ 1.2、期望 &gt; 0 且样本外 ≥ 2 笔（胜率 ≥ 50%、期望 &gt; 0）；② 趋势高盈亏比轨（均线波段 / 放量突破）：有效 ≥ 3 笔、胜率 ≥ 35%、均盈/均亏 ≥ 2.0、PF ≥ 1.8、期望 ≥ +2.0% 且样本外为正。</li>
+              <li><strong class="accent">中置信（双轨任一达标）</strong>：① 短打轨：≥ 4 笔、胜率 ≥ 55%、期望 &gt; 0 且样本外未恶化；② 趋势轨：有效 ≥ 2 笔、胜率 ≥ 28%、PF ≥ 1.35、期望 ≥ +0.8% 且样本外 ≥ 0（在途大赚波段纳入样本外参考）。</li>
               <li><strong>弱/不适用</strong>：未达门槛时系统<strong>拒绝硬推买点</strong>，但已录入持仓的标的仍保留止损/风控卖出提示。</li>
             </ul>
           </section>

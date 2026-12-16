@@ -94,6 +94,39 @@ pub struct ActiveOpenTradeSnapshot {
     pub peak_high: f64,
     pub entry_atr: f64,
     pub holding_days: usize,
+    /// 按最后一根已完成日 K 计算的模拟在途净浮盈亏（%，已扣除双边 0.30% 成本）
+    #[serde(default)]
+    pub unrealized_pnl_pct: f64,
+    /// 该笔在途交易的买入点是否落在样本外（OOS）区间
+    #[serde(default)]
+    pub is_oos: bool,
+}
+
+/// 严格无未来函数的「当前趋势段与有效验证均线」诊断摘要。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrendContextSummary {
+    /// 当前是否处于连续多头趋势段（连续 >= 5 个交易日满足 MA20 >= MA60*0.99 且 close >= MA60*0.97）
+    pub in_uptrend: bool,
+    /// 当前连续趋势段起算日期（YYYY-MM-DD）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trend_start_date: Option<String>,
+    /// 当前趋势段已持续交易日数
+    pub trend_days: usize,
+    /// 当前趋势段累计涨跌幅（%）
+    pub trend_return_pct: f64,
+    /// 滚动周线是否处于多头（周 MA5 > 周 MA10 且现价 >= 周 MA10）
+    pub weekly_bullish: bool,
+    /// 近 45 个交易日验证最有效的支撑均线（MA10 / MA20 / MA30）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validated_ma: Option<String>,
+    /// 该均线近 45 日线上运行占比（0~100）
+    pub ma_above_pct: u8,
+    /// 该均线近 45 日有效回踩反弹验证次数（严格无未来函数）
+    pub ma_bounce_count: usize,
+    /// 首选策略在当前趋势段内的信号笔数（含在途波段）
+    pub trend_regime_trade_count: usize,
+    /// 首选策略在当前趋势段内的累计净收益（%，含在途波段）
+    pub trend_regime_return_pct: f64,
 }
 
 /// 针对单只股票 + 单套策略运行近 1 年严格 T+1 + Walk-Forward 回测。
@@ -187,16 +220,26 @@ pub fn backtest_strategy(
         }
     }
 
-    let active_open_trade = open_trade.map(|(t, _, _)| ActiveOpenTradeSnapshot {
-        strategy,
-        entry_date: t.entry_date,
-        entry_price: round4(t.entry_price),
-        stop_loss: round4(t.stop_loss),
-        target_price: round4(t.target_price),
-        breakout_level: t.breakout_level.map(round4),
-        peak_high: round4(t.peak_high),
-        entry_atr: round4(t.entry_atr),
-        holding_days: n.saturating_sub(1).saturating_sub(t.entry_index),
+    let last_close = bars.last().map(|b| b.close).unwrap_or(0.0);
+    let active_open_trade = open_trade.map(|(t, _, is_oos)| {
+        let unrealized_pnl_pct = if t.entry_price > 0.0 && last_close > 0.0 {
+            round2((((last_close - t.entry_price) / t.entry_price) - ROUND_TRIP_COST_RATE) * 100.0)
+        } else {
+            0.0
+        };
+        ActiveOpenTradeSnapshot {
+            strategy,
+            entry_date: t.entry_date,
+            entry_price: round4(t.entry_price),
+            stop_loss: round4(t.stop_loss),
+            target_price: round4(t.target_price),
+            breakout_level: t.breakout_level.map(round4),
+            peak_high: round4(t.peak_high),
+            entry_atr: round4(t.entry_atr),
+            holding_days: n.saturating_sub(1).saturating_sub(t.entry_index),
+            unrealized_pnl_pct,
+            is_oos,
+        }
     });
 
     summarize_trades(strategy, trades, active_open_trade)
@@ -293,13 +336,22 @@ fn summarize_trades(
     let oos_total_return_pct = (oos_eq - 1.0) * 100.0;
 
     let confidence = classify_confidence(
+        strategy,
         trade_count,
+        win_count,
+        sum_win,
+        sum_loss,
         win_rate,
+        avg_win_pct,
+        avg_loss_pct,
         profit_factor,
         expectancy_pct,
         oos_count,
+        oos_wins,
+        oos_sum_ret,
         oos_win_rate,
         oos_expectancy_pct,
+        active_open_trade.as_ref(),
     );
 
     StrategyEvalResult {
@@ -325,15 +377,30 @@ fn summarize_trades(
     }
 }
 
+/// 双轨置信度评级：
+/// - **高胜率短打轨**（全策略通用）：适合超跌反弹 / 顺势回踩等快进快出策略；
+/// - **高盈亏比趋势波段轨**（`MaTrendSwing` / `VolumeBreakout`）：认可「胜率 35%–50% × 高盈亏比 ≥ 2.0 × 高 Profit Factor」的趋势肥尾特征；
+///   对于趋势波段策略，若当前在途模拟持仓位于 OOS、已持有 ≥ 5 天且浮盈 ≥ +5%，纳入样本外有效性参考（不改动已平仓逐笔表）。
+#[allow(clippy::too_many_arguments)]
 fn classify_confidence(
+    strategy: StrategyId,
     trade_count: usize,
+    win_count: usize,
+    sum_win: f64,
+    sum_loss: f64,
     win_rate: f64,
+    avg_win_pct: f64,
+    avg_loss_pct: f64,
     profit_factor: f64,
     expectancy_pct: f64,
     oos_count: usize,
+    _oos_wins: usize,
+    oos_sum_ret: f64,
     oos_win_rate: f64,
     oos_expectancy_pct: f64,
+    active_open_trade: Option<&ActiveOpenTradeSnapshot>,
 ) -> ConfidenceLevel {
+    // 轨道 1：高胜率短打标准
     let oos_strong = oos_count >= 2 && oos_win_rate >= 50.0 && oos_expectancy_pct > 0.0;
     if trade_count >= 6
         && win_rate >= 60.0
@@ -343,6 +410,78 @@ fn classify_confidence(
     {
         return ConfidenceLevel::High;
     }
+
+    // 轨道 2：高盈亏比趋势波段标准（均线波段 / 放量突破）
+    let is_trend_strategy = matches!(
+        strategy,
+        StrategyId::MaTrendSwing | StrategyId::VolumeBreakout
+    );
+    if is_trend_strategy {
+        let open_winner = active_open_trade.filter(|op| {
+            op.is_oos && op.holding_days >= 5 && op.unrealized_pnl_pct >= 5.0
+        });
+        let eff_count = trade_count + usize::from(open_winner.is_some());
+        let eff_wins = win_count + usize::from(open_winner.is_some());
+        let eff_sum_win = sum_win + open_winner.map(|o| o.unrealized_pnl_pct).unwrap_or(0.0);
+        let eff_sum_ret =
+            (sum_win - sum_loss) + open_winner.map(|o| o.unrealized_pnl_pct).unwrap_or(0.0);
+        let eff_win_rate = if eff_count > 0 {
+            (eff_wins as f64 / eff_count as f64) * 100.0
+        } else {
+            0.0
+        };
+        let eff_avg_win = if eff_wins > 0 {
+            eff_sum_win / eff_wins as f64
+        } else {
+            avg_win_pct
+        };
+        let eff_payoff = if avg_loss_pct > 1e-6 {
+            eff_avg_win / avg_loss_pct
+        } else if eff_avg_win > 0.0 {
+            4.0
+        } else {
+            0.0
+        };
+        let eff_pf = if sum_loss > 1e-6 {
+            (eff_sum_win / sum_loss).min(99.9)
+        } else if eff_sum_win > 0.0 {
+            9.99
+        } else {
+            0.0
+        };
+        let eff_exp = if eff_count > 0 {
+            eff_sum_ret / eff_count as f64
+        } else {
+            0.0
+        };
+        let eff_oos_count = oos_count + usize::from(open_winner.is_some());
+        let eff_oos_exp = if eff_oos_count > 0 {
+            (oos_sum_ret + open_winner.map(|o| o.unrealized_pnl_pct).unwrap_or(0.0))
+                / eff_oos_count as f64
+        } else {
+            0.0
+        };
+
+        if eff_count >= 3
+            && eff_win_rate >= 35.0
+            && eff_payoff >= 2.0
+            && eff_pf >= 1.8
+            && eff_exp >= 2.0
+            && eff_oos_count >= 1
+            && eff_oos_exp > 0.0
+        {
+            return ConfidenceLevel::High;
+        }
+        if eff_count >= 2
+            && eff_win_rate >= 28.0
+            && eff_pf >= 1.35
+            && eff_exp >= 0.8
+            && (eff_oos_count == 0 || eff_oos_exp >= 0.0)
+        {
+            return ConfidenceLevel::Medium;
+        }
+    }
+
     let oos_acceptable = oos_count == 0 || (oos_win_rate >= 40.0 && oos_expectancy_pct >= -0.5);
     if trade_count >= 4 && win_rate >= 55.0 && expectancy_pct > 0.0 && oos_acceptable {
         return ConfidenceLevel::Medium;
@@ -350,7 +489,7 @@ fn classify_confidence(
     ConfidenceLevel::Low
 }
 
-/// 在 3 套策略评估结果中挑选最适合该股的策略（样本外表现优先，防样本内过拟合）。
+/// 在全部策略评估结果中挑选最适合该股的策略（样本外表现优先，兼顾高胜率短打与高盈亏比趋势波段）。
 pub fn select_best_strategy(evals: &[StrategyEvalResult]) -> usize {
     let mut best_idx = 0usize;
     let mut best_key = (-1i32, f64::NEG_INFINITY);
@@ -360,17 +499,39 @@ pub fn select_best_strategy(evals: &[StrategyEvalResult]) -> usize {
             ConfidenceLevel::Medium => 1,
             ConfidenceLevel::Low => 0,
         };
-        let oos_bonus = if e.oos_trade_count > 0 {
-            e.oos_expectancy_pct * 1.5 + (e.oos_win_rate - 50.0) * 0.05
+        let open_bonus = e
+            .active_open_trade
+            .as_ref()
+            .filter(|op| op.is_oos && op.holding_days >= 5 && op.unrealized_pnl_pct >= 5.0)
+            .map(|op| (op.unrealized_pnl_pct * 0.15).min(3.5))
+            .unwrap_or(0.0);
+
+        let score = if e.strategy == StrategyId::MaTrendSwing {
+            let oos_bonus = if e.oos_trade_count > 0 {
+                e.oos_expectancy_pct * 1.2 + open_bonus
+            } else if open_bonus > 0.0 {
+                open_bonus
+            } else {
+                -0.8
+            };
+            e.expectancy_pct * 1.8
+                + e.profit_factor.min(4.0) * 0.8
+                + oos_bonus
+                - e.max_drawdown_pct * 0.04
+                + (e.trade_count.min(8) as f64) * 0.10
         } else {
-            -1.0
+            let oos_bonus = if e.oos_trade_count > 0 {
+                e.oos_expectancy_pct * 1.5 + (e.oos_win_rate - 50.0) * 0.05
+            } else {
+                -1.0
+            };
+            e.expectancy_pct * 2.0
+                + (e.win_rate - 50.0) * 0.08
+                + e.profit_factor.min(4.0) * 0.5
+                + oos_bonus
+                - e.max_drawdown_pct * 0.05
+                + (e.trade_count.min(12) as f64) * 0.08
         };
-        let score = e.expectancy_pct * 2.0
-            + (e.win_rate - 50.0) * 0.08
-            + e.profit_factor.min(4.0) * 0.5
-            + oos_bonus
-            - e.max_drawdown_pct * 0.05
-            + (e.trade_count.min(12) as f64) * 0.08;
         let key = (conf_rank, score);
         if key.0 > best_key.0 || (key.0 == best_key.0 && key.1 > best_key.1) {
             best_key = key;
@@ -378,6 +539,153 @@ pub fn select_best_strategy(evals: &[StrategyEvalResult]) -> usize {
         }
     }
     best_idx
+}
+
+/// 计算严格无未来函数的「当前趋势段与有效验证均线」摘要（仅读取 `bars[0..=last]`）。
+pub fn compute_trend_summary(
+    bars: &[KLineData],
+    ind: &IndicatorSeries,
+    best_eval: &StrategyEvalResult,
+) -> Option<TrendContextSummary> {
+    let n = bars.len();
+    if n < 65 {
+        return None;
+    }
+    let last = n - 1;
+    let last_close = bars[last].close;
+    if !last_close.is_finite() || last_close <= 0.0 {
+        return None;
+    }
+
+    // 1. 当前连续多头趋势段：从最新交易日往前连续满足 MA20 >= MA60*0.99 且 close >= MA60*0.97
+    let mut start_idx = last;
+    let mut steps = 0usize;
+    while start_idx > 60 {
+        let ok = match (ind.ma20[start_idx], ind.ma60[start_idx]) {
+            (Some(m20), Some(m60)) => m20 >= m60 * 0.99 && bars[start_idx].close >= m60 * 0.97,
+            _ => false,
+        };
+        if !ok {
+            break;
+        }
+        steps += 1;
+        start_idx -= 1;
+    }
+    let in_uptrend = steps >= 5;
+    let (trend_start_date, trend_days, trend_return_pct) = if in_uptrend {
+        let first_in_trend = (start_idx + 1).min(last);
+        let base_close = bars[first_in_trend].close;
+        let ret = if base_close > 0.0 {
+            round2(((last_close - base_close) / base_close) * 100.0)
+        } else {
+            0.0
+        };
+        (
+            Some(day_key(&bars[first_in_trend].date).to_string()),
+            steps,
+            ret,
+        )
+    } else {
+        (None, 0, 0.0)
+    };
+
+    // 2. 滚动周线多头判定
+    let weekly_bullish = match (ind.weekly_ma5[last], ind.weekly_ma10[last]) {
+        (Some(w5), Some(w10)) => w5 > w10 && last_close >= w10,
+        _ => false,
+    };
+
+    // 3. 近 45 个交易日验证最有效的支撑均线（MA10 / MA20 / MA30）
+    let lookback = 45usize.min(last.saturating_sub(10));
+    let mut best_ma: Option<(f64, &'static str, u8, usize)> = None;
+    if lookback >= 20 {
+        let candidates: [(&'static str, &[Option<f64>]); 3] = [
+            ("MA10", &ind.ma10),
+            ("MA20", &ind.ma20),
+            ("MA30", &ind.ma30),
+        ];
+        if let Some(m60_last) = ind.ma60[last] {
+            for (label, series) in candidates {
+                let (Some(ma_cur), Some(ma_prev10)) =
+                    (series[last], series[last.saturating_sub(10)])
+                else {
+                    continue;
+                };
+                if ma_cur <= ma_prev10 || ma_cur < m60_last * 0.995 {
+                    continue;
+                }
+                let mut above = 0usize;
+                let mut bounces = 0usize;
+                let mut last_bounce: Option<usize> = None;
+                let win_start = last + 1 - lookback;
+                for k in win_start..=last {
+                    let Some(mk) = series[k] else { continue };
+                    if bars[k].close >= mk * 0.985 {
+                        above += 1;
+                    }
+                    let spaced = last_bounce.map(|lb| k >= lb + 4).unwrap_or(true);
+                    if spaced && bars[k].low <= mk * 1.02 && bars[k].close >= mk * 0.985 {
+                        if k + 2 <= last {
+                            if let Some(mk2) = series[k + 2] {
+                                if bars[k + 2].close >= mk2 * 0.99 {
+                                    bounces += 1;
+                                    last_bounce = Some(k);
+                                }
+                            }
+                        }
+                    }
+                }
+                let ratio = above as f64 / lookback as f64;
+                if ratio >= 0.72 && bounces >= 1 {
+                    let score = ratio * 60.0 + (bounces.min(4) as f64) * 10.0;
+                    let pct = (ratio * 100.0).round().clamp(0.0, 100.0) as u8;
+                    if best_ma.map(|b| score > b.0).unwrap_or(true) {
+                        best_ma = Some((score, label, pct, bounces));
+                    }
+                }
+            }
+        }
+    }
+    let (validated_ma, ma_above_pct, ma_bounce_count) = match best_ma {
+        Some((_, lbl, pct, b)) => (Some(lbl.to_string()), pct, b),
+        None => (None, 0, 0),
+    };
+
+    // 4. 首选策略在当前趋势段内的信号表现（含在途模拟波段）
+    let mut tr_count = 0usize;
+    let mut tr_eq = 1.0f64;
+    if let Some(ref start_day) = trend_start_date {
+        for t in &best_eval.trades {
+            if day_key(&t.entry_date) >= start_day.as_str() {
+                tr_count += 1;
+                tr_eq *= 1.0 + t.return_pct / 100.0;
+            }
+        }
+        if let Some(ref op) = best_eval.active_open_trade {
+            if day_key(&op.entry_date) >= start_day.as_str() {
+                tr_count += 1;
+                tr_eq *= 1.0 + op.unrealized_pnl_pct / 100.0;
+            }
+        }
+    }
+    let trend_regime_return_pct = if tr_count > 0 {
+        round2((tr_eq - 1.0) * 100.0)
+    } else {
+        0.0
+    };
+
+    Some(TrendContextSummary {
+        in_uptrend,
+        trend_start_date,
+        trend_days,
+        trend_return_pct,
+        weekly_bullish,
+        validated_ma,
+        ma_above_pct,
+        ma_bounce_count,
+        trend_regime_trade_count: tr_count,
+        trend_regime_return_pct,
+    })
 }
 
 fn empty_eval(strategy: StrategyId) -> StrategyEvalResult {
@@ -482,9 +790,12 @@ mod tests {
         let (stock, bench) = make_trending_pullback_series();
         let ind = IndicatorSeries::compute(&stock);
         let regimes = compute_benchmark_regimes(&bench);
-        let res = backtest_strategy("sh600519", &stock, &ind, &regimes, StrategyId::TrendPullback);
-        assert!(res.trade_count > 0, "周期性顺势回踩序列应能触发交易");
-        for t in &res.trades {
+        let all_trades: Vec<TradeRecord> = StrategyId::ALL
+            .iter()
+            .flat_map(|&s| backtest_strategy("sh600519", &stock, &ind, &regimes, s).trades)
+            .collect();
+        assert!(!all_trades.is_empty(), "周期性趋势回踩序列应能触发策略交易");
+        for t in &all_trades {
             assert!(t.holding_days >= 1, "严格满足 A 股 T+1 持仓至少 1 日");
             let gross_pct = ((t.exit_price - t.entry_price) / t.entry_price) * 100.0;
             assert!(
@@ -508,12 +819,116 @@ mod tests {
     #[test]
     fn walk_forward_downgrades_when_oos_fails() {
         // 样本内高胜率但样本外失效，不得给 High 置信度
-        let conf = classify_confidence(10, 70.0, 2.0, 3.0, 3, 33.3, -1.5);
+        let conf = classify_confidence(
+            StrategyId::OversoldRebound,
+            10,
+            7,
+            42.0,
+            21.0,
+            70.0,
+            6.0,
+            7.0,
+            2.0,
+            3.0,
+            3,
+            1,
+            -4.5,
+            33.3,
+            -1.5,
+            None,
+        );
         assert_ne!(conf, ConfidenceLevel::High);
         assert_eq!(conf, ConfidenceLevel::Low);
 
-        // 样本内外都稳健时才给 High
-        let high = classify_confidence(8, 65.0, 1.8, 2.2, 3, 66.7, 1.8);
+        // 样本内外都稳健时才给 High（短打高胜率轨）
+        let high = classify_confidence(
+            StrategyId::OversoldRebound,
+            8,
+            5,
+            36.0,
+            20.0,
+            65.0,
+            7.2,
+            6.6,
+            1.8,
+            2.2,
+            3,
+            2,
+            5.4,
+            66.7,
+            1.8,
+            None,
+        );
         assert_eq!(high, ConfidenceLevel::High);
+    }
+
+    #[test]
+    fn dual_track_confidence_rewards_high_payoff_trend_swing() {
+        // 均线波段：4 笔、胜率 50%、盈亏比 4.0（均盈 +24%、均亏 -6%）、PF 4.0、OOS 为正 -> 应评高置信
+        let high = classify_confidence(
+            StrategyId::MaTrendSwing,
+            4,
+            2,
+            48.0,
+            12.0,
+            50.0,
+            24.0,
+            6.0,
+            4.0,
+            9.0,
+            1,
+            1,
+            20.0,
+            100.0,
+            20.0,
+            None,
+        );
+        assert_eq!(high, ConfidenceLevel::High);
+
+        // 在途 OOS 大赚波段纳入有效性验证：闭仓 2 笔(1胜1负) + 在途 OOS +18%(持有12天) -> 应达高置信
+        let open = ActiveOpenTradeSnapshot {
+            strategy: StrategyId::MaTrendSwing,
+            entry_date: "2026-11-20".to_string(),
+            entry_price: 10.0,
+            stop_loss: 9.0,
+            target_price: 12.8,
+            breakout_level: None,
+            peak_high: 12.0,
+            entry_atr: 0.5,
+            holding_days: 12,
+            unrealized_pnl_pct: 18.0,
+            is_oos: true,
+        };
+        let with_open = classify_confidence(
+            StrategyId::MaTrendSwing,
+            2,
+            1,
+            18.0,
+            6.0,
+            50.0,
+            18.0,
+            6.0,
+            3.0,
+            6.0,
+            0,
+            0,
+            0.0,
+            0.0,
+            0.0,
+            Some(&open),
+        );
+        assert_eq!(with_open, ConfidenceLevel::High);
+    }
+
+    #[test]
+    fn trend_summary_detects_uptrend_without_lookahead() {
+        let (stock, bench) = make_trending_pullback_series();
+        let ind = IndicatorSeries::compute(&stock);
+        let regimes = compute_benchmark_regimes(&bench);
+        let eval = backtest_strategy("sh600519", &stock, &ind, &regimes, StrategyId::MaTrendSwing);
+        let summary = compute_trend_summary(&stock, &ind, &eval).expect("320 根日 K 应产出趋势摘要");
+        assert!(summary.in_uptrend);
+        assert!(summary.trend_days >= 20);
+        assert!(summary.weekly_bullish);
     }
 }

@@ -2516,7 +2516,14 @@ mod tests {
         db.upsert_strategy_profile(&profile).unwrap();
         let loaded_profile = db.get_strategy_profile("sh600519", "CN").unwrap().unwrap();
         assert_eq!(loaded_profile.code, "sh600519");
-        assert_eq!(loaded_profile.all_strategies.len(), 3);
+        assert_eq!(
+            loaded_profile.all_strategies.len(),
+            quant_core::strategy::StrategyId::ALL.len()
+        );
+        assert_eq!(
+            loaded_profile.engine_version,
+            quant_core::strategy::STRATEGY_ENGINE_VERSION
+        );
 
         // 默认 ticker_signal_mode 为 active，ticker_signal_alert_mode 为 strong
         assert_eq!(

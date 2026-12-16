@@ -11,6 +11,7 @@ import type {
   StockStrategyProfile,
   StrategyId,
   StrategyTradeRecord,
+  TrendContextSummary,
 } from '@/types';
 import type { TickerSignalAlertMode, TickerSignalMode } from './prefs';
 import { cnCategory, formatIndexCode } from './format';
@@ -155,6 +156,8 @@ export function regimeLabel(regime: MarketRegime): string {
 
 export function strategyShortName(id: StrategyId): string {
   switch (id) {
+    case 'ma_trend_swing':
+      return '均线波段';
     case 'trend_pullback':
       return '顺势回踩';
     case 'volume_breakout':
@@ -162,6 +165,29 @@ export function strategyShortName(id: StrategyId): string {
     case 'oversold_rebound':
       return '超跌反弹';
   }
+}
+
+/** 将当前趋势段与有效验证均线格式化为紧凑单行摘要，供桌面端与手机端共用。 */
+export function formatTrendSummaryBadge(
+  summary: TrendContextSummary | null | undefined,
+): string {
+  if (!summary) return '';
+  const parts: string[] = [];
+  parts.push(summary.weekly_bullish ? '周线多头' : '周线未共振');
+  if (summary.validated_ma) {
+    parts.push(
+      `${summary.validated_ma}验证${summary.ma_bounce_count}次(线上${summary.ma_above_pct}%)`,
+    );
+  }
+  if (summary.in_uptrend && summary.trend_start_date) {
+    const sign = summary.trend_return_pct >= 0 ? '+' : '';
+    parts.push(
+      `趋势${summary.trend_days}天(${sign}${summary.trend_return_pct.toFixed(1)}%)`,
+    );
+  } else {
+    parts.push('非连续多头段');
+  }
+  return parts.join(' · ');
 }
 
 export function exitReasonLabel(reason: ExitReason): string {
@@ -388,22 +414,35 @@ export interface StrategyLogicDoc {
 }
 
 /**
- * 3 套低自由度短线波段策略的完整规则说明，与 `crates/quant-core/src/strategy/templates.rs`
+ * 4 套低自由度波段策略的完整规则说明，与 `crates/quant-core/src/strategy/templates.rs`
  * 保持逐项对齐，供策略工作台内联摘要与规则弹窗共用。
  */
 export const STRATEGY_LOGIC_DOCS: readonly StrategyLogicDoc[] = [
   {
+    id: 'ma_trend_swing',
+    name: '均线波段',
+    tag: '中线趋势 · 高盈亏比',
+    holding: '中线持仓（最长 45 交易日）',
+    summary: '站稳 MA60 下由 MA10 上穿 MA20 启动波段；不设 10 天短线退出与 +2.5×ATR 封顶，以 MA10 下穿 MA20 或 -10% 硬止损离场，大涨 +28% 后启用宽幅移动止盈。',
+    scene: '适合沿日/周线均线走主升波段的强势标的，靠 2–4 倍高盈亏比博取主升浪，不追求高频短打胜率。',
+    premise: '收盘站稳 MA60，且 BIAS(20) ≤ 12% 防止极端加速段追高；个股自身走强时不被大盘轻度回调锁死（周线多头额外加分）。',
+    entry: 'MA10 上穿 MA20 形成趋势金叉，且当日收盘站上 MA10、非涨停封死。',
+    near: '站稳 MA60 且 MA10 逼近 MA20（差距在 -1.5% 内）、当日收阳站上 MA20，等待金叉确认。',
+    stopLoss: '宽幅灾难硬止损约 -10%（min(买价×0.90, 买价 - 2.2×ATR14)，底线 -12%），避免正常均线洗盘被甩下车。',
+    takeProfit: '不设收益封顶：趋势延续则一路持有，仅在 MA10 下穿 MA20、或大涨超 +28% 后回撤 2.5×ATR14 时止盈退出；满 45 日仍未走出 +15% 主升段按纪律退出。',
+  },
+  {
     id: 'trend_pullback',
     name: '顺势回踩',
-    tag: '趋势低吸 · 主力高胜率',
-    holding: '最长 10 交易日',
-    summary: '多头趋势下回踩 MA10/MA20 缩量企稳低吸；破 MA20×0.975 或 -1.8×ATR 止损，+2.5×ATR 或破 MA5 移动止盈。',
-    scene: '多头趋势中的缩量回调低吸，适合趋势流畅的成长/核心标的。',
-    premise: '大盘非弱势；MA20 ≥ MA60×0.995、MA20 较 3 日前走平或向上，且收盘站稳 MA60。',
-    entry: '回踩 MA10 或 MA20 支撑带（低点贴近均线、收盘未有效破位），前期有回调（RSI(6) ≤ 48 或低于近 5 日高点 1.5%+），且出现缩量企稳（5 日量比 ≤ 1.30 且当日或前日 ≤ 0.95，收阳/止跌或下影线 ≥ 35%）。',
-    near: '趋势完好且已回落至支撑上方 3.5% 区间内，条件达成度 ≥ 65 分，等待缩量企稳或大盘转暖。',
-    stopLoss: 'min(买价 - 1.8×ATR14, MA20×0.975)，单笔底线不低于 -8%；持仓期间有效跌破 MA20×0.975 立即止损。',
-    takeProfit: '到达买价 + 2.5×ATR14（至少 +5%）止盈；浮盈超 1.4×ATR 后回撤 1.5×ATR 或破 MA5 移动止盈；浮盈 ≥ 3% 现放量阴线（量比 ≥ 1.8x）提前止盈；满 10 交易日时间退出。',
+    tag: '多头深回踩 · 洗盘低吸',
+    holding: '最长 15 交易日',
+    summary: '多头底盘下等待深回踩（跌破 MA20 下沿或触及 MA30 且 RSI6 ≤ 42）缩量企稳低吸；破 MA60×0.94 或 -2.2×ATR 止损，反抽 MA10+2% 或 +2.6×ATR 止盈。',
+    scene: '中期上升趋势中的深度洗盘低吸，避开刚碰 MA10/MA20 就接盘吃二次回踩的假信号。',
+    premise: 'MA60 走平/向上或 MA20 ≥ MA60，且现价未深破 MA60（≥ MA60×0.955）；个股自身处于 MA20 ≥ MA60 强势结构时不被大盘轻度回调锁死。',
+    entry: '价格深回踩至 MA20 下方（BIAS(20) ≤ -3.5%）或触及 MA30（BIAS(20) ≤ -1.5%），同时 RSI(6) ≤ 42、量比 ≤ 1.35 且收阳/止跌或长下影线 ≥ 35%。',
+    near: '多头底盘完好，价格已回落至 MA20 下方 2%+ 或逼近 MA30 且 RSI(6) ≤ 46，等待止跌确认。',
+    stopLoss: 'max(买价 - 2.2×ATR14, 买价×0.91)，持仓期间有效跌破 MA60×0.94 立即止损（不再因单日轻破 MA20 误止损）。',
+    takeProfit: '到达买价 + 2.6×ATR14（至少 +6%）或反抽至 MA10×1.02（浮盈 ≥ 3.5%）止盈；浮盈超 1.8×ATR 后回撤 1.5×ATR（且浮盈 ≥ 2%）移动止盈；满 15 交易日退出。',
   },
   {
     id: 'volume_breakout',
@@ -768,4 +807,157 @@ export function consumePolledSignalAlerts(
   });
 
   return alerts;
+}
+
+/** 策略工作台排行表可排序的列。`price` 与 `change_pct` 共用「最新价 / 涨跌」一列。 */
+export type StrategyTableSortKey =
+  | 'name'
+  | 'price'
+  | 'change_pct'
+  | 'signal'
+  | 'strategy'
+  | 'confidence'
+  | 'win_rate'
+  | 'oos_win_rate'
+  | 'profit_factor'
+  | 'expectancy'
+  | 'max_drawdown'
+  | 'trade_count'
+  | 'position_pnl';
+
+export type StrategyTableSortDir = 'asc' | 'desc';
+
+/** 表头排序用的一行。缺行情、无样本、无持仓用 null，排序时沉底，不跟 0 混在一起。 */
+export interface StrategyTableSortInput {
+  name: string;
+  price: number | null;
+  changePct: number | null;
+  signalKind: SignalKind | null;
+  /** 刚刚触发的新信号。只在「实时信号」列里置顶。 */
+  recentAlert: boolean;
+  strategyName: string;
+  confidence: ConfidenceLevel;
+  winRate: number;
+  tradeCount: number;
+  oosWinRate: number;
+  oosTradeCount: number;
+  profitFactor: number;
+  expectancyPct: number;
+  /** 回撤幅度，正数。排序时换成界面上的负百分比。 */
+  maxDrawdownPct: number;
+  positionPnlPct: number | null;
+}
+
+const CONFIDENCE_RANK: Record<ConfidenceLevel, number> = {
+  high: 3,
+  medium: 2,
+  low: 1,
+};
+
+/** 文字列首次点击按升序（名称、策略名）；数值列首次点击按降序（更大 / 更优在前）。 */
+export function defaultStrategyTableSortDir(key: StrategyTableSortKey): StrategyTableSortDir {
+  return key === 'name' || key === 'strategy' ? 'asc' : 'desc';
+}
+
+function finiteOrNull(v: number | null | undefined): number | null {
+  return v != null && Number.isFinite(v) ? v : null;
+}
+
+/** 没有成交样本时界面显示「--」，不能拿库里的 0 去跟真实 0% 比。 */
+function sampleOrNull(hasSample: boolean, value: number): number | null {
+  return hasSample ? finiteOrNull(value) : null;
+}
+
+/**
+ * 比较两个可选数值。
+ * 返回 null：两边都缺，交给调用方做次级比较。
+ * 返回 0：两边都有且相等。
+ * 缺值永远排在有值之后，不受升降序影响。
+ */
+function cmpOptional(a: number | null, b: number | null, dir: StrategyTableSortDir): number | null {
+  if (a == null && b == null) return null;
+  if (a == null) return 1;
+  if (b == null) return -1;
+  if (a === b) return 0;
+  return dir === 'asc' ? a - b : b - a;
+}
+
+function cmpText(a: string, b: string, dir: StrategyTableSortDir): number {
+  const diff = a.localeCompare(b, 'zh-CN', { numeric: true });
+  if (diff === 0) return 0;
+  return dir === 'asc' ? diff : -diff;
+}
+
+/**
+ * 策略工作台表头排序。
+ * 同值时按名称升序垫底，避免升降序切换时同分组内部乱跳。
+ * 「实时信号」降序与原先工具条一致：新信号置顶，再按止损 > 买点 > 卖点 > 临近 > 持仓 > 观望，同级比胜率。
+ */
+export function compareStrategyTableRows(
+  a: StrategyTableSortInput,
+  b: StrategyTableSortInput,
+  key: StrategyTableSortKey,
+  dir: StrategyTableSortDir,
+): number {
+  const byName = () => cmpText(a.name, b.name, 'asc') || 0;
+
+  const numThenName = (av: number | null, bv: number | null, useDir: StrategyTableSortDir = dir) => {
+    const diff = cmpOptional(av, bv, useDir);
+    if (diff == null || diff === 0) return byName();
+    return diff;
+  };
+
+  switch (key) {
+    case 'name':
+      return cmpText(a.name, b.name, dir);
+    case 'strategy':
+      return cmpText(a.strategyName, b.strategyName, dir) || byName();
+    case 'price':
+      return numThenName(finiteOrNull(a.price), finiteOrNull(b.price));
+    case 'change_pct':
+      return numThenName(finiteOrNull(a.changePct), finiteOrNull(b.changePct));
+    case 'signal': {
+      const score = (row: StrategyTableSortInput) =>
+        (row.recentAlert ? 1_000 : 0) + signalSortRank(row.signalKind);
+      const primary = cmpOptional(score(a), score(b), dir);
+      if (primary) return primary;
+      return numThenName(
+        sampleOrNull(a.tradeCount > 0, a.winRate),
+        sampleOrNull(b.tradeCount > 0, b.winRate),
+        'desc',
+      );
+    }
+    case 'confidence':
+      return numThenName(CONFIDENCE_RANK[a.confidence], CONFIDENCE_RANK[b.confidence]);
+    case 'win_rate':
+      return numThenName(
+        sampleOrNull(a.tradeCount > 0, a.winRate),
+        sampleOrNull(b.tradeCount > 0, b.winRate),
+      );
+    case 'oos_win_rate':
+      return numThenName(
+        sampleOrNull(a.oosTradeCount > 0, a.oosWinRate),
+        sampleOrNull(b.oosTradeCount > 0, b.oosWinRate),
+      );
+    case 'profit_factor':
+      return numThenName(
+        sampleOrNull(a.tradeCount > 0, a.profitFactor),
+        sampleOrNull(b.tradeCount > 0, b.profitFactor),
+      );
+    case 'expectancy':
+      return numThenName(
+        sampleOrNull(a.tradeCount > 0, a.expectancyPct),
+        sampleOrNull(b.tradeCount > 0, b.expectancyPct),
+      );
+    case 'max_drawdown':
+      // 界面写成负百分比，降序时回撤更小（更接近 0）的在前，箭头方向和数字增减一致。
+      return numThenName(
+        finiteOrNull(a.maxDrawdownPct) == null ? null : -a.maxDrawdownPct,
+        finiteOrNull(b.maxDrawdownPct) == null ? null : -b.maxDrawdownPct,
+      );
+    case 'trade_count':
+      return numThenName(a.tradeCount, b.tradeCount);
+    case 'position_pnl':
+      return numThenName(finiteOrNull(a.positionPnlPct), finiteOrNull(b.positionPnlPct));
+  }
 }

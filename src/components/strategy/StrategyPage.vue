@@ -12,13 +12,17 @@ import { useMinuteKUnavailable } from '@/composables/minutePeriod';
 import type { OpenStrategyTarget } from '@/utils/keys';
 import { cnCategory, formatCode, formatPrice, getQuotePrecision } from '@/utils/format';
 import {
+  compareStrategyTableRows,
   confidenceLabel,
+  defaultStrategyTableSortDir,
   exitReasonLabel,
   formatSignedPct,
   isActionableSignal,
   regimeLabel,
-  signalSortRank,
   signalTone,
+  type StrategyTableSortDir,
+  type StrategyTableSortInput,
+  type StrategyTableSortKey,
 } from '@/utils/strategyFormat';
 import MarketTag from '@/components/watchlist/MarketTag.vue';
 import PositionDialog, { type PositionDialogTarget } from '@/components/watchlist/PositionDialog.vue';
@@ -48,11 +52,38 @@ const settingsStore = useSettingsStore();
 const message = useMessage();
 
 type FilterMode = 'all' | 'actionable' | 'buy' | 'high' | 'position';
-type SortKey = 'signal' | 'win_rate' | 'oos_win_rate' | 'expectancy' | 'profit_factor';
+
+interface SortHeader {
+  align: 'left' | 'right';
+  parts: { key: StrategyTableSortKey; label: string }[];
+}
+
+/** 表头即排序入口。最新价和涨跌共用一列，但各自都能点。 */
+const TABLE_HEADERS: SortHeader[] = [
+  { align: 'left', parts: [{ key: 'name', label: '标的' }] },
+  {
+    align: 'right',
+    parts: [
+      { key: 'price', label: '最新价' },
+      { key: 'change_pct', label: '涨跌' },
+    ],
+  },
+  { align: 'left', parts: [{ key: 'signal', label: '实时信号' }] },
+  { align: 'left', parts: [{ key: 'strategy', label: '适配策略' }] },
+  { align: 'left', parts: [{ key: 'confidence', label: '置信度' }] },
+  { align: 'right', parts: [{ key: 'win_rate', label: '1年胜率' }] },
+  { align: 'right', parts: [{ key: 'oos_win_rate', label: '样本外胜率' }] },
+  { align: 'right', parts: [{ key: 'profit_factor', label: '盈亏比' }] },
+  { align: 'right', parts: [{ key: 'expectancy', label: '期望收益' }] },
+  { align: 'right', parts: [{ key: 'max_drawdown', label: '最大回撤' }] },
+  { align: 'right', parts: [{ key: 'trade_count', label: '交易数' }] },
+  { align: 'right', parts: [{ key: 'position_pnl', label: '持仓盈亏' }] },
+];
 
 const filterMode = ref<FilterMode>('all');
 const groupFilterId = ref<number>(0);
-const sortKey = ref<SortKey>('signal');
+const sortKey = ref<StrategyTableSortKey>('signal');
+const sortDir = ref<StrategyTableSortDir>('desc');
 const selectedKey = ref<string>('');
 const selectedStrategyId = ref<StrategyId | null>(null);
 const detailOpen = ref(true);
@@ -232,30 +263,60 @@ const filteredRows = computed(() => {
   }
 
   const sorted = [...list];
-  sorted.sort((a, b) => {
-    switch (sortKey.value) {
-      case 'win_rate':
-        return b.profile.win_rate - a.profile.win_rate;
-      case 'oos_win_rate':
-        return b.profile.oos_win_rate - a.profile.oos_win_rate;
-      case 'expectancy':
-        return b.profile.expectancy_pct - a.profile.expectancy_pct;
-      case 'profit_factor':
-        return b.profile.profit_factor - a.profile.profit_factor;
-      case 'signal':
-      default: {
-        const na = recentAlertKeys.value.has(a.key) ? 1 : 0;
-        const nb = recentAlertKeys.value.has(b.key) ? 1 : 0;
-        if (na !== nb) return nb - na;
-        const ra = a.signal ? signalSortRank(a.signal.kind) : -1;
-        const rb = b.signal ? signalSortRank(b.signal.kind) : -1;
-        if (ra !== rb) return rb - ra;
-        return b.profile.win_rate - a.profile.win_rate;
-      }
-    }
-  });
+  const key = sortKey.value;
+  const dir = sortDir.value;
+  const recent = recentAlertKeys.value;
+  sorted.sort((a, b) => compareStrategyTableRows(toSortInput(a, recent), toSortInput(b, recent), key, dir));
   return sorted;
 });
+
+function toSortInput(
+  row: (typeof allRows.value)[number],
+  recent: ReadonlySet<string>,
+): StrategyTableSortInput {
+  const pnl = row.position && row.signal?.position_pnl_pct != null ? row.signal.position_pnl_pct : null;
+  return {
+    name: row.name,
+    price: row.quote?.price ?? null,
+    changePct: row.quote?.change_pct ?? null,
+    signalKind: row.signal?.kind ?? null,
+    recentAlert: recent.has(row.key),
+    strategyName: row.profile.best_strategy_name,
+    confidence: row.profile.confidence,
+    winRate: row.profile.win_rate,
+    tradeCount: row.profile.trade_count,
+    oosWinRate: row.profile.oos_win_rate,
+    oosTradeCount: row.profile.oos_trade_count,
+    profitFactor: row.profile.profit_factor,
+    expectancyPct: row.profile.expectancy_pct,
+    maxDrawdownPct: row.profile.max_drawdown_pct,
+    positionPnlPct: pnl,
+  };
+}
+
+function toggleSort(key: StrategyTableSortKey) {
+  if (sortKey.value === key) {
+    sortDir.value = sortDir.value === 'desc' ? 'asc' : 'desc';
+  } else {
+    sortKey.value = key;
+    sortDir.value = defaultStrategyTableSortDir(key);
+  }
+}
+
+function ariaSort(key: StrategyTableSortKey): 'ascending' | 'descending' | 'none' {
+  if (sortKey.value !== key) return 'none';
+  return sortDir.value === 'asc' ? 'ascending' : 'descending';
+}
+
+function sortButtonLabel(key: StrategyTableSortKey, label: string): string {
+  if (sortKey.value !== key) {
+    const dir = defaultStrategyTableSortDir(key);
+    return `${label}，点击按${dir === 'asc' ? '升序' : '降序'}排列`;
+  }
+  return sortDir.value === 'desc'
+    ? `${label}，当前降序，点击改为升序`
+    : `${label}，当前升序，点击改为降序`;
+}
 
 watch(
   filteredRows,
@@ -458,7 +519,7 @@ function regimeClass(r: string): string {
       </div>
     </section>
 
-    <!-- 筛选与排序条 -->
+    <!-- 筛选条；排序在表头上 -->
     <div class="sp-toolbar">
       <div class="sp-filters" role="tablist" aria-label="策略标的筛选">
         <NSelect
@@ -511,36 +572,17 @@ function regimeClass(r: string): string {
         </button>
       </div>
 
-      <div class="sp-sorts">
-        <span class="sort-label">排序：</span>
-        <button
-          v-for="opt in [
-            { k: 'signal', label: '实时信号' },
-            { k: 'win_rate', label: '1年胜率' },
-            { k: 'oos_win_rate', label: '样本外胜率' },
-            { k: 'expectancy', label: '期望收益' },
-            { k: 'profit_factor', label: '盈亏比' },
-          ] as const"
-          :key="opt.k"
-          type="button"
-          class="sort-btn"
-          :class="{ active: sortKey === opt.k }"
-          @click="sortKey = opt.k"
-        >
-          {{ opt.label }}
-        </button>
-        <button
-          v-if="selectedRow"
-          type="button"
-          class="drawer-toggle-btn"
-          :title="detailOpen ? '收起下方详情，全屏查看排行表' : '展开下方单股图表与回测明细'"
-          @click="detailOpen = !detailOpen"
-        >
-          <ChevronDown v-if="detailOpen" :size="13" aria-hidden="true" />
-          <ChevronUp v-else :size="13" aria-hidden="true" />
-          {{ detailOpen ? '收起详情' : '展开详情' }}
-        </button>
-      </div>
+      <button
+        v-if="selectedRow"
+        type="button"
+        class="drawer-toggle-btn"
+        :title="detailOpen ? '收起下方详情，全屏查看排行表' : '展开下方单股图表与回测明细'"
+        @click="detailOpen = !detailOpen"
+      >
+        <ChevronDown v-if="detailOpen" :size="13" aria-hidden="true" />
+        <ChevronUp v-else :size="13" aria-hidden="true" />
+        {{ detailOpen ? '收起详情' : '展开详情' }}
+      </button>
     </div>
 
     <!-- 上半区：100% 全宽自选策略排行表（所有列完整展示，绝不裁切） -->
@@ -563,18 +605,34 @@ function regimeClass(r: string): string {
       <table v-else class="sp-table tabular-nums">
         <thead>
           <tr>
-            <th>标的</th>
-            <th class="num">最新价 / 涨跌</th>
-            <th>实时信号</th>
-            <th>适配策略</th>
-            <th>置信度</th>
-            <th class="num">1年胜率</th>
-            <th class="num">样本外胜率</th>
-            <th class="num">盈亏比</th>
-            <th class="num">期望收益</th>
-            <th class="num">最大回撤</th>
-            <th class="num">交易数</th>
-            <th class="num">持仓盈亏</th>
+            <th
+              v-for="col in TABLE_HEADERS"
+              :key="col.parts.map((p) => p.key).join('/')"
+              :class="{ num: col.align === 'right' }"
+              :aria-sort="col.parts.length === 1 ? ariaSort(col.parts[0].key) : undefined"
+            >
+              <span
+                class="th-sort-group"
+                :class="{ 'is-num': col.align === 'right', 'is-split': col.parts.length > 1 }"
+              >
+                <template v-for="(part, pi) in col.parts" :key="part.key">
+                  <span v-if="pi > 0" class="th-sep" aria-hidden="true">/</span>
+                  <button
+                    type="button"
+                    class="th-sort"
+                    :class="{ active: sortKey === part.key }"
+                    :aria-label="sortButtonLabel(part.key, part.label)"
+                    @click="toggleSort(part.key)"
+                  >
+                    {{ part.label }}
+                    <span v-if="sortKey === part.key" class="th-arrow" aria-hidden="true">
+                      <ChevronUp v-if="sortDir === 'asc'" :size="11" />
+                      <ChevronDown v-else :size="11" />
+                    </span>
+                  </button>
+                </template>
+              </span>
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -730,13 +788,51 @@ function regimeClass(r: string): string {
             </div>
             <div v-if="selectedRow.profile.confidence === 'low'" class="low-conf-note">
               <ShieldAlert :size="12" aria-hidden="true" />
-              <span>样本外验证未达高胜率门槛，不主动推送买点，仅保留持仓止损提醒。</span>
+              <span>样本外验证未达置信度门槛，不主动推送买点，仅保留持仓止损提醒。</span>
             </div>
+          </div>
+
+          <div
+            v-if="selectedRow.profile.trend_summary || activeStrategyEval?.active_open_trade"
+            class="trend-banner tabular-nums"
+          >
+            <template v-if="selectedRow.profile.trend_summary">
+              <span
+                class="trend-pill"
+                :class="selectedRow.profile.trend_summary.weekly_bullish ? 'is-bull' : ''"
+              >
+                {{ selectedRow.profile.trend_summary.weekly_bullish ? '周线多头' : '周线未共振' }}
+              </span>
+              <span v-if="selectedRow.profile.trend_summary.in_uptrend && selectedRow.profile.trend_summary.trend_start_date">
+                趋势段 {{ selectedRow.profile.trend_summary.trend_start_date }} 起（{{ selectedRow.profile.trend_summary.trend_days }}日
+                <strong :class="selectedRow.profile.trend_summary.trend_return_pct >= 0 ? 'up' : 'down'">
+                  {{ formatSignedPct(selectedRow.profile.trend_summary.trend_return_pct, 1) }}
+                </strong>）
+              </span>
+              <span v-else>非连续多头段</span>
+              <span v-if="selectedRow.profile.trend_summary.validated_ma" class="trend-ma">
+                验证均线 <strong>{{ selectedRow.profile.trend_summary.validated_ma }}</strong>（45日线上{{ selectedRow.profile.trend_summary.ma_above_pct }}% · 回踩{{ selectedRow.profile.trend_summary.ma_bounce_count }}次）
+              </span>
+              <span v-if="selectedRow.profile.trend_summary.trend_regime_trade_count > 0">
+                趋势段模拟 {{ selectedRow.profile.trend_summary.trend_regime_trade_count }} 笔
+                <strong :class="selectedRow.profile.trend_summary.trend_regime_return_pct >= 0 ? 'up' : 'down'">
+                  {{ formatSignedPct(selectedRow.profile.trend_summary.trend_regime_return_pct, 1) }}
+                </strong>
+              </span>
+            </template>
+            <span v-if="activeStrategyEval?.active_open_trade" class="open-wave-tag">
+              在途模拟（{{ activeStrategyEval.active_open_trade.entry_date }} 买入 · {{ activeStrategyEval.active_open_trade.holding_days }}日
+              <strong
+                :class="(activeStrategyEval.active_open_trade.unrealized_pnl_pct ?? 0) >= 0 ? 'up' : 'down'"
+              >
+                {{ formatSignedPct(activeStrategyEval.active_open_trade.unrealized_pnl_pct ?? 0, 1) }}
+              </strong>）
+            </span>
           </div>
 
           <div class="sub-section">
             <h2 class="sub-title">
-              3 套策略对比（点击切换查看模拟 · 近 {{ selectedRow.profile.bar_count }} 根日 K）
+              {{ selectedRow.profile.all_strategies.length }} 套策略对比（点击切换查看模拟 · 近 {{ selectedRow.profile.bar_count }} 根日 K）
             </h2>
             <table class="mini-table tabular-nums">
               <thead>
@@ -1134,7 +1230,7 @@ function regimeClass(r: string): string {
 .regime-bear { background: var(--color-down-bg); color: var(--color-down); }
 .regime-neutral { background: var(--color-surface-2); color: var(--color-text-secondary); }
 
-/* ── 筛选与排序条 ── */
+/* ── 筛选条 ── */
 .sp-toolbar {
   display: flex;
   align-items: center;
@@ -1145,8 +1241,7 @@ function regimeClass(r: string): string {
   flex-shrink: 0;
   flex-wrap: wrap;
 }
-.sp-filters,
-.sp-sorts {
+.sp-filters {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1155,7 +1250,6 @@ function regimeClass(r: string): string {
   width: 118px;
 }
 .filter-chip,
-.sort-btn,
 .drawer-toggle-btn {
   display: inline-flex;
   align-items: center;
@@ -1170,23 +1264,15 @@ function regimeClass(r: string): string {
   font-family: var(--font-sans);
   cursor: pointer;
 }
-.filter-chip.active,
-.sort-btn.active {
+.filter-chip.active {
   border-color: var(--color-accent);
   background: var(--color-accent-dim);
   color: var(--color-accent);
   font-weight: var(--font-weight-medium);
 }
-.drawer-toggle-btn {
-  margin-left: 6px;
-}
 .drawer-toggle-btn:hover {
   border-color: var(--color-accent);
   color: var(--color-accent);
-}
-.sort-label {
-  font-size: 11.5px;
-  color: var(--color-text-tertiary);
 }
 
 /* ── 上半区：全宽排行表 ── */
@@ -1236,7 +1322,7 @@ function regimeClass(r: string): string {
   position: sticky;
   top: 0;
   z-index: 1;
-  padding: 7px 10px;
+  padding: 0;
   text-align: left;
   font-weight: var(--font-weight-medium);
   font-size: 11px;
@@ -1244,6 +1330,59 @@ function regimeClass(r: string): string {
   background: var(--color-surface-0);
   border-bottom: 1px solid var(--color-border-0);
   white-space: nowrap;
+}
+.th-sort-group {
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.th-sort-group.is-split {
+  justify-content: flex-end;
+  padding: 0 8px 0 10px;
+  box-sizing: border-box;
+}
+.th-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  margin: 0;
+  padding: 7px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+.th-sort-group.is-num:not(.is-split) .th-sort {
+  justify-content: flex-end;
+}
+.th-sort-group.is-split .th-sort {
+  width: auto;
+  padding: 7px 2px;
+}
+.th-sort:hover {
+  color: var(--color-text-primary);
+}
+.th-sort.active {
+  color: var(--color-accent);
+}
+.th-sort:focus-visible {
+  outline: 1px solid var(--color-accent);
+  outline-offset: -1px;
+}
+.th-arrow {
+  display: inline-flex;
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+}
+.th-sep {
+  margin: 0 1px;
+  color: var(--color-text-tertiary);
 }
 .sp-table thead th.num,
 .sp-table td.num {
@@ -1264,6 +1403,33 @@ function regimeClass(r: string): string {
 .sp-table tbody td {
   padding: 6px 10px;
   white-space: nowrap;
+}
+.trend-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-1);
+  border: 1px solid var(--color-border-0);
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+.trend-pill {
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+  font-weight: var(--font-weight-semibold);
+}
+.trend-pill.is-bull {
+  background: var(--color-up-bg);
+  color: var(--color-up);
+}
+.open-wave-tag {
+  color: var(--color-text-primary);
 }
 .stock-cell {
   display: inline-flex;

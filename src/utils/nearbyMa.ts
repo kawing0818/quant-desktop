@@ -286,6 +286,37 @@ function scoreMiniTagSide(
   return { top, fits, hits, minDist };
 }
 
+/** 短标与曲线至少空出这么多像素，才算这一侧没有挡住分时线。 */
+const MINI_TAG_CLEAR_DIST = 4;
+/**
+ * 已经为了躲价格而离开默认位置后，要更大的净空才回到原位。
+ * 否则现价贴着成本线来回抖时，标签会在左右两侧之间来回跳。
+ */
+const MINI_TAG_RETURN_DIST = 10;
+
+function resolveMiniTagPlacement(input: MiniTagPlacementInput): SideScore {
+  const { lineY, preferredSide, tagHeight, lineGap = 2, minY, maxBottomY, curveYs } = input;
+  const above = scoreMiniTagSide(lineY - tagHeight - lineGap, tagHeight, minY, maxBottomY, curveYs);
+  const below = scoreMiniTagSide(lineY + lineGap, tagHeight, minY, maxBottomY, curveYs);
+
+  if (above.fits && !below.fits) return above;
+  if (below.fits && !above.fits) return below;
+
+  const preferred = preferredSide === 'above' ? above : below;
+  const opposite = preferredSide === 'above' ? below : above;
+
+  if (curveYs.length === 0 || (preferred.hits === 0 && preferred.minDist >= MINI_TAG_CLEAR_DIST)) {
+    return preferred;
+  }
+  if (opposite.hits < preferred.hits) return opposite;
+  if (opposite.hits === preferred.hits && opposite.minDist > preferred.minDist + 2) return opposite;
+  return preferred;
+}
+
+function isMiniTagClear(score: SideScore, minDist: number): boolean {
+  return score.fits && score.hits === 0 && score.minDist >= minDist;
+}
+
 /**
  * 为画布内贴边极简短标（如 `MA10`）选择贴在水平虚线上方还是下方：
  * 1. 先保证不越出画布安全区；
@@ -293,26 +324,99 @@ function scoreMiniTagSide(
  * 3. 两侧都空旷时坚持优先侧，避免盘中 5 秒刷新时上下频繁跳动。
  */
 export function chooseMiniTagDesiredY(input: MiniTagPlacementInput): number {
-  const { lineY, preferredSide, tagHeight, lineGap = 2, minY, maxBottomY, curveYs } = input;
-  const above = scoreMiniTagSide(lineY - tagHeight - lineGap, tagHeight, minY, maxBottomY, curveYs);
-  const below = scoreMiniTagSide(lineY + lineGap, tagHeight, minY, maxBottomY, curveYs);
+  return resolveMiniTagPlacement(input).top;
+}
 
-  if (above.fits && !below.fits) return above.top;
-  if (below.fits && !above.fits) return below.top;
+export interface MiniTagAnchorInput {
+  /** 默认横坐标（成本胶囊靠左、躲开涨跌幅刻度的位置） */
+  preferredX: number;
+  /** 允许摆放的最左横坐标（含） */
+  minX: number;
+  /** 允许摆放的最右横坐标（含），调用方应已躲开右侧均线短标与价格刻度 */
+  maxX: number;
+  /** 上一帧实际使用的横坐标；仍让得开时保持不动 */
+  lastAnchorX?: number | null;
+  lineY: number;
+  tagHeight: number;
+  lineGap?: number;
+  minY: number;
+  maxBottomY: number;
+  preferredSide: 'above' | 'below';
+  /**
+   * 给定标签左边缘，返回这段水平覆盖范围内分时价线与均价线的像素 Y。
+   * 没有 K 线的空白时段应返回空数组——那就是可以让开的空隙。
+   */
+  curveYsAt: (tagX: number) => readonly number[];
+  /** 候选位置步长（像素），默认 16。量化后盘中刷新不会逐像素爬行。 */
+  step?: number;
+}
 
-  const preferred = preferredSide === 'above' ? above : below;
-  const opposite = preferredSide === 'above' ? below : above;
+/**
+ * 沿水平参考线为胶囊选一个横坐标，躲开当前分时曲线：
+ * 1. 默认位置上下都让得开时留在原地（成本标签平时靠左）；
+ * 2. 默认位置被价线/均价线穿过时，向右找最近一段能放下的空隙
+ *    （早盘往往就是当前价右侧还没走出的空白）；
+ * 3. 已经让开后，默认位置要明显空出来才回去，避免贴着线来回跳。
+ */
+export function chooseMiniTagAnchorX(input: MiniTagAnchorInput): number {
+  const lo = Math.round(Math.min(input.minX, input.maxX));
+  const hi = Math.round(Math.max(input.minX, input.maxX));
+  const preferred = clamp(Math.round(input.preferredX), lo, hi);
+  const step = Math.max(8, Math.round(input.step ?? 16));
+  const place = (x: number): SideScore =>
+    resolveMiniTagPlacement({
+      lineY: input.lineY,
+      preferredSide: input.preferredSide,
+      tagHeight: input.tagHeight,
+      lineGap: input.lineGap,
+      minY: input.minY,
+      maxBottomY: input.maxBottomY,
+      curveYs: input.curveYsAt(x) ?? [],
+    });
 
-  if (curveYs.length === 0 || (preferred.hits === 0 && preferred.minDist >= 4)) {
-    return preferred.top;
+  const last = input.lastAnchorX;
+  const hasLast = typeof last === 'number' && Number.isFinite(last);
+  const parkedAway = hasLast && Math.abs(last - preferred) > 1;
+  const home = place(preferred);
+  if (isMiniTagClear(home, parkedAway ? MINI_TAG_RETURN_DIST : MINI_TAG_CLEAR_DIST)) {
+    return preferred;
   }
-  if (opposite.hits < preferred.hits) {
-    return opposite.top;
+
+  if (parkedAway) {
+    const kept = clamp(Math.round(last), lo, hi);
+    if (isMiniTagClear(place(kept), MINI_TAG_CLEAR_DIST)) return kept;
   }
-  if (opposite.hits === preferred.hits && opposite.minDist > preferred.minDist + 2) {
-    return opposite.top;
+
+  const xs: number[] = [];
+  for (let x = lo; x <= hi; x += step) xs.push(x);
+  if (xs.length === 0 || xs[xs.length - 1] !== hi) xs.push(hi);
+
+  const scored = xs.map((x) => ({ x, score: place(x) }));
+  const clear = scored.filter((item) => isMiniTagClear(item.score, MINI_TAG_CLEAR_DIST));
+  if (clear.length > 0) {
+    // 刚从让开的位置被挤走时，不要立刻回到「只是勉强空出」的默认位，否则会左右抖。
+    const away = parkedAway ? clear.filter((item) => Math.abs(item.x - preferred) > 1) : clear;
+    const pool = away.length > 0 ? away : clear;
+    pool.sort((a, b) => Math.abs(a.x - preferred) - Math.abs(b.x - preferred) || a.x - b.x);
+    return pool[0].x;
   }
-  return preferred.top;
+
+  scored.sort((a, b) => {
+    if (a.score.fits !== b.score.fits) return a.score.fits ? -1 : 1;
+    if (a.score.hits !== b.score.hits) return a.score.hits - b.score.hits;
+    if (a.score.minDist !== b.score.minDist) return b.score.minDist - a.score.minDist;
+    return Math.abs(a.x - preferred) - Math.abs(b.x - preferred) || a.x - b.x;
+  });
+  const best = scored[0];
+  if (!best) return preferred;
+  if (hasLast) {
+    const kept = clamp(Math.round(last), lo, hi);
+    const keptScore = place(kept);
+    const hitsOk = keptScore.hits <= best.score.hits;
+    const distOk = keptScore.minDist + 2 >= best.score.minDist;
+    if (keptScore.fits === best.score.fits && hitsOk && distOk) return kept;
+  }
+  return best.x;
 }
 
 /**

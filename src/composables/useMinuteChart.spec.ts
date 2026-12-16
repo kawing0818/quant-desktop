@@ -1367,4 +1367,67 @@ describe('useMinuteChart 持仓成本线叠加', () => {
     expect(mocks.createdIndicators.some((i) => i.name === 'MINUTE_POSITION_COST')).toBe(false);
     expect(api.costDisplay.value).toBeNull();
   });
+
+  it('左侧被分时价线穿过时，成本胶囊自动挪到当前价右侧的空隙，且不压住同高的均线短标', () => {
+    const costDef = mocks.registeredIndicators.get('MINUTE_POSITION_COST');
+    expect(costDef?.draw).toBeTypeOf('function');
+
+    const drawAt = (avoidUpper: { x: number; y: number; width: number; height: number } | null) => {
+      const drawn: Array<{ text: string; x: number }> = [];
+      const anchor = { value: null as number | null };
+      const ctx: any = {
+        save: () => {},
+        restore: () => {},
+        beginPath: () => {},
+        moveTo: () => {},
+        lineTo: () => {},
+        stroke: () => {},
+        fill: () => {},
+        arcTo: () => {},
+        closePath: () => {},
+        setLineDash: () => {},
+        measureText: (t: string) => ({ width: t.length * 6 }),
+        fillText: (text: string, x: number) => drawn.push({ text, x }),
+        font: '',
+        lineWidth: 1,
+        globalAlpha: 1,
+      };
+      // 前 6 根分时贴着成本线（像素 Y = 120），更右侧是尚未走出的空白
+      const bars = Array.from({ length: 6 }, (_, i) => ({ close: 120, avgPrice: 120, timestamp: i }));
+      costDef.draw({
+        ctx,
+        chart: { getDataList: () => bars },
+        bounding: { left: 0, top: 0, width: 520, height: 240 },
+        xAxis: { convertFromPixel: (px: number) => px / 20 },
+        yAxis: { convertToPixel: (v: number) => v },
+        indicator: {
+          extendData: {
+            costPrice: 120,
+            label: '成本 83.49',
+            color: '#fb923c',
+            isDark: true,
+            tagBg: 'rgba(22, 27, 34, 0.78)',
+            faded: false,
+            emphasized: false,
+            tagRect: { value: null },
+            anchorX: anchor,
+            avoidTagRects: { upper: avoidUpper, lower: null },
+          },
+        },
+      });
+      return { drawn, anchor };
+    };
+
+    const clear = drawAt(null);
+    expect(clear.drawn.map((t) => t.text)).toEqual(['成本 83.49']);
+    // 默认靠左大约在 x=54；穿过成本线后应让到当前价右侧
+    expect(clear.drawn[0].x).toBeGreaterThan(100);
+    expect(clear.anchor.value).toBe(clear.drawn[0].x - 5);
+
+    // 右侧均线短标与成本线同高时，胶囊停在短标左边
+    const blocked = drawAt({ x: 160, y: 112, width: 40, height: 14 });
+    const tagWidth = '成本 83.49'.length * 6 + 10;
+    expect(blocked.anchor.value).not.toBeNull();
+    expect(blocked.anchor.value! + tagWidth).toBeLessThanOrEqual(160 - 8);
+  });
 });

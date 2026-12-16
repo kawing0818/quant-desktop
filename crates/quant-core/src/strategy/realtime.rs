@@ -255,10 +255,16 @@ pub fn evaluate_live_signal_raw(
             let pnl_pct = ((quote.price - pos.cost_price) / pos.cost_price) * 100.0;
             let stop_price = match pos.stop_loss_pct.filter(|&p| p > 0.0) {
                 Some(pct) => pos.cost_price * (1.0 - pct / 100.0),
+                None if best_strategy == StrategyId::MaTrendSwing => {
+                    (pos.cost_price - 2.5 * atr).max(pos.cost_price * 0.90)
+                }
                 None => (pos.cost_price - 1.8 * atr).max(pos.cost_price * 0.93),
             };
             let target_price = match pos.take_profit_pct.filter(|&p| p > 0.0) {
                 Some(pct) => pos.cost_price * (1.0 + pct / 100.0),
+                None if best_strategy == StrategyId::MaTrendSwing => {
+                    (pos.cost_price + 4.5 * atr).max(pos.cost_price * 1.25)
+                }
                 None => (pos.cost_price + 2.5 * atr).max(pos.cost_price * 1.06),
             };
 
@@ -458,7 +464,7 @@ pub fn evaluate_live_signal_raw(
 
     // ── 路径 C：检查买点 / 临近买点 ──
     if confidence == ConfidenceLevel::Low {
-        return base_neutral("近1年回测未达高胜率门槛，不推荐买点".to_string());
+        return base_neutral("近1年回测未达置信度门槛，不推荐买点".to_string());
     }
 
     if let Some(eval) = evaluate_entry(

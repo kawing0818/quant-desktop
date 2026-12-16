@@ -36,7 +36,7 @@ const activeTab = ref<'strategies' | 'engine'>('strategies');
                 :aria-selected="activeTab === 'strategies'"
                 @click="activeTab = 'strategies'"
               >
-                3 套波段策略规则
+                4 套波段策略规则
               </button>
               <button
                 type="button"
@@ -103,11 +103,11 @@ const activeTab = ref<'strategies' | 'engine'>('strategies');
               </ul>
             </section>
             <section class="engine-block">
-              <h4>3. Walk-Forward 样本外与置信度</h4>
+              <h4>3. Walk-Forward 样本外与双轨置信度</h4>
               <ul>
-                <li>前 2/3 为样本内、后 1/3（约 80 交易日）为样本外。</li>
-                <li><strong>高置信</strong>：≥6 笔、胜率 ≥60%、盈亏比 ≥1.2、期望 &gt;0，且样本外 ≥2 笔、胜率 ≥50%、期望 &gt;0。</li>
-                <li><strong>中置信</strong>：≥4 笔、胜率 ≥55%、期望 &gt;0，且样本外未明显恶化；<strong>弱/不适用</strong>拒绝硬推买点。</li>
+                <li>保留完整 1 年评估（前 2/3 样本内、后 1/3 样本外）防幸存者偏差，并附带「当前趋势段 &amp; 有效均线」诊断。</li>
+                <li><strong>高置信</strong>：短打轨 ≥6 笔/胜率 ≥60%/PF ≥1.2 且样本外达标；或趋势波段轨 ≥3 笔/胜率 ≥35%/盈亏比 ≥2.0/PF ≥1.8/期望 ≥+2% 且样本外为正。</li>
+                <li><strong>中置信</strong>：短打轨 ≥4 笔/胜率 ≥55%；或趋势轨 ≥2 笔/胜率 ≥28%/PF ≥1.35/期望 ≥+0.8%；<strong>弱/不适用</strong>拒绝硬推买点。</li>
               </ul>
             </section>
             <section class="engine-block">

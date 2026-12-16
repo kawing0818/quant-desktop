@@ -30,6 +30,7 @@ import {
   type MinutePriceRange,
 } from '@/utils/minuteAxis';
 import {
+  chooseMiniTagAnchorX,
   chooseMiniTagDesiredY,
   computeDailyMAs,
   expandRangeWithNearbyMAs,
@@ -137,6 +138,10 @@ interface PositionCostExtendData {
   faded: boolean;
   emphasized: boolean;
   tagRect: { value: MiniTagRect | null };
+  /** 上一帧胶囊横坐标，画布内让开分时曲线后保持住，避免每轮刷新左右跳 */
+  anchorX?: { value: number | null };
+  /** 右侧最近均线短标（上一帧矩形）。与成本线几乎同高时，胶囊不能滑进去叠在一起 */
+  avoidTagRects?: { upper: MiniTagRect | null; lower: MiniTagRect | null };
 }
 
 function drawRoundedRect(
@@ -417,9 +422,10 @@ registerIndicator<Record<string, never>, unknown, NearbyMaExtendData>({
 
 /**
  * 分时图「持仓成本线」叠加指标（画在 candle_pane 上，有持仓成本时启用）：
- * - 在成本价落入可视纵轴区间内时画整行橙色虚线 + 左侧紧凑胶囊（`成本 18.60`）；
- * - 标签放在左侧（避让左侧 inside 涨跌幅%刻度，与右侧最近日线均线短标左右错开互不遮挡）；
- * - 十字光标靠近时自动淡出，悬停图表上方成本提示芯片时高亮整条参考线。
+ * - 在成本价落入可视纵轴区间内时画整行橙色虚线 + 紧凑胶囊（`成本 18.60`）；
+ * - 胶囊默认靠左，躲开左侧涨跌幅刻度；这一段分时价线或均价线会穿过胶囊时，
+ *   沿虚线向右挪到最近的空隙（早盘通常落在当前价右侧还没走出的空白），左侧重新空出后再回来；
+ * - 与右侧最近均线短标左右错开；十字光标靠近时自动淡出，悬停成本芯片时高亮整条参考线。
  */
 registerIndicator<Record<string, never>, unknown, PositionCostExtendData>({
   name: POSITION_COST_INDICATOR,
@@ -466,36 +472,65 @@ registerIndicator<Record<string, never>, unknown, PositionCostExtendData>({
     ctx.stroke();
     ctx.restore();
 
-    // 2. 左侧短标（避让左侧 inside 涨跌幅刻度如 +10.00%，与右侧 MA 短标左右分区）
+    // 2. 胶囊默认靠左（避让左侧 inside 涨跌幅刻度）。这段被分时价线/均价线穿过时，
+    //    沿成本线向右找最近的空隙；右侧同高的均线短标留给 MA，避免两枚胶囊叠在一起。
     const leftInset = Math.max(48, Math.ceil(ctx.measureText('+10.00%').width) + 12);
     const width = Math.ceil(ctx.measureText(data.label).width) + TAG_PAD_X * 2;
-    const maxTagX = Math.max(bounding.left + 8, bounding.left + bounding.width - width - 48);
-    const tagX = Math.round(Math.min(bounding.left + leftInset, maxTagX));
+    const axisMaxX = Math.round(bounding.left + bounding.width - width - 48);
+    const homeX = Math.round(
+      Math.min(Math.max(bounding.left + leftInset, bounding.left + 8), Math.max(axisMaxX, bounding.left + 8)),
+    );
+    let maxTagX = axisMaxX;
+    const bandTop = rawY - TAG_H - 6;
+    const bandBottom = rawY + TAG_H + 6;
+    const obstacles = [data.avoidTagRects?.upper, data.avoidTagRects?.lower];
+    for (const rect of obstacles) {
+      if (!rect || !(rect.width > 0) || !Number.isFinite(rect.x) || !Number.isFinite(rect.y)) continue;
+      if (rect.y + rect.height < bandTop || rect.y > bandBottom) continue;
+      maxTagX = Math.min(maxTagX, Math.round(rect.x - 8 - width));
+    }
+    if (maxTagX < homeX) maxTagX = homeX;
 
-    // 采集短标水平区间的分时曲线 Y 坐标，优先避开价格线与均价线
     const dataList = chart.getDataList?.() ?? [];
-    const curveYs: number[] = [];
-    if (dataList.length > 0 && xAxis?.convertFromPixel) {
-      const rawStart = xAxis.convertFromPixel(tagX - 3);
-      const rawEnd = xAxis.convertFromPixel(tagX + width + 3);
-      if (Number.isFinite(rawStart) && Number.isFinite(rawEnd)) {
-        const lo = Math.max(0, Math.floor(Math.min(rawStart, rawEnd)));
-        const hi = Math.min(dataList.length - 1, Math.ceil(Math.max(rawStart, rawEnd)));
-        for (let i = lo; i <= hi; i++) {
-          const bar = dataList[i];
-          if (!bar) continue;
-          if (Number.isFinite(bar.close)) {
-            const py = yAxis.convertToPixel(bar.close);
-            if (Number.isFinite(py)) curveYs.push(py);
-          }
-          const avg = (bar as { avgPrice?: unknown }).avgPrice;
-          if (typeof avg === 'number' && Number.isFinite(avg)) {
-            const py = yAxis.convertToPixel(avg);
-            if (Number.isFinite(py)) curveYs.push(py);
-          }
+    const collectCurveYs = (xStart: number, xEnd: number): number[] => {
+      if (dataList.length === 0 || !xAxis?.convertFromPixel) return [];
+      const rawStart = xAxis.convertFromPixel(xStart);
+      const rawEnd = xAxis.convertFromPixel(xEnd);
+      if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd)) return [];
+      const lo = Math.max(0, Math.floor(Math.min(rawStart, rawEnd)));
+      const hi = Math.min(dataList.length - 1, Math.ceil(Math.max(rawStart, rawEnd)));
+      if (lo > hi) return [];
+      const ys: number[] = [];
+      for (let i = lo; i <= hi; i++) {
+        const bar = dataList[i];
+        if (!bar) continue;
+        if (Number.isFinite(bar.close)) {
+          const py = yAxis.convertToPixel(bar.close);
+          if (Number.isFinite(py)) ys.push(py);
+        }
+        const avg = (bar as { avgPrice?: unknown }).avgPrice;
+        if (typeof avg === 'number' && Number.isFinite(avg)) {
+          const py = yAxis.convertToPixel(avg);
+          if (Number.isFinite(py)) ys.push(py);
         }
       }
-    }
+      return ys;
+    };
+
+    const tagX = chooseMiniTagAnchorX({
+      preferredX: homeX,
+      minX: homeX,
+      maxX: Math.max(homeX, maxTagX),
+      lastAnchorX: data.anchorX?.value ?? null,
+      lineY: rawY,
+      preferredSide: 'above',
+      tagHeight: TAG_H,
+      lineGap: 2,
+      minY: topLineLimit,
+      maxBottomY: bottomLineLimit,
+      curveYsAt: (x) => collectCurveYs(x - 3, x + width + 3),
+    });
+    if (data.anchorX) data.anchorX.value = tagX;
 
     const desiredY = chooseMiniTagDesiredY({
       lineY: rawY,
@@ -504,7 +539,7 @@ registerIndicator<Record<string, never>, unknown, PositionCostExtendData>({
       lineGap: 2,
       minY: topLineLimit,
       maxBottomY: bottomLineLimit,
-      curveYs,
+      curveYs: collectCurveYs(tagX - 3, tagX + width + 3),
     });
     const py = Math.round(desiredY);
     data.tagRect.value = { x: tagX, y: py, width, height: TAG_H };
@@ -1103,6 +1138,7 @@ export function useMinuteChart(options: {
   let emphasizedMaSide: 'upper' | 'lower' | null = null;
   const costDisplay = ref<CostLineDisplay | null>(null);
   const costTagRect: { value: MiniTagRect | null } = { value: null };
+  const costTagAnchor: { value: number | null } = { value: null };
   let costTagFaded = false;
   let emphasizedCost = false;
   let lastRenderedCostSig = '';
@@ -1137,6 +1173,7 @@ export function useMinuteChart(options: {
 
   function clearPositionCostInteraction() {
     costTagRect.value = null;
+    costTagAnchor.value = null;
     costTagFaded = false;
     emphasizedCost = false;
   }
@@ -1249,6 +1286,8 @@ export function useMinuteChart(options: {
       faded: costTagFaded,
       emphasized: emphasizedCost,
       tagRect: costTagRect,
+      anchorX: costTagAnchor,
+      avoidTagRects: miniTagRects,
     };
 
     if (existing.length === 0) {

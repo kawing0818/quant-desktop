@@ -242,7 +242,11 @@ export interface UpdateInfo {
 
 // ── 短线波段策略分析与实时买卖点 ──
 
-export type StrategyId = 'trend_pullback' | 'volume_breakout' | 'oversold_rebound';
+export type StrategyId =
+  | 'ma_trend_swing'
+  | 'trend_pullback'
+  | 'volume_breakout'
+  | 'oversold_rebound';
 
 export type ConfidenceLevel = 'high' | 'medium' | 'low';
 
@@ -281,6 +285,21 @@ export interface ActiveOpenTradeSnapshot {
   peak_high: number;
   entry_atr: number;
   holding_days: number;
+  unrealized_pnl_pct?: number;
+  is_oos?: boolean;
+}
+
+export interface TrendContextSummary {
+  in_uptrend: boolean;
+  trend_start_date?: string | null;
+  trend_days: number;
+  trend_return_pct: number;
+  weekly_bullish: boolean;
+  validated_ma?: string | null;
+  ma_above_pct: number;
+  ma_bounce_count: number;
+  trend_regime_trade_count: number;
+  trend_regime_return_pct: number;
 }
 
 export interface StrategyEvalResult {
@@ -325,6 +344,8 @@ export interface StockStrategyProfile {
   bar_count: number;
   last_bar_date: string;
   updated_at: string;
+  engine_version?: number;
+  trend_summary?: TrendContextSummary | null;
   all_strategies: StrategyEvalResult[];
 }
 

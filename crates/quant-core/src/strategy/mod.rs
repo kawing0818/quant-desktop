@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::domain::KLineData;
 
 pub use backtest::{
-    backtest_strategy, select_best_strategy, ActiveOpenTradeSnapshot, ConfidenceLevel,
-    StrategyEvalResult, TradeRecord, MIN_BARS_FOR_BACKTEST, ONE_YEAR_EVAL_DAYS,
-    ROUND_TRIP_COST_RATE,
+    backtest_strategy, compute_trend_summary, select_best_strategy, ActiveOpenTradeSnapshot,
+    ConfidenceLevel, StrategyEvalResult, TradeRecord, TrendContextSummary, MIN_BARS_FOR_BACKTEST,
+    ONE_YEAR_EVAL_DAYS, ROUND_TRIP_COST_RATE,
 };
 pub use indicators::IndicatorSeries;
 pub use realtime::{
@@ -27,6 +27,9 @@ pub use templates::{ExitReason, StrategyId};
 pub use universe::{
     benchmark_index_for, is_eligible_a_share, limit_rate_for, supports_position, BENCHMARK_INDICES,
 };
+
+/// 策略回测引擎版本号：升级策略模板、评级口径或字段结构时递增，用于自动失效桌面端/服务端旧缓存。
+pub const STRATEGY_ENGINE_VERSION: u32 = 2;
 
 /// 单只 A 股的 1 年综合策略画像（落盘 `strategy_profiles` 并返回给前端策略工作台）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,7 +54,13 @@ pub struct StockStrategyProfile {
     /// 最近 1 根参与回测的日期
     pub last_bar_date: String,
     pub updated_at: String,
-    /// 全部 3 套策略横向评估结果（含逐笔交易明细与当前模拟持仓快照）
+    /// 策略引擎版本（旧缓存缺此字段反序列化为 0，触发自动重算）
+    #[serde(default)]
+    pub engine_version: u32,
+    /// 当前趋势段与近 45 日有效验证均线诊断（严格无未来函数）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trend_summary: Option<TrendContextSummary>,
+    /// 全部 4 套策略横向评估结果（含逐笔交易明细与当前模拟持仓快照）
     pub all_strategies: Vec<StrategyEvalResult>,
 }
 
@@ -78,7 +87,7 @@ pub struct StrategyOverviewResponse {
     pub progress_total: usize,
 }
 
-/// 对单只 A 股基于历史前复权日 K 与对应基准大盘日 K 运行全部 3 套短线波段策略的 1 年回测。
+/// 对单只 A 股基于历史前复权日 K 与对应基准大盘日 K 运行全部 4 套波段策略的 1 年回测。
 pub fn evaluate_stock_profile(
     code: &str,
     market: &str,
@@ -97,6 +106,7 @@ pub fn evaluate_stock_profile(
 
     let best_idx = select_best_strategy(&all_strategies);
     let best = &all_strategies[best_idx];
+    let trend_summary = compute_trend_summary(bars, &ind, best);
 
     let last_bar_date = bars
         .last()
@@ -123,6 +133,8 @@ pub fn evaluate_stock_profile(
         bar_count: bars.len(),
         last_bar_date,
         updated_at,
+        engine_version: STRATEGY_ENGINE_VERSION,
+        trend_summary,
         all_strategies,
     }
 }

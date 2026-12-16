@@ -4,11 +4,13 @@ use super::indicators::IndicatorSeries;
 use super::regime::MarketRegime;
 use super::universe::limit_rate_for;
 
-/// 内置 3 套低自由度短线波段策略（适配 A 股 T+1，持仓 2~10 天）。
+/// 内置 4 套低自由度波段策略（适配 A 股 T+1，覆盖短打 2~15 天与中线均线波段 10~45 天）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StrategyId {
-    /// 顺势回踩低吸（主力高胜率趋势回调）
+    /// 均线波段（MA10/MA20 中线趋势持仓，高盈亏比）
+    MaTrendSwing,
+    /// 顺势回踩低吸（多头深回踩洗盘到位后低吸）
     TrendPullback,
     /// 低波收敛放量突破（动量启动）
     VolumeBreakout,
@@ -17,7 +19,8 @@ pub enum StrategyId {
 }
 
 impl StrategyId {
-    pub const ALL: [StrategyId; 3] = [
+    pub const ALL: [StrategyId; 4] = [
+        StrategyId::MaTrendSwing,
         StrategyId::TrendPullback,
         StrategyId::VolumeBreakout,
         StrategyId::OversoldRebound,
@@ -25,6 +28,7 @@ impl StrategyId {
 
     pub fn display_name(self) -> &'static str {
         match self {
+            StrategyId::MaTrendSwing => "均线波段",
             StrategyId::TrendPullback => "顺势回踩",
             StrategyId::VolumeBreakout => "放量突破",
             StrategyId::OversoldRebound => "超跌反弹",
@@ -33,6 +37,7 @@ impl StrategyId {
 
     pub fn short_tag(self) -> &'static str {
         match self {
+            StrategyId::MaTrendSwing => "波段",
             StrategyId::TrendPullback => "回踩",
             StrategyId::VolumeBreakout => "突破",
             StrategyId::OversoldRebound => "反弹",
@@ -41,7 +46,8 @@ impl StrategyId {
 
     pub fn max_holding_days(self) -> usize {
         match self {
-            StrategyId::TrendPullback => 10,
+            StrategyId::MaTrendSwing => 45,
+            StrategyId::TrendPullback => 15,
             StrategyId::VolumeBreakout => 10,
             StrategyId::OversoldRebound => 7,
         }
@@ -164,10 +170,98 @@ pub fn evaluate_entry(
     let vol_ratio5 = override_vol_ratio.or_else(|| ind.vol_ratio5(bars, i))?;
 
     match strategy {
+        StrategyId::MaTrendSwing => eval_ma_trend_swing(bars, ind, i, regime, atr, vol_ratio5),
         StrategyId::TrendPullback => eval_trend_pullback(bars, ind, i, regime, atr, vol_ratio5),
         StrategyId::VolumeBreakout => eval_volume_breakout(bars, ind, i, regime, atr, vol_ratio5),
         StrategyId::OversoldRebound => eval_oversold_rebound(bars, ind, i, regime, atr, vol_ratio5),
     }
+}
+
+fn eval_ma_trend_swing(
+    bars: &[KLineData],
+    ind: &IndicatorSeries,
+    i: usize,
+    regime: MarketRegime,
+    atr: f64,
+    vol_ratio5: f64,
+) -> Option<EntryEvaluation> {
+    let b = &bars[i];
+    let ma10 = ind.ma10[i]?;
+    let ma20 = ind.ma20[i]?;
+    let ma60 = ind.ma60[i]?;
+    let prev_ma10 = ind.ma10[i - 1]?;
+    let prev_ma20 = ind.ma20[i - 1]?;
+    let bias20 = ind.bias20[i]?;
+
+    // 1. 站稳 60 日中期趋势线，且未过度追高（乖离 <= 12%）
+    let above_ma60 = b.close > ma60;
+    let not_overheated = bias20 <= 12.0;
+    if !above_ma60 || !not_overheated {
+        return None;
+    }
+
+    // 2. MA10 上穿 MA20 启动波段，且收盘站上 MA10
+    let golden_cross = ma10 > ma20 && prev_ma10 <= prev_ma20 && b.close >= ma10;
+    let regime_bonus = regime != MarketRegime::Bearish;
+    let weekly_bull = match (ind.weekly_ma5[i], ind.weekly_ma10[i]) {
+        (Some(w5), Some(w10)) => w5 > w10 && b.close >= w10,
+        _ => false,
+    };
+
+    // 宽幅灾难硬止损（约 -10%），避免正常均线洗盘被甩下车；波段目标仅作界面参考，不硬封顶退出
+    let stop_loss = (b.close * 0.90)
+        .min(b.close - 2.2 * atr)
+        .max(b.close * 0.88);
+    let target_price = (b.close + 4.5 * atr).max(b.close * 1.28);
+
+    let mut score: u8 = 25;
+    if golden_cross {
+        score += 35;
+    }
+    if weekly_bull {
+        score += 15;
+    }
+    if regime_bonus {
+        score += 10;
+    }
+    if vol_ratio5 >= 0.9 {
+        score += 10;
+    }
+    if bias20 <= 6.0 {
+        score += 5;
+    }
+
+    let triggered = golden_cross;
+    let ma_gap_ratio = (ma10 - ma20) / ma20.max(1e-6);
+    let near_trigger = !triggered
+        && ma10 <= ma20
+        && ma_gap_ratio >= -0.015
+        && b.close >= ma20
+        && b.close >= b.open;
+
+    if !triggered && !near_trigger {
+        return None;
+    }
+
+    let reason = if triggered {
+        if weekly_bull {
+            format!("MA10上穿MA20启动波段（周线多头，乖离 {:.1}%）", bias20)
+        } else {
+            format!("MA10上穿MA20启动波段（站稳MA60，乖离 {:.1}%）", bias20)
+        }
+    } else {
+        format!("MA10逼近MA20即将金叉（乖离 {:.1}%），观察波段启动", bias20)
+    };
+
+    Some(EntryEvaluation {
+        triggered,
+        near_trigger,
+        score,
+        stop_loss,
+        target_price,
+        reference_price: ma20,
+        reason,
+    })
 }
 
 fn eval_trend_pullback(
@@ -182,53 +276,45 @@ fn eval_trend_pullback(
     let prev = &bars[i - 1];
     let ma10 = ind.ma10[i]?;
     let ma20 = ind.ma20[i]?;
+    let ma30 = ind.ma30[i]?;
     let ma60 = ind.ma60[i]?;
     let rsi6 = ind.rsi6[i]?;
-    let ma20_prev3 = ind.ma20[i.saturating_sub(3)]?;
+    let bias20 = ind.bias20[i]?;
+    let ma60_prev10 = ind.ma60[i.saturating_sub(10)]?;
 
-    // 1. 中期趋势向上（MA20 > MA60 且 MA20 走平/向上，或强势站上 MA20/MA60）
-    let trend_ok = ma20 >= ma60 * 0.995 && ma20 >= ma20_prev3 * 0.996 && b.close >= ma60;
+    // 1. 中期多头底盘：MA60 走平/向上或 MA20 >= MA60，且价格未深破 MA60
+    let trend_ok = (ma60 >= ma60_prev10 * 0.995 || ma20 >= ma60) && b.close >= ma60 * 0.955;
     if !trend_ok {
         return None;
     }
 
-    // 2. 价格回踩至 MA10 / MA20 支撑区间（不过高追涨、也未有效破位）
-    let support = if b.close >= ma10 * 0.985 { ma10 } else { ma20 };
-    let near_ma10 = b.low <= ma10 * 1.018 && b.close >= ma10 * 0.982 && b.close <= ma10 * 1.028;
-    let near_ma20 = b.low <= ma20 * 1.022 && b.close >= ma20 * 0.985 && b.close <= ma20 * 1.032;
-    let in_support_zone = near_ma10 || near_ma20;
+    // 2. 等待有效洗盘到位（深回踩 MA20 下沿或触及 MA30，同时 RSI6 回落至超卖区）
+    let near_ma30 = b.low <= ma30 * 1.01 && bias20 <= -1.5;
+    let deep_dip = bias20 <= -3.5 || near_ma30;
+    let rsi_cooled = rsi6 <= 42.0;
 
-    // 近期有回调动作（RSI6 回落或较近 5 日高点有回撤）
-    let had_pullback = rsi6 <= 48.0
-        || ind.prev_high5[i]
-            .map(|h5| b.close <= h5 * 0.985)
-            .unwrap_or(false);
-
-    // 3. 缩量企稳确认：当日未放巨量砸盘，且 K 线呈止跌/承接形态
+    // 3. 缩量/温和量能止跌企稳
     let range = (b.high - b.low).max(1e-6);
     let lower_wick = b.open.min(b.close) - b.low;
     let candle_stabilized = b.close >= b.open * 0.995
-        || b.close >= prev.close
-        || (lower_wick / range >= 0.35 && b.close >= ma20 * 0.99);
-    let prev_vol_contracted = i >= 2
-        && ind
-            .vol_ratio5(bars, i - 1)
-            .map(|r| r <= 0.95)
-            .unwrap_or(false);
-    let vol_healthy = vol_ratio5 <= 1.30 && (vol_ratio5 <= 0.95 || prev_vol_contracted);
+        || b.close > prev.close
+        || (lower_wick / range >= 0.35 && b.close >= ma60 * 0.955);
+    let vol_healthy = vol_ratio5 <= 1.35;
 
-    let stop_loss = (b.close - 1.8 * atr)
-        .min(ma20 * 0.975)
-        .max(b.close * 0.92);
-    let target_price = (b.close + 2.5 * atr).max(b.close * 1.05);
+    // 相对强度放行：大盘非弱势，或个股自身仍处 MA20 >= MA60 强势结构
+    let regime_ok = regime != MarketRegime::Bearish || (ma20 >= ma60 && b.close >= ma60);
 
-    let regime_ok = regime != MarketRegime::Bearish;
-    let mut score: u8 = 25;
-    if in_support_zone {
+    let stop_loss = (b.close - 2.2 * atr)
+        .max(b.close * 0.91)
+        .min(b.close * 0.98);
+    let target_price = (b.close + 2.6 * atr).max(b.close * 1.06);
+
+    let mut score: u8 = 20;
+    if deep_dip {
         score += 25;
     }
-    if had_pullback {
-        score += 15;
+    if rsi_cooled {
+        score += 20;
     }
     if candle_stabilized {
         score += 15;
@@ -236,33 +322,34 @@ fn eval_trend_pullback(
     if vol_healthy {
         score += 10;
     }
-    if regime_ok {
+    if regime != MarketRegime::Bearish {
         score += 10;
     }
 
     let triggered =
-        regime_ok && in_support_zone && had_pullback && candle_stabilized && vol_healthy;
+        regime_ok && deep_dip && rsi_cooled && candle_stabilized && vol_healthy;
 
-    // 临近买点：趋势完好，价格已进入支撑上方 3.5% 内或满足大部分条件但等待企稳/大盘好转
-    let dist_to_support_pct = ((b.close - support) / support) * 100.0;
-    let approaching_support =
-        dist_to_support_pct >= -1.5 && dist_to_support_pct <= 3.5 && had_pullback;
-    let near_trigger = !triggered && regime_ok && approaching_support && score >= 65;
+    let near_trigger = !triggered
+        && regime_ok
+        && (bias20 <= -2.0 || b.low <= ma30 * 1.02)
+        && rsi6 <= 46.0
+        && score >= 60;
 
     if !triggered && !near_trigger {
         return None;
     }
 
-    let support_label = if near_ma20 && !near_ma10 { "MA20" } else { "MA10" };
+    let support = if near_ma30 { ma30 } else { ma20 };
+    let support_label = if near_ma30 { "MA30" } else { "MA20" };
     let reason = if triggered {
         format!(
-            "多头缩量回踩{}企稳（RSI6 {:.0}，量比 {:.2}x）",
-            support_label, rsi6, vol_ratio5
+            "多头深回踩{}企稳（乖离 {:.1}%，RSI6 {:.0}，量比 {:.2}x）",
+            support_label, bias20, rsi6, vol_ratio5
         )
     } else {
         format!(
-            "临近{}支撑（距 {:.1}%），等待缩量企稳确认",
-            support_label, dist_to_support_pct
+            "回落临近{}低吸区（乖离 {:.1}%，RSI6 {:.0}），等待止跌确认",
+            support_label, bias20, rsi6
         )
     };
 
@@ -272,7 +359,7 @@ fn eval_trend_pullback(
         score,
         stop_loss,
         target_price,
-        reference_price: support,
+        reference_price: support.min(ma10),
         reason,
     })
 }
@@ -305,7 +392,11 @@ fn eval_volume_breakout(
     let solid_candle = bullish_body && upper_wick_ratio <= 0.45;
     let vol_ratio20 = ind.vol_ratio20(bars, i).unwrap_or(vol_ratio5);
     let volume_surge = vol_ratio5 >= 1.50 && vol_ratio20 >= 1.30;
-    let regime_ok = regime != MarketRegime::Bearish;
+    let strong_relative = ind
+        .ma60[i]
+        .map(|m60| ma20 >= m60 && b.close > m60)
+        .unwrap_or(false);
+    let regime_ok = regime != MarketRegime::Bearish || strong_relative;
 
     let stop_loss = (prev_high20 * 0.97)
         .max(b.close - 1.5 * atr)
@@ -478,8 +569,51 @@ pub fn evaluate_exit(
     let ma5 = ind.ma5[i];
     let ma10 = ind.ma10[i];
     let ma20 = ind.ma20[i];
+    let ma60 = ind.ma60[i];
     let boll_mid = ind.boll_mid[i];
     let vol_ratio5 = override_vol_ratio.or_else(|| ind.vol_ratio5(bars, i));
+
+    // 0. 均线波段专属出场：不设 2.5×ATR 收益封顶与破 MA5 过早离场，让大波段充分奔跑
+    if strategy == StrategyId::MaTrendSwing {
+        if b.close <= trade.stop_loss {
+            return Some(ExitDecision {
+                reason: ExitReason::StopLoss,
+                note: format!("跌破波段硬止损位 {:.2}", trade.stop_loss),
+            });
+        }
+        if let (Some(m10), Some(m20)) = (ma10, ma20) {
+            if m10 < m20 {
+                return Some(ExitDecision {
+                    reason: if gain_pct >= 0.0 {
+                        ExitReason::TrailingStop
+                    } else {
+                        ExitReason::StopLoss
+                    },
+                    note: format!(
+                        "MA10({:.2})下穿MA20({:.2})趋势转弱退出（{:+.1}%）",
+                        m10, m20, gain_pct
+                    ),
+                });
+            }
+        }
+        let peak_gain_pct = ((trade.peak_high - trade.entry_price) / trade.entry_price) * 100.0;
+        if peak_gain_pct >= 28.0 && b.close <= trade.peak_high - 2.5 * trade.entry_atr {
+            return Some(ExitDecision {
+                reason: ExitReason::TrailingStop,
+                note: format!(
+                    "波段大涨后回撤触发宽幅移动止盈（现价 {:.2}，{:+.1}%）",
+                    b.close, gain_pct
+                ),
+            });
+        }
+        if holding_days >= strategy.max_holding_days() && gain_pct < 15.0 {
+            return Some(ExitDecision {
+                reason: ExitReason::TimeStop,
+                note: format!("持仓满 {} 个交易日且未走出主升段，按纪律退出", holding_days),
+            });
+        }
+        return None;
+    }
 
     // 1. 止损优先（保护本金）
     if b.close <= trade.stop_loss {
@@ -489,11 +623,11 @@ pub fn evaluate_exit(
         });
     }
     if strategy == StrategyId::TrendPullback {
-        if let Some(m20) = ma20 {
-            if b.close < m20 * 0.975 {
+        if let Some(m60) = ma60 {
+            if b.close < m60 * 0.94 {
                 return Some(ExitDecision {
                     reason: ExitReason::StopLoss,
-                    note: format!("有效跌破MA20({:.2})", m20),
+                    note: format!("有效跌破MA60趋势底线({:.2})", m60),
                 });
             }
         }
@@ -530,6 +664,15 @@ pub fn evaluate_exit(
                 note: format!("反抽至均线目标 {:.2}（+{:.1}%）", rev_target, gain_pct),
             });
         }
+    } else if strategy == StrategyId::TrendPullback {
+        if b.close >= trade.target_price
+            || ma10.is_some_and(|m10| b.close >= m10 * 1.02 && gain_pct >= 3.5)
+        {
+            return Some(ExitDecision {
+                reason: ExitReason::TakeProfit,
+                note: format!("回踩修复达标止盈（现价 {:.2}，+{:.1}%）", b.close, gain_pct),
+            });
+        }
     } else if b.close >= trade.target_price {
         return Some(ExitDecision {
             reason: ExitReason::TakeProfit,
@@ -537,8 +680,18 @@ pub fn evaluate_exit(
         });
     }
 
-    // 4. 移动止盈（已有可观浮盈后跌破短均线或回撤超 1.5×ATR）
-    if peak_gain >= trade.entry_atr * 1.4 {
+    // 4. 移动止盈
+    if strategy == StrategyId::TrendPullback {
+        if peak_gain >= trade.entry_atr * 1.8
+            && b.close <= trade.peak_high - trade.entry_atr * 1.5
+            && gain_pct >= 2.0
+        {
+            return Some(ExitDecision {
+                reason: ExitReason::TrailingStop,
+                note: format!("浮盈回撤触发移动止盈（现价 {:.2}）", b.close),
+            });
+        }
+    } else if peak_gain >= trade.entry_atr * 1.4 {
         let trail_stop = trade.peak_high - trade.entry_atr * 1.5;
         let broken_ma5 = ma5.map(|m5| b.close < m5 && gain_pct > 0.5).unwrap_or(false);
         if b.close <= trail_stop || broken_ma5 {

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DAILY_MA_PERIODS,
   INDEX_NEARBY_MA_PERIODS,
+  chooseMiniTagAnchorX,
   chooseMiniTagDesiredY,
   computeDailyMAs,
   evaluateMaProximity,
@@ -302,6 +303,84 @@ describe('isMaInPriceRange & chooseMiniTagDesiredY & isPointerNearRect', () => {
         curveYs: [],
       }),
     ).toBe(179);
+  });
+
+  it('成本胶囊默认靠左；左侧被分时线穿过时挪到最近空隙，并在让开后保持稳定', () => {
+    const base = {
+      preferredX: 48,
+      minX: 48,
+      maxX: 400,
+      lineY: 100,
+      tagHeight: 14,
+      lineGap: 2,
+      minY: 20,
+      maxBottomY: 220,
+      preferredSide: 'above' as const,
+    };
+    // 曲线离成本线很远：留在左侧默认位
+    expect(
+      chooseMiniTagAnchorX({
+        ...base,
+        curveYsAt: () => [40],
+      }),
+    ).toBe(48);
+
+    // 左侧价线同时穿过上下两侧（早盘陡跌穿过成本线），右侧空白可以放下
+    const blockedOnLeft = (x: number) => (x < 160 ? [92, 108] : []);
+    expect(
+      chooseMiniTagAnchorX({
+        ...base,
+        curveYsAt: blockedOnLeft,
+      }),
+    ).toBe(160);
+
+    // 已经让到 240 且那里仍然空着：不要跟着每根新 bar 往更近的空隙爬
+    expect(
+      chooseMiniTagAnchorX({
+        ...base,
+        lastAnchorX: 240,
+        curveYsAt: blockedOnLeft,
+      }),
+    ).toBe(240);
+
+    // 左侧明显空出来之后回到默认位
+    expect(
+      chooseMiniTagAnchorX({
+        ...base,
+        lastAnchorX: 240,
+        curveYsAt: () => [40],
+      }),
+    ).toBe(48);
+
+    // 旧位置被新的分时挡住，但默认位只是勉强空出：留在旁边的空隙，不立刻弹回左侧
+    expect(
+      chooseMiniTagAnchorX({
+        ...base,
+        lastAnchorX: 240,
+        curveYsAt: (x) => {
+          if (Math.abs(x - 240) <= 1) return [92, 108];
+          if (Math.abs(x - 48) <= 1) return [96];
+          return [];
+        },
+      }),
+    ).toBe(64);
+  });
+
+  it('整段都贴着成本线时，选挡住最少的位置而不是钉死在左侧', () => {
+    const x = chooseMiniTagAnchorX({
+      preferredX: 40,
+      minX: 40,
+      maxX: 200,
+      lineY: 100,
+      tagHeight: 14,
+      lineGap: 2,
+      minY: 20,
+      maxBottomY: 220,
+      preferredSide: 'above',
+      curveYsAt: (tagX) => (tagX < 180 ? [90, 100, 110] : [100]),
+    });
+    expect(x).toBeGreaterThanOrEqual(180);
+    expect(x).toBeLessThanOrEqual(200);
   });
 
   it('isPointerNearRect 正确处理容差边界与空值', () => {

@@ -14,6 +14,7 @@ use quant_core::strategy::{
     evaluate_stock_profile, is_eligible_a_share, latest_benchmark_regime, supports_position,
     ConfidenceLevel, IntradayContext, LiveSignal, MarketRegime, SignalDebouncer, StockPosition,
     StockStrategyProfile, StrategyOverviewResponse, BENCHMARK_INDICES, MIN_BARS_FOR_BACKTEST,
+    STRATEGY_ENGINE_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -123,7 +124,11 @@ impl ServerStrategyEngine {
                 let fresh = st
                     .profiles
                     .get(&key)
-                    .map(|(p, day)| day == &today && p.bar_count >= MIN_BARS_FOR_BACKTEST)
+                    .map(|(p, day)| {
+                        day == &today
+                            && p.bar_count >= MIN_BARS_FOR_BACKTEST
+                            && p.engine_version == STRATEGY_ENGINE_VERSION
+                    })
                     .unwrap_or(false)
                     && st
                         .daily_bars
@@ -184,7 +189,11 @@ impl ServerStrategyEngine {
                     let fresh = st
                         .profiles
                         .get(&key)
-                        .map(|(p, day)| day == &today && p.bar_count >= MIN_BARS_FOR_BACKTEST)
+                        .map(|(p, day)| {
+                            day == &today
+                                && p.bar_count >= MIN_BARS_FOR_BACKTEST
+                                && p.engine_version == STRATEGY_ENGINE_VERSION
+                        })
                         .unwrap_or(false)
                         && st
                             .daily_bars
