@@ -21,7 +21,7 @@ function row(key: string, partial: Partial<TickerSortMetrics> = {}): TestRow {
     metrics: {
       changePct: partial.changePct ?? null,
       volumeRatio: partial.volumeRatio ?? null,
-      ma: partial.ma ?? null,
+      maPeriod: partial.maPeriod ?? null,
     },
   };
 }
@@ -37,6 +37,7 @@ describe('parseTickerSortMode', () => {
     expect(parseTickerSortMode('')).toBe('default');
     expect(parseTickerSortMode('bogus')).toBe('default');
     expect(parseTickerSortMode('CHANGE_DESC')).toBe('default');
+    expect(parseTickerSortMode('ma')).toBe('ma_desc');
   });
 });
 
@@ -48,21 +49,25 @@ describe('isTickerSortAvailable / effectiveTickerSortMode', () => {
     expect(isTickerSortAvailable('change_asc', bothOff)).toBe(true);
     expect(isTickerSortAvailable('volume_desc', bothOff)).toBe(false);
     expect(isTickerSortAvailable('volume_asc', bothOff)).toBe(false);
-    expect(isTickerSortAvailable('ma', bothOff)).toBe(false);
+    expect(isTickerSortAvailable('ma_desc', bothOff)).toBe(false);
+    expect(isTickerSortAvailable('ma_asc', bothOff)).toBe(false);
 
-    expect(effectiveTickerSortMode('ma', bothOff)).toBe('default');
+    expect(effectiveTickerSortMode('ma_desc', bothOff)).toBe('default');
+    expect(effectiveTickerSortMode('ma_asc', bothOff)).toBe('default');
     expect(effectiveTickerSortMode('volume_desc', bothOff)).toBe('default');
     expect(effectiveTickerSortMode('volume_asc', bothOff)).toBe('default');
     expect(effectiveTickerSortMode('change_desc', bothOff)).toBe('change_desc');
 
     const maOnly = { ma: true, volume: false };
-    expect(effectiveTickerSortMode('ma', maOnly)).toBe('ma');
+    expect(effectiveTickerSortMode('ma_desc', maOnly)).toBe('ma_desc');
+    expect(effectiveTickerSortMode('ma_asc', maOnly)).toBe('ma_asc');
     expect(effectiveTickerSortMode('volume_desc', maOnly)).toBe('default');
 
     const volOnly = { ma: false, volume: true };
     expect(effectiveTickerSortMode('volume_desc', volOnly)).toBe('volume_desc');
     expect(effectiveTickerSortMode('volume_asc', volOnly)).toBe('volume_asc');
-    expect(effectiveTickerSortMode('ma', volOnly)).toBe('default');
+    expect(effectiveTickerSortMode('ma_desc', volOnly)).toBe('default');
+    expect(effectiveTickerSortMode('ma_asc', volOnly)).toBe('default');
   });
 });
 
@@ -113,27 +118,39 @@ describe('sortTickerItems', () => {
     expect(asc.map((r) => r.key)).toEqual(['v2', 'v1', 'v3', 'v4', 'n1', 'n2']);
   });
 
-  it('sorts ma mode with level 2 before level 1, smaller absDistancePct first, nulls last, ties stable', () => {
+  it('sorts alerting MA period high-to-low and low-to-high, nulls last, ties stable', () => {
     const items = [
-      row('none1', { ma: null }),
-      row('l1_close', { ma: { level: 1, absDistancePct: 0.2 } }),
-      row('l2_far', { ma: { level: 2, absDistancePct: 0.9 } }),
-      row('l1_tie1', { ma: { level: 1, absDistancePct: 1.5 } }),
-      row('l2_near', { ma: { level: 2, absDistancePct: 0.1 } }),
-      row('l1_tie2', { ma: { level: 1, absDistancePct: 1.5 } }),
-      row('l2_tie1', { ma: { level: 2, absDistancePct: 0.1 } }),
-      row('none2', { ma: null }),
+      row('none1', { maPeriod: null }),
+      row('ma20a', { maPeriod: 20 }),
+      row('ma120', { maPeriod: 120 }),
+      row('ma5', { maPeriod: 5 }),
+      row('ma20b', { maPeriod: 20 }),
+      row('nan', { maPeriod: Number.NaN }),
+      row('ma60', { maPeriod: 60 }),
+      row('none2', { maPeriod: null }),
     ];
 
-    const sorted = sortTickerItems(items, 'ma', (r) => r.metrics);
-    expect(sorted.map((r) => r.key)).toEqual([
-      'l2_near',
-      'l2_tie1',
-      'l2_far',
-      'l1_close',
-      'l1_tie1',
-      'l1_tie2',
+    const desc = sortTickerItems(items, 'ma_desc', (r) => r.metrics);
+    expect(desc.map((r) => r.key)).toEqual([
+      'ma120',
+      'ma60',
+      'ma20a',
+      'ma20b',
+      'ma5',
       'none1',
+      'nan',
+      'none2',
+    ]);
+
+    const asc = sortTickerItems(items, 'ma_asc', (r) => r.metrics);
+    expect(asc.map((r) => r.key)).toEqual([
+      'ma5',
+      'ma20a',
+      'ma20b',
+      'ma60',
+      'ma120',
+      'none1',
+      'nan',
       'none2',
     ]);
   });

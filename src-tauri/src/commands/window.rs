@@ -388,10 +388,17 @@ const TICKER_SORT_MENU_DEFS: &[TickerSortMenuDef] = &[
         gate: TickerSortGate::Volume,
     },
     TickerSortMenuDef {
-        id: "ticker_sort_ma",
-        mode: "ma",
-        label: "均线警示优先",
+        id: "ticker_sort_ma_desc",
+        mode: "ma_desc",
+        label: "均线从高到低",
         separator_before: true,
+        gate: TickerSortGate::Ma,
+    },
+    TickerSortMenuDef {
+        id: "ticker_sort_ma_asc",
+        mode: "ma_asc",
+        label: "均线从低到高",
+        separator_before: false,
         gate: TickerSortGate::Ma,
     },
 ];
@@ -504,7 +511,7 @@ mod ticker_sort_menu_tests {
     use super::{ticker_sort_menu_items, ticker_sort_mode_from_menu_id};
 
     #[test]
-    fn menu_lists_six_modes_with_group_separators() {
+    fn menu_lists_modes_with_group_separators() {
         let items = ticker_sort_menu_items("default", true, true);
         let ids: Vec<_> = items.iter().map(|item| item.id).collect();
         assert_eq!(
@@ -515,7 +522,8 @@ mod ticker_sort_menu_tests {
                 "ticker_sort_change_asc",
                 "ticker_sort_volume_desc",
                 "ticker_sort_volume_asc",
-                "ticker_sort_ma",
+                "ticker_sort_ma_desc",
+                "ticker_sort_ma_asc",
             ]
         );
         let labels: Vec<_> = items.iter().map(|item| item.label.as_str()).collect();
@@ -527,11 +535,12 @@ mod ticker_sort_menu_tests {
                 "跌幅从高到低",
                 "放量优先",
                 "缩量优先",
-                "均线警示优先",
+                "均线从高到低",
+                "均线从低到高",
             ]
         );
         let seps: Vec<_> = items.iter().map(|item| item.separator_before).collect();
-        assert_eq!(seps, vec![false, true, false, true, false, true]);
+        assert_eq!(seps, vec![false, true, false, true, false, true, false]);
         assert!(items.iter().all(|item| item.enabled));
         assert_eq!(
             items
@@ -548,7 +557,8 @@ mod ticker_sort_menu_tests {
         let items = ticker_sort_menu_items("volume_asc", false, false);
         let volume_desc = items.iter().find(|item| item.mode == "volume_desc").unwrap();
         let volume_asc = items.iter().find(|item| item.mode == "volume_asc").unwrap();
-        let ma = items.iter().find(|item| item.mode == "ma").unwrap();
+        let ma_desc = items.iter().find(|item| item.mode == "ma_desc").unwrap();
+        let ma_asc = items.iter().find(|item| item.mode == "ma_asc").unwrap();
         let change = items.iter().find(|item| item.mode == "change_desc").unwrap();
 
         assert!(!volume_desc.enabled);
@@ -557,9 +567,11 @@ mod ticker_sort_menu_tests {
         assert!(!volume_asc.enabled);
         assert!(volume_asc.checked);
         assert_eq!(volume_asc.label, "缩量优先（需在设置中开启增缩量）");
-        assert!(!ma.enabled);
-        assert!(!ma.checked);
-        assert_eq!(ma.label, "均线警示优先（需在设置中开启均线警示）");
+        assert!(!ma_desc.enabled);
+        assert!(!ma_desc.checked);
+        assert_eq!(ma_desc.label, "均线从高到低（需在设置中开启均线警示）");
+        assert!(!ma_asc.enabled);
+        assert_eq!(ma_asc.label, "均线从低到高（需在设置中开启均线警示）");
         assert!(change.enabled);
         assert_eq!(change.label, "涨幅从高到低");
     }
@@ -568,7 +580,8 @@ mod ticker_sort_menu_tests {
     fn unknown_current_checks_nothing_and_foreign_ids_are_ignored() {
         let items = ticker_sort_menu_items("bogus", true, true);
         assert!(items.iter().all(|item| !item.checked));
-        assert_eq!(ticker_sort_mode_from_menu_id("ticker_sort_ma"), Some("ma"));
+        assert_eq!(ticker_sort_mode_from_menu_id("ticker_sort_ma_desc"), Some("ma_desc"));
+        assert_eq!(ticker_sort_mode_from_menu_id("ticker_sort_ma"), None);
         assert_eq!(
             ticker_sort_mode_from_menu_id("ticker_sort_volume_desc"),
             Some("volume_desc")

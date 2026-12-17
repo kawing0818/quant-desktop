@@ -442,7 +442,7 @@ const stockEntries = computed<TickerEntry[]>(() => {
   const sorted = sortTickerItems(baseStockEntries.value, mode, (e) => ({
     changePct: e.changePct,
     volumeRatio: mode.startsWith('volume') ? (deltaApi?.getVolumeRatio(e) ?? null) : null,
-    ma: mode === 'ma' ? (maApi?.getNearbyMa(e) ?? null) : null,
+    maPeriod: mode.startsWith('ma_') ? (maApi?.getNearbyMa(e)?.ma.period ?? null) : null,
   }));
   return frozenOrder.value ? applyFrozenOrder(sorted, frozenOrder.value) : sorted;
 });
@@ -597,7 +597,7 @@ const nearbyMaMode = computed(() =>
 const nearbyMaThreshold = computed(() => settings.tickerNearbyMaThreshold);
 const activeDatasource = computed(() => settings.activeDatasource);
 const maFetchEntries = computed<TickerEntry[]>(() =>
-  sortMode.value === 'ma'
+  sortMode.value.startsWith('ma_')
     ? [...indexEntries.value, ...baseStockEntries.value]
     : activeEntries.value,
 );

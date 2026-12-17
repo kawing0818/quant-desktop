@@ -73,7 +73,8 @@ pub mod keys {
     /// 盘中新出买卖点提醒范围：off（关）/ strong（仅强买/卖/止损，默认）/ actionable（含临近买点）。
     pub const TICKER_SIGNAL_ALERT_MODE: &str = "ticker_signal_alert_mode";
     /// 行情条自选列表排序。取值与前端 `TickerSortMode` 一致：
-    /// default / change_desc / change_asc / volume_desc / volume_asc / ma。
+    /// default / change_desc / change_asc / volume_desc / volume_asc / ma_desc / ma_asc。
+    /// 旧值 `ma` 由前端按 ma_desc 读取。
     /// 显示开关关掉时前端把对应模式退回 default，键值保留，重新打开后恢复。
     pub const TICKER_SORT_MODE: &str = "ticker_sort_mode";
     pub const WATCHLIST_COLUMNS: &str = "watchlist_columns";

@@ -6,7 +6,8 @@ export const TICKER_SORT_MODES = [
   'change_asc',
   'volume_desc',
   'volume_asc',
-  'ma',
+  'ma_desc',
+  'ma_asc',
 ] as const;
 
 export type TickerSortMode = (typeof TICKER_SORT_MODES)[number];
@@ -14,7 +15,8 @@ export type TickerSortMode = (typeof TICKER_SORT_MODES)[number];
 export interface TickerSortMetrics {
   changePct: number | null;
   volumeRatio: number | null;
-  ma: { level: 1 | 2; absDistancePct: number } | null;
+  /** 当前触发警示的那条均线周期（MA5=5 … MA120=120）。没有警示为 null。 */
+  maPeriod: number | null;
 }
 
 export interface TickerSortAvailability {
@@ -28,11 +30,13 @@ export const TICKER_SORT_LABELS: Record<TickerSortMode, { menu: string; short: s
   change_asc: { menu: '跌幅从高到低', short: '跌↓' },
   volume_desc: { menu: '放量优先', short: '放量' },
   volume_asc: { menu: '缩量优先', short: '缩量' },
-  ma: { menu: '均线警示优先', short: 'MA' },
+  ma_desc: { menu: '均线从高到低', short: 'MA↓' },
+  ma_asc: { menu: '均线从低到高', short: 'MA↑' },
 };
 
-/** 非法或缺失值回退为 `default`。 */
+/** 非法或缺失值回退为 `default`。旧值 `ma` 按「均线从高到低」读。 */
 export function parseTickerSortMode(raw: string | null | undefined): TickerSortMode {
+  if (raw === 'ma') return 'ma_desc';
   return (TICKER_SORT_MODES as readonly string[]).includes(raw ?? '')
     ? (raw as TickerSortMode)
     : 'default';
@@ -43,7 +47,7 @@ export function isTickerSortAvailable(
   mode: TickerSortMode,
   availability: TickerSortAvailability,
 ): boolean {
-  if (mode === 'ma') return availability.ma;
+  if (mode === 'ma_desc' || mode === 'ma_asc') return availability.ma;
   if (mode === 'volume_desc' || mode === 'volume_asc') return availability.volume;
   return true;
 }
@@ -55,8 +59,6 @@ export function effectiveTickerSortMode(
 ): TickerSortMode {
   return isTickerSortAvailable(mode, availability) ? mode : 'default';
 }
-
-const MA_LEVEL_WEIGHT = 1_000_000;
 
 function extractSortKey(mode: TickerSortMode, metrics: TickerSortMetrics): number | null {
   switch (mode) {
@@ -70,10 +72,10 @@ function extractSortKey(mode: TickerSortMode, metrics: TickerSortMetrics): numbe
       const v = metrics.volumeRatio;
       return v !== null && Number.isFinite(v) ? v : null;
     }
-    case 'ma': {
-      const ma = metrics.ma;
-      if (!ma || !Number.isFinite(ma.absDistancePct)) return null;
-      return (2 - ma.level) * MA_LEVEL_WEIGHT + Math.abs(ma.absDistancePct);
+    case 'ma_desc':
+    case 'ma_asc': {
+      const v = metrics.maPeriod;
+      return v !== null && Number.isFinite(v) ? v : null;
     }
     default:
       return null;
@@ -85,7 +87,7 @@ function extractSortKey(mode: TickerSortMode, metrics: TickerSortMetrics): numbe
  * - `default` 原样返回浅拷贝；
  * - 无数据（null / 非有限数）在升序与降序下都排在最后；
  * - 数值相同时保持原先后顺序；
- * - `ma` 模式：触线(L2) 优先于常规(L1)，同级按 `|乖离|` 从小到大。
+ * - 均线模式按当前警示均线的周期排：`ma_desc` 为 MA120→MA5，`ma_asc` 相反；没触发的排最后。
  */
 export function sortTickerItems<T>(
   items: readonly T[],
@@ -96,7 +98,7 @@ export function sortTickerItems<T>(
     return [...items];
   }
 
-  const descending = mode === 'change_desc' || mode === 'volume_desc';
+  const descending = mode === 'change_desc' || mode === 'volume_desc' || mode === 'ma_desc';
   const keyed = items.map((item, idx) => ({
     item,
     idx,

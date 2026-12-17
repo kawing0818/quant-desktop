@@ -558,7 +558,9 @@ describe('派生配置的解析与兜底', () => {
     expect((await load({})).tickerSortMode).toBe('default');
     expect((await load({ ticker_sort_mode: 'change_desc' })).tickerSortMode).toBe('change_desc');
     expect((await load({ ticker_sort_mode: 'volume_asc' })).tickerSortMode).toBe('volume_asc');
-    expect((await load({ ticker_sort_mode: 'ma' })).tickerSortMode).toBe('ma');
+    expect((await load({ ticker_sort_mode: 'ma_desc' })).tickerSortMode).toBe('ma_desc');
+    expect((await load({ ticker_sort_mode: 'ma_asc' })).tickerSortMode).toBe('ma_asc');
+    expect((await load({ ticker_sort_mode: 'ma' })).tickerSortMode).toBe('ma_desc');
     expect((await load({ ticker_sort_mode: 'bogus' })).tickerSortMode).toBe('default');
 
     const store = await load({});
@@ -578,8 +580,8 @@ describe('派生配置的解析与兜底', () => {
 
     invokeMock.mockClear();
     emitMock.mockClear();
-    store.applyRemoteSetting('ticker_sort_mode', 'ma');
-    expect(store.tickerSortMode).toBe('ma');
+    store.applyRemoteSetting('ticker_sort_mode', 'ma_asc');
+    expect(store.tickerSortMode).toBe('ma_asc');
     expect(invokeMock).not.toHaveBeenCalled();
     expect(emitMock).not.toHaveBeenCalled();
   });

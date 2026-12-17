@@ -583,7 +583,7 @@ const effectiveSortMode = computed<TickerSortMode>(() =>
 
 function sortUnavailableHint(mode: TickerSortMode): string | null {
   if (isTickerSortAvailable(mode, sortAvailability.value)) return null;
-  if (mode === 'ma') return '需在桌面端设置中开启「均线警示」';
+  if (mode === 'ma_desc' || mode === 'ma_asc') return '需在桌面端设置中开启「均线警示」';
   if (mode === 'volume_desc' || mode === 'volume_asc') return '需在桌面端设置中开启「增缩量」';
   return null;
 }
@@ -645,12 +645,7 @@ const displayedStocks = computed<MobileTickerItem[]>(() => {
   const sorted = sortTickerItems(base, mode, (it) => ({
     changePct: it.change_pct,
     volumeRatio: it.volume_ratio ?? null,
-    ma: it.nearby_ma
-      ? {
-          level: it.nearby_ma.alert_level === 2 ? 2 : 1,
-          absDistancePct: Math.abs(it.nearby_ma.distance_pct),
-        }
-      : null,
+    maPeriod: it.nearby_ma?.period ?? null,
   }));
   return touchFrozenKeys.value ? applyFrozenOrder(sorted, touchFrozenKeys.value) : sorted;
 });
