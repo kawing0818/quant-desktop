@@ -25,6 +25,8 @@ pub fn shared_client() -> &'static Client {
     SHARED_CLIENT.get_or_init(|| {
         Client::builder()
             .no_proxy()
+            // 东财板块域名的 IPv6 会在 TLS 阶段被掐断，见 `dns`。
+            .dns_resolver(std::sync::Arc::new(dns::Ipv4FirstResolver))
             .timeout(Duration::from_secs(10))
             .user_agent(concat!(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ",
@@ -464,6 +466,8 @@ mod tests {
         assert_eq!(names, vec!["主数据源", "备用源"]);
     }
 }
+
+mod dns;
 
 pub mod sina;
 pub mod tencent;

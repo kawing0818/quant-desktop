@@ -21,8 +21,9 @@ use super::headers;
 /// - 较昨日同期的成交额增量与盘中预计全天成交额:腾讯分时 `ifzq.gtimg.cn/appstock/app/{minute,day}/query`
 ///   —— 每行是「时间 点位 累计成交量 累计成交额」,五日那份直接给出近 4 个历史交易日的完整曲线。
 ///
-/// ⚠️ 域名坑:`push2.eastmoney.com` 在本环境被拦截(clist 返回 HTTP 000),
-/// 必须用 `push2delay` / `push2ex` 这两个可用域名。
+/// ⚠️ 域名坑:`push2` / `push2delay` 的 AAAA 能连上 443，TLS 却被掐断（表现就是
+/// HTTP 000）。共享 client 对这两个域名只保留 IPv4，见 `datasource::dns`。
+/// 涨跌家数走 `push2ex`，它的 IPv6 是通的，不在这条例外里。
 pub struct MarketOverviewClient {
     /// 严格早于当日的最近最多 4 个历史交易日分时曲线。历史数据在当日内是**静态**的,
     /// 每天只值得拉一次;当日曲线每次轮询走 `MINUTE_QUERY` 的小响应。
