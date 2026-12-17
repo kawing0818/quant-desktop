@@ -12,7 +12,7 @@ import { formatCapitalDelta } from '@/utils/format';
 const POLL_MS = 30_000;
 const CACHE_TTL_MS = 30_000;
 const REQUEST_MIN_INTERVAL_MS = 10_000;
-const CACHE_MAX = 64;
+const CACHE_MAX = 256;
 
 interface CacheEntry {
   data: SymbolTurnoverDelta;
@@ -121,8 +121,9 @@ export function useTickerTurnoverDelta(
     }, POLL_MS);
   }
 
+  // 键按代码排序：涨跌幅实时重排只改顺序、不改集合，不能据此重启 30s 轮询。
   watch(
-    [enabled, () => visibleItems.value.map((i) => `${i.market}:${i.code}`).join(',')],
+    [enabled, () => visibleItems.value.map((i) => `${i.market}:${i.code}`).sort().join(',')],
     ([isEnabled]) => {
       if (isEnabled) {
         void fetchVisible(false);
@@ -156,7 +157,16 @@ export function useTickerTurnoverDelta(
     return null;
   }
 
+  function getVolumeRatio(item: TickerEntry): number | null {
+    if (!enabled.value) return null;
+    const entry = cache.value.get(symbolKey(item.code, item.market));
+    if (!entry) return null;
+    const ratio = entry.data.volume_ratio;
+    return ratio != null && Number.isFinite(ratio) ? ratio : null;
+  }
+
   return {
     getDelta,
+    getVolumeRatio,
   };
 }

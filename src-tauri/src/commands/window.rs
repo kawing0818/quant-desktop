@@ -330,3 +330,251 @@ pub fn show_ticker_context_menu(
         e.to_string()
     })
 }
+
+/// 行情条排序菜单的一项。文案与 `src/utils/tickerSort.ts` 的 `TICKER_SORT_LABELS` 对齐。
+struct TickerSortMenuDef {
+    id: &'static str,
+    mode: &'static str,
+    label: &'static str,
+    separator_before: bool,
+    gate: TickerSortGate,
+}
+
+#[derive(Clone, Copy)]
+enum TickerSortGate {
+    Always,
+    Volume,
+    Ma,
+}
+
+const VOLUME_SORT_HINT: &str = "（需在设置中开启增缩量）";
+const MA_SORT_HINT: &str = "（需在设置中开启均线警示）";
+
+/// 默认顺序 | 涨跌幅 | 量比 | 均线。分隔线画在后三组的第一项前面。
+const TICKER_SORT_MENU_DEFS: &[TickerSortMenuDef] = &[
+    TickerSortMenuDef {
+        id: "ticker_sort_default",
+        mode: "default",
+        label: "默认顺序",
+        separator_before: false,
+        gate: TickerSortGate::Always,
+    },
+    TickerSortMenuDef {
+        id: "ticker_sort_change_desc",
+        mode: "change_desc",
+        label: "涨幅从高到低",
+        separator_before: true,
+        gate: TickerSortGate::Always,
+    },
+    TickerSortMenuDef {
+        id: "ticker_sort_change_asc",
+        mode: "change_asc",
+        label: "跌幅从高到低",
+        separator_before: false,
+        gate: TickerSortGate::Always,
+    },
+    TickerSortMenuDef {
+        id: "ticker_sort_volume_desc",
+        mode: "volume_desc",
+        label: "放量优先",
+        separator_before: true,
+        gate: TickerSortGate::Volume,
+    },
+    TickerSortMenuDef {
+        id: "ticker_sort_volume_asc",
+        mode: "volume_asc",
+        label: "缩量优先",
+        separator_before: false,
+        gate: TickerSortGate::Volume,
+    },
+    TickerSortMenuDef {
+        id: "ticker_sort_ma",
+        mode: "ma",
+        label: "均线警示优先",
+        separator_before: true,
+        gate: TickerSortGate::Ma,
+    },
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TickerSortMenuItem {
+    pub id: &'static str,
+    pub mode: &'static str,
+    pub label: String,
+    pub enabled: bool,
+    pub checked: bool,
+    pub separator_before: bool,
+}
+
+pub(crate) fn ticker_sort_menu_items(
+    current: &str,
+    ma_available: bool,
+    volume_available: bool,
+) -> Vec<TickerSortMenuItem> {
+    TICKER_SORT_MENU_DEFS
+        .iter()
+        .map(|def| {
+            let enabled = match def.gate {
+                TickerSortGate::Always => true,
+                TickerSortGate::Volume => volume_available,
+                TickerSortGate::Ma => ma_available,
+            };
+            let label = if enabled {
+                def.label.to_string()
+            } else {
+                let hint = match def.gate {
+                    TickerSortGate::Volume => VOLUME_SORT_HINT,
+                    TickerSortGate::Ma => MA_SORT_HINT,
+                    TickerSortGate::Always => "",
+                };
+                format!("{}{}", def.label, hint)
+            };
+            TickerSortMenuItem {
+                id: def.id,
+                mode: def.mode,
+                label,
+                enabled,
+                checked: def.mode == current,
+                separator_before: def.separator_before,
+            }
+        })
+        .collect()
+}
+
+/// 菜单 id → 排序模式。不是排序菜单的 id 返回 `None`，避免把右键菜单或托盘 id 写进设置。
+pub(crate) fn ticker_sort_mode_from_menu_id(menu_id: &str) -> Option<&'static str> {
+    TICKER_SORT_MENU_DEFS
+        .iter()
+        .find(|def| def.id == menu_id)
+        .map(|def| def.mode)
+}
+
+/// 在行情条上弹出排序方式的原生菜单。
+///
+/// 行情条窗口高度按内容钉死，HTML 下拉会被裁掉，所以和右键菜单走同一条 `popup_menu`。
+/// 依赖的显示开关关着时对应项置灰，不为了排序额外拉数据。
+#[tauri::command]
+pub fn show_ticker_sort_menu(
+    app: tauri::AppHandle,
+    current: String,
+    ma_available: bool,
+    volume_available: bool,
+) -> Result<(), String> {
+    use tauri::menu::{CheckMenuItemBuilder, MenuBuilder};
+
+    crate::hide_ticker_detail_now(&app);
+
+    let window = app
+        .get_webview_window("ticker")
+        .ok_or_else(|| "Ticker window not found".to_string())?;
+
+    let specs = ticker_sort_menu_items(&current, ma_available, volume_available);
+    let mut built = Vec::with_capacity(specs.len());
+    for spec in &specs {
+        // `CheckMenuItemBuilder::with_id` 默认就是勾上的，必须显式写 checked。
+        let item = CheckMenuItemBuilder::with_id(spec.id, &spec.label)
+            .enabled(spec.enabled)
+            .checked(spec.checked)
+            .build(&app)
+            .map_err(|e| e.to_string())?;
+        built.push(item);
+    }
+
+    let mut builder = MenuBuilder::new(&app);
+    for (spec, item) in specs.iter().zip(built.iter()) {
+        if spec.separator_before {
+            builder = builder.separator();
+        }
+        builder = builder.item(item);
+    }
+    let menu = builder.build().map_err(|e| e.to_string())?;
+
+    #[cfg(target_os = "windows")]
+    let _foreground = TickerForegroundAttach::acquire(&window);
+    let _ = window.set_focus();
+
+    window.popup_menu(&menu).map_err(|e| {
+        log::warn!("[window] show_ticker_sort_menu failed: {}", e);
+        e.to_string()
+    })
+}
+
+#[cfg(test)]
+mod ticker_sort_menu_tests {
+    use super::{ticker_sort_menu_items, ticker_sort_mode_from_menu_id};
+
+    #[test]
+    fn menu_lists_six_modes_with_group_separators() {
+        let items = ticker_sort_menu_items("default", true, true);
+        let ids: Vec<_> = items.iter().map(|item| item.id).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "ticker_sort_default",
+                "ticker_sort_change_desc",
+                "ticker_sort_change_asc",
+                "ticker_sort_volume_desc",
+                "ticker_sort_volume_asc",
+                "ticker_sort_ma",
+            ]
+        );
+        let labels: Vec<_> = items.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "默认顺序",
+                "涨幅从高到低",
+                "跌幅从高到低",
+                "放量优先",
+                "缩量优先",
+                "均线警示优先",
+            ]
+        );
+        let seps: Vec<_> = items.iter().map(|item| item.separator_before).collect();
+        assert_eq!(seps, vec![false, true, false, true, false, true]);
+        assert!(items.iter().all(|item| item.enabled));
+        assert_eq!(
+            items
+                .iter()
+                .filter(|item| item.checked)
+                .map(|item| item.mode)
+                .collect::<Vec<_>>(),
+            vec!["default"]
+        );
+    }
+
+    #[test]
+    fn unavailable_modes_are_disabled_checked_and_hinted() {
+        let items = ticker_sort_menu_items("volume_asc", false, false);
+        let volume_desc = items.iter().find(|item| item.mode == "volume_desc").unwrap();
+        let volume_asc = items.iter().find(|item| item.mode == "volume_asc").unwrap();
+        let ma = items.iter().find(|item| item.mode == "ma").unwrap();
+        let change = items.iter().find(|item| item.mode == "change_desc").unwrap();
+
+        assert!(!volume_desc.enabled);
+        assert!(!volume_desc.checked);
+        assert_eq!(volume_desc.label, "放量优先（需在设置中开启增缩量）");
+        assert!(!volume_asc.enabled);
+        assert!(volume_asc.checked);
+        assert_eq!(volume_asc.label, "缩量优先（需在设置中开启增缩量）");
+        assert!(!ma.enabled);
+        assert!(!ma.checked);
+        assert_eq!(ma.label, "均线警示优先（需在设置中开启均线警示）");
+        assert!(change.enabled);
+        assert_eq!(change.label, "涨幅从高到低");
+    }
+
+    #[test]
+    fn unknown_current_checks_nothing_and_foreign_ids_are_ignored() {
+        let items = ticker_sort_menu_items("bogus", true, true);
+        assert!(items.iter().all(|item| !item.checked));
+        assert_eq!(ticker_sort_mode_from_menu_id("ticker_sort_ma"), Some("ma"));
+        assert_eq!(
+            ticker_sort_mode_from_menu_id("ticker_sort_volume_desc"),
+            Some("volume_desc")
+        );
+        assert_eq!(ticker_sort_mode_from_menu_id("ticker_ctx_move_top"), None);
+        assert_eq!(ticker_sort_mode_from_menu_id("ticker_sort_bogus"), None);
+        assert_eq!(ticker_sort_mode_from_menu_id("show"), None);
+    }
+}

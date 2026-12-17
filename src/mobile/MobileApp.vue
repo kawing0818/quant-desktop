@@ -2,7 +2,9 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   Activity,
+  ArrowUpDown,
   BarChart3,
+  Check,
   LogOut,
   RefreshCw,
   Server,
@@ -34,6 +36,16 @@ import { syncMobileChartSettings } from './mobileSettingsStore';
 import { createVisibilityPoller, type VisibilityPoller } from './polling';
 import { clearSparklineCache } from './sparklineCache';
 import { resolveNavigableItems } from './detailSwipe';
+import {
+  applyFrozenOrder,
+  effectiveTickerSortMode,
+  isTickerSortAvailable,
+  parseTickerSortMode,
+  sortTickerItems,
+  TICKER_SORT_LABELS,
+  TICKER_SORT_MODES,
+  type TickerSortMode,
+} from '@/utils/tickerSort';
 import MobileDetailDrawer from './MobileDetailDrawer.vue';
 import MobileOverviewDrawer from './MobileOverviewDrawer.vue';
 import MobileOverviewStrip from './MobileOverviewStrip.vue';
@@ -415,6 +427,7 @@ const isSignalsGroup = computed(() => activeGroupName.value === SIGNALS_GROUP_SE
 const isPositionsGroup = computed(() => activeGroupName.value === POSITIONS_GROUP_SENTINEL);
 
 function selectGroup(name: string): void {
+  clearTouchFreeze();
   const wasSignals = activeGroupName.value === SIGNALS_GROUP_SENTINEL;
   activeGroupName.value = name;
   if (name === SIGNALS_GROUP_SENTINEL) {
@@ -546,10 +559,100 @@ const activeGroupStocks = computed<MobileTickerItem[]>(() =>
   activeGroup.value ? resolveGroupStocks(activeGroup.value) : [],
 );
 
+function loadSavedSortMode(): TickerSortMode {
+  try {
+    return parseTickerSortMode(localStorage.getItem(STORAGE_KEYS.tickerSortMode));
+  } catch {
+    return 'default';
+  }
+}
+
+const sortMode = ref<TickerSortMode>(loadSavedSortMode());
+const sortSheetOpen = ref(false);
+
+const sortAvailability = computed(() => ({
+  ma: settings.value.ticker_nearby_ma_mode !== 'off',
+  volume: settings.value.ticker_show_turnover_delta,
+}));
+
+const effectiveSortMode = computed<TickerSortMode>(() =>
+  isSignalsGroup.value
+    ? 'default'
+    : effectiveTickerSortMode(sortMode.value, sortAvailability.value),
+);
+
+function sortUnavailableHint(mode: TickerSortMode): string | null {
+  if (isTickerSortAvailable(mode, sortAvailability.value)) return null;
+  if (mode === 'ma') return '需在桌面端设置中开启「均线警示」';
+  if (mode === 'volume_desc' || mode === 'volume_asc') return '需在桌面端设置中开启「增缩量」';
+  return null;
+}
+
+const touchFrozenKeys = ref<string[] | null>(null);
+let touchUnfreezeTimer: ReturnType<typeof setTimeout> | null = null;
+const TOUCH_UNFREEZE_DELAY_MS = 400;
+
+function clearTouchFreeze(): void {
+  if (touchUnfreezeTimer !== null) {
+    clearTimeout(touchUnfreezeTimer);
+    touchUnfreezeTimer = null;
+  }
+  touchFrozenKeys.value = null;
+}
+
+function onTickerListTouchStart(): void {
+  if (effectiveSortMode.value === 'default') return;
+  if (touchUnfreezeTimer !== null) {
+    clearTimeout(touchUnfreezeTimer);
+    touchUnfreezeTimer = null;
+  }
+  if (!touchFrozenKeys.value) {
+    touchFrozenKeys.value = displayedStocks.value.map((it) => it.key);
+  }
+}
+
+function onTickerListTouchEnd(): void {
+  if (!touchFrozenKeys.value) return;
+  if (touchUnfreezeTimer !== null) {
+    clearTimeout(touchUnfreezeTimer);
+  }
+  touchUnfreezeTimer = setTimeout(() => {
+    touchUnfreezeTimer = null;
+    touchFrozenKeys.value = null;
+  }, TOUCH_UNFREEZE_DELAY_MS);
+}
+
+watch(activeGroupName, () => {
+  clearTouchFreeze();
+});
+
+function selectSortMode(mode: TickerSortMode): void {
+  if (!isTickerSortAvailable(mode, sortAvailability.value)) return;
+  sortMode.value = mode;
+  clearTouchFreeze();
+  try {
+    localStorage.setItem(STORAGE_KEYS.tickerSortMode, mode);
+  } catch {
+    // Ignore storage errors
+  }
+  sortSheetOpen.value = false;
+}
+
 const displayedStocks = computed<MobileTickerItem[]>(() => {
   if (isSignalsGroup.value) return signalStocks.value;
-  if (isPositionsGroup.value) return positionStocks.value;
-  return activeGroupStocks.value;
+  const base = isPositionsGroup.value ? positionStocks.value : activeGroupStocks.value;
+  const mode = effectiveSortMode.value;
+  const sorted = sortTickerItems(base, mode, (it) => ({
+    changePct: it.change_pct,
+    volumeRatio: it.volume_ratio ?? null,
+    ma: it.nearby_ma
+      ? {
+          level: it.nearby_ma.alert_level === 2 ? 2 : 1,
+          absDistancePct: Math.abs(it.nearby_ma.distance_pct),
+        }
+      : null,
+  }));
+  return touchFrozenKeys.value ? applyFrozenOrder(sorted, touchFrozenKeys.value) : sorted;
 });
 
 const effectiveSignalMode = computed(() => {
@@ -723,6 +826,7 @@ async function handleAuthSubmit(): Promise<void> {
 
 async function handleLogout(): Promise<void> {
   stopPolling();
+  clearTouchFreeze();
   clearSparklineCache();
   resetMobileAlerts();
   selectedKey.value = null;
@@ -730,6 +834,7 @@ async function handleLogout(): Promise<void> {
   strategyDrawerOpen.value = false;
   quickPositionTarget.value = null;
   actionSheetKey.value = null;
+  sortSheetOpen.value = false;
   feed.value = null;
   feedError.value = '';
   lastUpdatedAt.value = null;
@@ -754,12 +859,14 @@ onMounted(() => {
 
   unsubscribeAuthLost = mobileApi.onAuthLost(() => {
     stopPolling();
+    clearTouchFreeze();
     resetMobileAlerts();
     selectedKey.value = null;
     overviewDrawerOpen.value = false;
     strategyDrawerOpen.value = false;
     quickPositionTarget.value = null;
     actionSheetKey.value = null;
+    sortSheetOpen.value = false;
     authenticated.value = false;
     authError.value = '登录状态已过期，请重新登录';
   });
@@ -771,6 +878,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopPolling();
+  clearTouchFreeze();
   mediaQuery?.removeEventListener('change', handleSystemThemeChange);
   unsubscribeAuthLost?.();
 });
@@ -999,70 +1107,92 @@ onBeforeUnmount(() => {
             />
           </section>
 
-          <!-- 自选分组切换栏（最左侧为跨分组「⚡ 买卖点」与有持仓时自动聚合的「持仓」视图） -->
-          <div v-if="watchGroups.length > 0" class="group-tabs-bar" role="tablist" aria-label="自选分组">
+          <!-- 自选分组切换栏（最左侧为跨分组「⚡ 买卖点」与有持仓时自动聚合的「持仓」视图，右侧固定排序按钮） -->
+          <div v-if="watchGroups.length > 0" class="group-bar-wrap">
+            <div class="group-tabs-bar" role="tablist" aria-label="自选分组">
+              <button
+                type="button"
+                role="tab"
+                class="group-tab signal-group-tab"
+                :class="[
+                  `tone-${allSignalSummary.topTone}`,
+                  {
+                    active: isSignalsGroup,
+                    'has-signals': allSignalSummary.actionableCount > 0,
+                    'is-unread': mobileUnreadKeys.size > 0,
+                  },
+                ]"
+                :aria-selected="isSignalsGroup"
+                @click="selectGroup(SIGNALS_GROUP_SENTINEL)"
+              >
+                <Zap :size="12" aria-hidden="true" />
+                <span>买卖点</span>
+                <span v-if="allSignalSummary.actionableCount > 0" class="group-tab-cnt tabular-nums">
+                  {{ allSignalSummary.actionableCount }}
+                </span>
+              </button>
+              <button
+                v-if="hasPositions"
+                type="button"
+                role="tab"
+                class="group-tab position-group-tab"
+                :class="{ active: isPositionsGroup }"
+                :aria-selected="isPositionsGroup"
+                @click="selectGroup(POSITIONS_GROUP_SENTINEL)"
+              >
+                <span>持仓</span>
+                <span
+                  v-if="positionSignalSummary.actionableCount > 0"
+                  class="group-sig-dot"
+                  :class="`tone-${positionSignalSummary.topTone}`"
+                  aria-hidden="true"
+                />
+                <span class="group-tab-cnt tabular-nums">{{ positionStocks.length }}</span>
+              </button>
+              <button
+                v-for="g in watchGroups"
+                :key="g.name"
+                type="button"
+                role="tab"
+                class="group-tab"
+                :class="{ active: !isSignalsGroup && !isPositionsGroup && activeGroup?.name === g.name }"
+                :aria-selected="!isSignalsGroup && !isPositionsGroup && activeGroup?.name === g.name"
+                @click="selectGroup(g.name)"
+              >
+                <span>{{ g.name }}</span>
+                <span
+                  v-if="(groupSignalMap.get(g.name)?.actionableCount ?? 0) > 0"
+                  class="group-sig-dot"
+                  :class="`tone-${groupSignalMap.get(g.name)!.topTone}`"
+                  aria-hidden="true"
+                />
+                <span class="group-tab-cnt tabular-nums">{{ resolveGroupStocks(g).length }}</span>
+              </button>
+            </div>
             <button
               type="button"
-              role="tab"
-              class="group-tab signal-group-tab"
-              :class="[
-                `tone-${allSignalSummary.topTone}`,
-                {
-                  active: isSignalsGroup,
-                  'has-signals': allSignalSummary.actionableCount > 0,
-                  'is-unread': mobileUnreadKeys.size > 0,
-                },
-              ]"
-              :aria-selected="isSignalsGroup"
-              @click="selectGroup(SIGNALS_GROUP_SENTINEL)"
+              class="group-sort-btn"
+              :class="{ active: effectiveSortMode !== 'default', 'is-disabled': isSignalsGroup }"
+              :disabled="isSignalsGroup"
+              :title="isSignalsGroup ? '买卖点视图固定按信号优先排序' : '排序方式'"
+              aria-label="排序方式"
+              @click="sortSheetOpen = true"
             >
-              <Zap :size="12" aria-hidden="true" />
-              <span>买卖点</span>
-              <span v-if="allSignalSummary.actionableCount > 0" class="group-tab-cnt tabular-nums">
-                {{ allSignalSummary.actionableCount }}
+              <ArrowUpDown :size="13" aria-hidden="true" />
+              <span v-if="effectiveSortMode !== 'default'" class="group-sort-label">
+                {{ TICKER_SORT_LABELS[effectiveSortMode].short }}
               </span>
-            </button>
-            <button
-              v-if="hasPositions"
-              type="button"
-              role="tab"
-              class="group-tab position-group-tab"
-              :class="{ active: isPositionsGroup }"
-              :aria-selected="isPositionsGroup"
-              @click="selectGroup(POSITIONS_GROUP_SENTINEL)"
-            >
-              <span>持仓</span>
-              <span
-                v-if="positionSignalSummary.actionableCount > 0"
-                class="group-sig-dot"
-                :class="`tone-${positionSignalSummary.topTone}`"
-                aria-hidden="true"
-              />
-              <span class="group-tab-cnt tabular-nums">{{ positionStocks.length }}</span>
-            </button>
-            <button
-              v-for="g in watchGroups"
-              :key="g.name"
-              type="button"
-              role="tab"
-              class="group-tab"
-              :class="{ active: !isSignalsGroup && !isPositionsGroup && activeGroup?.name === g.name }"
-              :aria-selected="!isSignalsGroup && !isPositionsGroup && activeGroup?.name === g.name"
-              @click="selectGroup(g.name)"
-            >
-              <span>{{ g.name }}</span>
-              <span
-                v-if="(groupSignalMap.get(g.name)?.actionableCount ?? 0) > 0"
-                class="group-sig-dot"
-                :class="`tone-${groupSignalMap.get(g.name)!.topTone}`"
-                aria-hidden="true"
-              />
-              <span class="group-tab-cnt tabular-nums">{{ resolveGroupStocks(g).length }}</span>
             </button>
           </div>
 
           <!-- 当前分组（或跨分组买卖点）自选列表 -->
-          <div v-if="displayedStocks.length > 0" class="ticker-list">
+          <div
+            v-if="displayedStocks.length > 0"
+            class="ticker-list"
+            @touchstart.passive="onTickerListTouchStart"
+            @touchend.passive="onTickerListTouchEnd"
+            @touchcancel.passive="onTickerListTouchEnd"
+          >
             <MobileTickerRow
               v-for="item in displayedStocks"
               :key="item.key"
@@ -1214,6 +1344,64 @@ onBeforeUnmount(() => {
                 class="qs-cancel"
                 :disabled="clearingActionPosition"
                 @click="closeQuickActionSheet"
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        </Transition>
+      </Teleport>
+
+      <!-- 排序方式底部面板 -->
+      <Teleport to="body">
+        <Transition name="sheet-fade">
+          <div
+            v-if="sortSheetOpen"
+            class="quick-sheet-backdrop"
+            @click.self="sortSheetOpen = false"
+          >
+            <div class="quick-sheet" role="dialog" aria-modal="true" aria-label="排序方式">
+              <div class="quick-sheet-handle" aria-hidden="true" />
+              <div class="quick-sheet-head">
+                <div class="qs-title-row">
+                  <span class="qs-name">排序方式</span>
+                </div>
+              </div>
+
+              <div class="quick-sheet-actions" role="radiogroup" aria-label="排序方式">
+                <button
+                  v-for="mode in TICKER_SORT_MODES"
+                  :key="mode"
+                  type="button"
+                  role="radio"
+                  class="qs-btn sort-option"
+                  :class="{
+                    'is-selected': sortMode === mode,
+                    'is-unavailable': !isTickerSortAvailable(mode, sortAvailability),
+                  }"
+                  :aria-checked="sortMode === mode"
+                  :disabled="!isTickerSortAvailable(mode, sortAvailability)"
+                  @click="selectSortMode(mode)"
+                >
+                  <span class="sort-option-text">
+                    <span class="sort-option-label">{{ TICKER_SORT_LABELS[mode].menu }}</span>
+                    <span v-if="sortUnavailableHint(mode)" class="sort-option-hint">
+                      {{ sortUnavailableHint(mode) }}
+                    </span>
+                  </span>
+                  <Check
+                    v-if="sortMode === mode"
+                    :size="16"
+                    class="sort-option-check"
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                class="qs-cancel"
+                @click="sortSheetOpen = false"
               >
                 取消
               </button>
@@ -1642,13 +1830,20 @@ onBeforeUnmount(() => {
   border-bottom: 6px solid var(--color-surface-2);
 }
 
+.group-bar-wrap {
+  display: flex;
+  align-items: center;
+  background: var(--color-surface-1);
+  border-bottom: 1px solid var(--color-border-0);
+}
+
 .group-tabs-bar {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 12px;
-  background: var(--color-surface-1);
-  border-bottom: 1px solid var(--color-border-0);
+  padding: 8px 8px 8px 12px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
@@ -1657,6 +1852,48 @@ onBeforeUnmount(() => {
 
 .group-tabs-bar::-webkit-scrollbar {
   display: none;
+}
+
+.group-sort-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  margin-right: 10px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border-0);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-0);
+  color: var(--color-text-secondary);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.group-sort-btn:active:not(:disabled) {
+  background: var(--color-surface-2);
+}
+
+.group-sort-btn.active {
+  background: var(--color-accent-dim);
+  border-color: transparent;
+  color: var(--color-accent);
+  font-weight: 600;
+}
+
+.group-sort-btn.is-disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.group-sort-label {
+  font-size: 11px;
+  line-height: 1;
 }
 
 .group-tab {
@@ -1918,6 +2155,43 @@ onBeforeUnmount(() => {
 .qs-cancel:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.sort-option {
+  height: auto;
+  min-height: 44px;
+  padding: 8px 14px;
+  justify-content: space-between;
+}
+
+.sort-option.is-selected {
+  border-color: color-mix(in srgb, var(--color-accent) 45%, transparent);
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  font-weight: 600;
+}
+
+.sort-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sort-option-label {
+  line-height: 1.3;
+}
+
+.sort-option-hint {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--color-text-tertiary);
+  line-height: 1.3;
+}
+
+.sort-option-check {
+  flex-shrink: 0;
+  color: var(--color-accent);
 }
 
 .qs-cancel {

@@ -22,7 +22,7 @@ import {
 
 const CACHE_TTL_MS = 30 * 60_000;
 const REQUEST_MIN_INTERVAL_MS = 15_000;
-const CACHE_MAX = 64;
+const CACHE_MAX = 256;
 const MAX_CONCURRENCY = 4;
 
 interface CacheEntry {
@@ -126,11 +126,12 @@ export function useTickerNearbyMa(options: {
     await Promise.all(workers);
   }
 
+  // 键按代码排序：实时重排只改顺序、不改集合，避免同一批日 K 被反复判定成「换了一批」。
   watch(
     [
       options.mode,
       options.datasource,
-      () => options.visibleItems.value.map((i) => `${i.market}:${i.code}`).join(','),
+      () => options.visibleItems.value.map((i) => `${i.market}:${i.code}`).sort().join(','),
     ],
     ([mode]) => {
       if (mode !== 'off') {

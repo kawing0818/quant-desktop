@@ -72,6 +72,10 @@ pub mod keys {
     pub const TICKER_SIGNAL_MODE: &str = "ticker_signal_mode";
     /// 盘中新出买卖点提醒范围：off（关）/ strong（仅强买/卖/止损，默认）/ actionable（含临近买点）。
     pub const TICKER_SIGNAL_ALERT_MODE: &str = "ticker_signal_alert_mode";
+    /// 行情条自选列表排序。取值与前端 `TickerSortMode` 一致：
+    /// default / change_desc / change_asc / volume_desc / volume_asc / ma。
+    /// 显示开关关掉时前端把对应模式退回 default，键值保留，重新打开后恢复。
+    pub const TICKER_SORT_MODE: &str = "ticker_sort_mode";
     pub const WATCHLIST_COLUMNS: &str = "watchlist_columns";
     pub const WATCHLIST_DEFAULT_SORT: &str = "watchlist_default_sort";
     pub const COLOR_SCHEME: &str = "color_scheme";
@@ -493,6 +497,8 @@ impl Database {
         (keys::TICKER_SIGNAL_MODE, "active"),
         // 盘中新出买卖点提醒：默认 strong（仅强买点/卖点/破位止损），可切 off / actionable。
         (keys::TICKER_SIGNAL_ALERT_MODE, "strong"),
+        // 行情条排序：默认保持分组顺序。只在键不存在时写入，老用户已选过的模式不会被盖掉。
+        (keys::TICKER_SORT_MODE, "default"),
         // 自选列表
         (keys::WATCHLIST_COLUMNS, DEFAULT_WATCHLIST_COLUMNS_JSON),
         (keys::WATCHLIST_DEFAULT_SORT, ""),
@@ -2285,6 +2291,7 @@ mod tests {
                 "ticker_nearby_ma_threshold",
                 "ticker_signal_mode",
                 "ticker_signal_alert_mode",
+                "ticker_sort_mode",
                 "watchlist_columns",
                 "watchlist_default_sort",
                 "color_scheme",
@@ -2416,6 +2423,17 @@ mod tests {
             .map(|(_, v)| *v)
             .expect("ticker_rotate_seconds 应在默认值表里");
         assert_eq!(v, "3", "行情条默认每 3 秒换一批");
+    }
+
+    /// 排序默认是分组原顺序。写成别的模式等于悄悄改掉现有用户看到的列表。
+    #[test]
+    fn ticker_sort_mode_defaults_to_default() {
+        let v = Database::DEFAULT_SETTINGS
+            .iter()
+            .find(|(k, _)| *k == keys::TICKER_SORT_MODE)
+            .map(|(_, v)| *v)
+            .expect("ticker_sort_mode 应在默认值表里");
+        assert_eq!(v, "default", "行情条默认按分组顺序");
     }
 
     /// 画法默认带刻度（`axis`）—— 拼错的值只会静默退回默认，症状是

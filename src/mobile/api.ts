@@ -16,6 +16,7 @@ export const STORAGE_KEYS = {
   user: 'qd_mobile_user',
   sparklineOverride: 'qd_mobile_sparkline_override',
   activeGroupName: 'qd_mobile_active_group',
+  tickerSortMode: 'qd_mobile_ticker_sort',
 } as const;
 
 export class ApiError extends Error {

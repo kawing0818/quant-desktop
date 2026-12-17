@@ -34,6 +34,7 @@ import {
   type TickerSignalAlertMode,
 } from '@/utils/prefs';
 import { resolveTheme, systemPrefersDark, watchSystemTheme, type ResolvedTheme } from '@/utils/theme';
+import { parseTickerSortMode, type TickerSortMode } from '@/utils/tickerSort';
 import { isSyncableSettingKey, useSyncStore } from './sync';
 
 /** 设置项默认值（前端侧兜底）。后端 `init_defaults()` 会在首启时写入同名的键，
@@ -208,6 +209,10 @@ export const useSettingsStore = defineStore('settings', () => {
   /** 行情条迷你分时线的画法：带 x 轴线与刻度 / 只有虚线与曲线。 */
   const tickerChartStyle = computed<TickerChartStyle>(() =>
     parseTickerChartStyle(settings.value['ticker_chart_style']));
+
+  /** 行情条自选列表排序方式。默认 default。 */
+  const tickerSortMode = computed<TickerSortMode>(() =>
+    parseTickerSortMode(settings.value['ticker_sort_mode']));
 
   const watchlistColumns = computed<ColumnKey[]>(() =>
     parseColumns(settings.value['watchlist_columns']));
@@ -408,6 +413,10 @@ export const useSettingsStore = defineStore('settings', () => {
     await setSetting('ticker_chart_style', style);
   }
 
+  async function setTickerSortMode(mode: TickerSortMode) {
+    await setSetting('ticker_sort_mode', mode);
+  }
+
   async function setWatchlistColumns(cols: ColumnKey[]) {
     await setSetting('watchlist_columns', JSON.stringify(cols));
   }
@@ -569,6 +578,7 @@ export const useSettingsStore = defineStore('settings', () => {
     tickerKeepInScreen, tickerRotateSeconds, tickerHotkey,
     tickerShowIndices, tickerActiveGroupId, tickerShowOverview, tickerHoverDetail, tickerHoverDetailDual, tickerShowTurnoverDelta,
     tickerNearbyMaMode, tickerNearbyMaThreshold, tickerSignalMode, tickerSignalAlertMode,
+    tickerSortMode,
     colorScheme, minuteShowNearbyMa, minuteShowCompareAvg5, bossKey,
     // 动作
     fetchSettings, setSetting, switchDatasource, setThemeMode, toggleAutoLaunch,
@@ -579,6 +589,7 @@ export const useSettingsStore = defineStore('settings', () => {
     setTickerChartStyle, setTickerKeepInScreen, setTickerHotkey,
     setTickerShowIndices, setTickerActiveGroupId, setTickerShowOverview, setTickerHoverDetail, setTickerHoverDetailDual, setTickerShowTurnoverDelta,
     setTickerNearbyMaMode, setTickerNearbyMaThreshold, setTickerSignalMode, setTickerSignalAlertMode,
+    setTickerSortMode,
     setWatchlistColumns,
     setWatchlistDefaultSort, setColorScheme, setMinuteShowNearbyMa, setMinuteShowCompareAvg5, setBossKey,
   };

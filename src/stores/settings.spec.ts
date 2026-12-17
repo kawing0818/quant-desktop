@@ -554,6 +554,36 @@ describe('派生配置的解析与兜底', () => {
     });
   });
 
+  it('ticker_sort_mode 默认 default，非法值回落 default，并支持写入与远端同步', async () => {
+    expect((await load({})).tickerSortMode).toBe('default');
+    expect((await load({ ticker_sort_mode: 'change_desc' })).tickerSortMode).toBe('change_desc');
+    expect((await load({ ticker_sort_mode: 'volume_asc' })).tickerSortMode).toBe('volume_asc');
+    expect((await load({ ticker_sort_mode: 'ma' })).tickerSortMode).toBe('ma');
+    expect((await load({ ticker_sort_mode: 'bogus' })).tickerSortMode).toBe('default');
+
+    const store = await load({});
+    invokeMock.mockResolvedValueOnce(undefined);
+    emitMock.mockClear();
+
+    await store.setTickerSortMode('volume_desc');
+    expect(store.tickerSortMode).toBe('volume_desc');
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', {
+      key: 'ticker_sort_mode',
+      value: 'volume_desc',
+    });
+    expect(emitMock).toHaveBeenCalledWith('settings-changed', {
+      key: 'ticker_sort_mode',
+      value: 'volume_desc',
+    });
+
+    invokeMock.mockClear();
+    emitMock.mockClear();
+    store.applyRemoteSetting('ticker_sort_mode', 'ma');
+    expect(store.tickerSortMode).toBe('ma');
+    expect(invokeMock).not.toHaveBeenCalled();
+    expect(emitMock).not.toHaveBeenCalled();
+  });
+
   it('indexPool 从后端拉取（名字来自后端常量，前端不另抄一份）', async () => {
     const store = await load({});
     expect(store.indexPool).toEqual([['s_sh000001', '上证指数'], ['s_sz399001', '深证成指']]);
