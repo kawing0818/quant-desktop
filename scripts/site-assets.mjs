@@ -460,6 +460,280 @@ ${releases}
   );
 }
 
+const stripHtmlComments = (html) => html.replace(/<!--[\s\S]*?-->/g, '');
+const stripCssComments = (css) => css.replace(/\/\*[\s\S]*?\*\//g, '');
+
+const decodeBasicEntities = (s) =>
+  s
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+
+const normalizeText = (htmlFragment) =>
+  decodeBasicEntities(htmlFragment.replace(/<[^>]+>/g, ''))
+    .replace(/\s+/g, ' ')
+    .trim();
+
+function extractDivByClass(html, className) {
+  const openRe = new RegExp(`<div\\b[^>]*\\bclass="[^"]*\\b${className}\\b[^"]*"[^>]*>`, 'i');
+  const open = openRe.exec(html);
+  if (!open) return null;
+
+  const tagRe = /<\/?div\b[^>]*>/gi;
+  tagRe.lastIndex = open.index + open[0].length;
+  let depth = 1;
+  let m;
+  while ((m = tagRe.exec(html)) !== null) {
+    if (m[0].startsWith('</')) depth -= 1;
+    else depth += 1;
+    if (depth === 0) {
+      return html.slice(open.index + open[0].length, m.index);
+    }
+  }
+  return null;
+}
+
+function hasSoftwareVersionProp(value) {
+  if (Array.isArray(value)) return value.some(hasSoftwareVersionProp);
+  if (!value || typeof value !== 'object') return false;
+  if (Object.prototype.hasOwnProperty.call(value, 'softwareVersion')) return true;
+  return Object.values(value).some(hasSoftwareVersionProp);
+}
+
+function findFaqPage(docs) {
+  for (const doc of docs) {
+    if (doc && typeof doc === 'object' && doc['@type'] === 'FAQPage') return doc;
+    if (Array.isArray(doc?.['@graph'])) {
+      const hit = doc['@graph'].find((node) => node && node['@type'] === 'FAQPage');
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+async function verifyNoWebfonts(pages) {
+  const problems = [];
+  const checkSource = (label, content) => {
+    if (/fonts\.googleapis\.com/i.test(content)) {
+      problems.push(`${label}: references fonts.googleapis.com`);
+    }
+    if (/fonts\.gstatic\.com/i.test(content)) {
+      problems.push(`${label}: references fonts.gstatic.com`);
+    }
+    if (/@font-face\s*\{[^}]*https?:\/\//i.test(content)) {
+      problems.push(`${label}: @font-face references an external http(s) URL`);
+    }
+  };
+
+  for (const page of pages) {
+    const html = stripCssComments(stripHtmlComments(await readFile(resolve(siteDir, page), 'utf8')));
+    checkSource(page, html);
+  }
+  const styles = stripCssComments(await readFile(resolve(siteDir, 'styles.css'), 'utf8'));
+  checkSource('styles.css', styles);
+
+  return problems;
+}
+
+async function verifyStructuredData(pages) {
+  const problems = [];
+  let ldJsonBlocks = 0;
+
+  for (const page of pages) {
+    const rawHtml = await readFile(resolve(siteDir, page), 'utf8');
+    const html = stripHtmlComments(rawHtml);
+    const docs = [];
+
+    const scriptRe = /<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+    for (const m of html.matchAll(scriptRe)) {
+      ldJsonBlocks += 1;
+      try {
+        const parsed = JSON.parse(m[1]);
+        docs.push(parsed);
+        if (hasSoftwareVersionProp(parsed)) {
+          problems.push(`${page}: JSON-LD must not contain softwareVersion`);
+        }
+      } catch (err) {
+        problems.push(`${page}: invalid JSON-LD (${err.message})`);
+      }
+    }
+
+    if (page === 'faq.html') {
+      const faqPage = findFaqPage(docs);
+      if (!faqPage || !Array.isArray(faqPage.mainEntity)) {
+        problems.push('faq.html: missing FAQPage.mainEntity JSON-LD');
+        continue;
+      }
+      const prose = extractDivByClass(html, 'prose');
+      if (!prose) {
+        problems.push('faq.html: missing .prose container');
+        continue;
+      }
+      const answers = [...prose.matchAll(/<h3>[\s\S]*?<\/h3>\s*<p>([\s\S]*?)<\/p>/gi)].map((m) =>
+        normalizeText(m[1]),
+      );
+      if (answers.length !== faqPage.mainEntity.length) {
+        problems.push(
+          `faq.html: .prose FAQ count (${answers.length}) != JSON-LD mainEntity count (${faqPage.mainEntity.length})`,
+        );
+        continue;
+      }
+      for (let i = 0; i < answers.length; i += 1) {
+        const ldText = faqPage.mainEntity[i]?.acceptedAnswer?.text;
+        const normalizedLd = typeof ldText === 'string' ? ldText.replace(/\s+/g, ' ').trim() : '';
+        if (answers[i] !== normalizedLd) {
+          problems.push(
+            `faq.html: FAQ #${i + 1} text mismatch\n    HTML: ${answers[i]}\n    JSON: ${normalizedLd}`,
+          );
+        }
+      }
+    }
+
+    if (page === ENTRY) {
+      const faqPage = findFaqPage(docs);
+      if (!faqPage || !Array.isArray(faqPage.mainEntity)) {
+        problems.push(`${ENTRY}: missing FAQPage.mainEntity inside @graph`);
+        continue;
+      }
+      const detailsCount = [...html.matchAll(/<details\b[^>]*\bclass="[^"]*\bfaq__item\b[^"]*"[^>]*>/gi)].length;
+      if (faqPage.mainEntity.length !== detailsCount) {
+        problems.push(
+          `${ENTRY}: FAQPage.mainEntity count (${faqPage.mainEntity.length}) != <details class="faq__item"> count (${detailsCount})`,
+        );
+      }
+      for (let i = 0; i < faqPage.mainEntity.length; i += 1) {
+        const item = faqPage.mainEntity[i];
+        const name = typeof item?.name === 'string' ? item.name.trim() : '';
+        const text = typeof item?.acceptedAnswer?.text === 'string' ? item.acceptedAnswer.text.trim() : '';
+        if (!name || !text) {
+          problems.push(`${ENTRY}: FAQPage.mainEntity[${i}] must have non-empty name and acceptedAnswer.text`);
+        }
+      }
+    }
+  }
+
+  return { problems, ldJsonBlocks };
+}
+
+async function verifyPageMetaAndDataPage(pages) {
+  const problems = [];
+  const styles = stripCssComments(await readFile(resolve(siteDir, 'styles.css'), 'utf8'));
+  let checked = 0;
+
+  for (const page of pages) {
+    if (CHROME_SKIP.has(page)) continue;
+    checked += 1;
+    const html = stripHtmlComments(await readFile(resolve(siteDir, page), 'utf8'));
+    const bodyMatch = /<body\b[^>]*\bdata-page="([^"]+)"/i.exec(html);
+    if (!bodyMatch) {
+      problems.push(`${page}: missing <body data-page="...">`);
+    } else {
+      const dataPage = bodyMatch[1];
+      if (dataPage !== 'download' && !styles.includes(`body[data-page="${dataPage}"]`)) {
+        problems.push(`${page}: website/styles.css missing selector body[data-page="${dataPage}"]`);
+      }
+    }
+
+    for (const metaName of ['og:image', 'og:image:width', 'og:image:height']) {
+      const metaRe = new RegExp(
+        `<meta\\b[^>]*\\bproperty="${metaName}"[^>]*\\bcontent="[^"]+"[^>]*>`,
+        'i',
+      );
+      if (!metaRe.test(html)) {
+        problems.push(`${page}: missing meta property="${metaName}"`);
+      }
+    }
+  }
+
+  return { problems, checked };
+}
+
+const SHARED_PALETTE_PAIRS = [
+  ['--color-surface-0', '--surface-0'],
+  ['--color-surface-1', '--surface-1'],
+  ['--color-surface-2', '--surface-2'],
+  ['--color-surface-3', '--surface-3'],
+  ['--color-text-primary', '--text-1'],
+  ['--color-text-secondary', '--text-2'],
+  ['--color-text-tertiary', '--text-3'],
+  ['--color-up', '--up'],
+  ['--color-down', '--down'],
+  ['--color-accent', '--accent'],
+];
+
+function parseCssBlockVars(cssWithoutComments, selectorRegex) {
+  const match = selectorRegex.exec(cssWithoutComments);
+  if (!match) return {};
+  const vars = {};
+  for (const decl of match[1].matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+    vars[decl[1].trim().toLowerCase()] = decl[2].trim().toLowerCase();
+  }
+  return vars;
+}
+
+async function verifyPaletteSync() {
+  const problems = [];
+  const appCss = stripCssComments(await readFile(resolve(root, 'src/assets/styles/variables.css'), 'utf8'));
+  const webCss = stripCssComments(await readFile(resolve(siteDir, 'styles.css'), 'utf8'));
+
+  const themes = [
+    ['dark', parseCssBlockVars(appCss, /^:root\s*\{([^}]*)\}/m), parseCssBlockVars(webCss, /^:root\s*\{([^}]*)\}/m)],
+    [
+      'light',
+      parseCssBlockVars(appCss, /^\[data-theme="light"\]\s*\{([^}]*)\}/m),
+      parseCssBlockVars(webCss, /^\[data-theme="light"\]\s*\{([^}]*)\}/m),
+    ],
+  ];
+
+  let checked = 0;
+  for (const [theme, appVars, webVars] of themes) {
+    for (const [appToken, webToken] of SHARED_PALETTE_PAIRS) {
+      checked += 1;
+      const appVal = appVars[appToken];
+      const webVal = webVars[webToken];
+      if (!appVal) problems.push(`palette(${theme}): missing ${appToken} in src/assets/styles/variables.css`);
+      else if (!webVal) problems.push(`palette(${theme}): missing ${webToken} in website/styles.css`);
+      else if (appVal !== webVal) {
+        problems.push(`palette(${theme}): ${webToken} (${webVal}) != ${appToken} (${appVal})`);
+      }
+    }
+  }
+
+  return { problems, checked };
+}
+
+async function verifyNoScreenshotsInPublic() {
+  const problems = [];
+  const publicDir = resolve(root, 'public');
+  const screenshotNameRe = /^(main|market|detail|index|ticker|add-stock)-.*\.(png|jpg|jpeg)$/i;
+
+  async function walk(dir, relPrefix) {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (entry.name.toLowerCase() === 'screenshots') {
+          problems.push(`public/${rel}: screenshots directory is forbidden in public/`);
+        }
+        await walk(join(dir, entry.name), rel);
+      } else if (/\.webp$/i.test(entry.name) || screenshotNameRe.test(entry.name)) {
+        problems.push(`public/${rel}: screenshot file is forbidden in public/`);
+      }
+    }
+  }
+
+  await walk(publicDir, '');
+  return problems;
+}
+
+function reportProblems(title, problems) {
+  if (problems.length === 0) return;
+  console.error(`[site] ${title}:`);
+  for (const p of problems) console.error(`  - ${p}`);
+  process.exit(1);
+}
+
 async function main() {
   const missing = [];
   const copied = await assemble(missing);
@@ -480,24 +754,34 @@ async function main() {
   const pages = await publishedPages();
 
   const broken = await verifyReferences(pages);
-  if (broken.length > 0) {
-    console.error('[site] These references do not resolve:');
-    for (const ref of broken) console.error(`  - ${ref}`);
-    process.exit(1);
-  }
+  reportProblems('These references do not resolve', broken);
 
-  const { problems, checked } = await verifyChrome(pages);
-  if (problems.length > 0) {
-    console.error('[site] chrome blocks differ between pages:');
-    for (const p of problems) console.error(`  - ${p}`);
-    process.exit(1);
-  }
+  const { problems: chromeProblems, checked: chromeChecked } = await verifyChrome(pages);
+  reportProblems('chrome blocks differ between pages', chromeProblems);
+
+  reportProblems('Webfont policy violations', await verifyNoWebfonts(pages));
+
+  const { problems: ldProblems, ldJsonBlocks } = await verifyStructuredData(pages);
+  reportProblems('Structured data violations', ldProblems);
+
+  const { problems: metaProblems, checked: metaChecked } = await verifyPageMetaAndDataPage(pages);
+  reportProblems('Page metadata / data-page violations', metaProblems);
+
+  const { problems: paletteProblems, checked: paletteChecked } = await verifyPaletteSync();
+  reportProblems('Palette sync violations', paletteProblems);
+
+  reportProblems('Forbidden screenshot assets in public/', await verifyNoScreenshotsInPublic());
 
   const listed = await writeSitemap(pages);
 
   console.log(`[site] Copied ${copied} files into website/assets/`);
   console.log(`[site] ${pages.length} page(s): every local reference resolves.`);
-  console.log(`[site] ${checked} chrome blocks match across pages.`);
+  console.log(`[site] ${chromeChecked} chrome blocks match across pages.`);
+  console.log(`[site] No external webfonts found across ${pages.length} page(s) and styles.css.`);
+  console.log(`[site] ${ldJsonBlocks} JSON-LD block(s) validated (no softwareVersion, FAQs synced).`);
+  console.log(`[site] ${metaChecked} page(s) passed data-page and Open Graph image checks.`);
+  console.log(`[site] ${paletteChecked} shared palette tokens match app variables.css.`);
+  console.log('[site] public/ contains no screenshots or .webp assets.');
   console.log(`[site] sitemap.xml lists ${listed.length} URL(s).`);
   console.log('[site] Open website/index.html in a browser to preview.');
 }

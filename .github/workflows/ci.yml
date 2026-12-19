@@ -55,8 +55,8 @@ jobs:
       - name: cargo check (store feature universe)
         run: cargo check --manifest-path src-tauri/Cargo.toml --features store --tests
 
-      - name: cargo test
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: cargo test (workspace)
+        run: cargo test --workspace
 
   backend-linux:
     # linux_backend.rs 与它的判定用例都是 #[cfg(target_os = "linux")]，

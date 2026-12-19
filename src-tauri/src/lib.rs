@@ -1903,3 +1903,354 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 }
+
+#[cfg(test)]
+mod repo_invariants {
+    use std::path::{Path, PathBuf};
+
+    fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        let entries = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", dir.display()));
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_rs_files(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    fn strip_test_module(src: &str) -> &str {
+        let mut offset = 0;
+        for line in src.split_inclusive('\n') {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("#[cfg(test)]") || trimmed.starts_with("#[cfg(all(test,") {
+                return &src[..offset];
+            }
+            offset += line.len();
+        }
+        src
+    }
+
+    /// Strip `//` and nested `/* ... */` comments while preserving string literals.
+    /// When `mask_strings` is true, string literal contents are replaced with spaces
+    /// (keeping quotes intact) so code-pattern scans never match text inside logs.
+    fn scan_rust_code(src: &str, mask_strings: bool) -> String {
+        let bytes = src.as_bytes();
+        let mut out = String::with_capacity(src.len());
+        let mut i = 0;
+
+        while i < bytes.len() {
+            let b = bytes[i];
+            let next = bytes.get(i + 1).copied();
+
+            // Line comment
+            if b == b'/' && next == Some(b'/') {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            // Block comment (supports nesting)
+            if b == b'/' && next == Some(b'*') {
+                i += 2;
+                let mut depth = 1usize;
+                while i < bytes.len() && depth > 0 {
+                    if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                        depth += 1;
+                        i += 2;
+                    } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        if bytes[i] == b'\n' {
+                            out.push('\n');
+                        }
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            // Raw string literal: r"..." or r#"..."# (including br"...")
+            if b == b'r'
+                && (i == 0
+                    || !matches!(bytes[i - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')
+                    || bytes[i - 1] == b'b')
+            {
+                let mut j = i + 1;
+                while j < bytes.len() && bytes[j] == b'#' {
+                    j += 1;
+                }
+                if bytes.get(j) == Some(&b'"') {
+                    let hashes = j - (i + 1);
+                    let closing: Vec<u8> = std::iter::once(b'"')
+                        .chain(std::iter::repeat(b'#').take(hashes))
+                        .collect();
+                    if mask_strings {
+                        out.push('r');
+                        for _ in 0..hashes {
+                            out.push('#');
+                        }
+                        out.push('"');
+                    } else {
+                        out.push_str(&src[i..=j]);
+                    }
+                    i = j + 1;
+                    while i < bytes.len() {
+                        if bytes[i..].starts_with(&closing) {
+                            if mask_strings {
+                                out.push('"');
+                                for _ in 0..hashes {
+                                    out.push('#');
+                                }
+                            } else {
+                                out.push_str(&src[i..i + closing.len()]);
+                            }
+                            i += closing.len();
+                            break;
+                        }
+                        let ch = src[i..].chars().next().unwrap();
+                        if !mask_strings || ch == '\n' {
+                            out.push(ch);
+                        } else {
+                            out.push(' ');
+                        }
+                        i += ch.len_utf8();
+                    }
+                    continue;
+                }
+            }
+            // Normal string literal
+            if b == b'"' {
+                out.push('"');
+                i += 1;
+                while i < bytes.len() {
+                    let ch = src[i..].chars().next().unwrap();
+                    if ch == '\\' {
+                        let esc_len = ch.len_utf8();
+                        if let Some(escaped) = src[i + esc_len..].chars().next() {
+                            if mask_strings {
+                                out.push_str(if escaped == '\n' { "\n" } else { "  " });
+                            } else {
+                                out.push(ch);
+                                out.push(escaped);
+                            }
+                            i += esc_len + escaped.len_utf8();
+                            continue;
+                        }
+                    }
+                    if ch == '"' {
+                        out.push('"');
+                        i += 1;
+                        break;
+                    }
+                    if !mask_strings || ch == '\n' {
+                        out.push(ch);
+                    } else {
+                        out.push(' ');
+                    }
+                    i += ch.len_utf8();
+                }
+                continue;
+            }
+            // Character literal (ignore lifetimes like 'a / 'static)
+            if b == b'\'' {
+                let rest = &src[i..];
+                let mut chars = rest.chars();
+                chars.next(); // opening '
+                if let Some(c1) = chars.next() {
+                    if c1 == '\\' {
+                        if let Some(c2) = chars.next() {
+                            if chars.next() == Some('\'') {
+                                let len = 1 + c1.len_utf8() + c2.len_utf8() + 1;
+                                out.push_str(&src[i..i + len]);
+                                i += len;
+                                continue;
+                            }
+                        }
+                    } else if chars.next() == Some('\'') {
+                        let len = 1 + c1.len_utf8() + 1;
+                        out.push_str(&src[i..i + len]);
+                        i += len;
+                        continue;
+                    }
+                }
+            }
+
+            let ch = src[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+        out
+    }
+
+    fn has_raw_setting_key_call(code_without_comments_or_strings: &str) -> bool {
+        let targets = ["get_setting", "set_setting", "delete_setting"];
+        let bytes = code_without_comments_or_strings.as_bytes();
+        for target in targets {
+            let mut search_from = 0;
+            while let Some(rel_idx) = code_without_comments_or_strings[search_from..].find(target) {
+                let start = search_from + rel_idx;
+                let end = start + target.len();
+                let prev_is_ident = start > 0
+                    && matches!(
+                        bytes[start - 1],
+                        b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'
+                    );
+                if !prev_is_ident {
+                    let mut j = end;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if bytes.get(j) == Some(&b'(') {
+                        j += 1;
+                        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                            j += 1;
+                        }
+                        if bytes.get(j) == Some(&b'"') {
+                            return true;
+                        }
+                    }
+                }
+                search_from = end;
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn settings_calls_use_db_keys_constants() {
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        collect_rs_files(&src_dir, &mut files);
+        files.sort();
+
+        let mut offenders = Vec::new();
+        for file in files {
+            let raw = std::fs::read_to_string(&file)
+                .unwrap_or_else(|e| panic!("failed to read {}: {e}", file.display()));
+            let non_test = strip_test_module(&raw);
+            let code = scan_rust_code(non_test, true);
+            if has_raw_setting_key_call(&code) {
+                let rel = file.strip_prefix(&src_dir).unwrap_or(&file);
+                offenders.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "raw string literal passed to get_setting/set_setting/delete_setting in: {:?}",
+            offenders
+        );
+    }
+
+    #[test]
+    fn ticker_bounds_only_use_window_bounds() {
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        collect_rs_files(&src_dir, &mut files);
+        files.sort();
+
+        for file in files {
+            let rel = file
+                .strip_prefix(&src_dir)
+                .unwrap_or(&file)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let raw = std::fs::read_to_string(&file)
+                .unwrap_or_else(|e| panic!("failed to read {}: {e}", file.display()));
+            let non_test = strip_test_module(&raw);
+            let code = scan_rust_code(non_test, true);
+            let count = code.matches(".primary_monitor()").count();
+            if count == 0 {
+                continue;
+            }
+            if rel == "lib.rs" {
+                assert!(
+                    count <= 1,
+                    "lib.rs must call .primary_monitor() at most once (found {count})"
+                );
+            } else {
+                assert_eq!(
+                    rel, "window_bounds.rs",
+                    ".primary_monitor() is only allowed in window_bounds.rs and lib.rs (found {count} in {rel})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn switch_datasource_persists_before_switching() {
+        let settings_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/commands/settings.rs");
+        let raw = std::fs::read_to_string(&settings_path).unwrap();
+        let code = scan_rust_code(&raw, false);
+        let fn_start = code
+            .find("pub fn switch_datasource")
+            .expect("switch_datasource not found");
+        let rest = &code[fn_start..];
+        let fn_body = rest
+            .find("\n#[tauri::command]")
+            .map(|end| &rest[..end])
+            .unwrap_or(rest);
+
+        let persist_idx = fn_body
+            .find("db.set_setting(crate::db::keys::ACTIVE_DATASOURCE")
+            .expect("switch_datasource must persist ACTIVE_DATASOURCE via db::keys");
+        let switch_idx = fn_body
+            .find("manager.set_active(")
+            .expect("switch_datasource must call manager.set_active(");
+        assert!(
+            persist_idx < switch_idx,
+            "switch_datasource must persist ACTIVE_DATASOURCE before switching manager"
+        );
+    }
+
+    #[test]
+    fn linux_backend_fallback_list_and_startup_order() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let linux_raw = std::fs::read_to_string(manifest_dir.join("src/linux_backend.rs")).unwrap();
+        let linux_code = scan_rust_code(strip_test_module(&linux_raw), false);
+        assert!(
+            linux_code.contains(r#".env("GDK_BACKEND", "x11,wayland")"#),
+            "linux_backend.rs must set GDK_BACKEND to \"x11,wayland\""
+        );
+        assert!(
+            !linux_code.contains(r#".env("GDK_BACKEND", "x11")"#),
+            "linux_backend.rs must not set bare GDK_BACKEND=\"x11\""
+        );
+
+        let lib_raw = std::fs::read_to_string(manifest_dir.join("src/lib.rs")).unwrap();
+        let lib_code = scan_rust_code(strip_test_module(&lib_raw), false);
+        let run_start = lib_code.find("pub fn run()").expect("pub fn run() not found");
+        let run_body = &lib_code[run_start..];
+        let backend_idx = run_body
+            .find("linux_backend::")
+            .expect("run() must call linux_backend:: before Tauri Builder");
+        let builder_idx = run_body
+            .find("tauri::Builder::default()")
+            .expect("tauri::Builder::default() not found in run()");
+        assert!(
+            backend_idx < builder_idx,
+            "linux_backend:: must be called before tauri::Builder::default() in run()"
+        );
+    }
+
+    #[test]
+    fn tauri_conf_ticker_width_matches_constant() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("failed to parse tauri.conf.json");
+        let windows = conf["app"]["windows"]
+            .as_array()
+            .expect("app.windows must be an array");
+        let ticker = windows
+            .iter()
+            .find(|w| w["label"].as_str() == Some("ticker"))
+            .expect("ticker window missing from tauri.conf.json");
+        assert_eq!(
+            ticker["width"].as_u64(),
+            Some(crate::datasource::TICKER_WIDTH as u64),
+            "ticker window width in tauri.conf.json must match datasource::TICKER_WIDTH"
+        );
+    }
+}
