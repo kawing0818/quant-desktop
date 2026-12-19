@@ -3,10 +3,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Timelike;
-use encoding_rs::GBK;
 use crate::domain::{MarketOverview, MarketSummary, SectorItem, AppError};
-use super::headers;
+use super::headers::{self, EASTMONEY_REFERER, SINA_REFERER, TENCENT_REFERER};
 use super::market_clock::beijing_now;
+use super::split_js_assignment;
+use super::volume_compare::{
+    parse_day_query, parse_minute_query, DayCurve, TENCENT_DAY_QUERY, TENCENT_MINUTE_QUERY,
+};
 
 /// 市场概览聚合客户端 —— 专门负责「全市场聚合数据」,与报价数据源(腾讯/新浪)解耦。
 ///
@@ -37,11 +40,11 @@ pub struct MarketOverviewClient {
 
 /// 基于腾讯分时曲线推算的量能对比指标（与 `fetch_total_turnover` 独立，同源同时刻）。
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct TurnoverMetrics {
+struct TurnoverMetrics {
     /// 较上一交易日同一时点的成交额增量(元)：正=放量，负=缩量。
-    pub delta: Option<f64>,
+    delta: Option<f64>,
     /// 盘中预计全天成交额(元)：仅在交易中（含午休、不含盘前与 15:00 收盘后）返回 Some。
-    pub estimated: Option<f64>,
+    estimated: Option<f64>,
 }
 
 /// 计算预计全天成交额所需的最低历史同分钟占比阈值（防止极端异常分母引发失真放大）。
@@ -62,43 +65,25 @@ const EASTMONEY_PUSH2EX: &str = "https://push2ex.eastmoney.com";
 /// 东财板块列表接口(可用的延迟域名)
 const EASTMONEY_PUSH2DELAY: &str = "https://push2delay.eastmoney.com";
 
-/// 腾讯当日分时(~12KB):`data.<code>.data = {date, data: [...]}`
-const TENCENT_MINUTE_QUERY: &str = "http://ifzq.gtimg.cn/appstock/app/minute/query?code=";
-/// 腾讯五日分时(~50KB):`data.<code>.data = [{date, data: [...]}, ...]`
-const TENCENT_DAY_QUERY: &str = "http://ifzq.gtimg.cn/appstock/app/day/query?code=";
-
 /// 两市成交额口径的两个指数 —— 与 `SINA_INDEX_URL` 一致,增量和上面那个数才可比。
 const TURNOVER_CODES: [&str; 2] = ["sh000001", "sz399106"];
 
 /// getTopicZDFenBu 的 ut token
 const BREADTH_UT: &str = "7eea3edcaed734bea9cbfc24409ed989";
 
-/// 板块榜单条数的合法区间。设置页的「自定义」输入框与后端共用这一对边界 ——
-/// 前端限位只是为了不让人填出离谱的值，真正的兜底在 `clamp_top_n`:
-/// IPC 参数是前端传来的，不能假设它已经被校验过。
-pub const SECTOR_TOP_N_MIN: usize = 1;
-pub const SECTOR_TOP_N_MAX: usize = 50;
+const SECTOR_TOP_N_MIN: usize = 1;
+const SECTOR_TOP_N_MAX: usize = 50;
 
 /// 把请求的榜单条数夹到合法区间。上限 50 同时是概念板块预拉量(200 条)的约束来源。
 pub fn clamp_top_n(n: usize) -> usize {
     n.clamp(SECTOR_TOP_N_MIN, SECTOR_TOP_N_MAX)
 }
 
-/// 概念板块排名的预拉条数。
-///
-/// 不能直接按 `top_n` 拉:东财「概念」(`m:90+t:3`) 里混着风格因子、指数成分、
-/// 资金持仓这些非主题板块(见 `is_non_concept_board`),若榜首恰好是这类,按 `top_n`
-/// 拉完再过滤就会列数不足。按 10 倍留余量,再封顶 200 控制响应体大小 ——
-/// `top_n` 上限 50,而 200 条在最坏情况(涨停潮,被剔比例远超平日)下过滤完仍够 50。
-pub fn concept_prefetch_size(top_n: usize) -> usize {
+fn concept_prefetch_size(top_n: usize) -> usize {
     (clamp_top_n(top_n) * 10).clamp(50, 200)
 }
 
-/// 行业板块的预拉条数 —— 与 `concept_prefetch_size` 同一个理由:东财「行业」(`m:90+t:2`)
-/// 把同一个板块在申万两级里各列一行(白酒Ⅱ / 白酒Ⅲ),按 `top_n` 拉完再合并会缺行。
-/// 实测 496 个行业板块里有 41 组同名(占 8%),2 倍余量足够;封顶 100 是控制响应体 ——
-/// `top_n` 上限 50,合并后仍余下一半。
-pub fn industry_prefetch_size(top_n: usize) -> usize {
+fn industry_prefetch_size(top_n: usize) -> usize {
     (clamp_top_n(top_n) * 2 + 10).clamp(20, 100)
 }
 
@@ -208,104 +193,54 @@ impl MarketOverviewClient {
     }
 
     async fn fetch_total_turnover_sina(&self) -> Result<f64, AppError> {
-        let resp = headers::with_browser_headers(
-            super::shared_client().get(SINA_INDEX_URL),
-            "https://finance.sina.com.cn",
-        )
-            .send()
-            .await
-            .map_err(|e| AppError::network("sina", format!("成交额请求失败: {:#}", e)))?;
-
-        if !resp.status().is_success() {
-            return Err(AppError::network("sina", format!("成交额 HTTP {}", resp.status())));
-        }
-
-        let body_bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| AppError::network("sina", format!("成交额读取失败: {:#}", e)))?;
-        let (body, _, _) = GBK.decode(&body_bytes);
-
+        let body = headers::http_get_gbk(SINA_INDEX_URL, SINA_REFERER, "sina", "成交额").await?;
         Ok(parse_sina_turnover(&body))
     }
 
     async fn fetch_total_turnover_tencent(&self) -> Result<f64, AppError> {
-        let resp = headers::with_browser_headers(
-            super::shared_client().get(TENCENT_INDEX_URL),
-            "https://gu.qq.com",
-        )
-            .send()
-            .await
-            .map_err(|e| AppError::network("tencent", format!("成交额请求失败: {:#}", e)))?;
-
-        if !resp.status().is_success() {
-            return Err(AppError::network("tencent", format!("成交额 HTTP {}", resp.status())));
-        }
-
-        let body_bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| AppError::network("tencent", format!("成交额读取失败: {:#}", e)))?;
-        let (body, _, _) = GBK.decode(&body_bytes);
-
+        let body = headers::http_get_gbk(TENCENT_INDEX_URL, TENCENT_REFERER, "tencent", "成交额").await?;
         Ok(parse_tencent_turnover(&body))
     }
 
-    /// 基于腾讯分时曲线一次性算出两个同源同时刻指标：
-    /// 1. `delta`：两市成交额较**上一交易日同一时点**的增量(元)，正=放量，负=缩量；
-    /// 2. `estimated`：盘中**预计全天成交额**(元)，按近 4 个历史交易日同分钟累计占比均值推算。
-    ///
-    /// 为什么都取腾讯分时、而不是拿上面那个新浪成交额直接算:
-    /// 「增量」与「占比分子分母」都必须同源同时刻才成立 —— 混用两家口径或跨秒错位,
-    /// 误差和真实增减同一个量级，看起来完全像真的。
-    ///
-    /// 盘前、非交易日、接口异常一律返回 `None`(面板据此隐藏对应块),不返回 0 ——
-    /// 0 会被读成「与昨日持平」；收盘后（15:00 及以后）`estimated` 同样返回 `None`。
-    pub async fn fetch_turnover_metrics(&self) -> TurnoverMetrics {
+    /// 基于腾讯分时曲线一次性算出 `delta`（较昨同期增量）与 `estimated`（盘中预计全天成交额）。
+    /// 盘前、非交易日、接口异常返回 `None`；收盘后（15:00 及以后）`estimated` 返回 `None`。
+    async fn fetch_turnover_metrics(&self) -> TurnoverMetrics {
         let now = beijing_now();
         let today = now.format("%Y%m%d").to_string();
         let hhmm = now.hour() * 100 + now.minute();
 
         let (today_curves, history) = tokio::join!(
             async {
-                let (sh, sz) = tokio::join!(
+                tokio::join!(
                     self.fetch_today_curve(TURNOVER_CODES[0], &today),
                     self.fetch_today_curve(TURNOVER_CODES[1], &today),
-                );
-                (sh, sz)
+                )
             },
             self.history_day_curves(&today),
         );
 
-        let (Some(sh_today), Some(sz_today)) = today_curves else {
+        let ((Some(sh_today), Some(sz_today)), Some(history)) = (today_curves, history) else {
             return TurnoverMetrics::default();
         };
-        let Some(history) = history else {
-            return TurnoverMetrics::default();
-        };
-
         compute_turnover_metrics(&sh_today, &sz_today, &history.days, hhmm)
     }
 
-    /// 当日分时曲线。接口在盘前/休市时给的是**上一交易日**的整天数据 ——
-    /// 用 `date` 对一下,不是今天就当没有,免得把昨天的曲线当成今天。
     async fn fetch_today_curve(&self, code: &str, today: &str) -> Option<AmountCurve> {
-        let body = self
-            .get_json(&format!("{}{}", TENCENT_MINUTE_QUERY, code), "分时")
-            .await?;
+        let url = format!("{TENCENT_MINUTE_QUERY}{code}");
+        let body: serde_json::Value = headers::http_get_json(&url, TENCENT_REFERER, "tencent", "分时", None)
+            .await
+            .map_err(|e| log::debug!("[market] 分时: {e}"))
+            .ok()?;
         let day = parse_minute_query(&body, code)?;
-        (day.date == today).then_some(day.curve)
+        (day.date == today).then(|| amount_points(&day))
     }
 
-    /// 严格早于当日的最近最多 4 个交易日的沪深分时曲线，按 UTC+8 日期缓存 ——
-    /// 历史日曲线在当天内静态不变，没必要每 60s 重拉 100KB。
     async fn history_day_curves(&self, today: &str) -> Option<Arc<HistoryDayCurves>> {
         if let Some(cached) = self.history_days.lock().ok().and_then(|g| g.clone()) {
             if cached.for_date == today {
                 return Some(cached);
             }
         }
-
         let (sh_days, sz_days) = tokio::join!(
             self.fetch_five_day_curves(TURNOVER_CODES[0]),
             self.fetch_five_day_curves(TURNOVER_CODES[1]),
@@ -314,10 +249,7 @@ impl MarketOverviewClient {
         if days.is_empty() {
             return None;
         }
-        let curves = Arc::new(HistoryDayCurves {
-            for_date: today.to_string(),
-            days,
-        });
+        let curves = Arc::new(HistoryDayCurves { for_date: today.to_string(), days });
         if let Ok(mut guard) = self.history_days.lock() {
             *guard = Some(curves.clone());
         }
@@ -325,52 +257,19 @@ impl MarketOverviewClient {
     }
 
     async fn fetch_five_day_curves(&self, code: &str) -> Option<Vec<DayCurve>> {
-        let body = self
-            .get_json(&format!("{}{}", TENCENT_DAY_QUERY, code), "五日分时")
-            .await?;
-        Some(parse_day_query(&body, code))
-    }
-
-    async fn get_json(&self, url: &str, what: &str) -> Option<serde_json::Value> {
-        let resp = headers::with_browser_headers(super::shared_client().get(url), "https://gu.qq.com")
-            .send()
+        let url = format!("{TENCENT_DAY_QUERY}{code}");
+        let body: serde_json::Value = headers::http_get_json(&url, TENCENT_REFERER, "tencent", "五日分时", None)
             .await
-            .map_err(|e| log::debug!("[market] {}请求失败: {:#}", what, e))
+            .map_err(|e| log::debug!("[market] 五日分时: {e}"))
             .ok()?;
-
-        if !resp.status().is_success() {
-            log::debug!("[market] {} HTTP {}", what, resp.status());
-            return None;
-        }
-
-        resp.json()
-            .await
-            .map_err(|e| log::debug!("[market] {}解析失败: {}", what, e))
-            .ok()
+        Some(parse_day_query(&body, code))
     }
 
     /// 涨跌家数(全市场)。返回 (上涨, 下跌, 平盘)。
     pub async fn fetch_market_breadth(&self) -> Result<(u32, u32, u32), AppError> {
-        let url = format!("{}/getTopicZDFenBu?ut={}&dpt=wz.ztzt", EASTMONEY_PUSH2EX, BREADTH_UT);
-        let resp = headers::with_browser_headers(
-            super::shared_client().get(&url),
-            "https://quote.eastmoney.com/",
-        )
-            .send()
-            .await
-            .map_err(|e| AppError::network("eastmoney", format!("涨跌家数请求失败: {:#}", e)))?;
-
-        if !resp.status().is_success() {
-            return Err(AppError::network("eastmoney", format!("涨跌家数 HTTP {}", resp.status())));
-        }
-
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| AppError::network("eastmoney", format!("涨跌家数解析失败: {}", e)))?;
-
-        // JSON 合法但结构不符(缺 data.fenbu / 非数组)要当错误向上抛:
-        // 兜成 (0,0,0) 会让命令层的降级告警永远不触发,UI 静默显示 -- 且日志无痕。
+        let url = format!("{EASTMONEY_PUSH2EX}/getTopicZDFenBu?ut={BREADTH_UT}&dpt=wz.ztzt");
+        let body: serde_json::Value =
+            headers::http_get_json(&url, EASTMONEY_REFERER, "eastmoney", "涨跌家数", None).await?;
         parse_breadth(&body)
             .ok_or_else(|| AppError::parse("eastmoney", "涨跌家数响应缺少 data.fenbu"))
     }
@@ -426,90 +325,37 @@ impl MarketOverviewClient {
         direction: &str,
         pz: usize,
     ) -> Result<Vec<SectorItem>, AppError> {
-        // po=1 降序(涨幅榜:涨跌幅从高到低), po=0 升序(跌幅榜:从低到高)。
         let po = if direction == "down" { "0" } else { "1" };
-
         let url = format!(
-            "{}/api/qt/clist/get?pn=1&pz={}&po={}&np=1&fltt=2&invt=2&fid=f3&fs={}&fields=f12,f14,f3,f128,f136,f207,f222",
-            EASTMONEY_PUSH2DELAY, pz, po, fs
+            "{EASTMONEY_PUSH2DELAY}/api/qt/clist/get?pn=1&pz={pz}&po={po}&np=1&fltt=2&invt=2&fid=f3&fs={fs}&fields=f12,f14,f3,f128,f136,f207,f222"
         );
-        let resp = headers::with_browser_headers(
-            super::shared_client().get(&url),
-            "https://quote.eastmoney.com/",
-        )
-            .send()
-            .await
-            .map_err(|e| AppError::network("eastmoney", format!("板块排名请求失败: {:#}", e)))?;
-
-        if !resp.status().is_success() {
-            return Err(AppError::network("eastmoney", format!("板块排名 HTTP {}", resp.status())));
-        }
-
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| AppError::network("eastmoney", format!("板块排名解析失败: {}", e)))?;
-
+        let body: serde_json::Value =
+            headers::http_get_json(&url, EASTMONEY_REFERER, "eastmoney", "板块排名", None).await?;
         Ok(parse_clist(&body))
     }
 }
 
-/// 概念板块黑名单 —— 东财 `m:90+t:3` 的「概念」实为主题概念 + 风格因子 + 指数成分 +
-/// 资金持仓 + 业绩预披露的大杂烩。这里列出非「主题概念」的板块代码(取自 `f12`,如
-/// `BK1675` 历史新高),在概念排名中剔除,只保留真正的主题概念(5G/AI/芯片/新能源…)。
-///
-/// 接口层面无法拆分:`t:1` 地域 / `t:2` 行业 / `t:3` 概念是仅有的合法筛选串,`t:4`+
-/// 均返回空。故只能用黑名单兜底。
-///
-/// 名单只覆盖**已经出现过的那几批**;业绩预告与持仓变化是每期新开一批板块、代码跟着增加
-/// (2026一季报预增 → 中报预增 → 三季报预增…),靠代码表必然每期漏掉新的几个 ——
-/// 那一半交给 `is_recurring_non_concept` 按名字认。
-mod concept_blacklist {
-    /// 宽基/成分指数(HS300_、中证500、茅指数…)
-    /// + 股份类别/交易机制(AB股、AH股、B股、GDR、科创板做市商/做市股…)
-    /// —— 后一类同样是「非主题的机械分类」,和风格因子一样不该出现在概念榜里。
-    pub const INDEX: &[&str] = &[
-        "BK0498", "BK0499", "BK0500", "BK0568", "BK0610", "BK0611", "BK0612",
-        "BK0636", "BK0638", "BK0701", "BK0705", "BK0742", "BK0743", "BK0821",
-        "BK0867", "BK0868", "BK0879", "BK0999", "BK1000", "BK1107", "BK1108",
-    ];
+/// 东财 `m:90+t:3` 非主题概念代码黑名单（宽基/指数/股份类别、风格因子、资金持仓、历史业绩预披露）。
+/// 周期性新开板块（如 `2026中报预增` 等年份+报、昨日系列、持仓后缀、风格后缀）由 `is_recurring_non_concept` 拦截。
+const CONCEPT_BLACKLIST: &[&str] = &[
+    // 指数 / 股份类别 / 交易机制
+    "BK0498", "BK0499", "BK0500", "BK0568", "BK0610", "BK0611", "BK0612", "BK0636", "BK0638", "BK0701",
+    "BK0705", "BK0742", "BK0743", "BK0821", "BK0867", "BK0868", "BK0879", "BK0999", "BK1000", "BK1107", "BK1108",
+    // 风格 / 因子
+    "BK0501", "BK0505", "BK0511", "BK0815", "BK0816", "BK0817", "BK1050", "BK1051", "BK1053", "BK1059",
+    "BK1112", "BK1158", "BK1630", "BK1631", "BK1632", "BK1633", "BK1635", "BK1636", "BK1637", "BK1638",
+    "BK1639", "BK1640", "BK1641", "BK1642", "BK1643", "BK1644", "BK1645", "BK1661", "BK1662", "BK1663",
+    "BK1664", "BK1665", "BK1666", "BK1667", "BK1668", "BK1669", "BK1670", "BK1671", "BK1672", "BK1673",
+    "BK1674", "BK1675", "BK1676", "BK1693", "BK1698", "BK1699", "BK1700", "BK1710", "BK1711", "BK1712",
+    "BK1713", "BK1714", "BK1715", "BK1716", "BK1717", "BK1721", "BK1722", "BK1723", "BK1743",
+    // 资金 / 持仓 / 互联互通
+    "BK0520", "BK0528", "BK0535", "BK0536", "BK0552", "BK0596", "BK0707", "BK0718", "BK0804", "BK0823",
+    // 历史业绩预披露（BK1749 "2026中报预增" 已由 is_recurring_non_concept 拦截）
+    "BK1198", "BK1199", "BK1628", "BK1680", "BK1681", "BK1682", "BK1750", "BK1751", "BK1752",
+];
 
-    /// 风格/因子(历史新高、微盘股、破净、大小盘成长价值、昨日涨停系列…)
-    pub const STYLE: &[&str] = &[
-        "BK0501", "BK0505", "BK0511",
-        "BK0815", "BK0816", "BK0817",
-        "BK1050", "BK1051", "BK1053", "BK1059",
-        "BK1112", "BK1158",
-        "BK1630", "BK1631", "BK1632", "BK1633", "BK1635", "BK1636", "BK1637",
-        "BK1638", "BK1639", "BK1640", "BK1641", "BK1642", "BK1643", "BK1644",
-        "BK1645", "BK1661", "BK1662", "BK1663", "BK1664", "BK1665", "BK1666",
-        "BK1667", "BK1668", "BK1669", "BK1670", "BK1671", "BK1672", "BK1673",
-        "BK1674", "BK1675", "BK1676", "BK1693", "BK1698", "BK1699", "BK1700",
-        "BK1710", "BK1711", "BK1712", "BK1713", "BK1714", "BK1715", "BK1716",
-        "BK1717", "BK1721", "BK1722", "BK1723", "BK1743",
-    ];
-
-    /// 资金/持仓/互联互通(基金重仓、沪股通、融资融券…)
-    pub const FUND: &[&str] = &[
-        "BK0520", "BK0528", "BK0535", "BK0536", "BK0552", "BK0596", "BK0707",
-        "BK0718", "BK0804", "BK0823",
-    ];
-
-    /// 业绩预披露(预增/预减/扭亏/首亏…) —— 历史各期。之后新开的期次(如 2026 三季报)
-    /// 代码还没进表,由 `is_recurring_non_concept` 的年份规则兜住。
-    pub const EARNINGS: &[&str] = &[
-        "BK1198", "BK1199", "BK1628", "BK1680", "BK1681", "BK1682", "BK1749",
-        "BK1750", "BK1751", "BK1752",
-    ];
-}
-
-/// 判断板块是否属于「非主题概念」(风格/指数/资金/业绩),应从概念排名中剔除。
 fn is_non_concept_board(code: &str, name: &str) -> bool {
-    concept_blacklist::INDEX.contains(&code)
-        || concept_blacklist::STYLE.contains(&code)
-        || concept_blacklist::FUND.contains(&code)
-        || concept_blacklist::EARNINGS.contains(&code)
-        || is_recurring_non_concept(name)
+    CONCEPT_BLACKLIST.contains(&code) || is_recurring_non_concept(name)
 }
 
 /// 「每期新开一批」的非主题板块 —— 代码表跟不住,按名字认。
@@ -544,55 +390,33 @@ fn is_earnings_series(name: &str) -> bool {
     year.bytes().all(|b| b.is_ascii_digit()) && name[4..].contains('报')
 }
 
-/// 解析新浪指数响应,累加两行(上证 + 深证)的成交额(字段索引 9)。
-/// 响应形如 `var hq_str_sh000001="名称,开,昨收,价,高,低,0,0,量,额,...";`
 fn parse_sina_turnover(body: &str) -> f64 {
     body.lines()
         .filter_map(|line| {
-            let eq = line.find('=')?;
-            let start = line[eq + 1..].find('"')? + eq + 2;
-            let end = line[start..].find('"')? + start;
-            let data = &line[start..end];
-            let fields: Vec<&str> = data.split(',').collect();
-            if fields.len() < 10 {
-                return None;
-            }
-            fields[9].parse::<f64>().ok()
+            let fields: Vec<&str> = split_js_assignment(line, "")?.1.split(',').collect();
+            (fields.len() >= 10).then(|| fields[9].parse::<f64>().ok())?
         })
         .sum()
 }
 
-/// 解析腾讯指数实时响应,累加两行(上证 + 深证)的成交额(元)。
-/// 响应形如 `v_sh000001="1~上证指数~000001~...~price/vol/amount_yuan~vol~amount_wan~...";`
 /// 优先取字段 35 中的精确元数 (`price/vol/amount`)，缺失时回落字段 37 (`万元 × 10000`)。
 fn parse_tencent_turnover(body: &str) -> f64 {
     body.lines()
         .filter_map(|line| {
-            let eq = line.find('=')?;
-            let start = line[eq + 1..].find('"')? + eq + 2;
-            let end = line[start..].find('"')? + start;
-            let data = &line[start..end];
-            let fields: Vec<&str> = data.split('~').collect();
-            if fields.len() > 35 {
-                if let Some(amount) = fields[35]
-                    .split('/')
-                    .nth(2)
-                    .and_then(|s| s.parse::<f64>().ok())
-                    .filter(|v| v.is_finite() && *v > 0.0)
-                {
-                    return Some(amount);
-                }
+            let fields: Vec<&str> = split_js_assignment(line, "")?.1.split('~').collect();
+            if let Some(amount) = fields
+                .get(35)
+                .and_then(|s| s.split('/').nth(2))
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v > 0.0)
+            {
+                return Some(amount);
             }
-            if fields.len() > 37 {
-                if let Some(wan) = fields[37]
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|v| v.is_finite() && *v > 0.0)
-                {
-                    return Some(wan * 10_000.0);
-                }
-            }
-            None
+            fields
+                .get(37)
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map(|wan| wan * 10_000.0)
         })
         .sum()
 }
@@ -600,30 +424,16 @@ fn parse_tencent_turnover(body: &str) -> f64 {
 /// 分时累计成交额曲线:`(HHMM, 当日累计成交额(元))`,按时间升序。
 type AmountCurve = Vec<(u32, f64)>;
 
-/// 一个交易日的分时曲线
-#[derive(Debug, Clone)]
-struct DayCurve {
-    /// `YYYYMMDD`
-    date: String,
-    curve: AmountCurve,
+fn amount_points(day: &DayCurve) -> AmountCurve {
+    day.points.iter().filter_map(|p| Some((p.hhmm, p.amount?))).collect()
 }
 
-/// 将分时曲线推算的预计成交额与实时两市总成交额对齐：
-/// 实时接口（秒级）可能略领先于分时接口（分钟级），临近尾盘时偶发实时值略高，
-/// 兜底保证「预计全天成交额 >= 当前实际成交额」，避免界面出现倒挂。
-pub fn reconcile_estimated_turnover(
-    estimated: Option<f64>,
-    realtime_turnover: f64,
-) -> Option<f64> {
+/// 兜底保证「预计全天成交额 >= 当前实际成交额」，避免实时快照领先分时导致倒挂。
+fn reconcile_estimated_turnover(estimated: Option<f64>, realtime_turnover: f64) -> Option<f64> {
     let est = estimated.filter(|v| v.is_finite() && *v > 0.0)?;
-    if realtime_turnover.is_finite() && realtime_turnover > est {
-        Some(realtime_turnover)
-    } else {
-        Some(est)
-    }
+    Some(if realtime_turnover.is_finite() { est.max(realtime_turnover) } else { est })
 }
 
-/// 单个历史交易日的沪深两条分时曲线（同一日期成对出现）。
 #[derive(Debug, Clone)]
 struct PairedDayCurve {
     date: String,
@@ -631,93 +441,38 @@ struct PairedDayCurve {
     sz: AmountCurve,
 }
 
-/// 严格早于当日的历史交易日曲线集合 —— 口径与 `SINA_INDEX_URL` 相同(沪指 + 深证综指)。
 struct HistoryDayCurves {
-    /// 抓取时 UTC+8 的日期。跨日即失效:「昨天」和「近几日」都是相对于今天说的。
     for_date: String,
-    /// 按日期倒序排列，最多 `HISTORY_DAYS_MAX` 天，`[0]` 是上一交易日。
     days: Vec<PairedDayCurve>,
 }
 
-/// 解析腾讯分时的单行:`0930 3671.00 4371035 7416126878.20`
-/// → `(930, 7416126878.20)`。第四列是**当日累计**成交额,不是本分钟的量。
-fn parse_amount_line(line: &str) -> Option<(u32, f64)> {
-    let mut fields = line.split_whitespace();
-    let hhmm = fields.next()?.parse::<u32>().ok()?;
-    let _price = fields.next()?;
-    let _volume = fields.next()?;
-    let amount = fields.next()?.parse::<f64>().ok()?;
-    Some((hhmm, amount))
-}
-
-fn parse_curve(lines: &[serde_json::Value]) -> AmountCurve {
-    lines
-        .iter()
-        .filter_map(|v| parse_amount_line(v.as_str()?))
-        .collect()
-}
-
-/// `.../minute/query`:`data.<code>.data = { date, data: [...] }`
-fn parse_minute_query(body: &serde_json::Value, code: &str) -> Option<DayCurve> {
-    let data = body.pointer(&format!("/data/{}/data", code))?;
-    Some(DayCurve {
-        date: data.get("date")?.as_str()?.to_string(),
-        curve: parse_curve(data.get("data")?.as_array()?),
-    })
-}
-
-/// `.../day/query`:`data.<code>.data = [{ date, data: [...] }, ...]`(最近五个交易日)
-fn parse_day_query(body: &serde_json::Value, code: &str) -> Vec<DayCurve> {
-    let Some(days) = body
-        .pointer(&format!("/data/{}/data", code))
-        .and_then(|d| d.as_array())
-    else {
-        return Vec::new();
-    };
-    days.iter()
-        .filter_map(|d| {
-            Some(DayCurve {
-                date: d.get("date")?.as_str()?.to_string(),
-                curve: parse_curve(d.get("data")?.as_array()?),
-            })
-        })
-        .collect()
-}
-
 /// 取 `<= hhmm`（且常规交易时段 `<= 1500`）的最后一条 `(HHMM, 当日累计成交额)`。
-/// 午休时 11:30 之后没有新行,自然停在 11:30,正是要和历史 11:30 对比的那个数。
 fn cumulative_point_at(curve: &[(u32, f64)], hhmm: u32) -> Option<(u32, f64)> {
     let cap = hhmm.min(1500);
     curve.iter().rev().find(|(t, _)| *t <= cap).copied()
 }
 
-/// 取 `hhmm` 时点的累计成交额 —— 最后一条时间 ≤ hhmm 的记录。
 fn cumulative_at(curve: &[(u32, f64)], hhmm: u32) -> Option<f64> {
     cumulative_point_at(curve, hhmm).map(|(_, amount)| amount)
 }
 
-/// 将沪、深五日分时按日期交集配对，只保留严格早于 `today` 且双边非空的交易日，
-/// 按日期倒序排列并截断至 `HISTORY_DAYS_MAX`（`[0]` 即上一交易日）。
-fn pair_history_days(
-    sh_days: &[DayCurve],
-    sz_days: &[DayCurve],
-    today: &str,
-) -> Vec<PairedDayCurve> {
-    let sz_map: HashMap<&str, &AmountCurve> = sz_days
+fn pair_history_days(sh_days: &[DayCurve], sz_days: &[DayCurve], today: &str) -> Vec<PairedDayCurve> {
+    let sz_map: HashMap<&str, &DayCurve> = sz_days
         .iter()
-        .filter(|d| d.date.as_str() < today && !d.curve.is_empty())
-        .map(|d| (d.date.as_str(), &d.curve))
+        .filter(|d| d.date.as_str() < today && !d.points.is_empty())
+        .map(|d| (d.date.as_str(), d))
         .collect();
 
     let mut paired: Vec<PairedDayCurve> = sh_days
         .iter()
-        .filter(|d| d.date.as_str() < today && !d.curve.is_empty())
+        .filter(|d| d.date.as_str() < today && !d.points.is_empty())
         .filter_map(|sh| {
             let sz = sz_map.get(sh.date.as_str())?;
-            Some(PairedDayCurve {
+            let (sh_pts, sz_pts) = (amount_points(sh), amount_points(sz));
+            (!sh_pts.is_empty() && !sz_pts.is_empty()).then_some(PairedDayCurve {
                 date: sh.date.clone(),
-                sh: sh.curve.clone(),
-                sz: (*sz).clone(),
+                sh: sh_pts,
+                sz: sz_pts,
             })
         })
         .collect();
@@ -1170,19 +925,15 @@ var hq_str_sz399106="深证综指,1,2,3,4,5,0,0,57760736028,951499754726.529,0";
     fn day(date: &str, curve: AmountCurve) -> DayCurve {
         DayCurve {
             date: date.to_string(),
-            curve,
+            points: curve
+                .into_iter()
+                .map(|(hhmm, amount)| super::super::volume_compare::CurvePoint {
+                    hhmm,
+                    volume: 0,
+                    amount: Some(amount),
+                })
+                .collect(),
         }
-    }
-
-    /// 腾讯分时一行是「时间 点位 累计成交量 累计成交额」,第四列才是成交额;
-    /// 第三列是累计手数,用错会让「增量」变成一个荒谬的量级。
-    #[test]
-    fn parses_tencent_minute_amount_line() {
-        let (t, a) = parse_amount_line("0930 3671.00 4371035 7416126878.20").unwrap();
-        assert_eq!(t, 930);
-        assert!((a - 7_416_126_878.20).abs() < 0.01);
-        assert_eq!(parse_amount_line("坏行"), None);
-        assert_eq!(parse_amount_line("0930 3671.00"), None);
     }
 
     #[test]
@@ -1195,8 +946,10 @@ var hq_str_sz399106="深证综指,1,2,3,4,5,0,0,57760736028,951499754726.529,0";
         });
         let parsed = parse_minute_query(&minute, "sh000001").unwrap();
         assert_eq!(parsed.date, "20261027");
-        assert_eq!(parsed.curve.len(), 2);
-        assert_eq!(parsed.curve[1].0, 931);
+        assert_eq!(amount_points(&parsed).len(), 2);
+        assert_eq!(parsed.points[0].hhmm, 930);
+        assert!((parsed.points[0].amount.unwrap() - 7_416_126_878.20).abs() < 0.01);
+        assert_eq!(parsed.points[1].hhmm, 931);
 
         let five = serde_json::json!({
             "data": { "sh000001": { "data": [
@@ -1207,7 +960,7 @@ var hq_str_sz399106="深证综指,1,2,3,4,5,0,0,57760736028,951499754726.529,0";
         let days = parse_day_query(&five, "sh000001");
         assert_eq!(days.len(), 2);
         assert_eq!(days[0].date, "20261027", "接口按时间倒序给");
-        assert_eq!(days[1].curve.len(), 2);
+        assert_eq!(days[1].points.len(), 2);
 
         // 码不对 / 结构不对都不该 panic,给空
         assert!(parse_day_query(&five, "sz399106").is_empty());

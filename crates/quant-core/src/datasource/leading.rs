@@ -10,12 +10,12 @@
 //! indices where 10jqka provides a genuine unweighted leading curve.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::domain::{AppError, MinuteData};
-use super::{cn_category, headers};
-use super::market_clock::MarketSession;
+use super::headers::{self, EASTMONEY_REFERER, THS_REFERER};
+use super::market_clock::{format_yyyymmdd_dash, MarketSession};
+use super::{cn_category, split_cn_code, TtlCache};
 
 const EASTMONEY_TRENDS2_BASE: &str =
     "https://push2delay.eastmoney.com/api/qt/stock/trends2/get";
@@ -30,15 +30,11 @@ const ERROR_COOLDOWN: Duration = Duration::from_secs(15);
 /// Maximum number of cached index curves in memory.
 const CACHE_MAX_ENTRIES: usize = 64;
 
-/// Normalized CN index descriptor for leading-indicator lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IndexTarget {
-    /// Canonical lowercase symbol without `s_` prefix, e.g. `"sh000001"`, `"sz399006"`, `"bj899050"`.
-    pub canonical: String,
-    /// Eastmoney `secid`, e.g. `"1.000001"`, `"0.399006"`, `"0.899050"`.
-    pub eastmoney_secid: String,
-    /// Optional 10jqka fallback code (only for indices verified to carry real leading values).
-    pub ths_code: Option<&'static str>,
+struct IndexTarget {
+    canonical: String,
+    eastmoney_secid: String,
+    ths_code: Option<&'static str>,
 }
 
 /// Single-session leading indicator curve sorted ascending by `"YYYY-MM-DD HH:mm"`.
@@ -50,50 +46,28 @@ pub struct LeadingCurve {
     pub points: Vec<(String, f64)>,
 }
 
-struct CachedLeading {
-    fetched_at: Instant,
-    curve: LeadingCurve,
-}
-
 /// Normalize `(code, market)` into an `IndexTarget` when it refers to a CN index (`ZS`).
-/// Returns `None` for non-CN markets, stocks, ETFs, LOFs, or malformed codes.
-pub fn normalize_cn_index(code: &str, market: &str) -> Option<IndexTarget> {
+/// Requires an exchange prefix (`sh`/`sz`/`bj`, optional `s_`); rejects bare 6-digit codes.
+fn normalize_cn_index(code: &str, market: &str) -> Option<IndexTarget> {
     if market != "CN" {
         return None;
     }
     let stripped = code.trim().strip_prefix("s_").unwrap_or(code.trim());
-    let (prefix, digits) = if let Some(d) = stripped.strip_prefix("sh") {
-        ("sh", d)
-    } else if let Some(d) = stripped.strip_prefix("sz") {
-        ("sz", d)
-    } else if let Some(d) = stripped.strip_prefix("bj") {
-        ("bj", d)
-    } else {
-        return None;
-    };
-
-    if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    let (prefix, digits) = split_cn_code(stripped)?;
+    if cn_category(stripped) != "ZS" {
         return None;
     }
-
-    let canonical = format!("{}{}", prefix, digits);
-    if cn_category(&canonical) != "ZS" {
-        return None;
-    }
-
     let em_market = if prefix == "sh" { "1" } else { "0" };
-    let eastmoney_secid = format!("{}.{}", em_market, digits);
-    let ths_code = match canonical.as_str() {
+    let ths_code = match stripped {
         "sh000001" => Some("zs_1A0001"),
         "sz399001" => Some("zs_399001"),
         "sz399006" => Some("zs_399006"),
         "sz399005" => Some("zs_399005"),
         _ => None,
     };
-
     Some(IndexTarget {
-        canonical,
-        eastmoney_secid,
+        canonical: stripped.to_string(),
+        eastmoney_secid: format!("{em_market}.{digits}"),
         ths_code,
     })
 }
@@ -161,7 +135,7 @@ fn finalize_curve(mut points: Vec<(String, f64)>, closes: &[f64], pre_close: Opt
 }
 
 /// Parse Eastmoney `trends2/get` JSON payload into a `LeadingCurve` using field `f58` (index 7).
-pub fn parse_eastmoney_trends(body: &serde_json::Value) -> Option<LeadingCurve> {
+fn parse_eastmoney_trends(body: &serde_json::Value) -> Option<LeadingCurve> {
     let pre_close = body.pointer("/data/preClose").and_then(|v| v.as_f64());
     let trends = body.pointer("/data/trends")?.as_array()?;
     if trends.is_empty() {
@@ -199,7 +173,7 @@ pub fn parse_eastmoney_trends(body: &serde_json::Value) -> Option<LeadingCurve> 
 }
 
 /// Parse 10jqka JSONP `quotebridge_v6_time_{code}_last({...})` response into a `LeadingCurve`.
-pub fn parse_ths_jsonp(raw: &str, ths_code: &str) -> Option<LeadingCurve> {
+fn parse_ths_jsonp(raw: &str, ths_code: &str) -> Option<LeadingCurve> {
     let open = raw.find('(')?;
     let close_paren = raw.rfind(')')?;
     if close_paren <= open + 1 {
@@ -215,7 +189,7 @@ pub fn parse_ths_jsonp(raw: &str, ths_code: &str) -> Option<LeadingCurve> {
     if date_raw.len() != 8 || !date_raw.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let formatted_date = format!("{}-{}-{}", &date_raw[0..4], &date_raw[4..6], &date_raw[6..8]);
+    let formatted_date = format_yyyymmdd_dash(date_raw);
     let pre_close = obj
         .get("pre")
         .and_then(|v| v.as_str())
@@ -306,20 +280,18 @@ fn cache_ttl(session: MarketSession) -> Duration {
 
 /// Cached client for CN index intraday leading indicators.
 pub struct IndexLeadingClient {
-    cache: Mutex<HashMap<String, CachedLeading>>,
-    last_error: Mutex<HashMap<String, Instant>>,
+    cache: TtlCache<LeadingCurve>,
+    last_error: TtlCache<()>,
 }
 
 impl IndexLeadingClient {
     pub fn new() -> Self {
         Self {
-            cache: Mutex::new(HashMap::new()),
-            last_error: Mutex::new(HashMap::new()),
+            cache: TtlCache::new(CACHE_MAX_ENTRIES),
+            last_error: TtlCache::new(CACHE_MAX_ENTRIES),
         }
     }
 
-    /// Fetch (or return cached) leading indicator curve for a CN index.
-    /// Returns `Ok(None)` immediately for non-index symbols.
     pub async fn fetch_leading(
         &self,
         code: &str,
@@ -328,155 +300,64 @@ impl IndexLeadingClient {
         let Some(target) = normalize_cn_index(code, market) else {
             return Ok(None);
         };
-
         let ttl = cache_ttl(MarketSession::current());
-        let stale_cached: Option<LeadingCurve> = {
-            let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = guard.get(&target.canonical) {
-                if entry.fetched_at.elapsed() < ttl {
-                    return Ok(Some(entry.curve.clone()));
-                }
-                Some(entry.curve.clone())
-            } else {
-                None
-            }
-        };
-
-        // Respect short per-symbol error cooldown so 5s frontend polling doesn't hammer Eastmoney.
-        {
-            let guard = self.last_error.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(ts) = guard.get(&target.canonical) {
-                if ts.elapsed() < ERROR_COOLDOWN {
-                    return Ok(stale_cached);
-                }
-            }
+        let (fresh, stale_cached) = self.cache.get_with_stale(&target.canonical, ttl);
+        if fresh.is_some() {
+            return Ok(fresh);
+        }
+        // Respect short per-symbol error cooldown so polling doesn't hammer Eastmoney.
+        if self.last_error.get(&target.canonical, ERROR_COOLDOWN).is_some() {
+            return Ok(stale_cached);
         }
 
-        let mut last_err: Option<AppError> = None;
-
-        // 1. Primary: Eastmoney push2delay trends2
+        let mut last_err = None;
         match Self::fetch_eastmoney(&target.eastmoney_secid).await {
-            Ok(Some(curve)) => {
-                self.store_success(&target.canonical, &curve);
-                return Ok(Some(curve));
-            }
-            Ok(None) => {
-                log::debug!("[leading] eastmoney returned empty for {}", target.canonical);
-            }
+            Ok(Some(curve)) => return Ok(Some(self.store_success(&target.canonical, curve))),
+            Ok(None) => log::debug!("[leading] eastmoney returned empty for {}", target.canonical),
             Err(e) => {
-                log::debug!("[leading] eastmoney failed for {}: {}", target.canonical, e);
+                log::debug!("[leading] eastmoney failed for {}: {e}", target.canonical);
                 last_err = Some(e);
             }
         }
-
-        // 2. Fallback: 10jqka for core indices
         if let Some(ths_code) = target.ths_code {
             match Self::fetch_ths(ths_code).await {
-                Ok(Some(curve)) => {
-                    self.store_success(&target.canonical, &curve);
-                    return Ok(Some(curve));
-                }
-                Ok(None) => {
-                    log::debug!("[leading] 10jqka returned empty for {}", target.canonical);
-                }
+                Ok(Some(curve)) => return Ok(Some(self.store_success(&target.canonical, curve))),
+                Ok(None) => log::debug!("[leading] 10jqka returned empty for {}", target.canonical),
                 Err(e) => {
-                    log::debug!("[leading] 10jqka failed for {}: {}", target.canonical, e);
+                    log::debug!("[leading] 10jqka failed for {}: {e}", target.canonical);
                     last_err = Some(e);
                 }
             }
         }
 
-        // Record failure cooldown and fall back to same-session stale cache if available
-        // (`attach_leading_prices` still checks date equality before attaching).
-        {
-            let mut guard = self.last_error.lock().unwrap_or_else(|e| e.into_inner());
-            guard.insert(target.canonical.clone(), Instant::now());
+        self.last_error.insert(target.canonical, ());
+        if stale_cached.is_some() {
+            return Ok(stale_cached);
         }
-
-        if let Some(stale) = stale_cached {
-            return Ok(Some(stale));
+        match last_err {
+            Some(err) => Err(err),
+            None => Ok(None),
         }
-        if let Some(err) = last_err {
-            return Err(err);
-        }
-        Ok(None)
     }
 
-    fn store_success(&self, key: &str, curve: &LeadingCurve) {
-        if let Ok(mut guard) = self.last_error.lock() {
-            guard.remove(key);
-        }
-        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.len() >= CACHE_MAX_ENTRIES && !guard.contains_key(key) {
-            if let Some(oldest) = guard
-                .iter()
-                .min_by_key(|(_, entry)| entry.fetched_at)
-                .map(|(k, _)| k.clone())
-            {
-                guard.remove(&oldest);
-            }
-        }
-        guard.insert(
-            key.to_string(),
-            CachedLeading {
-                fetched_at: Instant::now(),
-                curve: curve.clone(),
-            },
-        );
+    fn store_success(&self, key: &str, curve: LeadingCurve) -> LeadingCurve {
+        self.last_error.remove(key);
+        self.cache.insert(key.to_string(), curve.clone());
+        curve
     }
 
     async fn fetch_eastmoney(secid: &str) -> Result<Option<LeadingCurve>, AppError> {
         let url = format!(
-            "{}?secid={}&fields1=f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13&fields2=f51,f52,f53,f54,f55,f56,f57,f58&ndays=1&iscr=0",
-            EASTMONEY_TRENDS2_BASE, secid
+            "{EASTMONEY_TRENDS2_BASE}?secid={secid}&fields1=f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13&fields2=f51,f52,f53,f54,f55,f56,f57,f58&ndays=1&iscr=0"
         );
-        let resp = headers::with_browser_headers(
-            super::shared_client().get(&url),
-            "https://quote.eastmoney.com/",
-        )
-        .timeout(REQUEST_TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| AppError::network("eastmoney", format!("领先指标请求失败: {:#}", e)))?;
-
-        if !resp.status().is_success() {
-            return Err(AppError::network(
-                "eastmoney",
-                format!("领先指标 HTTP {}", resp.status()),
-            ));
-        }
-
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| AppError::parse("eastmoney", format!("领先指标解析失败: {}", e)))?;
-
+        let body: serde_json::Value =
+            headers::http_get_json(&url, EASTMONEY_REFERER, "eastmoney", "领先指标", Some(REQUEST_TIMEOUT)).await?;
         Ok(parse_eastmoney_trends(&body))
     }
 
     async fn fetch_ths(ths_code: &str) -> Result<Option<LeadingCurve>, AppError> {
-        let url = format!("{}/{}/last.js", THS_TIME_BASE, ths_code);
-        let resp = headers::with_browser_headers(
-            super::shared_client().get(&url),
-            "https://d.10jqka.com.cn/",
-        )
-        .timeout(REQUEST_TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| AppError::network("10jqka", format!("领先指标请求失败: {:#}", e)))?;
-
-        if !resp.status().is_success() {
-            return Err(AppError::network(
-                "10jqka",
-                format!("领先指标 HTTP {}", resp.status()),
-            ));
-        }
-
-        let raw = resp
-            .text()
-            .await
-            .map_err(|e| AppError::network("10jqka", format!("领先指标读取失败: {:#}", e)))?;
-
+        let url = format!("{THS_TIME_BASE}/{ths_code}/last.js");
+        let raw = headers::http_get_text(&url, THS_REFERER, "10jqka", "领先指标", Some(REQUEST_TIMEOUT)).await?;
         Ok(parse_ths_jsonp(&raw, ths_code))
     }
 }

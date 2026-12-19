@@ -23,6 +23,32 @@ pub fn beijing_now_iso() -> String {
     beijing_now().format("%Y-%m-%dT%H:%M:%S").to_string()
 }
 
+/// Extract 8 ASCII digits (`YYYYMMDD`) from `"YYYY-MM-DD"` or `"YYYYMMDD"`.
+pub(super) fn normalize_yyyymmdd(raw: &str) -> Option<String> {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    (digits.len() == 8).then_some(digits)
+}
+
+/// Format `"YYYYMMDD"` as `"YYYY-MM-DD"`; pass other strings through unchanged.
+pub(super) fn format_yyyymmdd_dash(raw: &str) -> String {
+    if raw.len() == 8 && raw.bytes().all(|b| b.is_ascii_digit()) {
+        format!("{}-{}-{}", &raw[0..4], &raw[4..6], &raw[6..8])
+    } else {
+        raw.to_string()
+    }
+}
+
+/// Parse `"YYYY-MM-DD"` or `"YYYYMMDD"` into `(compact_u32, "YYYY-MM-DD")` with basic range checks.
+pub(super) fn parse_yyyymmdd(raw: &str) -> Option<(u32, String)> {
+    let digits = normalize_yyyymmdd(raw)?;
+    let m: u32 = digits[4..6].parse().ok()?;
+    let d: u32 = digits[6..8].parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    Some((digits.parse().ok()?, format_yyyymmdd_dash(&digits)))
+}
+
 /// Convert a UTC `DateTime` to Beijing time (UTC+8).
 #[allow(dead_code)]
 pub fn to_beijing(dt: DateTime<Utc>) -> DateTime<FixedOffset> {

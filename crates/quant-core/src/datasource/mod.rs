@@ -1,6 +1,7 @@
 use async_trait::async_trait;
-use std::sync::{OnceLock, RwLock};
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 use reqwest::Client;
 use crate::domain::*;
@@ -164,6 +165,94 @@ pub fn cn_category(full_code: &str) -> &'static str {
     ""
 }
 
+/// Normalize a CN symbol: trims whitespace, strips `s_`, preserves `sh`/`sz`/`bj`,
+/// and prefixes 6-digit bare codes with `sh` (`6`/`5`/`9`) or `sz`.
+pub(super) fn normalize_cn_code(code: &str, market: &str) -> Option<String> {
+    let s = code.trim();
+    if market != "CN" || s.is_empty() {
+        return None;
+    }
+    let s = s.strip_prefix("s_").unwrap_or(s);
+    if s.starts_with("sh") || s.starts_with("sz") || s.starts_with("bj") {
+        return Some(s.to_string());
+    }
+    if s.len() == 6 && s.bytes().all(|b| b.is_ascii_digit()) {
+        let pfx = if matches!(s.as_bytes()[0], b'6' | b'5' | b'9') { "sh" } else { "sz" };
+        return Some(format!("{pfx}{s}"));
+    }
+    None
+}
+
+/// Normalize a CN symbol, falling back to `code` verbatim for non-CN/unrecognized inputs.
+pub(super) fn resolve_cn_symbol(code: &str, market: &str) -> String {
+    normalize_cn_code(code, market).unwrap_or_else(|| code.to_string())
+}
+
+/// Split an exchange-prefixed CN symbol into `(prefix, 6_digit_code)`.
+pub(super) fn split_cn_code(full: &str) -> Option<(&str, &str)> {
+    let (pfx, digits) = full.get(..2).zip(full.get(2..))?;
+    (matches!(pfx, "sh" | "sz" | "bj")
+        && digits.len() == 6
+        && digits.bytes().all(|b| b.is_ascii_digit()))
+    .then_some((pfx, digits))
+}
+
+/// Extract `(var_name, quoted_payload)` from a `prefix<var>="payload"` line.
+pub(super) fn split_js_assignment<'a>(line: &'a str, prefix: &str) -> Option<(&'a str, &'a str)> {
+    let eq = line.find('=')?;
+    let name = line[..eq].strip_prefix(prefix)?;
+    let start = line[eq + 1..].find('"')? + eq + 2;
+    let end = line[start..].find('"')?;
+    Some((name, &line[start..start + end]))
+}
+
+/// Extract the quoted string immediately following `marker` (e.g. `"v_hint=\""`).
+pub(super) fn extract_js_quoted<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
+    let after = text.find(marker)? + marker.len();
+    let end = text[after..].find('"')?;
+    Some(&text[after..after + end])
+}
+
+/// Bounded in-memory TTL cache with poison-safe locking and oldest-entry eviction.
+pub(super) struct TtlCache<V> {
+    max: usize,
+    inner: Mutex<HashMap<String, (Instant, V)>>,
+}
+
+impl<V: Clone> TtlCache<V> {
+    pub(super) fn new(max: usize) -> Self {
+        Self { max, inner: Mutex::new(HashMap::new()) }
+    }
+
+    pub(super) fn get(&self, key: &str, ttl: Duration) -> Option<V> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.get(key).filter(|(ts, _)| ts.elapsed() < ttl).map(|(_, v)| v.clone())
+    }
+
+    pub(super) fn get_with_stale(&self, key: &str, ttl: Duration) -> (Option<V>, Option<V>) {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        match g.get(key) {
+            Some((ts, v)) if ts.elapsed() < ttl => (Some(v.clone()), Some(v.clone())),
+            Some((_, v)) => (None, Some(v.clone())),
+            None => (None, None),
+        }
+    }
+
+    pub(super) fn insert(&self, key: String, value: V) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.len() >= self.max && !g.contains_key(&key) {
+            if let Some(old) = g.iter().min_by_key(|(_, (ts, _))| *ts).map(|(k, _)| k.clone()) {
+                g.remove(&old);
+            }
+        }
+        g.insert(key, (Instant::now(), value));
+    }
+
+    pub(super) fn remove(&self, key: &str) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+    }
+}
+
 /// 将图表周期字符串映射为分钟跨度（仅分钟周期返回 Some）。
 /// 用于区分分钟 K 线与日/周/月 K 线。
 pub fn minute_span(period: &str) -> Option<u32> {
@@ -196,12 +285,31 @@ pub trait DataSource: Send + Sync {
     /// Fetch major indices
     async fn fetch_indices(&self) -> Result<Vec<IndexQuote>, AppError>;
 
-    /// Search stocks (fuzzy match code or name)
+    /// Search stocks (exact 6-digit CN lookup via `fetch_realtime` by default).
     async fn search(
         &self,
         keyword: &str,
         market: &str,
-    ) -> Result<Vec<StockBrief>, AppError>;
+    ) -> Result<Vec<StockBrief>, AppError> {
+        let trimmed = keyword.trim();
+        if trimmed.len() == 6 && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            if let Some(q) = self
+                .fetch_realtime(&[trimmed.to_string()], market)
+                .await?
+                .into_iter()
+                .find(|q| !q.name.is_empty())
+            {
+                let category = cn_category(&q.code).to_string();
+                return Ok(vec![StockBrief {
+                    code: q.code,
+                    market: q.market,
+                    name: q.name,
+                    category,
+                }]);
+            }
+        }
+        Ok(vec![])
+    }
 
     /// Fetch 5-level depth (bid/ask order book)
     async fn fetch_depth(
@@ -663,14 +771,14 @@ mod tests {
 }
 
 mod dns;
+mod headers;
+mod tdx;
 
 pub mod sina;
 pub mod tencent;
 pub mod market;
 pub mod market_clock;
 pub mod search;
-pub mod headers;
 pub mod volume_compare;
-pub mod tdx;
 pub mod hist_minute;
 pub mod leading;

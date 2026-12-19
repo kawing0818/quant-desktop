@@ -1,8 +1,10 @@
 use async_trait::async_trait;
-use encoding_rs::GBK;
 use crate::domain::*;
 use crate::domain::AppError;
-use super::{DataSource, INDEX_CODES, headers};
+use super::{
+    headers::{self, SINA_REFERER},
+    resolve_cn_symbol, split_js_assignment, DataSource, INDEX_CODES,
+};
 
 const SINA_URL: &str = "http://hq.sinajs.cn/list=";
 
@@ -31,509 +33,200 @@ impl SinaAdapter {
         Self
     }
 
-    /// Convert code to Sina format: "sh600519" or "sz000001"
-    fn code_to_sina(code: &str, market: &str) -> String {
-        if market == "CN" {
-            // Already has exchange prefix (e.g. "sh000001" from index codes)
-            if code.starts_with("sh") || code.starts_with("sz") || code.starts_with("bj") {
-                return code.to_string();
-            }
-            if code.starts_with("6") || code.starts_with("5") || code.starts_with("9") {
-                format!("sh{}", code)
-            } else {
-                format!("sz{}", code)
-            }
+    fn calc_change(price: f64, prev_close: f64) -> (f64, f64) {
+        if price > 0.0 && prev_close > 0.0 {
+            let c = price - prev_close;
+            (c, (c / prev_close) * 100.0)
         } else {
-            code.to_string()
+            (0.0, 0.0)
         }
     }
 
     /// Parse Sina quote line: var hq_str_sh600519="name,open,prev_close,price,..."
+    /// Stock-format volume/turnover are already in 股/元 — do NOT multiply.
     fn parse_sina_line(line: &str) -> Option<Quote> {
-        // Extract code from "var hq_str_shXXXXXX"
-        let eq_pos = line.find('=')?;
-        let var_part = &line[..eq_pos];
-        let code_raw = var_part.strip_prefix("var hq_str_")?;
-        let market = "CN";
-        // Preserve the full symbol (sh/sz + code) so ambiguous codes that map to
-        // both an index and a stock (e.g. 000852) remain distinguishable.
-        let code = code_raw.to_string();
-
-        // Extract data between quotes
-        let quote_start = line[eq_pos + 1..].find('"')? + eq_pos + 2;
-        let quote_end = line[quote_start..].find('"')?;
-        let data = &line[quote_start..quote_start + quote_end];
+        let (code_raw, data) = split_js_assignment(line, "var hq_str_")?;
         let fields: Vec<&str> = data.split(',').collect();
+        if fields.len() < 10 { return None; }
 
-        // We only need fields[0]–[9] (name, open, prev_close, price, high,
-        // low, _, _, volume, turnover). A stricter bound would reject valid
-        // responses from API variants that return fewer than 32 fields.
-        if fields.len() < 10 {
-            return None;
-        }
-
-        let name = fields[0].to_string();
-        let open = fields[1].parse::<f64>().unwrap_or(0.0);
         let prev_close = fields[2].parse::<f64>().unwrap_or(0.0);
         let price = fields[3].parse::<f64>().unwrap_or(0.0);
-        let high = fields[4].parse::<f64>().unwrap_or(0.0);
-        let low = fields[5].parse::<f64>().unwrap_or(0.0);
-        // Sina's stock-format API returns volume in 股 (shares) and turnover in
-        // 元 (yuan) — same as the index endpoint.  Do NOT apply normalize_volume /
-        // normalize_turnover here; they would over-multiply (×100 and ×10000
-        // respectively), producing wildly inflated values.
-        // The Tencent adapter needs normalization because Tencent returns volume
-        // in 手 and turnover in 万元; Sina's stock and index formats are already
-        // in the normalised units that Quote expects.
-        let volume = fields[8].parse::<u64>().unwrap_or(0);
-        let turnover = fields[9].parse::<f64>().unwrap_or(0.0);
-        // Sina's hq.sinajs.cn/list= endpoint only returns basic quote +
-        // 5-level depth (~33 fields). Turnover rate is NOT included.
-        let turnover_rate: Option<f64> = None;
-
-        // When market is closed, Sina returns price=0.0 while prev_close
-        // retains the last close. Computing change from that yields bogus
-        // -100% values. Guard: if price is 0, the stock isn't trading.
-        let (change, change_pct) = if price > 0.0 && prev_close > 0.0 {
-            let c = price - prev_close;
-            let pct = (c / prev_close) * 100.0;
-            (c, pct)
-        } else {
-            (0.0, 0.0)
-        };
+        let (change, change_pct) = Self::calc_change(price, prev_close);
 
         Some(Quote {
-            code,
-            market: market.to_string(),
-            name,
+            code: code_raw.to_string(),
+            market: "CN".to_string(),
+            name: fields[0].to_string(),
             price,
-            // 同腾讯：ETF/LOF/可转债的涨跌额要留到 0.001
+            // 同腾讯：ETF/LOF/可转债的涨跌额保留 4 位精度
             change: (change * 10000.0).round() / 10000.0,
             change_pct: (change_pct * 100.0).round() / 100.0,
-            open,
-            high,
-            low,
-            volume,
-            turnover,
-            turnover_rate,
+            open: fields[1].parse::<f64>().unwrap_or(0.0),
+            high: fields[4].parse::<f64>().unwrap_or(0.0),
+            low: fields[5].parse::<f64>().unwrap_or(0.0),
+            volume: fields[8].parse::<u64>().unwrap_or(0),
+            turnover: fields[9].parse::<f64>().unwrap_or(0.0),
+            turnover_rate: None,
             timestamp: chrono::Utc::now().timestamp(),
         })
     }
 
-    /// Parse index data from Sina's stock-format API (codes without s_ prefix).
-    ///
-    /// The stock-format endpoint returns 30+ fields matching the individual stock
-    /// layout: `[0]=name [1]=open [2]=prev_close [3]=price [4]=high [5]=low
-    /// [8]=volume(股) [9]=turnover(元)`.  This is more reliable than the compact
-    /// index-only format (`s_` prefix, 6 fields) which returns incorrect volume
-    /// **and** turnover for 创业板指 (s_sz399006).
-    ///
-    /// Shanghai (`sh*`) index volume is 1/100 of the correct value in every Sina
-    /// format (index compact and stock alike).  Multiply by 100 so it matches
-    /// Shenzhen / Tencent before the value enters the shared data pipeline.
+    /// Parse index data from Sina's stock-format API (codes without `s_` prefix).
+    /// Shanghai (`sh*`) index volume is 1/100 in Sina and must be multiplied by 100.
     fn parse_sina_index(line: &str) -> Option<IndexQuote> {
-        let eq_pos = line.find('=')?;
-        let var_part = &line[..eq_pos];
-        let code_raw = var_part.strip_prefix("var hq_str_")?;
-        // Stock format gives "sh000001" — prepend "s_" for the canonical code
-        // form used everywhere else (s_sh000001) so the frontend matches.
-        let code = format!("s_{}", code_raw);
-        let is_shanghai = code_raw.starts_with("sh");
-
-        let quote_start = line[eq_pos + 1..].find('"')? + eq_pos + 2;
-        let quote_end = line[quote_start..].find('"')?;
-        let data = &line[quote_start..quote_start + quote_end];
+        let (code_raw, data) = split_js_assignment(line, "var hq_str_")?;
         let fields: Vec<&str> = data.split(',').collect();
+        if fields.len() < 10 { return None; }
 
-        // Stock format has 30+ fields; we need at least 10.
-        if fields.len() < 10 {
-            return None;
-        }
-
-        let name = fields[0].to_string();
         let prev_close = fields[2].parse::<f64>().unwrap_or(0.0);
         let price = fields[3].parse::<f64>().unwrap_or(0.0);
-        // Stock-format volume is already in 股 (shares) and turnover in 元 (yuan),
-        // i.e. the same normalised units that IndexQuote expects.  Do NOT apply
-        // normalize_volume / normalize_turnover — they would over-multiply.
+        let (change, change_pct) = Self::calc_change(price, prev_close);
         let volume = fields[8].parse::<u64>().unwrap_or(0);
-        let turnover = fields[9].parse::<f64>().unwrap_or(0.0);
-
-        // Compute change from price vs prev_close (stock format reports raw
-        // prices, not pre-computed change like the compact index format).
-        let (change, change_pct) = if price > 0.0 && prev_close > 0.0 {
-            let c = price - prev_close;
-            let pct = (c / prev_close) * 100.0;
-            (c, pct)
-        } else {
-            (0.0, 0.0)
-        };
-
-        // Shanghai index volume is consistently 1/100 of the correct value across
-        // all Sina formats.  Correct it here so it matches Shenzhen / Tencent.
-        let volume_corrected = if is_shanghai {
-            volume.saturating_mul(100)
-        } else {
-            volume
-        };
+        let volume = if code_raw.starts_with("sh") { volume.saturating_mul(100) } else { volume };
 
         Some(IndexQuote {
-            code,
-            name,
+            code: format!("s_{code_raw}"),
+            name: fields[0].to_string(),
             price,
             change: (change * 100.0).round() / 100.0,
             change_pct: (change_pct * 100.0).round() / 100.0,
-            volume: volume_corrected,
-            turnover,
+            volume,
+            turnover: fields[9].parse::<f64>().unwrap_or(0.0),
         })
     }
 
-    /// 拉取并解析新浪 K 线（给定 scale），返回日/分钟 K 线。
     async fn fetch_raw_kline(
         &self,
         symbol: &str,
         scale: u32,
-    ) -> Result<Vec<crate::domain::KLineData>, AppError> {
+        datalen: u32,
+    ) -> Result<Vec<KLineData>, AppError> {
         let url = format!(
-            "http://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={}&scale={}&ma=no&datalen=600",
-            symbol, scale
+            "http://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={symbol}&scale={scale}&ma=no&datalen={datalen}"
         );
-
-        let resp = headers::with_browser_headers(
-            super::shared_client().get(&url),
-            "https://finance.sina.com.cn",
-        )
-            .send()
-            .await
-            .map_err(|e| AppError::network("sina", format!("K线请求失败: {:#}", e)))?;
-
-        if !resp.status().is_success() {
-            return Err(AppError::network("sina", format!("K线 HTTP {}", resp.status())));
-        }
-
-        let body_text = resp
-            .text()
-            .await
-            .map_err(|e| AppError::network("sina", format!("K线读取失败: {:#}", e)))?;
-
+        let body_text = headers::http_get_text(&url, SINA_REFERER, "sina", "K线", None).await?;
         if body_text.is_empty() || body_text == "null" {
-            log::warn!("Sina kline empty body for code={}", symbol);
+            log::warn!("Sina kline empty body for code={symbol}");
             return Ok(vec![]);
         }
-
         let json_str = body_text.trim_end_matches(|c| c != ']').trim();
-        // Guard against format changes producing empty or non-array responses
         if json_str.is_empty() || !json_str.starts_with('[') {
-            return Err(AppError::network(
-                "sina",
-                "K线响应格式异常：未找到 JSON 数组",
-            ));
+            return Err(AppError::network("sina", "K线响应格式异常：未找到 JSON 数组"));
         }
         let raw: Vec<serde_json::Value> = serde_json::from_str(json_str)
-            .map_err(|e| AppError::network("sina", format!("K线解析失败: {}", e)))?;
-
+            .map_err(|e| AppError::parse("sina", format!("K线解析失败: {e}")))?;
         if raw.is_empty() {
-            log::warn!("Sina kline empty for code={} scale={}", symbol, scale);
+            log::warn!("Sina kline empty for code={symbol} scale={scale}");
         }
-
-        let data: Vec<crate::domain::KLineData> = raw
+        Ok(raw
             .iter()
             .filter_map(|pt| {
-                let date = pt.get("day")?.as_str()?.to_string();
-                let open: f64 = pt.get("open")?.as_str()?.parse().ok()?;
-                let high: f64 = pt.get("high")?.as_str()?.parse().ok()?;
-                let low: f64 = pt.get("low")?.as_str()?.parse().ok()?;
-                let close: f64 = pt.get("close")?.as_str()?.parse().ok()?;
-                let volume: u64 = pt.get("volume")?.as_str()?.parse().unwrap_or(0u64);
-                // Sina doesn't provide turnover in K-line data, default to 0
-                let turnover: f64 = 0.0;
-                Some(crate::domain::KLineData {
-                    date,
-                    open,
-                    high,
-                    low,
-                    close,
-                    volume,
-                    turnover,
+                Some(KLineData {
+                    date: pt.get("day")?.as_str()?.to_string(),
+                    open: pt.get("open")?.as_str()?.parse().ok()?,
+                    high: pt.get("high")?.as_str()?.parse().ok()?,
+                    low: pt.get("low")?.as_str()?.parse().ok()?,
+                    close: pt.get("close")?.as_str()?.parse().ok()?,
+                    volume: pt.get("volume")?.as_str()?.parse().unwrap_or(0),
+                    turnover: 0.0,
                 })
             })
-            .collect();
-
-        Ok(data)
+            .collect())
     }
 
     /// 从新浪实时报价行解析当日在途日 K 柱（新浪 `getKLineData?scale=240` 盘中不含当日 bar）。
-    ///
-    /// 字段布局与 `parse_sina_line` / `parse_sina_index` 一致：
-    /// `[1]=open, [3]=price(close), [4]=high, [5]=low, [8]=volume(股; 上证指数为 1/100 需 ×100),
-    /// [9]=turnover(元), [30]=交易日期("YYYY-MM-DD")`。
-    fn parse_sina_daily_live_bar(line: &str) -> Option<crate::domain::KLineData> {
-        let eq_pos = line.find('=')?;
-        let var_part = &line[..eq_pos];
-        let code_raw = var_part.strip_prefix("var hq_str_")?;
-
-        let quote_start = line[eq_pos + 1..].find('"')? + eq_pos + 2;
-        let quote_end = line[quote_start..].find('"')?;
-        let data = &line[quote_start..quote_start + quote_end];
+    fn parse_sina_daily_live_bar(line: &str) -> Option<KLineData> {
+        let (code_raw, data) = split_js_assignment(line, "var hq_str_")?;
         let fields: Vec<&str> = data.split(',').collect();
-        if fields.len() < 31 {
-            return None;
-        }
+        if fields.len() < 31 { return None; }
 
         let date = fields[30].trim();
-        // 严格要求 "YYYY-MM-DD" 格式
         if date.len() != 10 || date.as_bytes()[4] != b'-' || date.as_bytes()[7] != b'-' {
             return None;
         }
-
-        let open: f64 = fields[1].parse().ok()?;
-        let close: f64 = fields[3].parse().ok()?;
-        let high: f64 = fields[4].parse().ok()?;
-        let low: f64 = fields[5].parse().ok()?;
+        let (open, close, high, low): (f64, f64, f64, f64) = (
+            fields[1].parse().ok()?,
+            fields[3].parse().ok()?,
+            fields[4].parse().ok()?,
+            fields[5].parse().ok()?,
+        );
         if !(open > 0.0 && close > 0.0 && high > 0.0 && low > 0.0) {
             return None;
         }
-
         let raw_volume: u64 = fields[8].parse().unwrap_or(0);
-        let is_sh_index = code_raw.starts_with("sh") && super::cn_category(code_raw) == "ZS";
-        let volume = if is_sh_index {
+        let volume = if code_raw.starts_with("sh") && super::cn_category(code_raw) == "ZS" {
             raw_volume.saturating_mul(100)
         } else {
             raw_volume
         };
-        let turnover: f64 = fields[9].parse().unwrap_or(0.0);
-
-        Some(crate::domain::KLineData {
+        Some(KLineData {
             date: date.to_string(),
             open,
             high,
             low,
             close,
             volume,
-            turnover,
+            turnover: fields[9].parse().unwrap_or(0.0),
         })
     }
 
-    async fn fetch_today_live_bar(&self, symbol: &str) -> Option<crate::domain::KLineData> {
-        let url = format!("{}{}", SINA_URL, symbol);
-        let resp = headers::with_browser_headers(
-            super::shared_client().get(&url),
-            "https://finance.sina.com.cn",
-        )
-        .send()
-        .await
-        .ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let body_bytes = resp.bytes().await.ok()?;
-        let (body, _, _) = GBK.decode(&body_bytes);
+    async fn fetch_today_live_bar(&self, symbol: &str) -> Option<KLineData> {
+        let body = headers::http_get_gbk(&format!("{SINA_URL}{symbol}"), SINA_REFERER, "sina", "实时")
+            .await
+            .ok()?;
         body.lines().find_map(Self::parse_sina_daily_live_bar)
     }
 }
 
 #[async_trait]
 impl DataSource for SinaAdapter {
-    fn name(&self) -> &str {
-        "sina"
-    }
+    fn name(&self) -> &str { "sina" }
 
-    fn display_name(&self) -> &str {
-        "备用源"
-    }
+    fn display_name(&self) -> &str { "备用源" }
 
     async fn fetch_realtime(
         &self,
         codes: &[String],
         market: &str,
     ) -> Result<Vec<Quote>, AppError> {
-        let sina_codes: Vec<String> = codes
-            .iter()
-            .map(|c| Self::code_to_sina(c, market))
-            .collect();
-        let url = format!("{}{}", SINA_URL, sina_codes.join(","));
-
-        let resp = headers::with_browser_headers(
-            super::shared_client().get(&url),
-            "https://finance.sina.com.cn",
-        )
-            .send()
-            .await
-            .map_err(|e| AppError::network("sina", format!("请求失败: {:#}", e)))?;
-
-        if !resp.status().is_success() {
-            return Err(AppError::network("sina", format!("HTTP {}", resp.status())));
-        }
-
-        let body_bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| AppError::network("sina", format!("读取响应体失败: {:#}", e)))?;
-        let (body, _, _) = GBK.decode(&body_bytes);
-
-        let quotes: Vec<Quote> = body
-            .lines()
-            .filter_map(Self::parse_sina_line)
-            .collect();
-
-        Ok(quotes)
+        let joined = codes.iter().map(|c| resolve_cn_symbol(c, market)).collect::<Vec<_>>().join(",");
+        let body = headers::http_get_gbk(&format!("{SINA_URL}{joined}"), SINA_REFERER, "sina", "").await?;
+        Ok(body.lines().filter_map(Self::parse_sina_line).collect())
     }
 
     async fn fetch_indices(&self) -> Result<Vec<IndexQuote>, AppError> {
-        // Use stock-format codes (strip "s_" prefix) — the stock endpoint
-        // returns reliable volume/turnover for every index including 创业板指,
-        // unlike the compact index-only format (s_ prefix) which has data
-        // quality issues.
-        let stock_codes: Vec<&str> = INDEX_CODES
+        // Strip "s_" prefix for stock-format endpoint (reliable volume/turnover for all indices).
+        let stock_codes = INDEX_CODES
             .split(',')
             .map(|c| c.strip_prefix("s_").unwrap_or(c))
-            .collect();
-        let url = format!("{}{}", SINA_URL, stock_codes.join(","));
-
-        let resp = headers::with_browser_headers(
-            super::shared_client().get(&url),
-            "https://finance.sina.com.cn",
-        )
-            .send()
-            .await
-            .map_err(|e| AppError::network("sina", format!("指数请求失败: {:#}", e)))?;
-
-        if !resp.status().is_success() {
-            return Err(AppError::network("sina", format!("指数 HTTP {}", resp.status())));
-        }
-
-        let body_bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| AppError::network("sina", format!("读取响应体失败: {:#}", e)))?;
-        let (body, _, _) = GBK.decode(&body_bytes);
-
-        let indices: Vec<IndexQuote> = body
-            .lines()
-            .filter_map(Self::parse_sina_index)
-            .collect();
-
-        Ok(indices)
-    }
-
-    async fn search(
-        &self,
-        keyword: &str,
-        market: &str,
-    ) -> Result<Vec<StockBrief>, AppError> {
-        // If the keyword looks like a 6-digit stock code, try direct lookup
-        let trimmed = keyword.trim();
-        if trimmed.len() == 6 && trimmed.chars().all(|c| c.is_ascii_digit()) {
-            let sina_code = Self::code_to_sina(trimmed, market);
-            let url = format!("{}{}", SINA_URL, sina_code);
-            let resp = headers::with_browser_headers(
-                super::shared_client().get(&url),
-                "https://finance.sina.com.cn",
-            )
-                .send()
-                .await
-                .map_err(|e| AppError::network("sina", format!("搜索请求失败: {:#}", e)))?;
-            let body_bytes = resp.bytes().await.map_err(|e| AppError::network("sina", format!("搜索读取失败: {:#}", e)))?;
-            let (body, _, _) = GBK.decode(&body_bytes);
-
-            // Parse the response to extract name
-            for line in body.lines() {
-                if let Some(quote) = Self::parse_sina_line(line) {
-                    if !quote.name.is_empty() {
-                        let category = super::cn_category(&quote.code).to_string();
-                        return Ok(vec![StockBrief {
-                            code: quote.code,
-                            market: quote.market,
-                            name: quote.name,
-                            category,
-                        }]);
-                    }
-                }
-            }
-        }
-        Ok(vec![])
+            .collect::<Vec<_>>()
+            .join(",");
+        let body = headers::http_get_gbk(&format!("{SINA_URL}{stock_codes}"), SINA_REFERER, "sina", "指数").await?;
+        Ok(body.lines().filter_map(Self::parse_sina_index).collect())
     }
 
     async fn fetch_minute_data(
         &self,
         code: &str,
         market: &str,
-    ) -> Result<Vec<crate::domain::MinuteData>, AppError> {
-        let symbol = if code.starts_with("s_") {
-            // Index codes already have exchange prefix: "s_sh000001" → "sh000001"
-            code[2..].to_string()
-        } else {
-            Self::code_to_sina(code, market)
-        };
-        let url = format!(
-            "http://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={}&scale=5&datalen=240",
-            symbol
-        );
-
-        let resp = headers::with_browser_headers(
-            super::shared_client().get(&url),
-            "https://finance.sina.com.cn",
-        )
-            .send()
-            .await
-            .map_err(|e| AppError::network("sina", format!("分钟数据请求失败: {:#}", e)))?;
-
-        if !resp.status().is_success() {
-            return Err(AppError::network("sina", format!("分钟数据 HTTP {}", resp.status())));
-        }
-
-        let body_text = resp
-            .text()
-            .await
-            .map_err(|e| AppError::network("sina", format!("分钟数据读取失败: {:#}", e)))?;
-
-        // Sina's response ends with a JS callback comment; strip it.
-        // Guard against format changes: if the response doesn't contain valid JSON
-        // array brackets, fail with a clear error instead of an opaque parse error.
-        let json_str = body_text.trim_end_matches(|c| c != ']').trim();
-        if json_str.is_empty() || !json_str.starts_with('[') {
-            return Err(AppError::network(
-                "sina",
-                "分钟数据响应格式异常：未找到 JSON 数组",
-            ));
-        }
-        let raw: Vec<serde_json::Value> = serde_json::from_str(json_str)
-            .map_err(|e| AppError::network("sina", format!("分钟数据解析失败: {}", e)))?;
-
-
-        let data: Vec<crate::domain::MinuteData> = raw
-            .iter()
-            .filter_map(|pt| {
-                let time_raw = pt.get("day")?.as_str()?;
-                // "2026-09-23 09:35:00" → "2026-09-23 09:35"
-                // 日期必须保留：datalen=240&scale=5 是「最近 240 根 5 分钟线」，约 5 个
-                // 交易日，前端靠这个日期切出当日分时（见 src/utils/minuteBars.ts）。
-                let time = if time_raw.len() >= 16 {
-                    time_raw[..16].to_string()
-                } else {
-                    time_raw.to_string()
-                };
-                let open = pt.get("open")?.as_str()?.parse().ok()?;
-                let close = pt.get("close")?.as_str()?.parse().ok()?;
-                let high = pt.get("high")?.as_str()?.parse().unwrap_or(close);
-                let low = pt.get("low")?.as_str()?.parse().unwrap_or(close);
-                Some(crate::domain::MinuteData {
-                    time,
-                    price: close,
-                    open,
-                    high,
-                    low,
-                    volume: pt.get("volume")?.as_str()?.parse().unwrap_or(0),
-                    // NOTE: Sina's 5-min K-line API does not provide VWAP (avg_price).
-                    // We fall back to the bar open price as a best-effort approximation
-                    // so the chart has a non-zero value for rendering.
-                    avg_price: open,
-                    leading_price: None,
-                })
+    ) -> Result<Vec<MinuteData>, AppError> {
+        let symbol = resolve_cn_symbol(code, market);
+        // "2026-09-23 09:35:00" → "2026-09-23 09:35"，保留日期供前端切出当日分时。
+        let bars = self.fetch_raw_kline(&symbol, 5, 240).await?;
+        Ok(bars
+            .into_iter()
+            .map(|b| MinuteData {
+                time: if b.date.len() >= 16 { b.date[..16].to_string() } else { b.date },
+                price: b.close,
+                open: b.open,
+                high: b.high,
+                low: b.low,
+                volume: b.volume,
+                // Sina 5-min K-line API omits VWAP; fall back to bar open price.
+                avg_price: b.open,
+                leading_price: None,
             })
-            .collect();
-
-        Ok(data)
+            .collect())
     }
 
     async fn fetch_kline(
@@ -543,19 +236,13 @@ impl DataSource for SinaAdapter {
         period: &str,
         end_date: Option<&str>,
         count: Option<u32>,
-    ) -> Result<Vec<crate::domain::KLineData>, AppError> {
-        let symbol = if code.starts_with("s_") {
-            code[2..].to_string()
-        } else {
-            Self::code_to_sina(code, market)
-        };
-
+    ) -> Result<Vec<KLineData>, AppError> {
+        let symbol = resolve_cn_symbol(code, market);
         if end_date.is_some() || count.is_some() {
             log::debug!("Sina adapter does not support end_date/count pagination; ignoring");
         }
-
         let scale = sina_scale(period)?;
-        let mut bars = self.fetch_raw_kline(&symbol, scale).await?;
+        let mut bars = self.fetch_raw_kline(&symbol, scale, 600).await?;
         // 新浪日 K 接口盘中不含当日在途柱，补拉一次实时报价按交易日期（fields[30]）合并当日柱
         if period == "daily" && !bars.is_empty() {
             if let Some(live_bar) = self.fetch_today_live_bar(&symbol).await {
@@ -575,77 +262,10 @@ impl DataSource for SinaAdapter {
         &self,
         code: &str,
         market: &str,
-    ) -> Result<crate::domain::Depth, AppError> {
-        // Sina's buy_/sell_ depth API is dead — fall back to Tencent's
-        // quote endpoint which embeds 5-level depth in fields 9-28.
-        use crate::domain::Level;
-
-        // Reuse the shared code mapping so full symbols (sh/sz + code) pass
-        // through unchanged, matching the quote pipeline's canonical form.
-        let tc_code = Self::code_to_sina(code, market);
-        let url = format!("http://qt.gtimg.cn/q={}", tc_code);
-
-        let resp = headers::with_browser_headers(
-            super::shared_client().get(&url),
-            "https://gu.qq.com",
-        )
-            .send()
-            .await
-            .map_err(|e| AppError::network("sina", format!("深度数据(Tencent)请求失败: {:#}", e)))?;
-
-        if !resp.status().is_success() {
-            return Err(AppError::network("sina", format!("深度数据 HTTP {}", resp.status())));
-        }
-
-        let body_bytes = resp.bytes().await.map_err(|e| AppError::network("sina", format!("深度数据读取失败: {:#}", e)))?;
-        let (body, _, _) = GBK.decode(&body_bytes);
-
-        let mut bids = Vec::new();
-        let mut asks = Vec::new();
-
-        for line in body.lines() {
-            if let Some(eq_pos) = line.find('=') {
-                // Use ?-style fallback instead of unwrap_or(0) to avoid
-                // panicking on malformed responses without quoted data.
-                let q_start = match line[eq_pos + 1..].find('"') {
-                    Some(p) => p + eq_pos + 2,
-                    None => continue, // skip lines without quoted data
-                };
-                let qe = line[q_start..].find('"').unwrap_or(0);
-                let data = &line[q_start..q_start + qe];
-                let fields: Vec<&str> = data.split('~').collect();
-
-                if fields.len() >= 29 {
-                    for i in 0..5 {
-                        let pi = 9 + i * 2;
-                        if let (Ok(price), Ok(vol)) = (
-                            fields[pi].parse::<f64>(),
-                            fields[pi + 1].parse::<u64>(),
-                        ) {
-                            if price > 0.0 && vol > 0 {
-                                bids.push(Level { price, volume: super::normalize_volume(vol) });
-                            }
-                        }
-                    }
-                    for i in 0..5 {
-                        let pi = 19 + i * 2;
-                        if let (Ok(price), Ok(vol)) = (
-                            fields[pi].parse::<f64>(),
-                            fields[pi + 1].parse::<u64>(),
-                        ) {
-                            if price > 0.0 && vol > 0 {
-                                asks.push(Level { price, volume: super::normalize_volume(vol) });
-                            }
-                        }
-                    }
-                }
-                break;
-            }
-        }
-
-        Ok(crate::domain::Depth { code: code.to_string(), bids, asks })
+    ) -> Result<Depth, AppError> {
+        // Sina's depth API is dead — delegate to Tencent's quote endpoint.
+        super::tencent::fetch_tencent_depth(code, market, "sina").await
     }
-
 }
 
 #[cfg(test)]

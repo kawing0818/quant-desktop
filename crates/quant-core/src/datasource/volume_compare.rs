@@ -1,75 +1,54 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
-use super::market_clock::{beijing_today_compact, MarketSession};
 use tokio::sync::Semaphore;
 
 use crate::domain::{
     AppError, HistoricalMinuteData, MinuteData, SymbolTurnoverDelta, VolumeCompareData,
     VolumeComparePoint,
 };
-use super::headers;
-use super::tencent;
+use super::headers::{self, TENCENT_REFERER};
+use super::market_clock::{beijing_today_compact, format_yyyymmdd_dash, normalize_yyyymmdd, MarketSession};
+use super::{normalize_cn_code, tencent, TtlCache};
 
 /// 腾讯当日分时（~12KB）：`data.<code>.data = { date, data: [...] }`
-const TENCENT_MINUTE_QUERY: &str = "http://ifzq.gtimg.cn/appstock/app/minute/query?code=";
+pub(super) const TENCENT_MINUTE_QUERY: &str = "http://ifzq.gtimg.cn/appstock/app/minute/query?code=";
 /// 腾讯五日分时（~50KB）：`data.<code>.data = [{ date, data: [...] }, ...]`
-const TENCENT_DAY_QUERY: &str = "http://ifzq.gtimg.cn/appstock/app/day/query?code=";
+pub(super) const TENCENT_DAY_QUERY: &str = "http://ifzq.gtimg.cn/appstock/app/day/query?code=";
 
-/// 缓存容量上限（按标的数量）。覆盖用户常规自选 + 宽基指数池，同时限制常驻内存。
 const CACHE_MAX_ENTRIES: usize = 128;
-
-/// 详情页请求当日分时的短缓存 TTL：StockSummary 与 MinuteChart 并发拉取时共享同一份结果，
-/// 5s 轮询也能每次拿到新鲜数据。
 const DETAIL_TODAY_TTL: Duration = Duration::from_secs(4);
-
-/// 行情条批量拉取的并发上限，避免单屏 10 条同时刷新时对上游形成突发拥塞。
 const BATCH_MAX_CONCURRENCY: usize = 6;
 
 /// 单分钟累计快照：`(hhmm, cum_volume_shares, cum_amount_yuan)`。
 #[derive(Debug, Clone, PartialEq)]
-struct CurvePoint {
-    hhmm: u32,
-    volume: u64,
-    amount: Option<f64>,
+pub(super) struct CurvePoint {
+    pub(super) hhmm: u32,
+    pub(super) volume: u64,
+    pub(super) amount: Option<f64>,
 }
 
 /// 单个交易日的完整分时累计曲线。
 #[derive(Debug, Clone, PartialEq)]
-struct DayCurve {
+pub(super) struct DayCurve {
     /// `YYYYMMDD`
-    date: String,
-    points: Vec<CurvePoint>,
-}
-
-struct CachedPriorDays {
-    /// 缓存时的 UTC+8 日期 `YYYYMMDD`，跨日即失效
-    for_date: String,
-    /// 严格早于 `target_date` 的最近最多 4 个交易日曲线（按日期倒序，`[0]` 为上一交易日）
-    days: Vec<DayCurve>,
-}
-
-struct CachedToday {
-    fetched_at: Instant,
-    day: DayCurve,
+    pub(super) date: String,
+    pub(super) points: Vec<CurvePoint>,
 }
 
 /// 单标的今昨成交对比客户端（支持沪深 A 股、科创板、ETF/LOF、宽基指数及北交所）。
-///
-/// 与 `MarketOverviewClient` 采用同一组腾讯分时/五日分时接口：
-/// - 历史前 4 个交易日曲线（`day/query` ~50KB）在整天内静态不变，按 `(tc_code, UTC+8 日期)` 缓存；
-/// - 当日分时曲线（`minute/query` ~12KB）按调用场景做短/中 TTL 缓存，详情与行情条共享。
 pub struct VolumeCompareClient {
-    prior_cache: Mutex<HashMap<String, CachedPriorDays>>,
-    today_cache: Mutex<HashMap<String, CachedToday>>,
+    /// `(for_date_yyyymmdd, prior_days_desc)` keyed by `"{tc_code}|{target_date}"`.
+    prior_cache: TtlCache<(String, Vec<DayCurve>)>,
+    today_cache: TtlCache<DayCurve>,
 }
 
 impl VolumeCompareClient {
     pub fn new() -> Self {
         Self {
-            prior_cache: Mutex::new(HashMap::new()),
-            today_cache: Mutex::new(HashMap::new()),
+            prior_cache: TtlCache::new(CACHE_MAX_ENTRIES),
+            today_cache: TtlCache::new(CACHE_MAX_ENTRIES),
         }
     }
 
@@ -171,40 +150,16 @@ impl VolumeCompareClient {
         tc_code: &str,
         ttl: Duration,
     ) -> Result<Option<DayCurve>, AppError> {
-        if let Ok(guard) = self.today_cache.lock() {
-            if let Some(cached) = guard.get(tc_code) {
-                if cached.fetched_at.elapsed() < ttl {
-                    return Ok(Some(cached.day.clone()));
-                }
-            }
+        if let Some(day) = self.today_cache.get(tc_code, ttl) {
+            return Ok(Some(day));
         }
-
-        let url = format!("{}{}", TENCENT_MINUTE_QUERY, tc_code);
-        let body = self.get_json(&url, "分时").await?;
+        let url = format!("{TENCENT_MINUTE_QUERY}{tc_code}");
+        let body: serde_json::Value =
+            headers::http_get_json(&url, TENCENT_REFERER, "tencent", "分时", None).await?;
         let Some(day) = parse_minute_query(&body, tc_code) else {
             return Ok(None);
         };
-
-        if let Ok(mut guard) = self.today_cache.lock() {
-            if guard.len() >= CACHE_MAX_ENTRIES && !guard.contains_key(tc_code) {
-                // 淘汰最旧一条
-                if let Some(oldest_key) = guard
-                    .iter()
-                    .min_by_key(|(_, v)| v.fetched_at)
-                    .map(|(k, _)| k.clone())
-                {
-                    guard.remove(&oldest_key);
-                }
-            }
-            guard.insert(
-                tc_code.to_string(),
-                CachedToday {
-                    fetched_at: Instant::now(),
-                    day: day.clone(),
-                },
-            );
-        }
-
+        self.today_cache.insert(tc_code.to_string(), day.clone());
         Ok(Some(day))
     }
 
@@ -214,268 +169,114 @@ impl VolumeCompareClient {
         today_str: &str,
         target_date: &str,
     ) -> Result<Vec<DayCurve>, AppError> {
-        // 缓存键包含 target_date，保证跨日或 target_date 变化时不会错用历史曲线
-        let cache_key = format!("{}|{}", tc_code, target_date);
-        if let Ok(guard) = self.prior_cache.lock() {
-            if let Some(cached) = guard.get(&cache_key) {
-                if cached.for_date == today_str {
-                    return Ok(cached.days.clone());
-                }
+        let cache_key = format!("{tc_code}|{target_date}");
+        if let Some((for_date, days)) = self.prior_cache.get(&cache_key, Duration::MAX) {
+            if for_date == today_str {
+                return Ok(days);
             }
         }
-
-        let url = format!("{}{}", TENCENT_DAY_QUERY, tc_code);
-        let body = self.get_json(&url, "五日分时").await?;
-        let days = parse_day_query(&body, tc_code);
-        let prior_days = pick_prior_days_before(&days, target_date, 4);
-        if prior_days.is_empty() {
-            return Ok(Vec::new());
+        let url = format!("{TENCENT_DAY_QUERY}{tc_code}");
+        let body: serde_json::Value =
+            headers::http_get_json(&url, TENCENT_REFERER, "tencent", "五日分时", None).await?;
+        let prior_days = pick_prior_days_before(&parse_day_query(&body, tc_code), target_date, 4);
+        if !prior_days.is_empty() {
+            self.prior_cache.insert(cache_key, (today_str.to_string(), prior_days.clone()));
         }
-
-        if let Ok(mut guard) = self.prior_cache.lock() {
-            if guard.len() >= CACHE_MAX_ENTRIES && !guard.contains_key(&cache_key) {
-                // 优先清掉过期日期的条目，不够再任删一条
-                guard.retain(|_, v| v.for_date == today_str);
-                if guard.len() >= CACHE_MAX_ENTRIES {
-                    if let Some(first_key) = guard.keys().next().cloned() {
-                        guard.remove(&first_key);
-                    }
-                }
-            }
-            guard.insert(
-                cache_key,
-                CachedPriorDays {
-                    for_date: today_str.to_string(),
-                    days: prior_days.clone(),
-                },
-            );
-        }
-
         Ok(prior_days)
     }
-
-    async fn get_json(&self, url: &str, what: &str) -> Result<serde_json::Value, AppError> {
-        let resp = headers::with_browser_headers(super::shared_client().get(url), "https://gu.qq.com")
-            .send()
-            .await
-            .map_err(|e| AppError::network("tencent", format!("{}请求失败: {:#}", what, e)))?;
-
-        if !resp.status().is_success() {
-            return Err(AppError::network(
-                "tencent",
-                format!("{} HTTP {}", what, resp.status()),
-            ));
-        }
-
-        resp.json()
-            .await
-            .map_err(|e| AppError::parse("tencent", format!("{}解析失败: {}", what, e)))
-    }
 }
 
-/// 将前端传入的 `(code, market)` 规范化为腾讯分时接口代码（如 `sh603236`、`sz399006`、`bj899050`）。
-/// 非 CN 市场或空代码返回 None。
-pub(crate) fn normalize_tencent_symbol(code: &str, market: &str) -> Option<String> {
-    let trimmed = code.trim();
-    if trimmed.is_empty() || market != "CN" {
-        return None;
-    }
-    let stripped = trimmed.strip_prefix("s_").unwrap_or(trimmed);
-    if stripped.starts_with("sh") || stripped.starts_with("sz") || stripped.starts_with("bj") {
-        return Some(stripped.to_string());
-    }
-    if stripped.len() == 6 && stripped.chars().all(|c| c.is_ascii_digit()) {
-        if stripped.starts_with('6') || stripped.starts_with('5') || stripped.starts_with('9') {
-            return Some(format!("sh{}", stripped));
-        }
-        return Some(format!("sz{}", stripped));
-    }
-    None
-}
-
-/// 将 `YYYYMMDD` 转为 `YYYY-MM-DD`（与前端 `MinuteChart` 的交易日键一致）。
-fn format_ymd(raw: &str) -> String {
-    if raw.len() == 8 && raw.bytes().all(|b| b.is_ascii_digit()) {
-        format!("{}-{}-{}", &raw[0..4], &raw[4..6], &raw[6..8])
-    } else {
-        raw.to_string()
-    }
-}
-
-/// 标准化目标日期为 `YYYYMMDD`（接受 `YYYY-MM-DD` 或 `YYYYMMDD`）。
-fn normalize_date_yyyymmdd(raw: &str) -> Option<String> {
-    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() == 8 {
-        Some(digits)
-    } else {
-        None
-    }
+fn normalize_tencent_symbol(code: &str, market: &str) -> Option<String> {
+    normalize_cn_code(code, market)
 }
 
 /// 从腾讯五日分时（`day/query`）拉取指定交易日的 1 分钟历史分时数据。
-/// 若 `target_date_ymd` 落在近 5 个交易日载荷内，返回 `Ok(Some(HistoricalMinuteData))`；
-/// 否则返回 `Ok(None)`。
 pub async fn fetch_tencent_day_minute(
     code: &str,
     market: &str,
     target_date_ymd: &str,
 ) -> Result<Option<HistoricalMinuteData>, AppError> {
-    let Some(tc_code) = normalize_tencent_symbol(code, market) else {
-        return Ok(None);
-    };
-    let Some(target_compact) = normalize_date_yyyymmdd(target_date_ymd) else {
-        return Ok(None);
-    };
-
-    let url = format!("{}{}", TENCENT_DAY_QUERY, tc_code);
-    let resp = headers::with_browser_headers(super::shared_client().get(&url), "https://gu.qq.com")
-        .send()
-        .await
-        .map_err(|e| AppError::network("tencent", format!("五日分时请求失败: {:#}", e)))?;
-
-    if !resp.status().is_success() {
-        return Err(AppError::network(
-            "tencent",
-            format!("五日分时 HTTP {}", resp.status()),
-        ));
-    }
-
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| AppError::parse("tencent", format!("五日分时解析失败: {}", e)))?;
-
-    Ok(parse_day_query_for_date(
-        &body,
-        code,
-        market,
-        &tc_code,
-        &target_compact,
-    ))
+    let Some(tc_code) = normalize_tencent_symbol(code, market) else { return Ok(None); };
+    let Some(target_compact) = normalize_yyyymmdd(target_date_ymd) else { return Ok(None); };
+    let url = format!("{TENCENT_DAY_QUERY}{tc_code}");
+    let body: serde_json::Value =
+        headers::http_get_json(&url, TENCENT_REFERER, "tencent", "五日分时", None).await?;
+    Ok(parse_day_query_for_date(&body, code, market, &tc_code, &target_compact))
 }
 
-/// 从 `day/query` JSON 载荷中解析指定日期（`YYYYMMDD`）的单日 1 分钟分时（含增量成交量与昨收）。
-pub(crate) fn parse_day_query_for_date(
+/// Single-pass parser extracting target day's 1-min bars, `prev_close`, and `volume_compare`.
+fn parse_day_query_for_date(
     body: &serde_json::Value,
     code: &str,
     market: &str,
     tc_code: &str,
     target_compact: &str,
 ) -> Option<HistoricalMinuteData> {
-    let days = body
-        .pointer(&format!("/data/{}/data", tc_code))
-        .and_then(|d| d.as_array())?;
-
+    let raw_days = body.pointer(&format!("/data/{tc_code}/data"))?.as_array()?;
     let vol_in_shares = tencent::volume_in_shares(tc_code);
+    let formatted_date = format_yyyymmdd_dash(target_compact);
 
-    // 收集每个交易日的 (date, prec, last_price) 以便按前一日收盘价兜底昨收
-    let mut day_closes: Vec<(String, Option<f64>)> = Vec::with_capacity(days.len());
-    let mut target_entry: Option<&serde_json::Value> = None;
+    let mut all_curves = Vec::with_capacity(raw_days.len());
+    let mut day_closes = Vec::with_capacity(raw_days.len());
+    let mut target_prec: Option<f64> = None;
+    let mut target_bars: Option<Vec<MinuteData>> = None;
 
-    for d in days {
-        let Some(date) = d.get("date").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        if date == target_compact {
-            target_entry = Some(d);
+    for d in raw_days {
+        let Some(date) = d.get("date").and_then(|v| v.as_str()) else { continue; };
+        let Some(lines) = d.get("data").and_then(|v| v.as_array()) else { continue; };
+        let is_target = date == target_compact;
+        let mut points = Vec::with_capacity(lines.len());
+        let mut bars = is_target.then(|| Vec::with_capacity(lines.len()));
+        let mut prev_cum = 0u64;
+        let mut last_price: Option<f64> = None;
+
+        for line in lines.iter().filter_map(|v| v.as_str()) {
+            let Some((pt, price)) = parse_curve_line_with_price(line, vol_in_shares) else { continue; };
+            if let Some(p) = price.filter(|v| v.is_finite() && *v > 0.0) {
+                last_price = Some(p);
+                if let Some(out) = bars.as_mut() {
+                    let dv = pt.volume.saturating_sub(prev_cum);
+                    prev_cum = pt.volume;
+                    out.push(MinuteData {
+                        time: format!("{formatted_date} {:02}:{:02}", pt.hhmm / 100, pt.hhmm % 100),
+                        price: p,
+                        open: p,
+                        high: p,
+                        low: p,
+                        volume: dv,
+                        avg_price: p,
+                        leading_price: None,
+                    });
+                }
+            }
+            points.push(pt);
         }
-        let last_price = d
-            .get("data")
-            .and_then(|v| v.as_array())
-            .and_then(|arr| {
-                arr.iter().rev().find_map(|line| {
-                    let mut parts = line.as_str()?.split_whitespace();
-                    let hhmm = parts.next()?.parse::<u32>().ok()?;
-                    if hhmm > 1500 {
-                        return None;
-                    }
-                    parts.next()?.parse::<f64>().ok().filter(|p| p.is_finite() && *p > 0.0)
-                })
-            });
-        day_closes.push((date.to_string(), last_price));
+
+        day_closes.push((date, last_price));
+        if is_target {
+            target_prec = d
+                .get("prec")
+                .and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                .filter(|p| p.is_finite() && *p > 0.0);
+            target_bars = bars;
+        }
+        all_curves.push(DayCurve { date: date.to_string(), points });
     }
 
-    let entry = target_entry?;
-    let lines = entry.get("data")?.as_array()?;
-    let formatted_date = format_ymd(target_compact);
-
-    // 优先读载荷自带的 `prec` 字段；否则取严格早于 target_compact 的最近交易日收盘价
-    let prec_from_field = entry.get("prec").and_then(|v| {
-        v.as_f64()
-            .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
-    }).filter(|p| p.is_finite() && *p > 0.0);
-
-    let prev_close = prec_from_field.or_else(|| {
+    let bars = target_bars.filter(|b| !b.is_empty())?;
+    let prev_close = target_prec.or_else(|| {
         day_closes
             .iter()
-            .filter(|(d, p)| d.as_str() < target_compact && p.is_some())
+            .filter(|(d, p)| *d < target_compact && p.is_some())
             .max_by(|(a, _), (b, _)| a.cmp(b))
             .and_then(|(_, p)| *p)
     });
-
-    let mut prev_cum_vol: u64 = 0;
-    let mut bars = Vec::with_capacity(lines.len());
-
-    for val in lines {
-        let Some(line) = val.as_str() else {
-            continue;
-        };
-        let mut fields = line.split_whitespace();
-        let Some(hhmm_str) = fields.next() else {
-            continue;
-        };
-        let Ok(hhmm) = hhmm_str.parse::<u32>() else {
-            continue;
-        };
-        if hhmm > 1500 {
-            continue;
-        }
-        let Some(price) = fields
-            .next()
-            .and_then(|s| s.parse::<f64>().ok())
-            .filter(|p| p.is_finite() && *p > 0.0)
-        else {
-            continue;
-        };
-        let raw_cum_vol = fields
-            .next()
-            .and_then(|s| s.parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v >= 0.0)
-            .unwrap_or(0.0);
-        let cum_vol = if vol_in_shares {
-            raw_cum_vol.round() as u64
-        } else {
-            (raw_cum_vol * super::VOLUME_HANDS_TO_SHARES as f64).round() as u64
-        };
-        let delta_vol = cum_vol.saturating_sub(prev_cum_vol);
-        prev_cum_vol = cum_vol;
-
-        let hh = hhmm / 100;
-        let mm = hhmm % 100;
-        bars.push(MinuteData {
-            time: format!("{} {:02}:{:02}", formatted_date, hh, mm),
-            price,
-            open: price,
-            high: price,
-            low: price,
-            volume: delta_vol,
-            avg_price: price,
-            leading_price: None,
-        });
-    }
-
-    if bars.is_empty() {
-        return None;
-    }
-
-    // 同一个五日分时载荷里若已有严格早于目标日的前序交易日，直接附带精确的今昨成交比（含精确成交额）
-    let all_curves = parse_day_query(body, tc_code);
     let volume_compare = all_curves
         .iter()
         .find(|d| d.date == target_compact && !d.points.is_empty())
-        .and_then(|target_curve| {
+        .and_then(|tc| {
             let prior = pick_prior_days_before(&all_curves, target_compact, 4);
-            build_compare_data(target_curve, &prior, target_compact)
+            build_compare_data(tc, &prior, target_compact)
         });
 
     Some(HistoricalMinuteData {
@@ -547,7 +348,7 @@ fn parse_bar_hhmm(time: &str) -> Option<u32> {
 ///
 /// - `prior_days` 为 `(date_ymd, bars)`，内部自动按日期倒序取严格早于 `target_date` 的最多 4 天；
 /// - 返回的 `VolumeCompareData` 可直接驱动分时图的「今昨成交比」第二副图与每小时成交量同比。
-pub fn build_compare_from_minute_bars(
+pub(super) fn build_compare_from_minute_bars(
     code: &str,
     target_date: &str,
     target_bars: &[MinuteData],
@@ -572,63 +373,53 @@ pub fn build_compare_from_minute_bars(
     build_compare_data(&target_curve, &ordered, &target_curve.date)
 }
 
-/// 解析腾讯分时单行：
-/// - 沪深个股/ETF/指数：`0930 81.04 2699 21872696.00`（4 列：时间 价格 累计量 累计额）
-/// - 北交所：`0930 821.20 43206`（3 列：无累计额）
-///
-/// 盘后固定价格交易（15:05–15:30）超出常规 09:30–15:00 分时横轴，过滤掉避免尾部失真。
-fn parse_curve_line(line: &str, vol_in_shares: bool) -> Option<CurvePoint> {
+/// 解析腾讯分时单行：沪深 4 列（时间 价格 累计量 累计额），北交所 3 列（无累计额）。
+/// 过滤盘后固定价格交易（`hhmm > 1500`）。
+fn parse_curve_line_with_price(line: &str, vol_in_shares: bool) -> Option<(CurvePoint, Option<f64>)> {
     let mut fields = line.split_whitespace();
     let hhmm = fields.next()?.parse::<u32>().ok()?;
     if hhmm > 1500 {
         return None;
     }
-    let _price = fields.next()?;
+    let price = fields.next()?.parse::<f64>().ok();
     let raw_vol = fields.next()?.parse::<f64>().ok()?;
-    let volume = if raw_vol.is_finite() && raw_vol >= 0.0 {
-        if vol_in_shares {
-            raw_vol.round() as u64
-        } else {
-            (raw_vol * super::VOLUME_HANDS_TO_SHARES as f64).round() as u64
-        }
-    } else {
+    if !raw_vol.is_finite() || raw_vol < 0.0 {
         return None;
+    }
+    let volume = if vol_in_shares {
+        raw_vol.round() as u64
+    } else {
+        (raw_vol * super::VOLUME_HANDS_TO_SHARES as f64).round() as u64
     };
     let amount = fields
         .next()
         .and_then(|s| s.parse::<f64>().ok())
         .filter(|v| v.is_finite() && *v >= 0.0);
+    Some((CurvePoint { hhmm, volume, amount }, price))
+}
 
-    Some(CurvePoint {
-        hhmm,
-        volume,
-        amount,
-    })
+#[cfg(test)]
+fn parse_curve_line(line: &str, vol_in_shares: bool) -> Option<CurvePoint> {
+    parse_curve_line_with_price(line, vol_in_shares).map(|(pt, _)| pt)
 }
 
 fn parse_curve(lines: &[serde_json::Value], vol_in_shares: bool) -> Vec<CurvePoint> {
     lines
         .iter()
-        .filter_map(|v| parse_curve_line(v.as_str()?, vol_in_shares))
+        .filter_map(|v| parse_curve_line_with_price(v.as_str()?, vol_in_shares).map(|(pt, _)| pt))
         .collect()
 }
 
-fn parse_minute_query(body: &serde_json::Value, tc_code: &str) -> Option<DayCurve> {
-    let data = body.pointer(&format!("/data/{}/data", tc_code))?;
-    let date = data.get("date")?.as_str()?.to_string();
-    let lines = data.get("data")?.as_array()?;
-    let vol_in_shares = tencent::volume_in_shares(tc_code);
+pub(super) fn parse_minute_query(body: &serde_json::Value, tc_code: &str) -> Option<DayCurve> {
+    let data = body.pointer(&format!("/data/{tc_code}/data"))?;
     Some(DayCurve {
-        date,
-        points: parse_curve(lines, vol_in_shares),
+        date: data.get("date")?.as_str()?.to_string(),
+        points: parse_curve(data.get("data")?.as_array()?, tencent::volume_in_shares(tc_code)),
     })
 }
 
-fn parse_day_query(body: &serde_json::Value, tc_code: &str) -> Vec<DayCurve> {
-    let Some(days) = body
-        .pointer(&format!("/data/{}/data", tc_code))
-        .and_then(|d| d.as_array())
-    else {
+pub(super) fn parse_day_query(body: &serde_json::Value, tc_code: &str) -> Vec<DayCurve> {
+    let Some(days) = body.pointer(&format!("/data/{tc_code}/data")).and_then(|d| d.as_array()) else {
         return Vec::new();
     };
     let vol_in_shares = tencent::volume_in_shares(tc_code);
@@ -726,8 +517,8 @@ fn build_compare_data(
     };
 
     Some(VolumeCompareData {
-        date: format_ymd(&today.date),
-        prev_date: format_ymd(&prev.date),
+        date: format_yyyymmdd_dash(&today.date),
+        prev_date: format_yyyymmdd_dash(&prev.date),
         is_today: today.date == today_ymd,
         latest_turnover_delta,
         latest_volume_ratio,

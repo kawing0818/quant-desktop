@@ -1,212 +1,84 @@
-use encoding_rs::GBK;
+use std::collections::HashSet;
 
 use crate::domain::StockBrief;
-use super::headers;
+use super::{
+    extract_js_quoted,
+    headers::{self, SINA_REFERER, TENCENT_REFERER},
+};
 
 const SINA_SUGGEST_URL: &str = "https://suggest3.sinajs.cn/suggest/name=cn";
 const TENCENT_SUGGEST_URL: &str = "http://smartbox.gtimg.cn/s3/";
-
-/// Maximum number of search results returned to the frontend
 const MAX_RESULTS: usize = 20;
 
-/// Search stocks by code or name using Sina's public suggest API.
-///
-/// Supports:
-/// - Exact 6-digit codes (e.g. "600519")
-/// - Partial codes (e.g. "600")
-/// - Chinese names (e.g. "茅台") or pinyin abbreviations
-///
-/// Returns up to 20 A-share matches.
-pub async fn suggest_search(keyword: &str) -> Result<Vec<StockBrief>, String> {
+async fn suggest_search(keyword: &str) -> Result<Vec<StockBrief>, String> {
     let trimmed = keyword.trim();
     if trimmed.is_empty() {
         return Ok(vec![]);
     }
-
-    let url = format!("{}&key={}", SINA_SUGGEST_URL, urlencoding(trimmed));
-
-    let resp = headers::with_browser_headers(
-        super::shared_client().get(&url),
-        "https://finance.sina.com.cn",
-    )
-        .send()
+    // Keep path-embedded `&key=` encoding (no `?`) expected by suggest3.sinajs.cn.
+    let url = format!("{SINA_SUGGEST_URL}&key={}", urlencoding(trimmed));
+    let body = headers::http_get_gbk(&url, SINA_REFERER, "sina", "搜索")
         .await
-        .map_err(|e| format!("Search request failed: {:#}", e))?;
-
-    let body_bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Search read failed: {:#}", e))?;
-
-    let (body, _, _) = GBK.decode(&body_bytes);
-
-    let results = parse_sina_suggest(&body, MAX_RESULTS);
-    Ok(results)
+        .map_err(|e| e.to_string())?;
+    Ok(parse_sina_suggest(&body, MAX_RESULTS))
 }
 
-/// Search stocks via Tencent smartbox API.
-///
-/// Supports:
-/// - Exact codes, partial codes, Chinese names, pinyin abbreviations
-///
-/// Response format (UTF-8 with \uXXXX escapes):
-///   v_hint="sh~600519~贵州茅台~gzmt~GP-A^sz~000001~...~...~GP-A^..."
-///
-/// Each entry: exchange~code~name~pinyin~type
-/// Filter: type "GP-A" for A-shares.
-pub async fn tencent_suggest_search(keyword: &str) -> Result<Vec<StockBrief>, String> {
+async fn tencent_suggest_search(keyword: &str) -> Result<Vec<StockBrief>, String> {
     let trimmed = keyword.trim();
     if trimmed.is_empty() {
         return Ok(vec![]);
     }
-
-    let url = format!(
-        "{}?q={}&t=all",
-        TENCENT_SUGGEST_URL,
-        urlencoding(trimmed)
-    );
-
-    let resp = headers::with_browser_headers(
-        super::shared_client().get(&url),
-        "https://gu.qq.com",
-    )
-        .send()
+    let url = format!("{TENCENT_SUGGEST_URL}?q={}&t=all", urlencoding(trimmed));
+    let body = headers::http_get_text(&url, TENCENT_REFERER, "tencent", "搜索", None)
         .await
-        .map_err(|e| format!("Tencent search request failed: {:#}", e))?;
-
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| format!("Tencent search read failed: {:#}", e))?;
-
-    let results = parse_tencent_smartbox(&body, MAX_RESULTS);
-    Ok(results)
+        .map_err(|e| e.to_string())?;
+    Ok(parse_tencent_smartbox(&body, MAX_RESULTS))
 }
 
-/// Parse Tencent smartbox response into StockBrief list.
-///
-/// Response format:
-///   v_hint="sh~600519~贵州茅台~gzmt~GP-A^sz~000001~平安银行~payh~GP-A^..."
-///
-/// Fields separated by `~`, entries separated by `^`.
-/// Field order: [0]=exchange, [1]=code, [2]=name(\u escaped), [3]=pinyin, [4]=type
+/// Parse Tencent smartbox response: `v_hint="exchange~code~name~pinyin~type^..."`
 fn parse_tencent_smartbox(body: &str, limit: usize) -> Vec<StockBrief> {
-    let content = body
-        .find("v_hint=\"")
-        .and_then(|start| {
-            let after = start + 8;
-            let remaining = &body[after..];
-            remaining.find('"').map(|end| &body[after..after + end])
-        })
-        .unwrap_or("");
-
+    let content = extract_js_quoted(body, "v_hint=\"").unwrap_or("");
     if content.is_empty() || content == "N" {
         return vec![];
     }
 
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let mut results = Vec::new();
-
     for entry in content.split('^') {
         if entry.is_empty() || results.len() >= limit {
             continue;
         }
-
         let fields: Vec<&str> = entry.split('~').collect();
-        if fields.len() < 5 {
+        if fields.len() < 5 || !matches!(fields[4], "GP-A" | "ETF" | "LOF") {
             continue;
         }
-
-        // GP-A=A股, ETF=ETF, LOF=LOF
-        let stype = fields[4];
-        if !matches!(stype, "GP-A" | "ETF" | "LOF") {
+        if !matches!(fields[0], "sh" | "sz" | "bj") {
             continue;
         }
-
-        let code = fields[1].to_string();
-        // Must be 6-digit numeric code
-        if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
+        let code = fields[1];
+        if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
-
         let name = unescape_unicode(fields[2]);
         if name.is_empty() {
             continue;
         }
-
-        let market = match fields[0] {
-            "sh" | "sz" | "bj" => "CN",
-            // Anything else (hk/us, and Tencent's `jj` for funds) has no CN ticker.
-            _ => continue,
-        };
-
-        // Preserve the full symbol (exchange + code) so ambiguous codes
-        // (index vs stock sharing a 6-digit code) stay distinct.
-        let full_code = format!("{}{}", fields[0], code);
-        let category = super::cn_category(&full_code).to_string();
-
+        let full_code = format!("{}{code}", fields[0]);
         if seen.insert(full_code.clone()) {
-            results.push(StockBrief {
-                code: full_code,
-                market: market.to_string(),
-                name,
-                category,
-            });
+            let category = super::cn_category(&full_code).to_string();
+            results.push(StockBrief { code: full_code, market: "CN".to_string(), name, category });
         }
     }
-
     results
 }
 
-/// Whether a full symbol carries an exchange prefix both adapters can build a
-/// quote request from (`sh`/`sz`/`bj` — see `code_to_tencent` / `code_to_sina`).
-///
-/// Sina suggests 场外基金 (open-end funds) under an `of` prefix, reusing the very
-/// same 6-digit code as the exchange-traded share class: searching 588000 returns
-/// both `of588000` (type 22, the OTC class of 科创50ETF华夏) and `sh588000`
-/// (type 203, the ETF itself), two rows with identical names. An `of` symbol has
-/// no exchange ticker — the quote request falls back to `szof588000` and comes
-/// back empty, so the watchlist row sits blank forever. Same for 159915/510050,
-/// and for a pure OTC fund like 华夏成长混合A (`of000001`) no listed sibling
-/// exists at all, which is why the entry is dropped rather than rewritten.
-fn is_exchange_listed(full_code: &str) -> bool {
-    full_code.starts_with("sh") || full_code.starts_with("sz") || full_code.starts_with("bj")
-}
-
-/// Decode \uXXXX escape sequences into UTF-8 characters.
 fn unescape_unicode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' && chars.peek() == Some(&'u') {
-            chars.next(); // consume 'u'
-            let mut hex = String::with_capacity(4);
-            for _ in 0..4 {
-                if let Some(h) = chars.next() {
-                    hex.push(h);
-                } else {
-                    break;
-                }
-            }
-            if hex.len() == 4 {
-                if let Ok(cp) = u32::from_str_radix(&hex, 16) {
-                    if let Some(uc) = char::from_u32(cp) {
-                        out.push(uc);
-                        continue;
-                    }
-                }
-            }
-            // Failed to parse — push raw chars back
-            out.push_str("\\u");
-            out.push_str(&hex);
-        } else {
-            out.push(c);
-        }
+    if !s.contains("\\u") {
+        return s.to_string();
     }
-    out
+    serde_json::from_str(&format!("\"{s}\"")).unwrap_or_else(|_| s.to_string())
 }
 
-/// URL-encode a string slice (handles Chinese characters, etc.)
 fn urlencoding(s: &str) -> String {
     let mut encoded = String::with_capacity(s.len() * 3);
     for byte in s.as_bytes() {
@@ -214,92 +86,53 @@ fn urlencoding(s: &str) -> String {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                 encoded.push(*byte as char);
             }
-            _ => {
-                encoded.push_str(&format!("%{:02X}", byte));
-            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
         }
     }
     encoded
 }
 
-/// Parse Sina suggest response into StockBrief list.
-///
-/// Response format (GBK-decoded):
-///   var cn="<entry>;<entry>;...;"
-///
-/// Each entry (comma-separated):
-///   [0]=full_code (sh600519), [1]=type (11=A-share), [2]=code, [3]=symbol, [4]=name
-///
-/// Filter: type whitelist (A/B-share, ETF, LOF) **and** an exchange-prefixed symbol
-/// (see `is_exchange_listed`).
+/// Parse Sina suggest response: `var cn="<entry>;<entry>;..."`
+/// Entry fields: `[0]=full_code/name(bj), [1]=type, [2]=code, [3]=symbol, [4]=name`
 fn parse_sina_suggest(body: &str, limit: usize) -> Vec<StockBrief> {
-    // Extract content between quotes after "cn="
-    let content = body
-        .find("cn=\"")
-        .and_then(|start| {
-            let after_quote = start + 4; // "cn=" + opening quote
-            let remaining = &body[after_quote..];
-            remaining.find('"').map(|end| &body[after_quote..after_quote + end])
-        })
-        .unwrap_or("");
-
+    let content = extract_js_quoted(body, "cn=\"").unwrap_or("");
     if content.is_empty() {
         return vec![];
     }
 
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let mut results = Vec::new();
-
     for entry in content.split(';') {
         if entry.is_empty() || results.len() >= limit {
             continue;
         }
-
         let fields: Vec<&str> = entry.split(',').collect();
-        if fields.len() < 5 {
+        if fields.len() < 5 || !matches!(fields[1], "11" | "12" | "22" | "23" | "203") {
             continue;
         }
-
-        // Type 11=A-share, 12=B-share, 22/203=ETF, 23=LOF
-        let stype = fields.get(1).copied().unwrap_or("");
-        if !matches!(stype, "11" | "12" | "22" | "23" | "203") {
+        let code = fields[2];
+        if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
-
-        let code = fields[2].to_string();
-        // Verify it's a numeric 6-digit A-share code
-        if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
+        let name = fields[4];
+        // Reliable exchange-prefixed symbol is at fields[3] (bj puts name at [0]).
+        // Drop non-exchange prefixes such as `of*` OTC funds.
+        let full_code = fields[3];
+        if name.is_empty()
+            || !(full_code.starts_with("sh") || full_code.starts_with("sz") || full_code.starts_with("bj"))
+        {
             continue;
         }
-
-        let name = fields[4].to_string();
-        if name.is_empty() {
-            continue;
-        }
-
-        // Preserve the full symbol (sh/sz/bj + code). The exchange-prefixed symbol
-        // is at [3]: for 北交所 (bj) entries Sina puts the name at [0] and the
-        // symbol at [3], so [3] is the reliable source. A bare code can be
-        // ambiguous — e.g. 000852 is both sh000852 (中证1000 index) and sz000852
-        // (石化机械 stock) — so we key on the full symbol to keep them distinct.
-        let full_code = fields[3].to_string();
-        if !is_exchange_listed(&full_code) {
-            continue;
-        }
-        let market = "CN".to_string();
-        let category = super::cn_category(&full_code).to_string();
-
-        // Deduplicate by full symbol, not bare code.
-        if seen.insert(full_code.clone()) {
+        if seen.insert(full_code.to_string()) {
+            let category = super::cn_category(full_code).to_string();
             results.push(StockBrief {
-                code: full_code,
-                market,
-                name,
+                code: full_code.to_string(),
+                market: "CN".to_string(),
+                name: name.to_string(),
                 category,
             });
         }
     }
-
     results
 }
 

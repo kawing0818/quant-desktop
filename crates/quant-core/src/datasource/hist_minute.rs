@@ -5,7 +5,8 @@
 //!   4. TDX TCP 5-min fallback (~488 trading days, `interval_minutes: 5`, `source: "tdx_5m"`)
 
 use crate::domain::{AppError, HistoricalMinuteData, MinuteData};
-use super::{cn_category, tdx, volume_compare};
+use super::market_clock::{format_yyyymmdd_dash, normalize_yyyymmdd};
+use super::{cn_category, headers, normalize_cn_code, split_cn_code, tdx, volume_compare};
 
 /// Optional paid historical minute provider configuration.
 #[derive(Debug, Clone, Default)]
@@ -31,264 +32,138 @@ impl PaidHistConfig {
 
 /// Normalize `(code, market)` into `(code6, exchange_upper, is_index)` for paid APIs.
 fn normalize_cn_for_paid(code: &str, market: &str) -> Option<(String, &'static str, bool)> {
-    if market != "CN" {
-        return None;
-    }
-    let stripped = code.trim().strip_prefix("s_").unwrap_or(code.trim());
-    let (full, ex, code6) = if let Some(c) = stripped.strip_prefix("sh") {
-        (format!("sh{}", c), "SH", c.to_string())
-    } else if let Some(c) = stripped.strip_prefix("sz") {
-        (format!("sz{}", c), "SZ", c.to_string())
-    } else if let Some(c) = stripped.strip_prefix("bj") {
-        (format!("bj{}", c), "BJ", c.to_string())
-    } else if stripped.len() == 6 && stripped.bytes().all(|b| b.is_ascii_digit()) {
-        let ex = if stripped.starts_with('6') || stripped.starts_with('5') || stripped.starts_with('9') {
-            "SH"
-        } else {
-            "SZ"
-        };
-        let prefix = ex.to_ascii_lowercase();
-        (format!("{}{}", prefix, stripped), ex, stripped.to_string())
-    } else {
-        return None;
+    let full = normalize_cn_code(code, market)?;
+    let (pfx, digits) = split_cn_code(&full)?;
+    let ex = match pfx {
+        "sh" => "SH",
+        "sz" => "SZ",
+        _ => "BJ",
     };
-
-    if code6.len() != 6 || !code6.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let is_index = cn_category(&full) == "ZS";
-    Some((code6, ex, is_index))
+    Some((digits.to_string(), ex, cn_category(&full) == "ZS"))
 }
 
-/// Normalize date string to `"YYYY-MM-DD"`.
 fn normalize_ymd_dash(date: &str) -> Option<String> {
-    let digits: String = date.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() != 8 {
+    normalize_yyyymmdd(date).map(|d| format_yyyymmdd_dash(&d))
+}
+
+fn finalize_paid_bars(
+    code: &str,
+    market: &str,
+    formatted_date: String,
+    source_tag: &str,
+    raw: Vec<(String, f64, f64, f64, f64, f64)>,
+) -> Option<HistoricalMinuteData> {
+    let mut bars: Vec<MinuteData> = raw
+        .into_iter()
+        .filter(|(t, _, close, _, _, _)| t.starts_with(&formatted_date) && close.is_finite() && *close > 0.0)
+        .map(|(t, open, close, high, low, vol)| MinuteData {
+            time: if t.len() >= 16 { t[..16].to_string() } else { t },
+            price: close,
+            open,
+            high,
+            low,
+            volume: vol.max(0.0).round() as u64,
+            avg_price: close,
+            leading_price: None,
+        })
+        .collect();
+    if bars.is_empty() {
         return None;
     }
-    Some(format!("{}-{}-{}", &digits[0..4], &digits[4..6], &digits[6..8]))
+    bars.sort_by(|a, b| a.time.cmp(&b.time));
+    Some(HistoricalMinuteData {
+        code: code.to_string(),
+        market: market.to_string(),
+        date: formatted_date,
+        prev_close: None,
+        interval_minutes: 1,
+        source: source_tag.to_string(),
+        bars,
+        volume_compare: None,
+    })
 }
 
 /// Fetch 1-minute historical intraday bars from Mairui Quant Pro.
-/// Endpoint: `https://api.mairuiapi.com/{hsstock|hsindex}/pro/history/{code}.{EX}/1/n/{licence}?st={YYYYMMDD}&et={YYYYMMDD}`
-pub async fn fetch_mairui_minute(
+async fn fetch_mairui_minute(
     code: &str,
     market: &str,
     date_ymd: &str,
     licence: &str,
 ) -> Result<Option<HistoricalMinuteData>, AppError> {
-    let Some((code6, ex, is_index)) = normalize_cn_for_paid(code, market) else {
-        return Ok(None);
-    };
-    let Some(formatted_date) = normalize_ymd_dash(date_ymd) else {
+    let (Some((code6, ex, is_index)), Some(formatted_date)) =
+        (normalize_cn_for_paid(code, market), normalize_ymd_dash(date_ymd))
+    else {
         return Ok(None);
     };
     let compact = formatted_date.replace('-', "");
     let kind = if is_index { "hsindex" } else { "hsstock" };
     let url = format!(
-        "https://api.mairuiapi.com/{}/pro/history/{}.{}/1/n/{}?st={}&et={}",
-        kind, code6, ex, licence, compact, compact
+        "https://api.mairuiapi.com/{kind}/pro/history/{code6}.{ex}/1/n/{licence}?st={compact}&et={compact}"
     );
-
-    let resp = super::shared_client()
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| AppError::network("mairui", format!("请求失败: {:#}", e)))?;
-
-    if !resp.status().is_success() {
-        return Err(AppError::network(
-            "mairui",
-            format!("HTTP {}", resp.status()),
-        ));
-    }
-
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| AppError::parse("mairui", format!("JSON 解析失败: {}", e)))?;
-
-    let Some(arr) = body.as_array() else {
-        return Ok(None);
-    };
-
-    let mut bars = Vec::with_capacity(arr.len());
-    for item in arr {
-        let Some(t) = item.get("t").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        if !t.starts_with(&formatted_date) {
-            continue;
-        }
-        let time = if t.len() >= 16 {
-            t[..16].to_string()
-        } else {
-            t.to_string()
-        };
-        let parse_f = |k: &str| -> Option<f64> {
-            item.get(k).and_then(|v| {
-                v.as_f64()
-                    .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
-            })
-        };
-        let Some(close) = parse_f("c").filter(|v| v.is_finite() && *v > 0.0) else {
-            continue;
-        };
-        let open = parse_f("o").unwrap_or(close);
-        let high = parse_f("h").unwrap_or(close);
-        let low = parse_f("l").unwrap_or(close);
-        let vol = parse_f("v").unwrap_or(0.0).max(0.0).round() as u64;
-        bars.push(MinuteData {
-            time,
-            price: close,
-            open,
-            high,
-            low,
-            volume: vol,
-            avg_price: close,
-            leading_price: None,
-        });
-    }
-
-    if bars.is_empty() {
-        return Ok(None);
-    }
-
-    bars.sort_by(|a, b| a.time.cmp(&b.time));
-    Ok(Some(HistoricalMinuteData {
-        code: code.to_string(),
-        market: market.to_string(),
-        date: formatted_date,
-        prev_close: None,
-        interval_minutes: 1,
-        source: "mairui".to_string(),
-        bars,
-        volume_compare: None,
-    }))
+    let body: serde_json::Value = headers::http_get_json(&url, "", "mairui", "", None).await?;
+    let Some(arr) = body.as_array() else { return Ok(None); };
+    let raw = arr
+        .iter()
+        .filter_map(|item| {
+            let t = item.get("t")?.as_str()?.to_string();
+            let pf = |k: &str| {
+                item.get(k)
+                    .and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+            };
+            let close = pf("c")?;
+            Some((t, pf("o").unwrap_or(close), close, pf("h").unwrap_or(close), pf("l").unwrap_or(close), pf("v").unwrap_or(0.0)))
+        })
+        .collect();
+    Ok(finalize_paid_bars(code, market, formatted_date, "mairui", raw))
 }
 
 /// Fetch 1-minute historical intraday bars from Tushare Pro (`stk_mins`).
-pub async fn fetch_tushare_minute(
+async fn fetch_tushare_minute(
     code: &str,
     market: &str,
     date_ymd: &str,
     token: &str,
 ) -> Result<Option<HistoricalMinuteData>, AppError> {
-    let Some((code6, ex, _)) = normalize_cn_for_paid(code, market) else {
+    let (Some((code6, ex, _)), Some(formatted_date)) =
+        (normalize_cn_for_paid(code, market), normalize_ymd_dash(date_ymd))
+    else {
         return Ok(None);
     };
-    let Some(formatted_date) = normalize_ymd_dash(date_ymd) else {
-        return Ok(None);
-    };
-    let ts_code = format!("{}.{}", code6, ex);
     let payload = serde_json::json!({
         "api_name": "stk_mins",
         "token": token,
         "params": {
-            "ts_code": ts_code,
+            "ts_code": format!("{code6}.{ex}"),
             "freq": "1min",
-            "start_date": format!("{} 09:00:00", formatted_date),
-            "end_date": format!("{} 15:30:00", formatted_date),
+            "start_date": format!("{formatted_date} 09:00:00"),
+            "end_date": format!("{formatted_date} 15:30:00"),
         },
         "fields": "trade_time,open,close,high,low,vol"
     });
-
-    let resp = super::shared_client()
-        .post("http://api.tushare.pro")
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| AppError::network("tushare", format!("请求失败: {:#}", e)))?;
-
-    if !resp.status().is_success() {
-        return Err(AppError::network(
-            "tushare",
-            format!("HTTP {}", resp.status()),
-        ));
-    }
-
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| AppError::parse("tushare", format!("JSON 解析失败: {}", e)))?;
-
-    let fields = body
+    let body: serde_json::Value = headers::http_post_json("http://api.tushare.pro", &payload, "tushare", "").await?;
+    let fields: Vec<&str> = body
         .pointer("/data/fields")
         .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .map(|f| f.as_str().unwrap_or(""))
-                .collect::<Vec<_>>()
-        })
+        .map(|arr| arr.iter().map(|f| f.as_str().unwrap_or("")).collect())
         .unwrap_or_default();
-
-    let Some(items) = body.pointer("/data/items").and_then(|v| v.as_array()) else {
+    let Some(items) = body.pointer("/data/items").and_then(|v| v.as_array()) else { return Ok(None); };
+    let idx = |name: &str| fields.iter().position(|&f| f == name);
+    let (Some(i_t), Some(i_o), Some(i_c), Some(i_h), Some(i_l), Some(i_v)) =
+        (idx("trade_time"), idx("open"), idx("close"), idx("high"), idx("low"), idx("vol"))
+    else {
         return Ok(None);
     };
-
-    let idx_of = |name: &str| fields.iter().position(|&f| f == name);
-    let (Some(i_time), Some(i_open), Some(i_close), Some(i_high), Some(i_low), Some(i_vol)) = (
-        idx_of("trade_time"),
-        idx_of("open"),
-        idx_of("close"),
-        idx_of("high"),
-        idx_of("low"),
-        idx_of("vol"),
-    ) else {
-        return Ok(None);
-    };
-
-    let mut bars = Vec::with_capacity(items.len());
-    for row in items {
-        let Some(cols) = row.as_array() else {
-            continue;
-        };
-        let Some(t) = cols.get(i_time).and_then(|v| v.as_str()) else {
-            continue;
-        };
-        if !t.starts_with(&formatted_date) {
-            continue;
-        }
-        let time = if t.len() >= 16 {
-            t[..16].to_string()
-        } else {
-            t.to_string()
-        };
-        let get_f = |i: usize| cols.get(i).and_then(|v| v.as_f64());
-        let Some(close) = get_f(i_close).filter(|v| v.is_finite() && *v > 0.0) else {
-            continue;
-        };
-        let open = get_f(i_open).unwrap_or(close);
-        let high = get_f(i_high).unwrap_or(close);
-        let low = get_f(i_low).unwrap_or(close);
-        let vol = get_f(i_vol).unwrap_or(0.0).max(0.0).round() as u64;
-        bars.push(MinuteData {
-            time,
-            price: close,
-            open,
-            high,
-            low,
-            volume: vol,
-            avg_price: close,
-            leading_price: None,
-        });
-    }
-
-    if bars.is_empty() {
-        return Ok(None);
-    }
-
-    bars.sort_by(|a, b| a.time.cmp(&b.time));
-    Ok(Some(HistoricalMinuteData {
-        code: code.to_string(),
-        market: market.to_string(),
-        date: formatted_date,
-        prev_close: None,
-        interval_minutes: 1,
-        source: "tushare".to_string(),
-        bars,
-        volume_compare: None,
-    }))
+    let raw = items
+        .iter()
+        .filter_map(|row| {
+            let cols = row.as_array()?;
+            let t = cols.get(i_t)?.as_str()?.to_string();
+            let gf = |i: usize| cols.get(i).and_then(|v| v.as_f64());
+            let close = gf(i_c)?;
+            Some((t, gf(i_o).unwrap_or(close), close, gf(i_h).unwrap_or(close), gf(i_l).unwrap_or(close), gf(i_v).unwrap_or(0.0)))
+        })
+        .collect();
+    Ok(finalize_paid_bars(code, market, formatted_date, "tushare", raw))
 }
 
 /// Multi-tier historical single-day intraday fetcher:
@@ -303,7 +178,7 @@ pub async fn fetch_historical_minute(
     prev_close_hint: Option<f64>,
     paid_cfg: Option<&PaidHistConfig>,
 ) -> Result<Option<HistoricalMinuteData>, AppError> {
-    let apply_hint = |mut data: HistoricalMinuteData| -> HistoricalMinuteData {
+    let apply_hint = |mut data: HistoricalMinuteData| {
         if data.prev_close.is_none() {
             data.prev_close = prev_close_hint.filter(|v| v.is_finite() && *v > 0.0);
         }
@@ -314,14 +189,15 @@ pub async fn fetch_historical_minute(
     match volume_compare::fetch_tencent_day_minute(code, market, date).await {
         Ok(Some(data)) => return Ok(Some(apply_hint(data))),
         Ok(None) => {}
-        Err(e) => log::debug!("[hist-minute] tencent day/query failed for {}:{} {}: {}", market, code, date, e),
+        Err(e) => log::debug!("[hist-minute] tencent day/query failed for {market}:{code} {date}: {e}"),
     }
 
-    // Tier 2: TDX 1-min
-    match tdx::fetch_tdx_history_minute(code, market, date).await {
+    // Tier 2: TDX 1-min (keep connection open to reuse in Tier 4 if needed)
+    let mut tdx_conn = None;
+    match tdx::fetch_tdx_1m(&mut tdx_conn, code, market, date).await {
         Ok(Some(data)) => return Ok(Some(apply_hint(data))),
         Ok(None) => {}
-        Err(e) => log::debug!("[hist-minute] tdx 1m failed for {}:{} {}: {}", market, code, date, e),
+        Err(e) => log::debug!("[hist-minute] tdx 1m failed for {market}:{code} {date}: {e}"),
     }
 
     // Tier 3: Optional paid provider
@@ -332,22 +208,22 @@ pub async fn fetch_historical_minute(
             "mairui" => fetch_mairui_minute(code, market, date, key).await,
             "tushare" => fetch_tushare_minute(code, market, date, key).await,
             other => {
-                log::warn!("[hist-minute] unknown paid provider '{}'", other);
+                log::warn!("[hist-minute] unknown paid provider '{other}'");
                 Ok(None)
             }
         };
         match paid_res {
             Ok(Some(data)) => return Ok(Some(apply_hint(data))),
             Ok(None) => {}
-            Err(e) => log::warn!("[hist-minute] paid provider '{}' failed for {}:{} {}: {}", provider, market, code, date, e),
+            Err(e) => log::warn!("[hist-minute] paid provider '{provider}' failed for {market}:{code} {date}: {e}"),
         }
     }
 
-    // Tier 4: TDX 5-min fallback
-    match tdx::fetch_tdx_5m_history_minute(code, market, date).await {
+    // Tier 4: TDX 5-min fallback (reusing Tier 2 connection when still alive)
+    match tdx::fetch_tdx_5m(&mut tdx_conn, code, market, date).await {
         Ok(Some(data)) => return Ok(Some(apply_hint(data))),
         Ok(None) => {}
-        Err(e) => log::debug!("[hist-minute] tdx 5m failed for {}:{} {}: {}", market, code, date, e),
+        Err(e) => log::debug!("[hist-minute] tdx 5m failed for {market}:{code} {date}: {e}"),
     }
 
     Ok(None)

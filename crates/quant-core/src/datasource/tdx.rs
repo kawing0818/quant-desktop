@@ -12,11 +12,10 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::domain::{AppError, HistoricalMinuteData, MinuteData};
-use super::cn_category;
+use super::market_clock::parse_yyyymmdd;
+use super::{cn_category, normalize_cn_code, split_cn_code};
 
-/// Public TDX market servers (host:port) with automatic failover.
-/// Live fast nodes first to keep connection latency ~50–150ms.
-pub const TDX_SERVERS: &[&str] = &[
+const TDX_SERVERS: &[&str] = &[
     "218.75.126.9:7709",
     "60.12.136.250:7709",
     "180.153.18.170:7709",
@@ -42,86 +41,36 @@ const SETUP_CMD3: &[u8] = &[
     0xd5, 0x00, 0xc9, 0xcc, 0xbd, 0xf0, 0xd7, 0xea, 0x00, 0x00, 0x00, 0x02,
 ];
 
-/// Category IDs for `GetSecurityBars` (`0x052d`).
-pub const CATEGORY_5MIN: u16 = 0;
-pub const CATEGORY_1MIN: u16 = 8;
+const CATEGORY_5MIN: u16 = 0;
+const CATEGORY_1MIN: u16 = 8;
 
-/// Parsed TDX symbol descriptor.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TdxSymbol {
-    /// 0 = Shenzhen (SZ), 1 = Shanghai (SH)
-    pub tdx_market: u8,
-    /// 6-digit ASCII code (e.g. `"600519"`, `"000001"`, `"399006"`)
-    pub code6: String,
-    /// Whether this symbol is an index (uses index bar layout with extra up/down counts)
-    pub is_index: bool,
-    /// Price divisor: 1000.0 for ETFs/LOFs, 100.0 for stocks/indices
-    pub is_fund: bool,
+struct TdxSymbol {
+    tdx_market: u8,
+    code6: String,
+    is_index: bool,
+    is_fund: bool,
 }
 
-/// Map `(code, market)` to a TDX market/code descriptor.
-/// Returns `None` for non-CN markets, BJ stocks (not on classic TDX 0/1), or malformed codes.
-pub fn parse_tdx_symbol(code: &str, market: &str) -> Option<TdxSymbol> {
-    if market != "CN" {
-        return None;
-    }
-    let trimmed = code.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let stripped = trimmed.strip_prefix("s_").unwrap_or(trimmed);
-
-    let (full, tdx_market, code6) = if let Some(c) = stripped.strip_prefix("sh") {
-        (format!("sh{}", c), 1u8, c.to_string())
-    } else if let Some(c) = stripped.strip_prefix("sz") {
-        (format!("sz{}", c), 0u8, c.to_string())
-    } else if stripped.starts_with("bj") {
-        return None;
-    } else if stripped.len() == 6 && stripped.bytes().all(|b| b.is_ascii_digit()) {
-        if stripped.starts_with('6') || stripped.starts_with('5') || stripped.starts_with('9') {
-            (format!("sh{}", stripped), 1u8, stripped.to_string())
-        } else {
-            (format!("sz{}", stripped), 0u8, stripped.to_string())
-        }
-    } else {
-        return None;
+/// Map `(code, market)` to a TDX descriptor; returns `None` for non-CN, BSE (`bj*`), or malformed codes.
+fn parse_tdx_symbol(code: &str, market: &str) -> Option<TdxSymbol> {
+    let full = normalize_cn_code(code, market)?;
+    let (pfx, digits) = split_cn_code(&full)?;
+    let tdx_market = match pfx {
+        "sh" => 1u8,
+        "sz" => 0u8,
+        _ => return None,
     };
-
-    if code6.len() != 6 || !code6.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-
     let cat = cn_category(&full);
-    let is_index = cat == "ZS";
-    let is_fund = cat == "ETF" || cat == "LOF";
-
     Some(TdxSymbol {
         tdx_market,
-        code6,
-        is_index,
-        is_fund,
+        code6: digits.to_string(),
+        is_index: cat == "ZS",
+        is_fund: cat == "ETF" || cat == "LOF",
     })
 }
 
-/// Parse `"YYYY-MM-DD"` or `"YYYYMMDD"` into `(year, month, day, yyyymmdd_u32, formatted_ymd)`.
-pub fn parse_ymd(raw: &str) -> Option<(i32, u32, u32, u32, String)> {
-    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() != 8 {
-        return None;
-    }
-    let y: i32 = digits[0..4].parse().ok()?;
-    let m: u32 = digits[4..6].parse().ok()?;
-    let d: u32 = digits[6..8].parse().ok()?;
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return None;
-    }
-    let compact: u32 = digits.parse().ok()?;
-    let formatted = format!("{:04}-{:02}-{:02}", y, m, d);
-    Some((y, m, d, compact, formatted))
-}
-
-/// Decode TDX variable-length signed integer (equivalent to pytdx `get_price`).
-pub fn decode_varint(data: &[u8], pos: &mut usize) -> Option<i64> {
+fn decode_varint(data: &[u8], pos: &mut usize) -> Option<i64> {
     if *pos >= data.len() {
         return None;
     }
@@ -150,8 +99,7 @@ pub fn decode_varint(data: &[u8], pos: &mut usize) -> Option<i64> {
     Some(val)
 }
 
-/// Decode TDX custom 32-bit float used for bar volume & turnover (`get_volume` in pytdx).
-pub fn decode_tdx_volume(ivol: u32) -> f64 {
+fn decode_tdx_volume(ivol: u32) -> f64 {
     if ivol == 0 {
         return 0.0;
     }
@@ -165,33 +113,14 @@ pub fn decode_tdx_volume(ivol: u32) -> f64 {
     let dw_esi = logpoint * 2 - 0x8e;
     let dw_eax = logpoint * 2 - 0x96;
 
-    let pow2 = |exp: i32| -> f64 {
-        if exp >= 0 {
-            2f64.powi(exp)
-        } else {
-            1.0 / 2f64.powi(-exp)
-        }
-    };
-
-    let dbl_xmm6 = pow2(dw_ecx);
-
+    let dbl_xmm6 = 2f64.powi(dw_ecx);
     let dbl_xmm4 = if hleax > 0x80 {
-        let dwtmpeax = dw_edx + 1;
-        let tmp_dbl_xmm3 = pow2(dwtmpeax);
-        let dbl_xmm0 = pow2(dw_edx) * 128.0;
-        let dbl_xmm0 = dbl_xmm0 + (hleax & 0x7f) as f64 * tmp_dbl_xmm3;
-        dbl_xmm0
+        2f64.powi(dw_edx) * 128.0 + (hleax & 0x7f) as f64 * 2f64.powi(dw_edx + 1)
     } else {
-        let dbl_xmm0 = if dw_edx >= 0 {
-            pow2(dw_edx) * hleax as f64
-        } else {
-            (1.0 / pow2(-dw_edx)) * hleax as f64
-        };
-        dbl_xmm0
+        2f64.powi(dw_edx) * hleax as f64
     };
-
-    let dbl_xmm3 = pow2(dw_esi) * lheax as f64;
-    let dbl_xmm1 = pow2(dw_eax) * lleax as f64;
+    let dbl_xmm3 = 2f64.powi(dw_esi) * lheax as f64;
+    let dbl_xmm1 = 2f64.powi(dw_eax) * lleax as f64;
 
     if (hleax & 0x80) != 0 {
         dbl_xmm4 * 2.0 + dbl_xmm3 + dbl_xmm1
@@ -200,8 +129,7 @@ pub fn decode_tdx_volume(ivol: u32) -> f64 {
     }
 }
 
-/// Decode TDX minute bar `(zipday, tminutes)` into `(year, month, day, hour, minute)`.
-pub fn decode_bar_datetime(zipday: u16, tminutes: u16) -> Option<(i32, u32, u32, u32, u32)> {
+fn decode_bar_datetime(zipday: u16, tminutes: u16) -> Option<(i32, u32, u32, u32, u32)> {
     let year = ((zipday >> 11) as i32) + 2004;
     let remainder = (zipday % 2048) as u32;
     let month = remainder / 100;
@@ -216,7 +144,7 @@ pub fn decode_bar_datetime(zipday: u16, tminutes: u16) -> Option<(i32, u32, u32,
 
 /// Unpack a TDX response body given its 16-byte header and raw body bytes.
 /// Decompresses via zlib when `zip_size != unzip_size`.
-pub fn unpack_response_body(header: &[u8; HEADER_LEN], raw_body: &[u8]) -> Result<Vec<u8>, AppError> {
+fn unpack_response_body(header: &[u8; HEADER_LEN], raw_body: &[u8]) -> Result<Vec<u8>, AppError> {
     let zip_size = u16::from_le_bytes([header[12], header[13]]) as usize;
     let unzip_size = u16::from_le_bytes([header[14], header[15]]) as usize;
     if raw_body.len() < zip_size {
@@ -238,7 +166,7 @@ pub fn unpack_response_body(header: &[u8; HEADER_LEN], raw_body: &[u8]) -> Resul
 }
 
 /// Build `GetHistoryMinuteTimeData` (`0x0fb4`) request packet.
-pub fn build_history_minute_packet(tdx_market: u8, code6: &str, date_yyyymmdd: u32) -> Vec<u8> {
+fn build_history_minute_packet(tdx_market: u8, code6: &str, date_yyyymmdd: u32) -> Vec<u8> {
     // 0c 01 30 00 01 01 0d 00 0d 00 b4 0f <date:u32 LE> <market:u8> <code:6B>
     let mut pkt = Vec::with_capacity(23);
     pkt.extend_from_slice(&[
@@ -251,7 +179,7 @@ pub fn build_history_minute_packet(tdx_market: u8, code6: &str, date_yyyymmdd: u
 }
 
 /// Build `GetSecurityBars` (`0x052d`) request packet.
-pub fn build_security_bars_packet(
+fn build_security_bars_packet(
     tdx_market: u8,
     code6: &str,
     category: u16,
@@ -287,7 +215,7 @@ fn minute_index_to_hm(idx: usize) -> (u32, u32) {
 }
 
 /// Parse unpacked `GetHistoryMinuteTimeData` (`0x0fb4`) payload into `(prev_close, Vec<MinuteData>)`.
-pub fn parse_history_minute_payload(
+fn parse_history_minute_payload(
     body: &[u8],
     formatted_date: &str,
     sym: &TdxSymbol,
@@ -364,19 +292,18 @@ pub fn parse_history_minute_payload(
 }
 
 #[derive(Debug, Clone)]
-pub struct ParsedTdxBar {
-    pub date_ymd: String, // "YYYY-MM-DD"
-    pub hh: u32,
-    pub mm: u32,
-    pub open: f64,
-    pub close: f64,
-    pub high: f64,
-    pub low: f64,
-    pub volume: u64,
+struct ParsedTdxBar {
+    date_ymd: String,
+    hh: u32,
+    mm: u32,
+    open: f64,
+    close: f64,
+    high: f64,
+    low: f64,
+    volume: u64,
 }
 
-/// Parse unpacked `GetSecurityBars` (`0x052d`) payload for minute categories (`CATEGORY_1MIN` / `CATEGORY_5MIN`).
-pub fn parse_security_bars_payload(body: &[u8], sym: &TdxSymbol) -> Vec<ParsedTdxBar> {
+fn parse_security_bars_payload(body: &[u8], sym: &TdxSymbol) -> Vec<ParsedTdxBar> {
     if body.len() < 2 {
         return Vec::new();
     }
@@ -462,8 +389,39 @@ pub fn parse_security_bars_payload(body: &[u8], sym: &TdxSymbol) -> Vec<ParsedTd
     out
 }
 
+async fn io_op<T, E: std::fmt::Display>(
+    fut: impl std::future::Future<Output = Result<T, E>>,
+    label: &str,
+) -> Result<T, AppError> {
+    timeout(IO_TIMEOUT, fut)
+        .await
+        .map_err(|_| AppError::network("tdx", format!("{label}超时")))?
+        .map_err(|e| AppError::network("tdx", format!("{label}失败: {e}")))
+}
+
+fn build_hist_minute(
+    code: &str,
+    market: &str,
+    date: String,
+    prev_close: Option<f64>,
+    interval_minutes: u32,
+    source: &str,
+    bars: Vec<MinuteData>,
+) -> HistoricalMinuteData {
+    HistoricalMinuteData {
+        code: code.to_string(),
+        market: market.to_string(),
+        date,
+        prev_close,
+        interval_minutes,
+        source: source.to_string(),
+        bars,
+        volume_compare: None,
+    }
+}
+
 /// Lightweight connected TDX TCP session.
-struct TdxConn {
+pub(super) struct TdxConn {
     stream: TcpStream,
 }
 
@@ -474,48 +432,34 @@ impl TdxConn {
             match Self::connect_one(addr).await {
                 Ok(conn) => return Ok(conn),
                 Err(e) => {
-                    last_err = format!("{}: {}", addr, e);
-                    log::debug!("[tdx] server {} failed: {}", addr, e);
+                    last_err = format!("{addr}: {e}");
+                    log::debug!("[tdx] server {addr} failed: {e}");
                 }
             }
         }
-        Err(AppError::network(
-            "tdx",
-            format!("全部通达信行情节点连接失败 (last: {})", last_err),
-        ))
+        Err(AppError::network("tdx", format!("全部通达信行情节点连接失败 (last: {last_err})")))
     }
 
     async fn connect_one(addr: &str) -> Result<Self, AppError> {
         let stream = timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
             .await
             .map_err(|_| AppError::network("tdx", "TCP 连接超时"))?
-            .map_err(|e| AppError::network("tdx", format!("TCP 连接失败: {}", e)))?;
+            .map_err(|e| AppError::network("tdx", format!("TCP 连接失败: {e}")))?;
         let mut conn = Self { stream };
-        conn.send_and_recv(SETUP_CMD1).await?;
-        conn.send_and_recv(SETUP_CMD2).await?;
-        conn.send_and_recv(SETUP_CMD3).await?;
+        for cmd in [SETUP_CMD1, SETUP_CMD2, SETUP_CMD3] {
+            conn.send_and_recv(cmd).await?;
+        }
         Ok(conn)
     }
 
     async fn send_and_recv(&mut self, pkt: &[u8]) -> Result<Vec<u8>, AppError> {
-        timeout(IO_TIMEOUT, self.stream.write_all(pkt))
-            .await
-            .map_err(|_| AppError::network("tdx", "写入超时"))?
-            .map_err(|e| AppError::network("tdx", format!("写入失败: {}", e)))?;
-
+        io_op(self.stream.write_all(pkt), "写入").await?;
         let mut header = [0u8; HEADER_LEN];
-        timeout(IO_TIMEOUT, self.stream.read_exact(&mut header))
-            .await
-            .map_err(|_| AppError::network("tdx", "读取响应头超时"))?
-            .map_err(|e| AppError::network("tdx", format!("读取响应头失败: {}", e)))?;
-
+        io_op(self.stream.read_exact(&mut header), "读取响应头").await?;
         let zip_size = u16::from_le_bytes([header[12], header[13]]) as usize;
         let mut raw_body = vec![0u8; zip_size];
         if zip_size > 0 {
-            timeout(IO_TIMEOUT, self.stream.read_exact(&mut raw_body))
-                .await
-                .map_err(|_| AppError::network("tdx", "读取响应体超时"))?
-                .map_err(|e| AppError::network("tdx", format!("读取响应体失败: {}", e)))?;
+            io_op(self.stream.read_exact(&mut raw_body), "读取响应体").await?;
         }
         unpack_response_body(&header, &raw_body)
     }
@@ -539,21 +483,19 @@ impl TdxConn {
         max_pages: usize,
     ) -> Result<Option<(Option<f64>, Vec<MinuteData>)>, AppError> {
         const PAGE_SIZE: u16 = 800;
-        let mut target_bars: Vec<ParsedTdxBar> = Vec::new();
-        let mut prev_day_close: Option<f64> = None;
+        let mut target_bars = Vec::new();
+        let mut prev_day_close = None;
 
         for page in 0..max_pages {
-            let start = (page as u16).saturating_mul(PAGE_SIZE);
-            let pkt = build_security_bars_packet(sym.tdx_market, &sym.code6, category, start, PAGE_SIZE);
-            let body = self.send_and_recv(&pkt).await?;
-            let bars = parse_security_bars_payload(&body, sym);
+            let pkt = build_security_bars_packet(
+                sym.tdx_market, &sym.code6, category, (page as u16).saturating_mul(PAGE_SIZE), PAGE_SIZE,
+            );
+            let bars = parse_security_bars_payload(&self.send_and_recv(&pkt).await?, sym);
             if bars.is_empty() {
                 break;
             }
-
-            let earliest_date = bars.first().map(|b| b.date_ymd.as_str()).unwrap_or("");
-            let latest_date = bars.last().map(|b| b.date_ymd.as_str()).unwrap_or("");
-
+            let earliest = bars.first().map(|b| b.date_ymd.as_str()).unwrap_or("");
+            let latest = bars.last().map(|b| b.date_ymd.as_str()).unwrap_or("");
             for bar in &bars {
                 if bar.date_ymd == target_ymd {
                     target_bars.push(bar.clone());
@@ -561,102 +503,91 @@ impl TdxConn {
                     prev_day_close = Some(bar.close);
                 }
             }
-
-            // Once we've reached dates strictly before target_ymd, we have everything for target_ymd
-            if earliest_date < target_ymd && (!target_bars.is_empty() || latest_date < target_ymd) {
-                break;
-            }
-            if bars.len() < PAGE_SIZE as usize {
+            if (earliest < target_ymd && (!target_bars.is_empty() || latest < target_ymd))
+                || bars.len() < PAGE_SIZE as usize
+            {
                 break;
             }
         }
-
         if target_bars.is_empty() {
             return Ok(None);
         }
-
-        // Deduplicate and sort chronologically
         target_bars.sort_by(|a, b| (a.hh, a.mm).cmp(&(b.hh, b.mm)));
         target_bars.dedup_by(|a, b| a.hh == b.hh && a.mm == b.mm);
-
         let minute_bars: Vec<MinuteData> = target_bars
             .into_iter()
             .filter(|b| b.hh * 100 + b.mm <= 1500)
             .map(|b| MinuteData {
                 time: format!("{} {:02}:{:02}", b.date_ymd, b.hh, b.mm),
-                price: b.close,
-                open: b.open,
-                high: b.high,
-                low: b.low,
-                volume: b.volume,
-                avg_price: b.close,
-                leading_price: None,
+                price: b.close, open: b.open, high: b.high, low: b.low,
+                volume: b.volume, avg_price: b.close, leading_price: None,
             })
             .collect();
-
-        if minute_bars.is_empty() {
-            return Ok(None);
-        }
-
-        Ok(Some((prev_day_close, minute_bars)))
+        Ok((!minute_bars.is_empty()).then_some((prev_day_close, minute_bars)))
     }
 }
 
-/// Fetch 1-minute historical intraday bars via TDX (`GetHistoryMinuteTimeData` first, then `GetSecurityBars` 1-min).
-pub async fn fetch_tdx_history_minute(
+async fn ensure_conn(slot: &mut Option<TdxConn>) -> Result<&mut TdxConn, AppError> {
+    if slot.is_none() {
+        *slot = Some(TdxConn::connect_any().await?);
+    }
+    Ok(slot.as_mut().expect("just populated"))
+}
+
+/// Fetch 1-min historical intraday bars via a lazily connected/reused `TdxConn`.
+pub(super) async fn fetch_tdx_1m(
+    slot: &mut Option<TdxConn>,
     code: &str,
     market: &str,
     date_ymd: &str,
 ) -> Result<Option<HistoricalMinuteData>, AppError> {
-    let Some(sym) = parse_tdx_symbol(code, market) else {
+    let (Some(sym), Some((compact, formatted))) = (parse_tdx_symbol(code, market), parse_yyyymmdd(date_ymd)) else {
         return Ok(None);
     };
-    let Some((_, _, _, compact, formatted)) = parse_ymd(date_ymd) else {
+    let conn = ensure_conn(slot).await?;
+    // 1. Try 0x0fb4 (single round-trip, includes prev_close)
+    match conn.fetch_history_minute_time_data(&sym, compact, &formatted).await {
+        Ok(Some((pc, bars))) => return Ok(Some(build_hist_minute(code, market, formatted, pc, 1, "tdx", bars))),
+        Ok(None) => {}
+        Err(e) => {
+            *slot = None;
+            return Err(e);
+        }
+    }
+    // 2. Fall back to 0x052d 1-min (~90 trading days)
+    match conn.fetch_bars_for_date(&sym, CATEGORY_1MIN, &formatted, 30).await {
+        Ok(Some((pc, bars))) => Ok(Some(build_hist_minute(code, market, formatted, pc, 1, "tdx", bars))),
+        Ok(None) => Ok(None),
+        Err(e) => {
+            *slot = None;
+            Err(e)
+        }
+    }
+}
+
+/// Fetch 5-min historical intraday bars via a lazily connected/reused `TdxConn`.
+pub(super) async fn fetch_tdx_5m(
+    slot: &mut Option<TdxConn>,
+    code: &str,
+    market: &str,
+    date_ymd: &str,
+) -> Result<Option<HistoricalMinuteData>, AppError> {
+    let (Some(sym), Some((_, formatted))) = (parse_tdx_symbol(code, market), parse_yyyymmdd(date_ymd)) else {
         return Ok(None);
     };
-
-    let mut conn = TdxConn::connect_any().await?;
-
-    // 1. Try GetHistoryMinuteTimeData (fast single round-trip, includes prev_close)
-    if let Ok(Some((prev_close, bars))) = conn
-        .fetch_history_minute_time_data(&sym, compact, &formatted)
-        .await
-    {
-        return Ok(Some(HistoricalMinuteData {
-            code: code.to_string(),
-            market: market.to_string(),
-            date: formatted,
-            prev_close,
-            interval_minutes: 1,
-            source: "tdx".to_string(),
-            bars,
-            volume_compare: None,
-        }));
+    let conn = ensure_conn(slot).await?;
+    match conn.fetch_bars_for_date(&sym, CATEGORY_5MIN, &formatted, 35).await {
+        Ok(Some((pc, bars))) => Ok(Some(build_hist_minute(code, market, formatted, pc, 5, "tdx_5m", bars))),
+        Ok(None) => Ok(None),
+        Err(e) => {
+            *slot = None;
+            Err(e)
+        }
     }
-
-    // 2. Fall back to GetSecurityBars (1-min, ~90 trading days)
-    if let Ok(Some((prev_close, bars))) = conn
-        .fetch_bars_for_date(&sym, CATEGORY_1MIN, &formatted, 30)
-        .await
-    {
-        return Ok(Some(HistoricalMinuteData {
-            code: code.to_string(),
-            market: market.to_string(),
-            date: formatted,
-            prev_close,
-            interval_minutes: 1,
-            source: "tdx".to_string(),
-            bars,
-            volume_compare: None,
-        }));
-    }
-
-    Ok(None)
 }
 
 /// Batch-fetch 1-minute historical intraday bars for multiple dates over ONE reused TDX TCP connection.
-/// Used to load prior trading days for historical volume-compare (`今昨成交比` + `5日均量`) in ~100–150ms.
-pub async fn fetch_tdx_history_minutes_batch(
+pub(super) async fn fetch_tdx_history_minutes_batch(
     code: &str,
     market: &str,
     dates: &[String],
@@ -667,82 +598,22 @@ pub async fn fetch_tdx_history_minutes_batch(
     let Some(sym) = parse_tdx_symbol(code, market) else {
         return Ok(Vec::new());
     };
-
     let mut conn = TdxConn::connect_any().await?;
     let mut out = Vec::with_capacity(dates.len());
-
     for raw_date in dates {
-        let Some((_, _, _, compact, formatted)) = parse_ymd(raw_date) else {
-            continue;
-        };
-        match conn
-            .fetch_history_minute_time_data(&sym, compact, &formatted)
-            .await
-        {
-            Ok(Some((prev_close, bars))) if !bars.is_empty() => {
-                out.push((
-                    formatted.clone(),
-                    HistoricalMinuteData {
-                        code: code.to_string(),
-                        market: market.to_string(),
-                        date: formatted,
-                        prev_close,
-                        interval_minutes: 1,
-                        source: "tdx".to_string(),
-                        bars,
-                        volume_compare: None,
-                    },
-                ));
+        let Some((compact, formatted)) = parse_yyyymmdd(raw_date) else { continue; };
+        match conn.fetch_history_minute_time_data(&sym, compact, &formatted).await {
+            Ok(Some((pc, bars))) if !bars.is_empty() => {
+                out.push((formatted.clone(), build_hist_minute(code, market, formatted, pc, 1, "tdx", bars)));
             }
             Ok(_) => {}
             Err(e) => {
-                log::debug!(
-                    "[tdx] batch 0x0fb4 failed for {}:{} {}: {}",
-                    market,
-                    code,
-                    formatted,
-                    e
-                );
-                // Connection might have closed; stop batch rather than hanging
+                log::debug!("[tdx] batch 0x0fb4 failed for {market}:{code} {formatted}: {e}");
                 break;
             }
         }
     }
-
     Ok(out)
-}
-
-/// Fetch 5-minute historical intraday bars via TDX (`GetSecurityBars` category=0, ~488 trading days).
-pub async fn fetch_tdx_5m_history_minute(
-    code: &str,
-    market: &str,
-    date_ymd: &str,
-) -> Result<Option<HistoricalMinuteData>, AppError> {
-    let Some(sym) = parse_tdx_symbol(code, market) else {
-        return Ok(None);
-    };
-    let Some((_, _, _, _, formatted)) = parse_ymd(date_ymd) else {
-        return Ok(None);
-    };
-
-    let mut conn = TdxConn::connect_any().await?;
-    if let Some((prev_close, bars)) = conn
-        .fetch_bars_for_date(&sym, CATEGORY_5MIN, &formatted, 35)
-        .await?
-    {
-        return Ok(Some(HistoricalMinuteData {
-            code: code.to_string(),
-            market: market.to_string(),
-            date: formatted,
-            prev_close,
-            interval_minutes: 5,
-            source: "tdx_5m".to_string(),
-            bars,
-            volume_compare: None,
-        }));
-    }
-
-    Ok(None)
 }
 
 #[cfg(test)]

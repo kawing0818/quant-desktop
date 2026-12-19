@@ -1,8 +1,10 @@
 use async_trait::async_trait;
-use encoding_rs::GBK;
 use crate::domain::*;
 use crate::domain::AppError;
-use super::{DataSource, INDEX_CODES, headers};
+use super::{
+    headers::{self, TENCENT_REFERER},
+    resolve_cn_symbol, split_js_assignment, DataSource, INDEX_CODES,
+};
 
 const TENCENT_URL: &str = "http://qt.gtimg.cn/q=";
 
@@ -105,7 +107,7 @@ pub struct TencentAdapter;
 ///
 /// 实测（2026-12）：`v_sh688009` 的字段 6 = 22,501,655，与成交额/价格算出的股数
 /// 吻合，而新浪对同一标的给 22,622,405（股）；`v_sh588000` 的字段 6 仍是手。
-pub(crate) fn volume_in_shares(tencent_code: &str) -> bool {
+pub(super) fn volume_in_shares(tencent_code: &str) -> bool {
     let digits = tencent_code
         .strip_prefix("sh")
         .or_else(|| tencent_code.strip_prefix("sz"))
@@ -114,59 +116,51 @@ pub(crate) fn volume_in_shares(tencent_code: &str) -> bool {
     digits.starts_with("688") || digits.starts_with("689")
 }
 
+/// Fetch 5-level bid/ask order book via Tencent's quote endpoint (shared by `SinaAdapter`).
+pub(super) async fn fetch_tencent_depth(
+    code: &str,
+    market: &str,
+    source_name: &str,
+) -> Result<crate::domain::Depth, AppError> {
+    let url = format!("{}{}", TENCENT_URL, resolve_cn_symbol(code, market));
+    let body = headers::http_get_gbk(&url, TENCENT_REFERER, source_name, "深度数据").await?;
+    let (mut bids, mut asks) = (Vec::new(), Vec::new());
+
+    if let Some((_, data)) = body.lines().find_map(|l| split_js_assignment(l, "v_")) {
+        let fields: Vec<&str> = data.split('~').collect();
+        if fields.len() >= 29 {
+            for (base, out) in [(9, &mut bids), (19, &mut asks)] {
+                for i in 0..5 {
+                    let pi = base + i * 2;
+                    if let (Ok(price), Ok(vol)) =
+                        (fields[pi].parse::<f64>(), fields[pi + 1].parse::<u64>())
+                    {
+                        if price > 0.0 && vol > 0 {
+                            out.push(Level { price, volume: super::normalize_volume(vol) });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(Depth { code: code.to_string(), bids, asks })
+}
+
 impl TencentAdapter {
     pub fn new() -> Self {
         Self
     }
 
-    fn code_to_tencent(code: &str, market: &str) -> String {
-        if market == "CN" {
-            // Already has exchange prefix (e.g. "sh000001" from index codes)
-            if code.starts_with("sh") || code.starts_with("sz") || code.starts_with("bj") {
-                return code.to_string();
-            }
-            if code.starts_with("6") || code.starts_with("5") || code.starts_with("9") {
-                format!("sh{}", code)
-            } else {
-                format!("sz{}", code)
-            }
-        } else {
-            code.to_string()
-        }
-    }
-
     fn parse_quote_line(line: &str) -> Option<Quote> {
-        let eq_pos = line.find('=')?;
-        let var_part = &line[..eq_pos];
-        let code_raw = var_part.strip_prefix("v_")?;
-        let market = "CN";
-        // Preserve the full symbol (sh/sz + code) so ambiguous codes that map to
-        // both an index and a stock (e.g. 000852) remain distinguishable.
-        let code = code_raw.to_string();
-
-        let quote_start = line[eq_pos + 1..].find('"')? + eq_pos + 2;
-        let quote_end = line[quote_start..].find('"')?;
-        let data = &line[quote_start..quote_start + quote_end];
+        let (code_raw, data) = split_js_assignment(line, "v_")?;
         let fields: Vec<&str> = data.split('~').collect();
-
         if fields.len() < 38 { return None; }
 
-        let name = fields[1].to_string();
         let price = fields[3].parse::<f64>().unwrap_or(0.0);
         let prev_close = fields[4].parse::<f64>().unwrap_or(0.0);
-        let change_pct = fields[32].parse::<f64>().unwrap_or(0.0);
         // Guard against bogus change when market closed (price=0, prev_close>0)
-        let change = if price > 0.0 && prev_close > 0.0 {
-            price - prev_close
-        } else {
-            0.0
-        };
-        let open = fields[5].parse::<f64>().unwrap_or(0.0);
-        let high = fields[33].parse::<f64>().unwrap_or(0.0);
-        let low = fields[34].parse::<f64>().unwrap_or(0.0);
+        let change = if price > 0.0 && prev_close > 0.0 { price - prev_close } else { 0.0 };
         let volume = fields[6].parse::<u64>().unwrap_or(0);
-        let turnover = fields[37].parse::<f64>().unwrap_or(0.0);
-        let turnover_rate = fields.get(38).and_then(|s| s.parse::<f64>().ok());
         // Tencent volume is in 手, turnover in 万元 — normalize to 股/元。
         // 科创板例外：成交量已是股，再乘 100 会放大约 100 倍（见 volume_in_shares）。
         let volume_shares = if volume_in_shares(code_raw) {
@@ -174,114 +168,96 @@ impl TencentAdapter {
         } else {
             super::normalize_volume(volume)
         };
+        let turnover = fields[37].parse::<f64>().unwrap_or(0.0);
 
         Some(Quote {
-            code,
-            market: market.to_string(),
-            name,
+            code: code_raw.to_string(),
+            market: "CN".to_string(),
+            name: fields[1].to_string(),
             price,
-            // ETF/LOF/可转债的最小变动价位是 0.001：留 4 位只压浮点噪声，不再把
-            // 涨跌额截到分 —— 截断后前端拿不到 0.013 这种三位精度
+            // ETF/LOF/可转债最小变动价位 0.001：保留 4 位只压浮点噪声
             change: (change * 10000.0).round() / 10000.0,
-            change_pct,
-            open,
-            high,
-            low,
+            change_pct: fields[32].parse::<f64>().unwrap_or(0.0),
+            open: fields[5].parse::<f64>().unwrap_or(0.0),
+            high: fields[33].parse::<f64>().unwrap_or(0.0),
+            low: fields[34].parse::<f64>().unwrap_or(0.0),
             volume: volume_shares,
             turnover: (super::normalize_turnover(turnover) * 100.0).round() / 100.0,
-            turnover_rate,
+            turnover_rate: fields.get(38).and_then(|s| s.parse::<f64>().ok()),
             timestamp: chrono::Utc::now().timestamp(),
         })
     }
 
     fn parse_index_line(line: &str) -> Option<IndexQuote> {
-        // Tencent index format: v_sh000001="market~name~code~price~change~change_pct~volume~turnover~..."
-        // Fields are separated by '~', 11+ fields for indices.
-        //   [0]=market  [1]=name  [2]=code  [3]=price  [4]=change
-        //   [5]=change%  [6]=volume(手)  [7]=turnover(万元)
-        let eq_pos = line.find('=')?;
-        let var_part = &line[..eq_pos];
-        let name_raw = var_part.strip_prefix("v_")?;
-
-        let quote_start = line[eq_pos + 1..].find('"')? + eq_pos + 2;
-        let quote_end = line[quote_start..].find('"')?;
-        let data = &line[quote_start..quote_start + quote_end];
+        let (name_raw, data) = split_js_assignment(line, "v_")?;
         let fields: Vec<&str> = data.split('~').collect();
-
         if fields.len() < 6 { return None; }
 
-        let name = fields[1].to_string();
-        let price = fields[3].parse::<f64>().unwrap_or(0.0);
-        let change = fields[4].parse::<f64>().unwrap_or(0.0);
-        let change_pct = fields[5].parse::<f64>().unwrap_or(0.0);
         let volume = fields[6].parse::<u64>().unwrap_or(0);
-        // Tencent index format (11+ fields):
-        //   [0]=market [1]=name [2]=code [3]=price [4]=change
-        //   [5]=change% [6]=volume(手) [7]=turnover(万元) [8..]=...
-        let turnover = if fields.len() > 7 {
-            fields[7].parse::<f64>().unwrap_or(0.0)
-        } else {
-            0.0
-        };
-
+        let turnover = fields.get(7).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
         Some(IndexQuote {
             code: name_raw.to_string(),
-            name,
-            price,
-            change,
-            change_pct,
+            name: fields[1].to_string(),
+            price: fields[3].parse::<f64>().unwrap_or(0.0),
+            change: fields[4].parse::<f64>().unwrap_or(0.0),
+            change_pct: fields[5].parse::<f64>().unwrap_or(0.0),
             volume: super::normalize_volume(volume),
             turnover: super::normalize_turnover(turnover),
         })
+    }
+
+    async fn fetch_mkline_bars(
+        tc_code: &str,
+        span: u32,
+        end_date: &str,
+        count: u32,
+    ) -> Result<Vec<KLineData>, AppError> {
+        let url = if end_date.is_empty() {
+            format!("https://ifzq.gtimg.cn/appstock/app/kline/mkline?param={tc_code},m{span},,{count}")
+        } else {
+            format!("https://ifzq.gtimg.cn/appstock/app/kline/mkline?param={tc_code},m{span},,{end_date},{count}")
+        };
+        let body: serde_json::Value =
+            headers::http_get_json(&url, TENCENT_REFERER, "tencent", "分钟K线", None).await?;
+        let key = format!("m{span}");
+        let lines = body
+            .pointer("/data")
+            .and_then(|d| d.as_object())
+            .and_then(|obj| obj.values().next())
+            .and_then(|stock| stock.get(&key))
+            .and_then(|arr| arr.as_array())
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+        if lines.is_empty() {
+            log::warn!("Tencent minute kline empty for code={tc_code} span={span}");
+        }
+        let in_shares = volume_in_shares(tc_code);
+        Ok(lines
+            .iter()
+            .filter_map(|pt| parse_kline_bar(pt.as_array()?, Some(span), in_shares))
+            .collect())
     }
 
     async fn fetch_fqkline_from_url(
         url: &str,
         tc_code: &str,
         period_param: &str,
-    ) -> Result<Vec<crate::domain::KLineData>, AppError> {
-        let resp = headers::with_browser_headers(
-            super::shared_client().get(url),
-            "https://gu.qq.com",
-        )
-            .send()
-            .await
-            .map_err(|e| AppError::network("tencent", format!("K线请求失败: {}", e)))?;
-
-        if !resp.status().is_success() {
-            return Err(AppError::network(
-                "tencent",
-                format!("K线 HTTP {}", resp.status()),
-            ));
-        }
-
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| AppError::network("tencent", format!("K线解析失败: {}", e)))?;
-
-        let stock_data = body
+    ) -> Result<Vec<KLineData>, AppError> {
+        let body: serde_json::Value =
+            headers::http_get_json(url, TENCENT_REFERER, "tencent", "K线", None).await?;
+        let klines = body
             .pointer("/data")
             .and_then(|d| d.as_object())
-            .and_then(|obj| obj.values().next());
-
-        let klines = stock_data
-            .and_then(|stock| {
-                stock
-                    .get(&format!("qfq{}", period_param))
-                    .or_else(|| stock.get(period_param))
-            })
+            .and_then(|obj| obj.values().next())
+            .and_then(|stock| stock.get(&format!("qfq{period_param}")).or_else(|| stock.get(period_param)))
             .and_then(|arr| arr.as_array())
-            .cloned()
-            .unwrap_or_default();
-
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
         let in_shares = volume_in_shares(tc_code);
-        let data: Vec<crate::domain::KLineData> = klines
+        Ok(klines
             .iter()
             .filter_map(|pt| parse_kline_bar(pt.as_array()?, None, in_shares))
-            .collect();
-
-        Ok(data)
+            .collect())
     }
 }
 
@@ -296,176 +272,37 @@ impl DataSource for TencentAdapter {
         codes: &[String],
         market: &str,
     ) -> Result<Vec<Quote>, AppError> {
-        let tenc_codes: Vec<String> = codes
-            .iter()
-            .map(|c| Self::code_to_tencent(c, market))
-            .collect();
-        let url = format!("{}{}", TENCENT_URL, tenc_codes.join(","));
-
-        let resp = headers::with_browser_headers(
-            super::shared_client().get(&url),
-            "https://gu.qq.com",
-        )
-            .send()
-            .await
-            .map_err(|e| AppError::network("tencent", format!("请求失败: {:#}", e)))?;
-
-        if !resp.status().is_success() {
-            return Err(AppError::network("tencent", format!("HTTP {}", resp.status())));
-        }
-
-        let body_bytes = resp.bytes().await.map_err(|e| AppError::network("tencent", format!("读取响应失败: {:#}", e)))?;
-        let (body, _, _) = GBK.decode(&body_bytes);
-
-        let quotes: Vec<Quote> = body
-            .lines()
-            .filter_map(Self::parse_quote_line)
-            .collect();
-        Ok(quotes)
+        let joined = codes.iter().map(|c| resolve_cn_symbol(c, market)).collect::<Vec<_>>().join(",");
+        let body = headers::http_get_gbk(&format!("{TENCENT_URL}{joined}"), TENCENT_REFERER, "tencent", "").await?;
+        Ok(body.lines().filter_map(Self::parse_quote_line).collect())
     }
 
     async fn fetch_indices(&self) -> Result<Vec<IndexQuote>, AppError> {
-        let index_codes = INDEX_CODES;
-        let url = format!("{}{}", TENCENT_URL, index_codes);
-
-        let resp = headers::with_browser_headers(
-            super::shared_client().get(&url),
-            "https://gu.qq.com",
-        )
-            .send()
-            .await
-            .map_err(|e| AppError::network("tencent", format!("指数请求失败: {:#}", e)))?;
-
-        if !resp.status().is_success() {
-            return Err(AppError::network("tencent", format!("指数 HTTP {}", resp.status())));
-        }
-
-        let body_bytes = resp.bytes().await.map_err(|e| AppError::network("tencent", format!("读取响应失败: {:#}", e)))?;
-        let (body, _, _) = GBK.decode(&body_bytes);
-
-        let indices: Vec<IndexQuote> = body
-            .lines()
-            .filter_map(Self::parse_index_line)
-            .collect();
-        Ok(indices)
-    }
-
-    async fn search(
-        &self,
-        keyword: &str,
-        market: &str,
-    ) -> Result<Vec<StockBrief>, AppError> {
-        let trimmed = keyword.trim();
-        if trimmed.len() == 6 && trimmed.chars().all(|c| c.is_ascii_digit()) {
-            let tc_code = Self::code_to_tencent(trimmed, market);
-            let url = format!("{}{}", TENCENT_URL, tc_code);
-            let resp = headers::with_browser_headers(
-                super::shared_client().get(&url),
-                "https://gu.qq.com",
-            )
-                .send()
-                .await
-                .map_err(|e| AppError::network("tencent", format!("搜索请求失败: {:#}", e)))?;
-            let body_bytes = resp.bytes().await.map_err(|e| AppError::network("tencent", format!("读取响应失败: {:#}", e)))?;
-            let (body, _, _) = GBK.decode(&body_bytes);
-
-            for line in body.lines() {
-                if let Some(quote) = Self::parse_quote_line(line) {
-                    if !quote.name.is_empty() {
-                        let category = super::cn_category(&quote.code).to_string();
-                        return Ok(vec![StockBrief {
-                            code: quote.code,
-                            market: quote.market,
-                            name: quote.name,
-                            category,
-                        }]);
-                    }
-                }
-            }
-        }
-        Ok(vec![])
+        let body = headers::http_get_gbk(&format!("{TENCENT_URL}{INDEX_CODES}"), TENCENT_REFERER, "tencent", "指数").await?;
+        Ok(body.lines().filter_map(Self::parse_index_line).collect())
     }
 
     async fn fetch_minute_data(
         &self,
         code: &str,
         market: &str,
-    ) -> Result<Vec<crate::domain::MinuteData>, AppError> {
-        let tc_code = if code.starts_with("s_") {
-            // Index codes already have exchange prefix: "s_sh000001" → "sh000001"
-            code[2..].to_string()
-        } else {
-            Self::code_to_tencent(code, market)
-        };
-        // Use 1-min K-line endpoint — gives finer-grained intraday data.
-        // 末尾的 242 是「最近 242 根」而非「当日 240 分钟」：盘中拉取时窗口会跨到上一个
-        // 交易日（例如 09:56 拉到 9-23 的 213 根 + 9-24 的 29 根），日期由响应里的
-        // 时间戳带回，由前端切出当前交易日。
-        let url = format!("https://ifzq.gtimg.cn/appstock/app/kline/mkline?param={},m1,,242", tc_code);
-
-        let resp = headers::with_browser_headers(
-            super::shared_client().get(&url),
-            "https://gu.qq.com",
-        )
-            .send()
-            .await
-            .map_err(|e| AppError::network("tencent", format!("K线请求失败: {:#}", e)))?;
-
-        if !resp.status().is_success() {
-            return Err(AppError::network("tencent", format!("K线 HTTP {}", resp.status())));
-        }
-
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| AppError::network("tencent", format!("K线解析失败: {}", e)))?;
-
-        // Format: [["202606180935","open","close","high","low","volume",{},"rate"], ...]
-        let lines = body
-            .pointer("/data")
-            .and_then(|d| d.as_object())
-            .and_then(|obj| obj.values().next())
-            .and_then(|stock| stock.get("m1"))
-            .and_then(|arr| arr.as_array())
-            .cloned()
-            .unwrap_or_default();
-
-        let data: Vec<crate::domain::MinuteData> = lines
-            .iter()
-            .filter_map(|pt| {
-                let arr = pt.as_array()?;
-                if arr.len() < 6 { return None; }
-                let time_raw = arr[0].as_str()?;
-                // "202606180935" → "2026-06-18 09:35"
-                // 日期必须保留：mkline 返回的是「最近 N 根」滚动窗口，盘中必然跨交易日，
-                // 前端靠这个日期切出当日分时（见 src/utils/minuteBars.ts）。
-                let time = chrono::NaiveDateTime::parse_from_str(time_raw, "%Y%m%d%H%M")
-                    .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
-                    .unwrap_or_else(|_| time_raw.to_string());
-                let open: f64 = arr[1].as_str()?.parse().ok()?;
-                let close: f64 = arr[2].as_str()?.parse().ok()?;
-                let high: f64 = arr[3].as_str()?.parse().unwrap_or(close);
-                let low: f64 = arr[4].as_str()?.parse().unwrap_or(close);
-                let raw_volume: f64 = arr[5].as_str()?.parse().unwrap_or(0.0);
-                let volume: u64 = if volume_in_shares(&tc_code) {
-                    raw_volume as u64
-                } else {
-                    (raw_volume * super::VOLUME_HANDS_TO_SHARES as f64) as u64
-                };
-                Some(crate::domain::MinuteData {
-                    time,
-                    price: close,
-                    open,
-                    high,
-                    low,
-                    volume,
-                    avg_price: open,
-                    leading_price: None,
-                })
+    ) -> Result<Vec<MinuteData>, AppError> {
+        let tc_code = resolve_cn_symbol(code, market);
+        // 末尾 242 是最近 242 根滚动窗口，盘中会跨交易日；日期由响应时间戳保留，前端切片。
+        let bars = Self::fetch_mkline_bars(&tc_code, 1, "", 242).await?;
+        Ok(bars
+            .into_iter()
+            .map(|b| MinuteData {
+                time: b.date,
+                price: b.close,
+                open: b.open,
+                high: b.high,
+                low: b.low,
+                volume: b.volume,
+                avg_price: b.open,
+                leading_price: None,
             })
-            .collect();
-
-        Ok(data)
+            .collect())
     }
 
     async fn fetch_kline(
@@ -475,110 +312,42 @@ impl DataSource for TencentAdapter {
         period: &str,
         end_date: Option<&str>,
         count: Option<u32>,
-    ) -> Result<Vec<crate::domain::KLineData>, AppError> {
-        let tc_code = if code.starts_with("s_") {
-            code[2..].to_string()
-        } else {
-            Self::code_to_tencent(code, market)
-        };
+    ) -> Result<Vec<KLineData>, AppError> {
+        let tc_code = resolve_cn_symbol(code, market);
 
-        // ── 分钟 K 线：走 mkline 端点 ──
-        // fqkline 不支持分钟周期（返回 "bad params"），故分钟 K 单独走 mkline。
-        // 复权取舍：mkline 端点不支持复权参数，故分钟K为【不复权原始价】；
-        // 而日/周/月走 fqkline 携带 qfq（【前复权】）。同一股票的分钟K与日K价格基准
-        // 在除权日会出现跳变（分钟K跳高/原价，日K平滑），这是依赖腾讯接口能力的设计取舍。
-        // 若前端需要一致性，可将日/周/月也改为不复权（fqkline 末参改空），代价为历史价位回退原始价。
-        // URL 格式: param={code},m{span},{start},{end_YYYYMMDDHHMM},{count}
-        // end_date 去横线以匹配 mkline 响应时间戳格式（YYYYMMDDHHMM）
+        // 分钟 K 线走 mkline（不复权原始价）；日/周/月走 fqkline（qfq 前复权）。
         if let Some(span) = super::minute_span(period) {
-            let end_date_str = end_date.map(|d| d.replace('-', "")).unwrap_or_default();
-            let cnt = count.unwrap_or(320);
-            let url = format!(
-                "https://ifzq.gtimg.cn/appstock/app/kline/mkline?param={},m{},{},{},{}",
-                tc_code, span, "", end_date_str, cnt
-            );
-            log::debug!("Tencent mkline URL: {}", url);
-
-            let resp = headers::with_browser_headers(super::shared_client().get(&url), "https://gu.qq.com")
-                .send()
-                .await
-                .map_err(|e| AppError::network("tencent", format!("分钟K线请求失败: {}", e)))?;
-            if !resp.status().is_success() {
-                return Err(AppError::network("tencent", format!("分钟K线 HTTP {}", resp.status())));
-            }
-            let body: serde_json::Value = resp
-                .json()
-                .await
-                .map_err(|e| AppError::network("tencent", format!("分钟K线解析失败: {}", e)))?;
-            let lines: &[serde_json::Value] = body
-                .pointer("/data")
-                .and_then(|d| d.as_object())
-                .and_then(|obj| obj.values().next())
-                .and_then(|stock| stock.get(format!("m{}", span).as_str()))
-                .and_then(|arr| arr.as_array())
-                .map(|v| v.as_slice())
-                .unwrap_or(&[]);
-            if lines.is_empty() {
-                log::warn!("Tencent minute kline empty for code={} span={}", tc_code, span);
-            }
-            return Ok(lines.iter()
-                .filter_map(|pt| {
-                    parse_kline_bar(pt.as_array()?, Some(span), volume_in_shares(&tc_code))
-                })
-                .collect());
+            let end_compact = end_date.map(|d| d.replace('-', "")).unwrap_or_default();
+            return Self::fetch_mkline_bars(&tc_code, span, &end_compact, count.unwrap_or(320)).await;
         }
 
-        // ── 日/周/月 K：走腾讯新版前复权端点（带主/备双入口） ──
-        // 原 `web.ifzq.gtimg.cn` 已触发腾讯 WAF（返回 HTTP 501 HTML 页），会导致整条 K 线静默
-        // 退回新浪（新浪盘中不含当日 K 线且为不复权）。
-        // 优先走 `proxy.finance.qq.com/.../newfqkline/get`：
-        // - 盘中实时包含当日在途 K 线（OHLCV 与 qt 实时报价一致）
-        // - ETF 当日价格保留 3 位小数、北交所历史完整、含成交额且支持 end_date 无限前向翻页
-        // 若主入口异常或返回空，自动回退 `https://ifzq.gtimg.cn/appstock/app/fqkline/get`。
         let period_param = match period {
             "weekly" => "week",
             "monthly" => "month",
             _ => "day",
         };
-
-        let cnt = count.unwrap_or(200);
-        let end_date_str = end_date.unwrap_or("");
-
+        let (cnt, end_str) = (count.unwrap_or(200), end_date.unwrap_or(""));
+        // 主入口 proxy.finance.qq.com newfqkline，失败或空结果回退 ifzq.gtimg.cn fqkline。
         let urls = [
-            format!(
-                "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get?param={},{},,{},{},qfq",
-                tc_code, period_param, end_date_str, cnt
-            ),
-            format!(
-                "https://ifzq.gtimg.cn/appstock/app/fqkline/get?param={},{},,{},{},qfq",
-                tc_code, period_param, end_date_str, cnt
-            ),
+            format!("https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get?param={tc_code},{period_param},,{end_str},{cnt},qfq"),
+            format!("https://ifzq.gtimg.cn/appstock/app/fqkline/get?param={tc_code},{period_param},,{end_str},{cnt},qfq"),
         ];
 
-        let mut last_err: Option<AppError> = None;
+        let mut last_err = None;
         for (idx, url) in urls.iter().enumerate() {
             match Self::fetch_fqkline_from_url(url, &tc_code, period_param).await {
                 Ok(bars) if !bars.is_empty() => return Ok(bars),
-                Ok(_) => {
-                    log::debug!(
-                        "Tencent kline endpoint #{} returned empty for code={} period={}",
-                        idx, tc_code, period_param
-                    );
-                }
+                Ok(_) => log::debug!("Tencent kline endpoint #{idx} empty for {tc_code} {period_param}"),
                 Err(e) => {
-                    log::debug!(
-                        "Tencent kline endpoint #{} failed for code={} period={}: {}",
-                        idx, tc_code, period_param, e
-                    );
+                    log::debug!("Tencent kline endpoint #{idx} failed for {tc_code} {period_param}: {e}");
                     last_err = Some(e);
                 }
             }
         }
-
         if let Some(err) = last_err {
             return Err(err);
         }
-        log::warn!("Tencent kline empty for code={} period={}", tc_code, period_param);
+        log::warn!("Tencent kline empty for code={tc_code} period={period_param}");
         Ok(vec![])
     }
 
@@ -586,77 +355,9 @@ impl DataSource for TencentAdapter {
         &self,
         code: &str,
         market: &str,
-    ) -> Result<crate::domain::Depth, AppError> {
-        use crate::domain::Level;
-
-        let tc_code = Self::code_to_tencent(code, market);
-        let url = format!("{}{}", TENCENT_URL, tc_code);
-
-        let resp = headers::with_browser_headers(
-            super::shared_client().get(&url),
-            "https://gu.qq.com",
-        )
-            .send()
-            .await
-            .map_err(|e| AppError::network("tencent", format!("深度数据请求失败: {:#}", e)))?;
-
-        if !resp.status().is_success() {
-            return Err(AppError::network("tencent", format!("深度数据 HTTP {}", resp.status())));
-        }
-
-        let body_bytes = resp.bytes().await.map_err(|e| AppError::network("tencent", format!("读取响应失败: {:#}", e)))?;
-        let (body, _, _) = GBK.decode(&body_bytes);
-
-        let mut bids = Vec::new();
-        let mut asks = Vec::new();
-
-        for line in body.lines() {
-            if let Some(eq_pos) = line.find('=') {
-                // Use safe fallback instead of unwrap_or(0) to avoid
-                // panicking on malformed responses without quoted data.
-                let q_start = match line[eq_pos + 1..].find('"') {
-                    Some(p) => p + eq_pos + 2,
-                    None => continue, // skip lines without quoted data
-                };
-                let qe = line[q_start..].find('"').unwrap_or(0);
-                let data = &line[q_start..q_start + qe];
-                let fields: Vec<&str> = data.split('~').collect();
-
-                if fields.len() >= 29 {
-                    // Bids: fields 9-18 (price,vol alternating)
-                    for i in 0..5 {
-                        let pi = 9 + i * 2;
-                        let vi = pi + 1;
-                        if let (Ok(price), Ok(vol)) = (
-                            fields[pi].parse::<f64>(),
-                            fields[vi].parse::<u64>(),
-                        ) {
-                            if price > 0.0 && vol > 0 {
-                                bids.push(Level { price, volume: super::normalize_volume(vol) });
-                            }
-                        }
-                    }
-                    // Asks: fields 19-28
-                    for i in 0..5 {
-                        let pi = 19 + i * 2;
-                        let vi = pi + 1;
-                        if let (Ok(price), Ok(vol)) = (
-                            fields[pi].parse::<f64>(),
-                            fields[vi].parse::<u64>(),
-                        ) {
-                            if price > 0.0 && vol > 0 {
-                                asks.push(Level { price, volume: super::normalize_volume(vol) });
-                            }
-                        }
-                    }
-                }
-                break; // Only first line matters
-            }
-        }
-
-        Ok(crate::domain::Depth { code: code.to_string(), bids, asks })
+    ) -> Result<Depth, AppError> {
+        fetch_tencent_depth(code, market, "tencent").await
     }
-
 }
 
 #[cfg(test)]
