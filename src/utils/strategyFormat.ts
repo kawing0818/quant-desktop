@@ -8,6 +8,7 @@ import type {
   MarketRegime,
   SignalAlertEvent,
   SignalKind,
+  StockPosition,
   StockStrategyProfile,
   StrategyId,
   StrategyTradeRecord,
@@ -968,4 +969,98 @@ export function compareStrategyTableRows(
     case 'position_pnl':
       return numThenName(finiteOrNull(a.positionPnlPct), finiteOrNull(b.positionPnlPct));
   }
+}
+
+// ── 策略规则文档、筛选与格式化共享常量/工具（桌面端与手机端共用） ──
+
+export interface StrategyEngineDocItem {
+  lead?: string;
+  leadTone?: 'up' | 'accent';
+  body: string;
+}
+
+export interface StrategyEngineDocSection {
+  title: string;
+  items: readonly StrategyEngineDocItem[];
+}
+
+export const STRATEGY_ENGINE_DOCS: readonly StrategyEngineDocSection[] = [
+  {
+    title: '1. 标的池与大盘基准状态机',
+    items: [
+      { lead: '严格仅分析 A 股个股', body: '仅纳入 GP-A，自动排除 ETF、LOF、指数、B 股及港美股。' },
+      { lead: '板块自动匹配大盘基准', body: '沪深主板 → 上证指数，创业板 → 创业板指，科创板 → 科创50，北交所 → 北证50。' },
+      { lead: '三态环境', body: '指数站上 MA20 且 MA20 走平/向上为多头；跌破 MA20 且向下（或双破 MA20/MA60）为弱势；其余为震荡。' },
+    ],
+  },
+  {
+    title: '2. 严格 A 股 T+1 回测与摩擦成本',
+    items: [
+      { lead: '数据区间', body: '拉取近 360 根前复权日 K，前 65 根用于 MA60/布林带预热，近 1 年（最多 242 交易日）进入评估。' },
+      { lead: '真实交易约束', body: '严格遵守 T+1（买入当日不可卖）；涨停封死不买入；一字跌停自动顺延至打开日卖出。' },
+      { lead: '双边真实成本', body: '每笔平仓统一扣除 0.30% 综合成本（买/卖各万 2.5 佣金 + 卖出万 5 印花税 + 双边 0.20% 滑点）。' },
+    ],
+  },
+  {
+    title: '3. Walk-Forward 样本外验证与双轨置信度',
+    items: [
+      { lead: '样本切分', body: '保留完整 1 年（前 2/3 样本内、后 1/3 样本外）防幸存者偏差，并额外展示「当前趋势段 & 有效验证均线」作为趋势成色参考。' },
+      { lead: '高置信（双轨任一达标）', leadTone: 'up', body: '① 短打高胜率轨：≥6 笔、胜率 ≥60%、盈亏比 ≥1.2、期望 >0 且样本外 ≥2 笔（胜率 ≥50%、期望 >0）；② 趋势高盈亏比轨（均线波段 / 放量突破）：有效 ≥3 笔、胜率 ≥35%、均盈/均亏 ≥2.0、PF ≥1.8、期望 ≥+2.0% 且样本外为正。' },
+      { lead: '中置信（双轨任一达标）', leadTone: 'accent', body: '① 短打轨：≥4 笔、胜率 ≥55%、期望 >0 且样本外未恶化；② 趋势轨：有效 ≥2 笔、胜率 ≥28%、PF ≥1.35、期望 ≥+0.8% 且样本外 ≥0（在途大赚波段纳入样本外参考）。' },
+      { lead: '弱/不适用', body: '未达门槛时拒绝硬推买点，但已录入持仓的标的仍保留止损/风控卖出提示。' },
+    ],
+  },
+  {
+    title: '4. 盘中 2 秒实时融合与防闪烁',
+    items: [
+      { lead: '在途 K 线合成', body: '每次实时报价更新时与历史日 K 内存合成今日在途 K 线，结合 30 秒级同分钟量比实时判定。' },
+      { lead: '大盘冰点降级', body: '全市场上涨家数占比 <25% 时，买点自动降级为「临买观察」，避免逆大势硬买。' },
+      { lead: '分时 VWAP 防追高', body: '对候选买点抽检当日分时均价，现价高于分时均价 +3.5% 以上时降级提示「等待回踩」。' },
+      { lead: '防闪烁与持仓融合', body: '由观望切入强买/卖需连续 3 轮（约 6 秒）确认并带冷却期；录入持仓成本后，自定义止损/止盈与策略 ATR 风控共同生效（止损最高优先级）。' },
+    ],
+  },
+];
+
+export const STRATEGY_BENCHMARKS: ReadonlyArray<{ code: string; label: string }> = [
+  { code: 'sh000001', label: '上证' },
+  { code: 'sz399006', label: '创业板' },
+  { code: 'sh000688', label: '科创50' },
+  { code: 'bj899050', label: '北证50' },
+];
+
+export type StrategyFilterMode = 'all' | 'actionable' | 'buy' | 'high' | 'position';
+
+export const STRATEGY_FILTER_OPTIONS: ReadonlyArray<{ value: StrategyFilterMode; label: string }> = [
+  { value: 'all', label: '全部' },
+  { value: 'actionable', label: '买卖信号' },
+  { value: 'buy', label: '买点关注' },
+  { value: 'high', label: '高置信' },
+  { value: 'position', label: '持仓中' },
+];
+
+export function filterStrategyRows<
+  T extends { profile: StockStrategyProfile; signal?: LiveSignal | null; position?: StockPosition | null },
+>(rows: readonly T[], mode: StrategyFilterMode): T[] {
+  switch (mode) {
+    case 'actionable':
+      return rows.filter((r) => r.signal && isActionableSignal(r.signal.kind));
+    case 'buy':
+      return rows.filter((r) => r.signal?.kind === 'buy' || r.signal?.kind === 'watch_buy');
+    case 'high':
+      return rows.filter((r) => r.profile.confidence === 'high');
+    case 'position':
+      return rows.filter((r) => Boolean(r.position));
+    default:
+      return [...rows];
+  }
+}
+
+export function formatProfitFactor(v: number | null | undefined): string {
+  if (v == null || !Number.isFinite(v) || v < 0) return '--';
+  return v >= 99 ? '99+' : v.toFixed(2);
+}
+
+export function pctToneClass(v: number | null | undefined): 'up' | 'down' | 'flat' {
+  if (v == null || !Number.isFinite(v) || Math.abs(v) < 1e-6) return 'flat';
+  return v > 0 ? 'up' : 'down';
 }

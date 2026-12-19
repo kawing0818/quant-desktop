@@ -1,0 +1,406 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue';
+import { History } from '@lucide/vue';
+import type {
+  DailyBarItem,
+  DailyBarSelection,
+  LiveSignal,
+  MainOverlayType,
+  PeriodType,
+  StrategyTradeRecord,
+  SubIndicatorType,
+  VolumeCompareData,
+} from '@/types';
+import type { LiveKlineQuote } from '@/composables/useChart';
+import { useMinuteKUnavailable } from '@/composables/minutePeriod';
+import ChartSwitcher from './ChartSwitcher.vue';
+import SubIndicatorSwitcher from './SubIndicatorSwitcher.vue';
+import MainOverlaySwitcher from './MainOverlaySwitcher.vue';
+import MinuteSettingToggle from './MinuteSettingToggle.vue';
+import MinuteRefChips from './MinuteRefChips.vue';
+import MinuteChart, { type MinuteRefState } from './MinuteChart.vue';
+import KLineChart from './KLineChart.vue';
+
+const props = withDefaults(
+  defineProps<{
+    code: string;
+    market: string;
+    name?: string;
+    prevClose?: number;
+    /** 透传 undefined 时 MinuteChart 会内部自拉；传 null 表示外层正在加载。 */
+    volumeCompare?: VolumeCompareData | null;
+    liveQuote?: LiveKlineQuote | null;
+    strategyTrades?: StrategyTradeRecord[];
+    liveSignal?: LiveSignal | null;
+    positionCost?: number | null;
+    period?: PeriodType;
+    fixedPeriod?: PeriodType;
+    hideMinute?: boolean;
+    subIndicator?: SubIndicatorType;
+    mainOverlay?: MainOverlayType;
+    showSignals?: boolean;
+    signalButton?: 'full' | 'compact' | 'none';
+    signalToggleTitle?: string;
+    showDailyHint?: boolean;
+    showResetLatest?: boolean;
+    resetLatestActive?: boolean;
+    showHistoryBtn?: boolean;
+    hideInRangeCost?: boolean;
+    compact?: boolean;
+    swipeSafe?: boolean;
+    framed?: boolean;
+    chartTitle?: string;
+    allowMinuteFallback?: boolean;
+  }>(),
+  {
+    name: '',
+    prevClose: undefined,
+    volumeCompare: undefined,
+    liveQuote: null,
+    strategyTrades: () => [],
+    liveSignal: null,
+    positionCost: null,
+    period: 'minute',
+    fixedPeriod: undefined,
+    hideMinute: false,
+    subIndicator: 'VOL',
+    mainOverlay: 'MA',
+    showSignals: true,
+    signalButton: 'none',
+    signalToggleTitle: '在日 K 主图叠加近 1 年回测 B/S 买卖点及参考止损/目标线',
+    showDailyHint: false,
+    showResetLatest: false,
+    resetLatestActive: false,
+    showHistoryBtn: false,
+    hideInRangeCost: false,
+    compact: false,
+    swipeSafe: false,
+    framed: false,
+    chartTitle: undefined,
+    allowMinuteFallback: true,
+  },
+);
+
+const emit = defineEmits<{
+  'update:period': [value: PeriodType];
+  'update:subIndicator': [value: SubIndicatorType];
+  'update:mainOverlay': [value: MainOverlayType];
+  'update:showSignals': [value: boolean];
+  selectDay: [selection: DailyBarSelection];
+  hoverDay: [day: DailyBarItem | null];
+  resetLatest: [];
+}>();
+
+const effectivePeriod = computed(() => props.fixedPeriod ?? props.period);
+const isMinute = computed(() => effectivePeriod.value === 'minute');
+const isDaily = computed(() => effectivePeriod.value === 'daily');
+
+const minuteChartRef = ref<InstanceType<typeof MinuteChart> | null>(null);
+const klineChartRef = ref<InstanceType<typeof KLineChart> | null>(null);
+const minuteRefState = ref<MinuteRefState>({ nearbyMaItems: [], costDisplay: null });
+const hoveredDailyBar = ref<DailyBarItem | null>(null);
+
+// 受控 period 同步新浪不支持 1min 自动回落
+const periodMirror = ref<PeriodType>(effectivePeriod.value);
+watch(effectivePeriod, (v) => {
+  periodMirror.value = v;
+});
+watch(periodMirror, (v) => {
+  if (!props.fixedPeriod && v !== props.period) {
+    emit('update:period', v);
+  }
+});
+if (props.allowMinuteFallback) {
+  useMinuteKUnavailable(periodMirror);
+}
+
+watch(
+  () => [props.code, props.market] as const,
+  () => {
+    minuteRefState.value = { nearbyMaItems: [], costDisplay: null };
+    hoveredDailyBar.value = null;
+  },
+);
+
+watch(effectivePeriod, (p) => {
+  if (p !== 'daily') {
+    hoveredDailyBar.value = null;
+  }
+});
+
+const hoveredShortDate = computed(() => hoveredDailyBar.value?.date?.slice(5) ?? '');
+
+function handleHoverDay(day: DailyBarItem | null) {
+  hoveredDailyBar.value = day;
+  emit('hoverDay', day);
+}
+
+function selectDailyBar(date?: string) {
+  klineChartRef.value?.selectDailyBar(date);
+}
+
+function scrollToDate(entryDate: string, exitDate?: string) {
+  klineChartRef.value?.scrollToDate(entryDate, exitDate);
+}
+
+function scrollToLatest() {
+  klineChartRef.value?.scrollToLatest();
+}
+
+defineExpose({ selectDailyBar, scrollToDate, scrollToLatest });
+</script>
+
+<template>
+  <div class="detail-chart-pane" :class="{ compact, framed }">
+    <div class="dcp-toolbar" :data-swipe-ignore="swipeSafe ? '' : undefined">
+      <div class="dcp-toolbar-group">
+        <span v-if="fixedPeriod === 'minute'" class="dcp-pane-pill">分时</span>
+        <ChartSwitcher
+          v-else
+          :model-value="effectivePeriod"
+          :hide-minute="hideMinute"
+          :compact="compact"
+          @update:model-value="emit('update:period', $event)"
+        />
+
+        <template v-if="isMinute">
+          <MinuteSettingToggle kind="nearby-ma" :compact="compact" />
+          <MinuteSettingToggle kind="compare-avg5" :compact="compact" />
+        </template>
+        <MainOverlaySwitcher
+          v-else
+          :model-value="mainOverlay"
+          :compact="compact"
+          @update:model-value="emit('update:mainOverlay', $event)"
+        />
+      </div>
+
+      <MinuteRefChips
+        v-if="isMinute"
+        compact
+        :hide-in-range-cost="hideInRangeCost"
+        :nearby-ma-items="minuteRefState.nearbyMaItems"
+        :cost-display="minuteRefState.costDisplay"
+        @hover-ma="minuteChartRef?.setHoveredNearbyMa($event)"
+        @hover-cost="minuteChartRef?.setHoveredPositionCost($event)"
+      />
+      <div v-else class="dcp-toolbar-group">
+        <button
+          v-if="showResetLatest"
+          type="button"
+          class="dcp-toggle-btn"
+          :class="{ active: resetLatestActive }"
+          title="平滑复位 K 线视图到最新交易日"
+          @click="emit('resetLatest')"
+        >
+          回到最新
+        </button>
+
+        <button
+          v-if="isDaily && signalButton !== 'none'"
+          type="button"
+          class="dcp-toggle-btn"
+          :class="{ active: showSignals }"
+          :aria-pressed="showSignals"
+          :title="signalToggleTitle"
+          @click="emit('update:showSignals', !showSignals)"
+        >
+          {{ signalButton === 'compact' ? '买卖点' : '买卖点标注' }}
+        </button>
+
+        <button
+          v-if="isDaily && showHistoryBtn"
+          type="button"
+          class="dcp-hist-btn tabular-nums"
+          :disabled="!hoveredDailyBar"
+          title="查看该交易日历史分时图（也可双击K线）"
+          @click="selectDailyBar(hoveredDailyBar?.date)"
+        >
+          <History :size="12" aria-hidden="true" />
+          <span>{{ hoveredShortDate ? `${hoveredShortDate}分时` : '查分时' }}</span>
+        </button>
+
+        <span v-if="isDaily && showDailyHint" class="dcp-hint">双击K线看分时</span>
+
+        <SubIndicatorSwitcher
+          :model-value="subIndicator"
+          :compact="compact"
+          @update:model-value="emit('update:subIndicator', $event)"
+        />
+      </div>
+    </div>
+
+    <slot name="above-chart" />
+
+    <div
+      class="dcp-viewport"
+      :class="{ framed }"
+      :data-chart-pan="swipeSafe ? '' : undefined"
+      :title="chartTitle"
+    >
+      <MinuteChart
+        v-if="isMinute"
+        ref="minuteChartRef"
+        :code="code"
+        :market="market"
+        :name="name"
+        :prev-close="prevClose"
+        :volume-compare="volumeCompare"
+        :position-cost="positionCost"
+        hide-ref-bar
+        :hide-in-range-cost="hideInRangeCost"
+        @ref-state="minuteRefState = $event"
+      />
+      <KLineChart
+        v-else
+        ref="klineChartRef"
+        :code="code"
+        :market="market"
+        :name="name"
+        :period="effectivePeriod"
+        :sub-indicator="subIndicator"
+        :main-overlay="mainOverlay"
+        :live-quote="liveQuote"
+        :strategy-trades="strategyTrades"
+        :live-signal="liveSignal"
+        :position-cost="positionCost"
+        :show-signals="showSignals"
+        @select-day="emit('selectDay', $event)"
+        @hover-day="handleHoverDay"
+      />
+      <slot name="chart-overlay" />
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.detail-chart-pane {
+  --dcp-gap: 8px;
+  --dcp-btn-px: 8px;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcp-gap);
+}
+
+.detail-chart-pane.compact {
+  --dcp-gap: 6px;
+  --dcp-btn-px: 7px;
+}
+
+.dcp-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dcp-gap);
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+
+.dcp-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.dcp-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dcp-gap);
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.dcp-pane-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: var(--radius-md);
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  font-size: 11px;
+  font-weight: var(--font-weight-medium);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.dcp-toggle-btn {
+  height: 22px;
+  padding: 0 var(--dcp-btn-px);
+  border: 1px solid var(--color-border-1);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-family: var(--font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
+}
+
+.dcp-toggle-btn:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.dcp-toggle-btn.active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  font-weight: var(--font-weight-medium);
+}
+
+.dcp-hist-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius-sm);
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  font-size: 11px;
+  font-weight: 600;
+  font-family: var(--font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.dcp-hist-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.dcp-hint {
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.dcp-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.dcp-viewport.framed {
+  background: var(--color-surface-0);
+  border: 1px solid var(--color-border-0);
+  border-radius: var(--radius-md);
+  padding: 4px 6px 6px;
+  overflow: hidden;
+}
+
+@media (max-width: 1180px) {
+  .dcp-hint {
+    display: none;
+  }
+}
+</style>

@@ -1,5 +1,6 @@
 // src/utils/volumeCompare.ts
 import type { VolumeCompareData } from '@/types';
+import { formatCapitalDelta } from './format';
 
 const CST_OFFSET_MS = 8 * 3600 * 1000;
 
@@ -122,6 +123,62 @@ export function calcCompareAxisBounds(maxCumVol: number, maxRatio: number): {
   const cumMax = maxCumVol > 0 ? maxCumVol * 1.05 : 100;
   const ratioMax = Math.max(maxRatio > 0 ? maxRatio * 1.08 : 1.2, 1.2);
   return { cumMax, ratioMax };
+}
+
+export interface VolumeCompareBadge {
+  deltaText: string;
+  ratioValue: number | null;
+  ratioLabel: string;
+  compactText: string;
+  direction: 'up' | 'down' | '';
+  tooltip: string;
+}
+
+/** 统一格式化「今昨成交比」徽标与方向（StockSummary / IndexDetail / HistoricalMinuteDialog / MobileDetailDrawer 共用）。 */
+export function formatVolumeCompareBadge(
+  vc: VolumeCompareData | null | undefined,
+  options?: { compact?: boolean; includeArrow?: boolean; ratioPrefix?: string },
+): VolumeCompareBadge | null {
+  if (!vc) return null;
+  const deltaText = formatCapitalDelta(vc.latest_turnover_delta, { compact: options?.compact });
+  const ratio =
+    vc.latest_volume_ratio != null && Number.isFinite(vc.latest_volume_ratio)
+      ? vc.latest_volume_ratio
+      : null;
+  if (!deltaText && ratio == null) return null;
+
+  const direction: 'up' | 'down' | '' =
+    vc.latest_turnover_delta != null
+      ? vc.latest_turnover_delta > 0
+        ? 'up'
+        : vc.latest_turnover_delta < 0
+          ? 'down'
+          : ''
+      : ratio != null
+        ? ratio > 1
+          ? 'up'
+          : ratio < 1
+            ? 'down'
+            : ''
+        : '';
+
+  const arrow = options?.includeArrow && ratio != null ? (ratio > 1 ? ' ↑' : ratio < 1 ? ' ↓' : '') : '';
+  const ratioLabel = ratio != null ? `比 ${ratio.toFixed(2)}${arrow}` : '';
+  const ratioPrefix = options?.ratioPrefix ?? '量比';
+  const compactText = deltaText
+    ? `较昨 ${deltaText}`
+    : ratio != null
+      ? `${ratioPrefix} ${ratio.toFixed(2)}x`
+      : '';
+
+  return {
+    deltaText,
+    ratioValue: ratio,
+    ratioLabel,
+    compactText,
+    direction,
+    tooltip: `对比上一交易日 (${vc.prev_date}) 同一分钟累计成交`,
+  };
 }
 
 /**

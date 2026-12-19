@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   Activity,
   ArrowUpDown,
@@ -25,6 +25,7 @@ import {
   isActionableSignal,
   isEligibleAShare,
   matchesSignalAlertMode,
+  pctToneClass,
   sortItemsByPosition,
   sortItemsBySignal,
   summarizeGroupSignals,
@@ -47,11 +48,13 @@ import {
 } from '@/utils/tickerSort';
 import MarketOverviewStrip from '@/components/market/MarketOverviewStrip.vue';
 import TickerAlertBanner from '@/components/ticker/TickerAlertBanner.vue';
-import MobileDetailDrawer from './MobileDetailDrawer.vue';
-import MobileOverviewDrawer from './MobileOverviewDrawer.vue';
 import MobilePositionSheet, { type MobilePositionTarget } from './MobilePositionSheet.vue';
-import MobileStrategyDrawer from './MobileStrategyDrawer.vue';
+import MobileSheet from './MobileSheet.vue';
 import MobileTickerRow from './MobileTickerRow.vue';
+
+const MobileDetailDrawer = defineAsyncComponent(() => import('./MobileDetailDrawer.vue'));
+const MobileOverviewDrawer = defineAsyncComponent(() => import('./MobileOverviewDrawer.vue'));
+const MobileStrategyDrawer = defineAsyncComponent(() => import('./MobileStrategyDrawer.vue'));
 import type {
   MarketSession,
   MobileTickerFeed,
@@ -96,6 +99,14 @@ const selectedKey = ref<string | null>(null);
 const detailInitialPeriod = ref<PeriodType>('minute');
 const overviewDrawerOpen = ref(false);
 const strategyDrawerOpen = ref(false);
+// Latch mount flags on first open so klinecharts stays out of mobile's initial chunk
+// while preserving smooth slide-down transitions on subsequent closes.
+const detailMounted = ref(false);
+const overviewMounted = ref(false);
+const strategyMounted = ref(false);
+watch(selectedKey, (k) => { if (k) detailMounted.value = true; });
+watch(overviewDrawerOpen, (v) => { if (v) overviewMounted.value = true; });
+watch(strategyDrawerOpen, (v) => { if (v) strategyMounted.value = true; });
 const quickPositionTarget = ref<MobilePositionTarget | null>(null);
 const actionSheetKey = ref<string | null>(null);
 const clearingActionPosition = ref(false);
@@ -130,7 +141,7 @@ const actionSheetMeta = computed(() => {
   const pct = it.change_pct;
   const pctText =
     pct != null && Number.isFinite(pct) ? `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%` : '--';
-  const pctTone = pct == null || Math.abs(pct) < 1e-6 ? 'flat' : pct > 0 ? 'up' : 'down';
+  const pctTone = pctToneClass(pct);
   const cost = it.position?.cost_price;
   const pnl = calcPositionPnlPct(it.price, cost);
   return {
@@ -140,7 +151,7 @@ const actionSheetMeta = computed(() => {
     pctTone,
     costText: cost && cost > 0 ? cost.toFixed(precision) : null,
     pnlText: pnl !== null ? formatSignedPct(pnl, 1) : '',
-    pnlTone: pnl == null || Math.abs(pnl) < 1e-6 ? 'flat' : pnl > 0 ? 'up' : 'down',
+    pnlTone: pctToneClass(pnl),
   };
 });
 
@@ -818,10 +829,9 @@ async function handleAuthSubmit(): Promise<void> {
   }
 }
 
-async function handleLogout(): Promise<void> {
+function resetSessionState(options?: { clearFeed?: boolean }): void {
   stopPolling();
   clearTouchFreeze();
-  clearSparklineCache();
   resetMobileAlerts();
   selectedKey.value = null;
   overviewDrawerOpen.value = false;
@@ -829,11 +839,18 @@ async function handleLogout(): Promise<void> {
   quickPositionTarget.value = null;
   actionSheetKey.value = null;
   sortSheetOpen.value = false;
-  feed.value = null;
-  feedError.value = '';
-  lastUpdatedAt.value = null;
-  await mobileApi.logout();
+  if (options?.clearFeed) {
+    clearSparklineCache();
+    feed.value = null;
+    feedError.value = '';
+    lastUpdatedAt.value = null;
+  }
   authenticated.value = false;
+}
+
+async function handleLogout(): Promise<void> {
+  resetSessionState({ clearFeed: true });
+  await mobileApi.logout();
 }
 
 // ── Lifecycle ──
@@ -852,16 +869,7 @@ onMounted(() => {
   }
 
   unsubscribeAuthLost = mobileApi.onAuthLost(() => {
-    stopPolling();
-    clearTouchFreeze();
-    resetMobileAlerts();
-    selectedKey.value = null;
-    overviewDrawerOpen.value = false;
-    strategyDrawerOpen.value = false;
-    quickPositionTarget.value = null;
-    actionSheetKey.value = null;
-    sortSheetOpen.value = false;
-    authenticated.value = false;
+    resetSessionState();
     authError.value = '登录状态已过期，请重新登录';
   });
 
@@ -1022,7 +1030,7 @@ onBeforeUnmount(() => {
             :disabled="feedLoading"
             @click="handleManualRefresh"
           >
-            <RefreshCw :size="16" :class="{ spinning: feedLoading }" />
+            <RefreshCw :size="16" :class="{ 'is-spinning': feedLoading }" />
           </button>
 
           <button
@@ -1207,6 +1215,7 @@ onBeforeUnmount(() => {
       </footer>
 
       <MobileDetailDrawer
+        v-if="detailMounted"
         :item="selectedItem"
         :items="detailNavItems"
         :initial-period="detailInitialPeriod"
@@ -1216,6 +1225,7 @@ onBeforeUnmount(() => {
       />
 
       <MobileStrategyDrawer
+        v-if="strategyMounted"
         :open="strategyDrawerOpen"
         :items="feed?.items ?? []"
         @open-chart="openChartFromStrategy"
@@ -1224,6 +1234,7 @@ onBeforeUnmount(() => {
       />
 
       <MobileOverviewDrawer
+        v-if="overviewMounted"
         :open="overviewDrawerOpen"
         :initial-summary="feed?.overview ?? null"
         :top-n="settings.sector_top_n ?? 5"
@@ -1238,157 +1249,129 @@ onBeforeUnmount(() => {
       />
 
       <!-- 长按/右键快捷操作面板 -->
-      <Teleport to="body">
-        <Transition name="sheet-fade">
-          <div
-            v-if="actionSheetItem && actionSheetMeta"
-            class="quick-sheet-backdrop"
-            @click.self="closeQuickActionSheet"
-          >
-            <div class="quick-sheet" role="dialog" aria-modal="true" :aria-label="`${actionSheetItem.name} 快捷操作`">
-              <div class="quick-sheet-handle" aria-hidden="true" />
-              <div class="quick-sheet-head tabular-nums">
-                <div class="qs-title-row">
-                  <span class="qs-name">{{ actionSheetItem.name }}</span>
-                  <span class="qs-code">{{ actionSheetMeta.codeText }}</span>
-                </div>
-                <div class="qs-quote-row">
-                  <span class="qs-price" :class="actionSheetMeta.pctTone">{{ actionSheetMeta.priceText }}</span>
-                  <span class="qs-pct" :class="actionSheetMeta.pctTone">{{ actionSheetMeta.pctText }}</span>
-                  <span v-if="actionSheetMeta.costText" class="qs-pos-summary">
-                    成本 {{ actionSheetMeta.costText }}
-                    <span v-if="actionSheetMeta.pnlText" :class="actionSheetMeta.pnlTone">
-                      ({{ actionSheetMeta.pnlText }})
-                    </span>
-                  </span>
-                </div>
-              </div>
-
-              <div v-if="actionSheetError" class="qs-error" role="alert">
-                {{ actionSheetError }}
-              </div>
-
-              <div class="quick-sheet-actions">
-                <button
-                  v-if="actionSheetCanPosition"
-                  type="button"
-                  class="qs-btn is-primary"
-                  @click="openQuickPosition(actionSheetItem)"
-                >
-                  <Wallet :size="16" aria-hidden="true" />
-                  <span>{{ actionSheetItem.position ? '编辑持仓成本' : '设置持仓成本' }}</span>
-                </button>
-
-                <button
-                  v-if="actionSheetItem.position"
-                  type="button"
-                  class="qs-btn is-danger"
-                  :disabled="clearingActionPosition"
-                  @click="handleClearPositionFromSheet"
-                >
-                  <Trash2 :size="16" aria-hidden="true" />
-                  <span>{{ clearingActionPosition ? '清除中...' : '清除持仓' }}</span>
-                </button>
-
-                <button
-                  type="button"
-                  class="qs-btn"
-                  @click="openDetailFromSheet('minute')"
-                >
-                  <Activity :size="16" aria-hidden="true" />
-                  <span>查看分时图</span>
-                </button>
-
-                <button
-                  type="button"
-                  class="qs-btn"
-                  @click="openDetailFromSheet('daily')"
-                >
-                  <BarChart3 :size="16" aria-hidden="true" />
-                  <span>查看日 K 线</span>
-                </button>
-
-                <button
-                  v-if="actionSheetIsEligible"
-                  type="button"
-                  class="qs-btn"
-                  @click="openStrategyFromSheet"
-                >
-                  <TrendingUp :size="16" aria-hidden="true" />
-                  <span>查看波段策略</span>
-                </button>
-              </div>
-
-              <button
-                type="button"
-                class="qs-cancel"
-                :disabled="clearingActionPosition"
-                @click="closeQuickActionSheet"
-              >
-                取消
-              </button>
+      <MobileSheet
+        :open="Boolean(actionSheetItem && actionSheetMeta)"
+        :label="actionSheetItem ? `${actionSheetItem.name} 快捷操作` : '快捷操作'"
+        :z-index="360"
+        :closable="!clearingActionPosition"
+        @close="closeQuickActionSheet"
+      >
+        <template v-if="actionSheetItem && actionSheetMeta">
+          <div class="quick-sheet-head tabular-nums">
+            <div class="qs-title-row">
+              <span class="qs-name">{{ actionSheetItem.name }}</span>
+              <span class="qs-code">{{ actionSheetMeta.codeText }}</span>
+            </div>
+            <div class="qs-quote-row">
+              <span class="qs-price" :class="actionSheetMeta.pctTone">{{ actionSheetMeta.priceText }}</span>
+              <span class="qs-pct" :class="actionSheetMeta.pctTone">{{ actionSheetMeta.pctText }}</span>
+              <span v-if="actionSheetMeta.costText" class="qs-pos-summary">
+                成本 {{ actionSheetMeta.costText }}
+                <span v-if="actionSheetMeta.pnlText" :class="actionSheetMeta.pnlTone">
+                  ({{ actionSheetMeta.pnlText }})
+                </span>
+              </span>
             </div>
           </div>
-        </Transition>
-      </Teleport>
+
+          <div v-if="actionSheetError" class="qs-error" role="alert">
+            {{ actionSheetError }}
+          </div>
+
+          <div class="quick-sheet-actions">
+            <button
+              v-if="actionSheetCanPosition"
+              type="button"
+              class="qs-btn is-primary"
+              @click="openQuickPosition(actionSheetItem)"
+            >
+              <Wallet :size="16" aria-hidden="true" />
+              <span>{{ actionSheetItem.position ? '编辑持仓成本' : '设置持仓成本' }}</span>
+            </button>
+
+            <button
+              v-if="actionSheetItem.position"
+              type="button"
+              class="qs-btn is-danger"
+              :disabled="clearingActionPosition"
+              @click="handleClearPositionFromSheet"
+            >
+              <Trash2 :size="16" aria-hidden="true" />
+              <span>{{ clearingActionPosition ? '清除中...' : '清除持仓' }}</span>
+            </button>
+
+            <button type="button" class="qs-btn" @click="openDetailFromSheet('minute')">
+              <Activity :size="16" aria-hidden="true" />
+              <span>查看分时图</span>
+            </button>
+
+            <button type="button" class="qs-btn" @click="openDetailFromSheet('daily')">
+              <BarChart3 :size="16" aria-hidden="true" />
+              <span>查看日 K 线</span>
+            </button>
+
+            <button v-if="actionSheetIsEligible" type="button" class="qs-btn" @click="openStrategyFromSheet">
+              <TrendingUp :size="16" aria-hidden="true" />
+              <span>查看波段策略</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            class="qs-cancel"
+            :disabled="clearingActionPosition"
+            @click="closeQuickActionSheet"
+          >
+            取消
+          </button>
+        </template>
+      </MobileSheet>
 
       <!-- 排序方式底部面板 -->
-      <Teleport to="body">
-        <Transition name="sheet-fade">
-          <div
-            v-if="sortSheetOpen"
-            class="quick-sheet-backdrop"
-            @click.self="sortSheetOpen = false"
-          >
-            <div class="quick-sheet" role="dialog" aria-modal="true" aria-label="排序方式">
-              <div class="quick-sheet-handle" aria-hidden="true" />
-              <div class="quick-sheet-head">
-                <div class="qs-title-row">
-                  <span class="qs-name">排序方式</span>
-                </div>
-              </div>
-
-              <div class="quick-sheet-actions" role="radiogroup" aria-label="排序方式">
-                <button
-                  v-for="mode in TICKER_SORT_MODES"
-                  :key="mode"
-                  type="button"
-                  role="radio"
-                  class="qs-btn sort-option"
-                  :class="{
-                    'is-selected': sortMode === mode,
-                    'is-unavailable': !isTickerSortAvailable(mode, sortAvailability),
-                  }"
-                  :aria-checked="sortMode === mode"
-                  :disabled="!isTickerSortAvailable(mode, sortAvailability)"
-                  @click="selectSortMode(mode)"
-                >
-                  <span class="sort-option-text">
-                    <span class="sort-option-label">{{ TICKER_SORT_LABELS[mode].menu }}</span>
-                    <span v-if="sortUnavailableHint(mode)" class="sort-option-hint">
-                      {{ sortUnavailableHint(mode) }}
-                    </span>
-                  </span>
-                  <Check
-                    v-if="sortMode === mode"
-                    :size="16"
-                    class="sort-option-check"
-                    aria-hidden="true"
-                  />
-                </button>
-              </div>
-
-              <button
-                type="button"
-                class="qs-cancel"
-                @click="sortSheetOpen = false"
-              >
-                取消
-              </button>
-            </div>
+      <MobileSheet
+        :open="sortSheetOpen"
+        label="排序方式"
+        :z-index="360"
+        @close="sortSheetOpen = false"
+      >
+        <div class="quick-sheet-head">
+          <div class="qs-title-row">
+            <span class="qs-name">排序方式</span>
           </div>
-        </Transition>
-      </Teleport>
+        </div>
+
+        <div class="quick-sheet-actions" role="radiogroup" aria-label="排序方式">
+          <button
+            v-for="mode in TICKER_SORT_MODES"
+            :key="mode"
+            type="button"
+            role="radio"
+            class="qs-btn sort-option"
+            :class="{
+              'is-selected': sortMode === mode,
+              'is-unavailable': !isTickerSortAvailable(mode, sortAvailability),
+            }"
+            :aria-checked="sortMode === mode"
+            :disabled="!isTickerSortAvailable(mode, sortAvailability)"
+            @click="selectSortMode(mode)"
+          >
+            <span class="sort-option-text">
+              <span class="sort-option-label">{{ TICKER_SORT_LABELS[mode].menu }}</span>
+              <span v-if="sortUnavailableHint(mode)" class="sort-option-hint">
+                {{ sortUnavailableHint(mode) }}
+              </span>
+            </span>
+            <Check
+              v-if="sortMode === mode"
+              :size="16"
+              class="sort-option-check"
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+
+        <button type="button" class="qs-cancel" @click="sortSheetOpen = false">取消</button>
+      </MobileSheet>
     </template>
   </div>
 </template>
@@ -1916,46 +1899,6 @@ onBeforeUnmount(() => {
   color: var(--color-text-tertiary);
 }
 
-.spinning {
-  animation: spin 0.9s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-/* ── 长按快捷操作面板 ── */
-.quick-sheet-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 360;
-  background: rgba(0, 0, 0, 0.56);
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-}
-
-.quick-sheet {
-  background: var(--color-surface-1);
-  border-top: 1px solid var(--color-border-1);
-  border-radius: 16px 16px 0 0;
-  padding: 8px 14px calc(14px + env(safe-area-inset-bottom, 0px));
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  box-shadow: var(--shadow-md);
-}
-
-.quick-sheet-handle {
-  width: 36px;
-  height: 4px;
-  border-radius: 2px;
-  background: var(--color-border-1);
-  margin: 0 auto 2px;
-}
-
 .quick-sheet-head {
   display: flex;
   flex-direction: column;
@@ -2108,21 +2051,4 @@ onBeforeUnmount(() => {
 .up { color: var(--color-up); }
 .down { color: var(--color-down); }
 .flat { color: var(--color-text-secondary); }
-
-.sheet-fade-enter-active,
-.sheet-fade-leave-active {
-  transition: opacity 180ms ease;
-}
-.sheet-fade-enter-active .quick-sheet,
-.sheet-fade-leave-active .quick-sheet {
-  transition: transform 200ms ease;
-}
-.sheet-fade-enter-from,
-.sheet-fade-leave-to {
-  opacity: 0;
-}
-.sheet-fade-enter-from .quick-sheet,
-.sheet-fade-leave-to .quick-sheet {
-  transform: translateY(100%);
-}
 </style>

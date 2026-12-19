@@ -1,16 +1,10 @@
 <script setup lang="ts">
 // 行情条悬停详情浮窗（默认双图 1160×500：左日K + 右分时；支持顶部一键切换单图 560×420）。
-//
-// 顶部共享标题栏（名称/代码/实时现价/涨跌幅/单双图切换/关闭），主体按模式渲染：
-// - 双图：左栏默认日K并支持切周/月/分钟K与主副图指标，右栏固定当日分时（含每小时成交量与今昨对比）；
-// - 单图：沿用单图切页布局。
-// 窗口隐藏时卸载全部图表组件，彻底停掉轮询；再次从隐藏打开时重置周期，
-// 连续在多行间滑动时保留当前周期。
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { NConfigProvider, NMessageProvider, darkTheme, lightTheme } from 'naive-ui';
-import { Activity, Wallet, X } from '@lucide/vue';
+import { X } from '@lucide/vue';
 
 import type { PeriodType, SubIndicatorType, MainOverlayType, DailyBarSelection } from '@/types';
 import { useSettingsStore } from '@/stores/settings';
@@ -22,7 +16,6 @@ import {
   bestStrategyTrades,
   calcPositionPnlPct,
   formatDetailSignalStrip,
-  formatSignedPct,
   isEligibleAShare,
   supportsPosition,
 } from '@/utils/strategyFormat';
@@ -39,14 +32,9 @@ import {
 import MarketTag from '@/components/watchlist/MarketTag.vue';
 import MarketOverviewSummary from '@/components/market/MarketOverviewSummary.vue';
 import MarketOverviewSectors from '@/components/market/MarketOverviewSectors.vue';
-import ChartSwitcher from '@/components/detail/ChartSwitcher.vue';
-import MainOverlaySwitcher from '@/components/detail/MainOverlaySwitcher.vue';
-import SubIndicatorSwitcher from '@/components/detail/SubIndicatorSwitcher.vue';
-import MinuteMaToggle from '@/components/detail/MinuteMaToggle.vue';
-import CompareAvg5Toggle from '@/components/detail/CompareAvg5Toggle.vue';
-import MinuteChart, { type MinuteRefState } from '@/components/detail/MinuteChart.vue';
-import MinuteRefChips from '@/components/detail/MinuteRefChips.vue';
-import KLineChart from '@/components/detail/KLineChart.vue';
+import DetailChartPane from '@/components/detail/DetailChartPane.vue';
+import DetailSignalStrip from '@/components/detail/DetailSignalStrip.vue';
+import PositionPillButton from '@/components/detail/PositionPillButton.vue';
 import HistoricalMinuteDialog from '@/components/detail/HistoricalMinuteDialog.vue';
 
 interface TickerDetailTarget {
@@ -69,11 +57,8 @@ const isOverview = computed(() => target.value?.kind === 'overview');
 watch(
   () => visible.value && isOverview.value,
   (active) => {
-    if (active) {
-      void marketStore.startRefresh();
-    } else {
-      marketStore.stopRefresh();
-    }
+    if (active) void marketStore.startRefresh();
+    else marketStore.stopRefresh();
   },
   { immediate: true },
 );
@@ -84,15 +69,12 @@ const klinePeriod = ref<PeriodType>('daily');
 const activeSubIndicator = ref<SubIndicatorType>('VOL');
 const activeMainOverlay = ref<MainOverlayType>('MA');
 const showSignalMarkers = ref(true);
-const minuteChartRef = ref<InstanceType<typeof MinuteChart> | null>(null);
-const minuteRefState = ref<MinuteRefState>({ nearbyMaItems: [], costDisplay: null });
 const historicalSelection = ref<DailyBarSelection | null>(null);
 
 watch(
   () => [target.value?.code, target.value?.market, visible.value] as const,
   () => {
     historicalSelection.value = null;
-    minuteRefState.value = { nearbyMaItems: [], costDisplay: null };
   },
 );
 
@@ -125,10 +107,7 @@ const liveInfo = computed(() => {
       changePct: idx.change_pct,
       prevClose: idx.price - idx.change,
       precision: 2,
-      klineQuote: {
-        price: idx.price,
-        volume: idx.volume,
-      },
+      klineQuote: { price: idx.price, volume: idx.volume },
     };
   }
   const q = quoteStore.getQuote(t.code, t.market);
@@ -139,13 +118,7 @@ const liveInfo = computed(() => {
     changePct: q.change_pct,
     prevClose: q.price - q.change,
     precision: getQuotePrecision(t.code, q.price),
-    klineQuote: {
-      price: q.price,
-      open: q.open,
-      high: q.high,
-      low: q.low,
-      volume: q.volume,
-    },
+    klineQuote: { price: q.price, open: q.open, high: q.high, low: q.low, volume: q.volume },
   };
 });
 
@@ -223,13 +196,11 @@ watch(
   { immediate: true },
 );
 
-// 浮窗隐藏或展示市场概览时传空 code/market，停掉 15s 轮询
 const { data: volumeCompare } = useVolumeCompare({
   code: computed(() => (visible.value && target.value && target.value.kind !== 'overview' ? target.value.code : '')),
   market: computed(() => (visible.value && target.value && target.value.kind !== 'overview' ? target.value.market : '')),
 });
 
-// 单/双图切换改窗口尺寸时，窗口边缘可能瞬间移过鼠标；短窗口内忽略 mouseleave 防止误关
 let ignoreLeaveUntil = 0;
 let lastResizedDual: boolean | null = null;
 
@@ -259,9 +230,7 @@ function onMouseEnter() {
 }
 
 function onMouseLeave() {
-  if (Date.now() < ignoreLeaveUntil || historicalSelection.value !== null) {
-    return;
-  }
+  if (Date.now() < ignoreLeaveUntil || historicalSelection.value !== null) return;
   void invoke('schedule_hide_ticker_detail', { delayMs: 250 }).catch(() => {});
 }
 
@@ -307,8 +276,6 @@ onMounted(async () => {
       settings.activeDatasource = event.payload.datasource;
     });
 
-    // 主动拉取一次当前目标与可见状态：消除首次懒创建窗口时 Rust 先 emit、
-    // webview 后挂载导致的事件错过。
     const [initialTarget, initialVis] = await invoke<[TickerDetailTarget | null, boolean]>(
       'get_ticker_detail_target',
     );
@@ -350,13 +317,7 @@ onUnmounted(() => {
               variant="popover"
               estimated-label="预计成交"
             />
-
-            <button
-              type="button"
-              class="popover-close"
-              aria-label="关闭市场概览"
-              @click="closeNow"
-            >
+            <button type="button" class="popover-close" aria-label="关闭市场概览" @click="closeNow">
               <X :size="14" aria-hidden="true" />
             </button>
           </div>
@@ -391,27 +352,15 @@ onUnmounted(() => {
               <span class="q-pct">{{ isUp ? '+' : '' }}{{ liveInfo.changePct.toFixed(2) }}%</span>
             </div>
 
-            <button
+            <PositionPillButton
               v-if="canPosition"
-              type="button"
-              class="popover-pos-btn tabular-nums"
-              :class="{ 'has-pos': Boolean(hoverPosition) }"
+              density="compact"
+              :cost-price="hoverPosition?.cost_price"
+              :pnl-pct="hoverPositionPnlPct"
+              :precision="hoverPositionPrecision"
               :title="hoverPosition ? '点击编辑持仓成本' : '设置持仓成本（分时与K线将显示成本线）'"
               @click="openPositionDialog()"
-            >
-              <Wallet :size="11" aria-hidden="true" />
-              <template v-if="hoverPosition">
-                <span>成本 {{ hoverPosition.cost_price.toFixed(hoverPositionPrecision) }}</span>
-                <span
-                  v-if="hoverPositionPnlPct != null"
-                  class="popover-pos-pnl"
-                  :class="hoverPositionPnlPct >= 0 ? 'up' : 'down'"
-                >{{ formatSignedPct(hoverPositionPnlPct, 1) }}</span>
-              </template>
-              <template v-else>
-                <span>设持仓</span>
-              </template>
-            </button>
+            />
 
             <div class="layout-toggle" role="radiogroup" aria-label="浮窗布局切换">
               <button
@@ -438,206 +387,86 @@ onUnmounted(() => {
               </button>
             </div>
 
-            <button
-              type="button"
-              class="popover-close"
-              aria-label="关闭图表"
-              @click="closeNow"
-            >
+            <button type="button" class="popover-close" aria-label="关闭图表" @click="closeNow">
               <X :size="14" aria-hidden="true" />
             </button>
           </div>
         </header>
 
-        <!-- 实时策略信号依据条（仅 A 股个股，自动排除 ETF 与指数；去重顶栏持仓与复读理由） -->
-        <div
+        <DetailSignalStrip
           v-if="signalStrip"
-          class="popover-signal-strip tabular-nums"
-          :class="`sig-${signalStrip.tone}`"
-          :title="signalStrip.fullTitle"
-        >
-          <span class="ps-badge">{{ signalStrip.badge }}</span>
-          <span class="ps-meta">{{ signalStrip.meta }}</span>
-          <span v-if="signalStrip.reason" class="ps-reason">{{ signalStrip.reason }}</span>
-          <span v-else class="ps-spacer" aria-hidden="true" />
-          <span
-            v-if="signalStrip.positionPnlText || signalStrip.stopLossText || signalStrip.targetText"
-            class="ps-levels"
-          >
-            <span
-              v-if="signalStrip.positionPnlText"
-              :class="signalStrip.positionPnlTone"
-            >
-              持仓 {{ signalStrip.positionPnlText }}
-            </span>
-            <span v-if="signalStrip.stopLossText" class="ps-level">止损 {{ signalStrip.stopLossText }}</span>
-            <span v-if="signalStrip.targetText" class="ps-level">目标 {{ signalStrip.targetText }}</span>
-          </span>
-          <button
-            type="button"
-            class="ps-strategy-btn"
-            title="在主界面打开该股完整 1 年回测与策略详情"
-            @click="openStrategyInMain"
-          >
-            <Activity :size="11" aria-hidden="true" />
-            回测
-          </button>
-        </div>
+          density="compact"
+          :strip="signalStrip"
+          action-label="回测"
+          action-title="在主界面打开该股完整 1 年回测与策略详情"
+          action-icon="activity"
+          @action="openStrategyInMain"
+        />
 
         <!-- 双图并排模式：左K线（默认日K，可切周/月/分钟K）+ 右分时 -->
         <div v-if="isDualMode" class="popover-dual">
-          <section class="dual-pane">
-            <div class="pane-toolbar">
-              <div class="toolbar-group">
-                <ChartSwitcher v-model="klinePeriod" hide-minute compact />
-                <MainOverlaySwitcher v-model="activeMainOverlay" compact />
-              </div>
-              <div class="toolbar-group">
-                <button
-                  v-if="klinePeriod === 'daily' && hoverSignal"
-                  type="button"
-                  class="signal-toggle-btn"
-                  :class="{ active: showSignalMarkers }"
-                  :aria-pressed="showSignalMarkers"
-                  title="显示或隐藏日K买卖点及止损/目标参考线"
-                  @click="showSignalMarkers = !showSignalMarkers"
-                >
-                  买卖点
-                </button>
-                <SubIndicatorSwitcher v-model="activeSubIndicator" compact />
-              </div>
-            </div>
-            <div
-              class="popover-chart"
-              :title="klinePeriod === 'daily' ? '双击任意日K柱查看当日历史分时' : undefined"
-            >
-              <KLineChart
-                v-if="visible"
-                :code="target.code"
-                :market="target.market"
-                :name="target.name"
-                :period="klinePeriod"
-                :sub-indicator="activeSubIndicator"
-                :main-overlay="activeMainOverlay"
-                :live-quote="liveInfo?.klineQuote ?? null"
-                :strategy-trades="bestStrategyTrades(hoverProfile)"
-                :live-signal="hoverSignal"
-                :position-cost="hoverPositionCost"
-                :show-signals="Boolean(hoverSignal) && showSignalMarkers"
-                @select-day="historicalSelection = $event"
-              />
-            </div>
-          </section>
+          <DetailChartPane
+            v-if="visible"
+            v-model:period="klinePeriod"
+            v-model:sub-indicator="activeSubIndicator"
+            v-model:main-overlay="activeMainOverlay"
+            v-model:show-signals="showSignalMarkers"
+            :code="target.code"
+            :market="target.market"
+            :name="target.name"
+            :live-quote="liveInfo?.klineQuote ?? null"
+            :strategy-trades="bestStrategyTrades(hoverProfile)"
+            :live-signal="hoverSignal"
+            :position-cost="hoverPositionCost"
+            hide-minute
+            compact
+            :signal-button="hoverSignal ? 'compact' : 'none'"
+            signal-toggle-title="显示或隐藏日K买卖点及止损/目标参考线"
+            :chart-title="klinePeriod === 'daily' ? '双击任意日K柱查看当日历史分时' : undefined"
+            :allow-minute-fallback="false"
+            @select-day="historicalSelection = $event"
+          />
 
           <div class="dual-divider" aria-hidden="true" />
 
-          <section class="dual-pane">
-            <div class="pane-toolbar">
-              <div class="toolbar-group">
-                <span class="pane-pill">分时</span>
-                <MinuteMaToggle compact />
-                <CompareAvg5Toggle compact />
-              </div>
-              <MinuteRefChips
-                compact
-                hide-in-range-cost
-                :nearby-ma-items="minuteRefState.nearbyMaItems"
-                :cost-display="minuteRefState.costDisplay"
-                @hover-ma="minuteChartRef?.setHoveredNearbyMa($event)"
-                @hover-cost="minuteChartRef?.setHoveredPositionCost($event)"
-              />
-            </div>
-            <div class="popover-chart">
-              <MinuteChart
-                v-if="visible"
-                ref="minuteChartRef"
-                :code="target.code"
-                :market="target.market"
-                :name="target.name"
-                :prev-close="liveInfo?.prevClose"
-                :volume-compare="volumeCompare"
-                :position-cost="hoverPositionCost"
-                hide-ref-bar
-                hide-in-range-cost
-                @ref-state="minuteRefState = $event"
-              />
-            </div>
-          </section>
+          <DetailChartPane
+            v-if="visible"
+            fixed-period="minute"
+            :code="target.code"
+            :market="target.market"
+            :name="target.name"
+            :prev-close="liveInfo?.prevClose"
+            :volume-compare="volumeCompare"
+            :position-cost="hoverPositionCost"
+            compact
+            hide-in-range-cost
+            :allow-minute-fallback="false"
+          />
         </div>
 
         <!-- 单图模式：经典单页签切换 -->
-        <div v-else class="popover-single">
-          <div class="popover-toolbar">
-            <div class="toolbar-group">
-              <ChartSwitcher v-model="singlePeriod" />
-              <template v-if="singlePeriod === 'minute'">
-                <MinuteMaToggle />
-                <CompareAvg5Toggle />
-              </template>
-              <MainOverlaySwitcher
-                v-else
-                v-model="activeMainOverlay"
-              />
-            </div>
-            <MinuteRefChips
-              v-if="singlePeriod === 'minute'"
-              compact
-              hide-in-range-cost
-              :nearby-ma-items="minuteRefState.nearbyMaItems"
-              :cost-display="minuteRefState.costDisplay"
-              @hover-ma="minuteChartRef?.setHoveredNearbyMa($event)"
-              @hover-cost="minuteChartRef?.setHoveredPositionCost($event)"
-            />
-            <div v-if="singlePeriod !== 'minute'" class="toolbar-group">
-              <button
-                v-if="singlePeriod === 'daily' && hoverSignal"
-                type="button"
-                class="signal-toggle-btn"
-                :class="{ active: showSignalMarkers }"
-                :aria-pressed="showSignalMarkers"
-                title="显示或隐藏日K买卖点及止损/目标参考线"
-                @click="showSignalMarkers = !showSignalMarkers"
-              >
-                买卖点
-              </button>
-              <SubIndicatorSwitcher v-model="activeSubIndicator" />
-            </div>
-          </div>
-
-          <div
-            class="popover-chart"
-            :title="singlePeriod === 'daily' ? '双击任意日K柱查看当日历史分时' : undefined"
-          >
-            <MinuteChart
-              v-if="visible && singlePeriod === 'minute'"
-              ref="minuteChartRef"
-              :code="target.code"
-              :market="target.market"
-              :name="target.name"
-              :prev-close="liveInfo?.prevClose"
-              :volume-compare="volumeCompare"
-              :position-cost="hoverPositionCost"
-              hide-ref-bar
-              hide-in-range-cost
-              @ref-state="minuteRefState = $event"
-            />
-            <KLineChart
-              v-else-if="visible"
-              :code="target.code"
-              :market="target.market"
-              :name="target.name"
-              :period="singlePeriod"
-              :sub-indicator="activeSubIndicator"
-              :main-overlay="activeMainOverlay"
-              :live-quote="liveInfo?.klineQuote ?? null"
-              :strategy-trades="bestStrategyTrades(hoverProfile)"
-              :live-signal="hoverSignal"
-              :position-cost="hoverPositionCost"
-              :show-signals="Boolean(hoverSignal) && showSignalMarkers"
-              @select-day="historicalSelection = $event"
-            />
-          </div>
-        </div>
+        <DetailChartPane
+          v-else-if="visible"
+          v-model:period="singlePeriod"
+          v-model:sub-indicator="activeSubIndicator"
+          v-model:main-overlay="activeMainOverlay"
+          v-model:show-signals="showSignalMarkers"
+          :code="target.code"
+          :market="target.market"
+          :name="target.name"
+          :prev-close="liveInfo?.prevClose"
+          :volume-compare="volumeCompare"
+          :live-quote="liveInfo?.klineQuote ?? null"
+          :strategy-trades="bestStrategyTrades(hoverProfile)"
+          :live-signal="hoverSignal"
+          :position-cost="hoverPositionCost"
+          :signal-button="hoverSignal ? 'compact' : 'none'"
+          signal-toggle-title="显示或隐藏日K买卖点及止损/目标参考线"
+          hide-in-range-cost
+          :chart-title="singlePeriod === 'daily' ? '双击任意日K柱查看当日历史分时' : undefined"
+          :allow-minute-fallback="false"
+          @select-day="historicalSelection = $event"
+        />
 
         <HistoricalMinuteDialog
           :visible="historicalSelection !== null"
@@ -737,46 +566,6 @@ onUnmounted(() => {
 .up { color: var(--color-up); }
 .down { color: var(--color-down); }
 
-.popover-pos-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 7px;
-  border: 1px solid var(--color-border-1);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-size: 11px;
-  font-family: var(--font-sans);
-  cursor: pointer;
-  white-space: nowrap;
-  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
-}
-
-.popover-pos-btn:hover {
-  border-color: var(--color-cost-line);
-  color: var(--color-cost-line);
-  background: color-mix(in srgb, var(--color-cost-line) 12%, transparent);
-}
-
-.popover-pos-btn.has-pos {
-  border-color: color-mix(in srgb, var(--color-cost-line) 42%, transparent);
-  background: color-mix(in srgb, var(--color-cost-line) 10%, transparent);
-  color: var(--color-text-primary);
-  font-family: var(--font-mono);
-}
-
-.popover-pos-btn.has-pos svg {
-  color: var(--color-cost-line);
-}
-
-.popover-pos-pnl {
-  font-weight: var(--font-weight-semibold);
-}
-.popover-pos-pnl.up { color: var(--color-up); }
-.popover-pos-pnl.down { color: var(--color-down); }
-
 .layout-toggle {
   display: inline-flex;
   gap: 2px;
@@ -799,10 +588,7 @@ onUnmounted(() => {
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.layout-btn:hover {
-  color: var(--color-text-secondary);
-}
-
+.layout-btn:hover { color: var(--color-text-secondary); }
 .layout-btn.active {
   background: var(--color-accent-dim);
   color: var(--color-accent);
@@ -836,92 +622,12 @@ onUnmounted(() => {
   gap: 10px;
 }
 
-.dual-pane {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
 .dual-divider {
   width: 1px;
   background: var(--color-border-0);
   flex-shrink: 0;
 }
 
-.popover-single {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.popover-toolbar,
-.pane-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.toolbar-group {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.signal-toggle-btn {
-  height: 22px;
-  padding: 0 7px;
-  border: 1px solid var(--color-border-1);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-size: 11px;
-  font-family: var(--font-sans);
-  cursor: pointer;
-  white-space: nowrap;
-  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
-}
-
-.signal-toggle-btn:hover {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
-}
-
-.signal-toggle-btn.active {
-  border-color: var(--color-accent);
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
-  font-weight: var(--font-weight-medium);
-}
-
-.pane-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 8px;
-  border-radius: var(--radius-md);
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
-  font-size: 11px;
-  font-weight: var(--font-weight-medium);
-  line-height: 1.4;
-  white-space: nowrap;
-}
-
-.popover-chart {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-/* ── 市场概览浮窗 ── */
 .overview-popover-header {
   padding-bottom: 6px;
   border-bottom: 1px solid var(--color-border-0);
@@ -935,96 +641,5 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-}
-
-/* ── 实时策略信号依据条 ── */
-.popover-signal-strip {
-  --sig-color: var(--color-text-secondary);
-  --sig-bg: var(--color-surface-2);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 8px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--color-border-0);
-  background: var(--color-surface-0);
-  font-size: 11px;
-  line-height: 1.3;
-  flex-shrink: 0;
-  overflow: hidden;
-}
-.popover-signal-strip.sig-buy {
-  --sig-color: var(--color-up);
-  --sig-bg: var(--color-up-bg);
-}
-.popover-signal-strip.sig-watch {
-  --sig-color: var(--color-warning);
-  --sig-bg: var(--color-warning-bg);
-}
-.popover-signal-strip.sig-sell,
-.popover-signal-strip.sig-stop {
-  --sig-color: var(--color-down);
-  --sig-bg: var(--color-down-bg);
-}
-.popover-signal-strip.sig-hold {
-  --sig-color: var(--color-accent);
-  --sig-bg: var(--color-accent-dim);
-}
-.ps-badge {
-  flex-shrink: 0;
-  padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  background: var(--sig-bg);
-  color: var(--sig-color);
-  font-weight: var(--font-weight-semibold);
-}
-.ps-meta {
-  flex-shrink: 0;
-  color: var(--color-text-secondary);
-}
-.ps-reason {
-  flex: 1;
-  min-width: 0;
-  color: var(--color-text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.ps-spacer {
-  flex: 1;
-  min-width: 0;
-}
-.ps-levels {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-family: var(--font-mono);
-  color: var(--color-text-secondary);
-}
-.ps-level {
-  white-space: nowrap;
-}
-.ps-strategy-btn {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 20px;
-  padding: 0 7px;
-  border: 1px solid var(--color-border-1);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-size: 10.5px;
-  font-family: var(--font-sans);
-  cursor: pointer;
-  white-space: nowrap;
-  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
-}
-.ps-strategy-btn:hover {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
 }
 </style>

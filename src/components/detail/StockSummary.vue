@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { Quote, VolumeCompareData } from '@/types';
-import { formatCapitalDelta, formatPrice, formatVolume } from '@/utils/format';
+import { formatPrice, formatVolume } from '@/utils/format';
+import { formatVolumeCompareBadge } from '@/utils/volumeCompare';
 
 const props = defineProps<{
   quote: Quote;
@@ -20,37 +21,9 @@ const items = computed(() => [
   },
 ]);
 
-const compareInfo = computed(() => {
-  const vc = props.volumeCompare;
-  if (!vc) return null;
-  const deltaText = formatCapitalDelta(vc.latest_turnover_delta);
-  const ratio = vc.latest_volume_ratio;
-  if (!deltaText && ratio == null) return null;
-  const deltaDirection =
-    vc.latest_turnover_delta != null
-      ? vc.latest_turnover_delta > 0
-        ? 'up'
-        : vc.latest_turnover_delta < 0
-          ? 'down'
-          : ''
-      : ratio != null
-        ? ratio > 1
-          ? 'up'
-          : ratio < 1
-            ? 'down'
-            : ''
-        : '';
-  const ratioText =
-    ratio != null && Number.isFinite(ratio)
-      ? `比 ${ratio.toFixed(2)}${ratio > 1 ? ' ↑' : ratio < 1 ? ' ↓' : ''}`
-      : '';
-  return {
-    deltaText,
-    ratioText,
-    direction: deltaDirection,
-    tooltip: `对比上一交易日 (${vc.prev_date}) 同一分钟累计成交`,
-  };
-});
+const compareInfo = computed(() =>
+  formatVolumeCompareBadge(props.volumeCompare, { includeArrow: true }),
+);
 </script>
 
 <template>
@@ -66,11 +39,11 @@ const compareInfo = computed(() => {
           {{ compareInfo.deltaText }}
         </span>
         <span
-          v-if="compareInfo.ratioText"
+          v-if="compareInfo.ratioLabel"
           class="compare-ratio"
           :class="!compareInfo.deltaText ? compareInfo.direction : ''"
         >
-          {{ compareInfo.ratioText }}
+          {{ compareInfo.ratioLabel }}
         </span>
       </span>
     </div>

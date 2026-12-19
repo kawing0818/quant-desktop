@@ -10,16 +10,15 @@ import type {
 } from '@/types';
 import {
   cnCategory,
-  formatCapitalDelta,
   formatCode,
   formatIndexCode,
   formatPrice,
   formatVolume,
   getQuotePrecision,
 } from '@/utils/format';
+import { formatVolumeCompareBadge } from '@/utils/volumeCompare';
 import MinuteChart from './MinuteChart.vue';
-import MinuteMaToggle from './MinuteMaToggle.vue';
-import CompareAvg5Toggle from './CompareAvg5Toggle.vue';
+import MinuteSettingToggle from './MinuteSettingToggle.vue';
 
 const props = defineProps<{
   visible: boolean;
@@ -173,33 +172,9 @@ const priorTradingDates = computed<string[]>(() => {
     .reverse();
 });
 
-const compareBadge = computed(() => {
-  const vc = data.value?.volume_compare;
-  if (!vc) return null;
-  const deltaText = formatCapitalDelta(vc.latest_turnover_delta, { compact: true });
-  const ratio = vc.latest_volume_ratio;
-  if (!deltaText && ratio == null) return null;
-  const text = deltaText ? `较昨 ${deltaText}` : `量比 ${ratio!.toFixed(2)}x`;
-  const dir =
-    vc.latest_turnover_delta != null
-      ? vc.latest_turnover_delta > 0
-        ? 'up'
-        : vc.latest_turnover_delta < 0
-          ? 'down'
-          : ''
-      : ratio != null
-        ? ratio > 1
-          ? 'up'
-          : ratio < 1
-            ? 'down'
-            : ''
-        : '';
-  return {
-    text,
-    dir,
-    ratioText: ratio != null ? `${ratio.toFixed(2)}x` : '',
-  };
-});
+const compareBadge = computed(() =>
+  formatVolumeCompareBadge(data.value?.volume_compare, { compact: true, ratioPrefix: '量比' }),
+);
 
 async function fetchHistoricalIntraday() {
   const day = currentDay.value;
@@ -413,13 +388,13 @@ onUnmounted(() => {
             <span
               v-if="compareBadge"
               class="hist-compare-badge"
-              :class="compareBadge.dir"
-              :title="compareBadge.ratioText ? `当日全天量比 ${compareBadge.ratioText}` : '较前一日全天成交差'"
+              :class="compareBadge.direction"
+              :title="compareBadge.ratioValue != null ? `当日全天量比 ${compareBadge.ratioValue.toFixed(2)}x` : '较前一日全天成交差'"
             >
-              {{ compareBadge.text }}
+              {{ compareBadge.compactText }}
             </span>
-            <MinuteMaToggle compact />
-            <CompareAvg5Toggle v-if="data?.volume_compare" compact />
+            <MinuteSettingToggle kind="nearby-ma" compact />
+            <MinuteSettingToggle v-if="data?.volume_compare" kind="compare-avg5" compact />
           </div>
         </div>
 

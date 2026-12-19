@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { MainOverlayType } from '@/types';
+import TabOverflowSwitcher, { type SwitcherOption } from './TabOverflowSwitcher.vue';
 
 defineProps<{
   modelValue: MainOverlayType;
@@ -10,63 +11,18 @@ const emit = defineEmits<{
   'update:modelValue': [value: MainOverlayType];
 }>();
 
-const overlays: { key: MainOverlayType; label: string }[] = [
+const OVERLAYS: readonly SwitcherOption[] = [
   { key: 'MA', label: '均线' },
   { key: 'BOLL', label: 'BOLL' },
 ];
 </script>
 
 <template>
-  <div class="main-overlay-switcher" :class="{ compact }" role="tablist" aria-label="主图叠加指标切换">
-    <button
-      v-for="tab in overlays"
-      :key="tab.key"
-      role="tab"
-      :aria-selected="modelValue === tab.key"
-      class="switcher-tab"
-      :class="{ active: modelValue === tab.key }"
-      @click="emit('update:modelValue', tab.key)"
-    >
-      {{ tab.label }}
-    </button>
-  </div>
+  <TabOverflowSwitcher
+    :model-value="modelValue"
+    :tabs="OVERLAYS"
+    :compact="compact"
+    label="主图叠加指标切换"
+    @update:model-value="emit('update:modelValue', $event as MainOverlayType)"
+  />
 </template>
-
-<style scoped>
-.main-overlay-switcher {
-  display: flex;
-  gap: 2px;
-  padding: 2px;
-  border-radius: var(--radius-md);
-  background: var(--color-surface-2);
-}
-
-.switcher-tab {
-  padding: 3px 12px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
-  font-family: var(--font-sans);
-  cursor: pointer;
-  transition: all var(--transition-fast);
-  line-height: 1.4;
-  white-space: nowrap;
-}
-
-.main-overlay-switcher.compact .switcher-tab {
-  padding: 2px 7px;
-  font-size: 11px;
-}
-
-.switcher-tab:hover {
-  color: var(--color-text-secondary);
-}
-
-.switcher-tab.active {
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
-  font-weight: var(--font-weight-medium);
-}
-</style>

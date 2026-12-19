@@ -25,6 +25,7 @@ import { DAILY_MA_PERIODS, formatMaDistance, isIndexSymbol } from '@/utils/nearb
 import {
   formatTickerPositionDisplay,
   formatTickerSignal,
+  pctToneClass,
   supportsPosition,
 } from '@/utils/strategyFormat';
 import TickerSubRows, { type TickerMaRowData } from '@/components/ticker/TickerSubRows.vue';
@@ -76,11 +77,7 @@ const priceText = computed(() =>
   formatPrice(props.item.price, '--', precision.value),
 );
 
-const pctClass = computed(() => {
-  const pct = props.item.change_pct;
-  if (pct == null || Math.abs(pct) < 1e-6) return 'flat';
-  return pct > 0 ? 'up' : 'down';
-});
+const pctClass = computed(() => pctToneClass(props.item.change_pct));
 
 const pctText = computed(() => {
   const pct = props.item.change_pct;

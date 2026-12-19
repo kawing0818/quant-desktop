@@ -8,18 +8,23 @@ import { useQuoteStore } from '@/stores/quote';
 import { useWatchlistStore } from '@/stores/watchlist';
 import { useSettingsStore } from '@/stores/settings';
 import { useEscapeKey } from '@/composables/useEscapeKey';
-import { useMinuteKUnavailable } from '@/composables/minutePeriod';
 import type { OpenStrategyTarget } from '@/utils/keys';
 import { cnCategory, formatCode, formatPrice, getQuotePrecision } from '@/utils/format';
 import {
+  STRATEGY_BENCHMARKS,
+  STRATEGY_FILTER_OPTIONS,
   compareStrategyTableRows,
   confidenceLabel,
   defaultStrategyTableSortDir,
   exitReasonLabel,
+  filterStrategyRows,
+  formatProfitFactor,
   formatSignedPct,
   isActionableSignal,
+  pctToneClass,
   regimeLabel,
   signalTone,
+  type StrategyFilterMode,
   type StrategyTableSortDir,
   type StrategyTableSortInput,
   type StrategyTableSortKey,
@@ -27,14 +32,8 @@ import {
 import MarketTag from '@/components/watchlist/MarketTag.vue';
 import PositionDialog, { type PositionDialogTarget } from '@/components/watchlist/PositionDialog.vue';
 import StrategyGuideDialog from './StrategyGuideDialog.vue';
-import ChartSwitcher from '@/components/detail/ChartSwitcher.vue';
-import MainOverlaySwitcher from '@/components/detail/MainOverlaySwitcher.vue';
-import SubIndicatorSwitcher from '@/components/detail/SubIndicatorSwitcher.vue';
-import MinuteMaToggle from '@/components/detail/MinuteMaToggle.vue';
-import CompareAvg5Toggle from '@/components/detail/CompareAvg5Toggle.vue';
-import MinuteChart, { type MinuteRefState } from '@/components/detail/MinuteChart.vue';
-import MinuteRefChips from '@/components/detail/MinuteRefChips.vue';
-import KLineChart from '@/components/detail/KLineChart.vue';
+import StrategyComparisonTable from './StrategyComparisonTable.vue';
+import DetailChartPane from '@/components/detail/DetailChartPane.vue';
 import HistoricalMinuteDialog from '@/components/detail/HistoricalMinuteDialog.vue';
 
 const props = defineProps<{
@@ -51,7 +50,7 @@ const watchlistStore = useWatchlistStore();
 const settingsStore = useSettingsStore();
 const message = useMessage();
 
-type FilterMode = 'all' | 'actionable' | 'buy' | 'high' | 'position';
+const filterMode = ref<StrategyFilterMode>('all');
 
 interface SortHeader {
   align: 'left' | 'right';
@@ -80,7 +79,6 @@ const TABLE_HEADERS: SortHeader[] = [
   { align: 'right', parts: [{ key: 'position_pnl', label: '持仓盈亏' }] },
 ];
 
-const filterMode = ref<FilterMode>('all');
 const groupFilterId = ref<number>(0);
 const sortKey = ref<StrategyTableSortKey>('signal');
 const sortDir = ref<StrategyTableSortDir>('desc');
@@ -98,11 +96,7 @@ const activeSubIndicator = ref<SubIndicatorType>('VOL');
 const showSignalMarkers = ref(true);
 const historicalSelection = ref<DailyBarSelection | null>(null);
 const focusedTradeDate = ref<string | null>(null);
-const klineChartRef = ref<InstanceType<typeof KLineChart> | null>(null);
-const minuteChartRef = ref<InstanceType<typeof MinuteChart> | null>(null);
-const minuteRefState = ref<MinuteRefState>({ nearbyMaItems: [], costDisplay: null });
-
-useMinuteKUnavailable(activePeriod);
+const chartPaneRef = ref<InstanceType<typeof DetailChartPane> | null>(null);
 
 useEscapeKey(() => {
   if (!showPositionDialog.value && !showGuideDialog.value && historicalSelection.value === null) {
@@ -138,19 +132,12 @@ watch(
   },
 );
 
-const BENCHMARK_LABELS: Record<string, string> = {
-  sh000001: '上证',
-  sz399006: '创业板',
-  sh000688: '科创50',
-  bj899050: '北证50',
-};
-
 const benchmarkList = computed(() => {
   const map = strategyStore.overview?.benchmark_regimes ?? {};
-  return Object.entries(BENCHMARK_LABELS).map(([code, name]) => ({
-    code,
-    name,
-    regime: map[code] ?? 'neutral',
+  return STRATEGY_BENCHMARKS.map((bm) => ({
+    code: bm.code,
+    name: bm.label,
+    regime: map[bm.code] ?? 'neutral',
   }));
 });
 
@@ -246,29 +233,23 @@ const stats = computed(() => {
 });
 
 const filteredRows = computed(() => {
-  let list = rows.value;
-  switch (filterMode.value) {
-    case 'actionable':
-      list = list.filter((r) => r.signal && isActionableSignal(r.signal.kind));
-      break;
-    case 'buy':
-      list = list.filter((r) => r.signal?.kind === 'buy' || r.signal?.kind === 'watch_buy');
-      break;
-    case 'high':
-      list = list.filter((r) => r.profile.confidence === 'high');
-      break;
-    case 'position':
-      list = list.filter((r) => Boolean(r.position));
-      break;
-  }
-
-  const sorted = [...list];
+  const sorted = filterStrategyRows(rows.value, filterMode.value);
   const key = sortKey.value;
   const dir = sortDir.value;
   const recent = recentAlertKeys.value;
   sorted.sort((a, b) => compareStrategyTableRows(toSortInput(a, recent), toSortInput(b, recent), key, dir));
   return sorted;
 });
+
+function filterCount(mode: StrategyFilterMode): number {
+  switch (mode) {
+    case 'actionable': return stats.value.actionable;
+    case 'buy': return stats.value.buy + stats.value.watchBuy;
+    case 'high': return stats.value.high;
+    case 'position': return stats.value.positions;
+    default: return rows.value.length;
+  }
+}
 
 function toSortInput(
   row: (typeof allRows.value)[number],
@@ -335,7 +316,7 @@ const selectedRow = computed(() => {
   return allRows.value.find((r) => r.key === selectedKey.value) ?? null;
 });
 
-/** 当前在下方查看的策略（默认首选策略，点击「3 套策略对比」任意行可切换查看非首选策略的历史模拟与日 K 标注）。 */
+/** 当前在下方查看的策略（默认首选策略，点击「4 套策略对比」任意行可切换查看非首选策略的历史模拟与日 K 标注）。 */
 const activeStrategyEval = computed(() => {
   const profile = selectedRow.value?.profile;
   if (!profile) return null;
@@ -375,36 +356,29 @@ function selectStockRow(key: string) {
   detailOpen.value = true;
 }
 
-async function focusTradeOnChart(t: StrategyTradeRecord) {
-  focusedTradeDate.value = t.entry_date;
-  showSignalMarkers.value = true;
+async function runAfterDailyReady(entryDate: string, action: () => void) {
+  focusedTradeDate.value = entryDate;
   if (activePeriod.value !== 'daily') {
     activePeriod.value = 'daily';
     await nextTick();
-    setTimeout(() => {
-      klineChartRef.value?.scrollToDate(t.entry_date, t.exit_date);
-    }, 280);
+    setTimeout(action, 280);
   } else {
-    klineChartRef.value?.scrollToDate(t.entry_date, t.exit_date);
+    action();
   }
 }
 
-async function openTradeEntryMinute(t: StrategyTradeRecord) {
-  focusedTradeDate.value = t.entry_date;
-  if (activePeriod.value !== 'daily') {
-    activePeriod.value = 'daily';
-    await nextTick();
-    setTimeout(() => {
-      klineChartRef.value?.selectDailyBar(t.entry_date);
-    }, 280);
-  } else {
-    klineChartRef.value?.selectDailyBar(t.entry_date);
-  }
+function focusTradeOnChart(t: StrategyTradeRecord) {
+  showSignalMarkers.value = true;
+  void runAfterDailyReady(t.entry_date, () => chartPaneRef.value?.scrollToDate(t.entry_date, t.exit_date));
+}
+
+function openTradeEntryMinute(t: StrategyTradeRecord) {
+  void runAfterDailyReady(t.entry_date, () => chartPaneRef.value?.selectDailyBar(t.entry_date));
 }
 
 function resetChartToLatest() {
   focusedTradeDate.value = null;
-  klineChartRef.value?.scrollToLatest();
+  chartPaneRef.value?.scrollToLatest();
 }
 
 async function handleRefreshAll() {
@@ -430,12 +404,6 @@ async function handleRefreshSingle() {
 function openPositionEditor(code: string, market: string, name: string) {
   positionTarget.value = { code, market, name };
   showPositionDialog.value = true;
-}
-
-function formatRatio(v: number): string {
-  if (!Number.isFinite(v)) return '--';
-  if (v >= 99) return '99+';
-  return v.toFixed(2);
 }
 
 function regimeClass(r: string): string {
@@ -467,7 +435,7 @@ function regimeClass(r: string): string {
         <button
           type="button"
           class="sp-guide-btn"
-          title="查看 3 套策略入场/止损/止盈规则、样本外置信度与盘中风控逻辑"
+          title="查看 4 套波段策略入场/止损/止盈规则、样本外置信度与盘中风控逻辑"
           @click="showGuideDialog = true"
         >
           <BookOpen :size="13" aria-hidden="true" />
@@ -479,7 +447,7 @@ function regimeClass(r: string): string {
           :disabled="strategyStore.analyzing"
           @click="handleRefreshAll"
         >
-          <RefreshCw :size="13" :class="{ spin: strategyStore.analyzing }" aria-hidden="true" />
+          <RefreshCw :size="13" :class="{ 'is-spinning': strategyStore.analyzing }" aria-hidden="true" />
           {{ strategyStore.analyzing ? '分析中…' : '重新分析 1 年数据' }}
         </button>
       </div>
@@ -531,44 +499,14 @@ function regimeClass(r: string): string {
           aria-label="按自选分组筛选"
         />
         <button
+          v-for="opt in STRATEGY_FILTER_OPTIONS"
+          :key="opt.value"
           type="button"
           class="filter-chip"
-          :class="{ active: filterMode === 'all' }"
-          @click="filterMode = 'all'"
+          :class="{ active: filterMode === opt.value }"
+          @click="filterMode = opt.value"
         >
-          全部 ({{ rows.length }})
-        </button>
-        <button
-          type="button"
-          class="filter-chip"
-          :class="{ active: filterMode === 'actionable' }"
-          @click="filterMode = 'actionable'"
-        >
-          买卖信号 ({{ stats.actionable }})
-        </button>
-        <button
-          type="button"
-          class="filter-chip"
-          :class="{ active: filterMode === 'buy' }"
-          @click="filterMode = 'buy'"
-        >
-          买点关注 ({{ stats.buy + stats.watchBuy }})
-        </button>
-        <button
-          type="button"
-          class="filter-chip"
-          :class="{ active: filterMode === 'high' }"
-          @click="filterMode = 'high'"
-        >
-          高置信模型 ({{ stats.high }})
-        </button>
-        <button
-          type="button"
-          class="filter-chip"
-          :class="{ active: filterMode === 'position' }"
-          @click="filterMode = 'position'"
-        >
-          已录持仓 ({{ stats.positions }})
+          {{ opt.label }} ({{ filterCount(opt.value) }})
         </button>
       </div>
 
@@ -688,9 +626,9 @@ function regimeClass(r: string): string {
               {{ r.profile.oos_trade_count > 0 ? `${r.profile.oos_win_rate.toFixed(1)}%` : '--' }}
             </td>
             <td class="num">
-              {{ r.profile.trade_count > 0 ? formatRatio(r.profile.profit_factor) : '--' }}
+              {{ r.profile.trade_count > 0 ? formatProfitFactor(r.profile.profit_factor) : '--' }}
             </td>
-            <td class="num" :class="r.profile.expectancy_pct > 0 ? 'up' : r.profile.expectancy_pct < 0 ? 'down' : ''">
+            <td class="num" :class="r.profile.trade_count > 0 ? pctToneClass(r.profile.expectancy_pct) : ''">
               {{ r.profile.trade_count > 0 ? formatSignedPct(r.profile.expectancy_pct, 2) : '--' }}
             </td>
             <td class="num down">
@@ -768,7 +706,7 @@ function regimeClass(r: string): string {
       </div>
 
       <div class="drawer-body">
-        <!-- 左列：实时信号依据 + 3 策略对比 + 历史逐笔交易明细 -->
+        <!-- 左列：实时信号依据 + 4 套策略对比 + 历史逐笔交易明细 -->
         <div class="drawer-left">
           <div v-if="selectedRow.signal" class="live-card tabular-nums">
             <p class="live-reason">{{ selectedRow.signal.reason }}</p>
@@ -834,56 +772,13 @@ function regimeClass(r: string): string {
             <h2 class="sub-title">
               {{ selectedRow.profile.all_strategies.length }} 套策略对比（点击切换查看模拟 · 近 {{ selectedRow.profile.bar_count }} 根日 K）
             </h2>
-            <table class="mini-table tabular-nums">
-              <thead>
-                <tr>
-                  <th>策略</th>
-                  <th class="num">笔数</th>
-                  <th class="num">1年胜率</th>
-                  <th class="num">样本外</th>
-                  <th class="num">盈亏比</th>
-                  <th class="num">期望</th>
-                  <th class="num">累计</th>
-                  <th class="num">回撤</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="cand in selectedRow.profile.all_strategies"
-                  :key="cand.strategy"
-                  class="strategy-row"
-                  :class="{ viewing: cand.strategy === activeStrategyEval?.strategy }"
-                  title="点击切换查看该策略的逐笔模拟交易及日 K 买卖点"
-                  @click="selectStrategyToInspect(cand.strategy)"
-                >
-                  <td>
-                    {{ cand.strategy_name }}
-                    <span v-if="cand.strategy === selectedRow.profile.best_strategy" class="best-tag">首选</span>
-                    <span
-                      v-else-if="cand.strategy === activeStrategyEval?.strategy"
-                      class="viewing-tag"
-                    >
-                      查看中
-                    </span>
-                  </td>
-                  <td class="num">{{ cand.trade_count }}</td>
-                  <td class="num">{{ cand.trade_count > 0 ? `${cand.win_rate.toFixed(1)}%` : '--' }}</td>
-                  <td class="num">
-                    {{ cand.oos_trade_count > 0 ? `${cand.oos_win_rate.toFixed(0)}% (${cand.oos_trade_count})` : '--' }}
-                  </td>
-                  <td class="num">{{ cand.trade_count > 0 ? formatRatio(cand.profit_factor) : '--' }}</td>
-                  <td class="num" :class="cand.expectancy_pct > 0 ? 'up' : cand.expectancy_pct < 0 ? 'down' : ''">
-                    {{ cand.trade_count > 0 ? formatSignedPct(cand.expectancy_pct, 1) : '--' }}
-                  </td>
-                  <td class="num" :class="cand.total_return_pct > 0 ? 'up' : cand.total_return_pct < 0 ? 'down' : ''">
-                    {{ cand.trade_count > 0 ? formatSignedPct(cand.total_return_pct, 1) : '--' }}
-                  </td>
-                  <td class="num down">
-                    {{ cand.max_drawdown_pct > 0 ? `-${cand.max_drawdown_pct.toFixed(1)}%` : '0%' }}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+            <StrategyComparisonTable
+              :strategies="selectedRow.profile.all_strategies"
+              :best-strategy="selectedRow.profile.best_strategy"
+              :active-strategy="activeStrategyEval?.strategy ?? null"
+              density="desktop"
+              @select="selectStrategyToInspect"
+            />
           </div>
 
           <div class="sub-section trades-section">
@@ -945,82 +840,30 @@ function regimeClass(r: string): string {
         </div>
 
         <!-- 右列：宽屏交互式日 K / 分时大图表 -->
-        <div class="drawer-right">
-          <div class="chart-toolbar">
-            <div class="chart-toolbar-group">
-              <ChartSwitcher v-model="activePeriod" />
-              <template v-if="activePeriod === 'minute'">
-                <MinuteMaToggle />
-                <CompareAvg5Toggle />
-              </template>
-              <MainOverlaySwitcher v-else v-model="activeMainOverlay" />
-            </div>
-            <MinuteRefChips
-              v-if="activePeriod === 'minute'"
-              compact
-              hide-in-range-cost
-              :nearby-ma-items="minuteRefState.nearbyMaItems"
-              :cost-display="minuteRefState.costDisplay"
-              @hover-ma="minuteChartRef?.setHoveredNearbyMa($event)"
-              @hover-cost="minuteChartRef?.setHoveredPositionCost($event)"
-            />
-            <div v-else class="chart-toolbar-group">
-              <button
-                type="button"
-                class="signal-overlay-toggle"
-                :class="{ active: focusedTradeDate !== null }"
-                title="平滑复位 K 线视图到最新交易日"
-                @click="resetChartToLatest"
-              >
-                回到最新
-              </button>
-              <button
-                v-if="activePeriod === 'daily'"
-                type="button"
-                class="signal-overlay-toggle"
-                :class="{ active: showSignalMarkers }"
-                :aria-pressed="showSignalMarkers"
-                title="在日 K 主图叠加近 1 年历史 B/S 买卖点及参考止损/目标线（持仓成本线在各周期常驻）"
-                @click="showSignalMarkers = !showSignalMarkers"
-              >
-                买卖点标注
-              </button>
-              <span v-if="activePeriod === 'daily'" class="kline-hint">双击K线看分时</span>
-              <SubIndicatorSwitcher v-model="activeSubIndicator" />
-            </div>
-          </div>
-
-          <div class="drawer-chart-wrap">
-            <MinuteChart
-              v-if="activePeriod === 'minute'"
-              ref="minuteChartRef"
-              :code="selectedRow.profile.code"
-              :market="selectedRow.profile.market"
-              :name="selectedRow.name"
-              :prev-close="selectedRow.quote ? selectedRow.quote.price - selectedRow.quote.change : undefined"
-              :position-cost="selectedRow.position?.cost_price ?? null"
-              hide-ref-bar
-              hide-in-range-cost
-              @ref-state="minuteRefState = $event"
-            />
-            <KLineChart
-              v-else
-              ref="klineChartRef"
-              :code="selectedRow.profile.code"
-              :market="selectedRow.profile.market"
-              :name="selectedRow.name"
-              :period="activePeriod"
-              :sub-indicator="activeSubIndicator"
-              :main-overlay="activeMainOverlay"
-              :live-quote="selectedRow.quote ? { price: selectedRow.quote.price, open: selectedRow.quote.open, high: selectedRow.quote.high, low: selectedRow.quote.low, volume: selectedRow.quote.volume } : null"
-              :strategy-trades="activeStrategyEval?.trades ?? []"
-              :live-signal="isViewingBestStrategy ? selectedRow.signal : null"
-              :position-cost="selectedRow.position?.cost_price ?? null"
-              :show-signals="showSignalMarkers"
-              @select-day="historicalSelection = $event"
-            />
-          </div>
-        </div>
+        <DetailChartPane
+          ref="chartPaneRef"
+          v-model:period="activePeriod"
+          v-model:sub-indicator="activeSubIndicator"
+          v-model:main-overlay="activeMainOverlay"
+          v-model:show-signals="showSignalMarkers"
+          :code="selectedRow.profile.code"
+          :market="selectedRow.profile.market"
+          :name="selectedRow.name"
+          :prev-close="selectedRow.quote ? selectedRow.quote.price - selectedRow.quote.change : undefined"
+          :live-quote="selectedRow.quote ? { price: selectedRow.quote.price, open: selectedRow.quote.open, high: selectedRow.quote.high, low: selectedRow.quote.low, volume: selectedRow.quote.volume } : null"
+          :strategy-trades="activeStrategyEval?.trades ?? []"
+          :live-signal="isViewingBestStrategy ? selectedRow.signal : null"
+          :position-cost="selectedRow.position?.cost_price ?? null"
+          signal-button="full"
+          signal-toggle-title="在日 K 主图叠加近 1 年历史 B/S 买卖点及参考止损/目标线（持仓成本线在各周期常驻）"
+          show-daily-hint
+          show-reset-latest
+          :reset-latest-active="focusedTradeDate !== null"
+          hide-in-range-cost
+          framed
+          @select-day="historicalSelection = $event"
+          @reset-latest="resetChartToLatest"
+        />
       </div>
     </section>
 
@@ -1155,13 +998,6 @@ function regimeClass(r: string): string {
 .sp-refresh-btn:disabled {
   opacity: 0.6;
   cursor: not-allowed;
-}
-.spin {
-  animation: sp-spin 1s linear infinite;
-}
-@keyframes sp-spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
 }
 
 /* ── 单行摘要 + 大盘状态条 ── */
@@ -1720,19 +1556,6 @@ function regimeClass(r: string): string {
 .back-best-link:hover {
   text-decoration: underline;
 }
-.mini-table tbody tr.strategy-row {
-  cursor: pointer;
-  transition: background var(--transition-fast);
-}
-.mini-table tbody tr.strategy-row:hover td {
-  background: var(--color-surface-1);
-}
-.mini-table tbody tr.strategy-row.viewing td {
-  background: var(--color-accent-dim);
-}
-.mini-table tbody tr.strategy-row.viewing td:first-child {
-  box-shadow: inset 2px 0 0 var(--color-accent);
-}
 .mini-table tbody tr.trade-row {
   cursor: pointer;
   transition: background var(--transition-fast);
@@ -1742,22 +1565,6 @@ function regimeClass(r: string): string {
 }
 .mini-table tbody tr.trade-row.focused td {
   background: var(--color-accent-dim);
-}
-.best-tag {
-  margin-left: 4px;
-  padding: 0 4px;
-  border-radius: 3px;
-  background: var(--color-accent);
-  color: #fff;
-  font-size: 9.5px;
-}
-.viewing-tag {
-  margin-left: 4px;
-  padding: 0 4px;
-  border-radius: 3px;
-  border: 1px solid var(--color-accent);
-  color: var(--color-accent);
-  font-size: 9.5px;
 }
 .oos-tag {
   padding: 0 4px;
@@ -1781,67 +1588,6 @@ function regimeClass(r: string): string {
   border: 1px dashed var(--color-border-0);
   border-radius: var(--radius-sm);
   background: var(--color-surface-0);
-}
-
-/* 右列：宽屏图表区 */
-.drawer-right {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.chart-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-shrink: 0;
-}
-.chart-toolbar-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.kline-hint {
-  font-size: 11px;
-  color: var(--color-text-tertiary);
-  white-space: nowrap;
-  user-select: none;
-}
-.signal-overlay-toggle {
-  height: 22px;
-  padding: 0 8px;
-  border: 1px solid var(--color-border-1);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-size: 11px;
-  font-family: var(--font-sans);
-  cursor: pointer;
-  white-space: nowrap;
-  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
-}
-.signal-overlay-toggle:hover {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
-}
-.signal-overlay-toggle.active {
-  border-color: var(--color-accent);
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
-  font-weight: var(--font-weight-medium);
-}
-.drawer-chart-wrap {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--color-border-0);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-0);
-  padding: 4px 6px 6px;
 }
 
 .up { color: var(--color-up); }

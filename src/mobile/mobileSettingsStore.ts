@@ -4,7 +4,7 @@
  *
  * Exposes the exact subset of reactive properties and toggles consumed by desktop chart
  * composables (`useChartCore`, `useChart`, `useMinuteChart`) and toolbar controls
- * (`MinuteMaToggle`, `CompareAvg5Toggle`) with zero Pinia / Tauri overhead.
+ * (`MinuteSettingToggle`) with zero Pinia / Tauri overhead.
  */
 import { reactive } from 'vue';
 

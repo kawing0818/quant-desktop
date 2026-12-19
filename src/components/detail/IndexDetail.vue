@@ -1,19 +1,12 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
 import type { IndexQuote, PeriodType, SubIndicatorType, MainOverlayType, DailyBarSelection } from '@/types';
-import { formatCapitalDelta, formatPrice, formatVolume, formatIndexCode } from '@/utils/format';
-import { useMinuteKUnavailable } from '@/composables/minutePeriod';
+import { formatPrice, formatVolume, formatIndexCode } from '@/utils/format';
+import { formatVolumeCompareBadge } from '@/utils/volumeCompare';
 import { useEscapeKey } from '@/composables/useEscapeKey';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
-import MinuteChart, { type MinuteRefState } from './MinuteChart.vue';
-import MinuteRefChips from './MinuteRefChips.vue';
-import KLineChart from './KLineChart.vue';
+import DetailChartPane from './DetailChartPane.vue';
 import HistoricalMinuteDialog from './HistoricalMinuteDialog.vue';
-import ChartSwitcher from './ChartSwitcher.vue';
-import SubIndicatorSwitcher from './SubIndicatorSwitcher.vue';
-import MainOverlaySwitcher from './MainOverlaySwitcher.vue';
-import MinuteMaToggle from './MinuteMaToggle.vue';
-import CompareAvg5Toggle from './CompareAvg5Toggle.vue';
 
 const props = defineProps<{
   index: IndexQuote;
@@ -29,16 +22,10 @@ const activePeriod = ref<PeriodType>('minute');
 const activeSubIndicator = ref<SubIndicatorType>('VOL');
 const activeMainOverlay = ref<MainOverlayType>('MA');
 const historicalSelection = ref<DailyBarSelection | null>(null);
-const minuteChartRef = ref<InstanceType<typeof MinuteChart> | null>(null);
-const minuteRefState = ref<MinuteRefState>({ nearbyMaItems: [], costDisplay: null });
 
 watch(() => props.index.code, () => {
   historicalSelection.value = null;
-  minuteRefState.value = { nearbyMaItems: [], costDisplay: null };
 });
-
-// 新浪数据源不支持 1 分钟：若正在查看 1 分钟时切到新浪，自动回落到 5 分钟。
-useMinuteKUnavailable(activePeriod);
 
 // Esc 关闭详情（面板挂载期间才监听）
 useEscapeKey(() => emit('close'));
@@ -51,26 +38,10 @@ const { data: volumeCompare } = useVolumeCompare({
 // 指数摘要卡片（有今昨对比数据时扩展为 6 列，新增「较昨同期」放量/缩量资金卡片）
 const statCards = computed(() => {
   const cards: Array<{ label: string; value: string; sub?: string; up: boolean | undefined; title?: string }> = [
-    {
-      label: '最新价',
-      value: formatPrice(props.index.price),
-      up: isUp.value,
-    },
-    {
-      label: '涨跌额',
-      value: `${isUp.value ? '+' : ''}${formatPrice(props.index.change)}`,
-      up: isUp.value,
-    },
-    {
-      label: '涨跌幅',
-      value: `${isUp.value ? '+' : ''}${props.index.change_pct.toFixed(2)}%`,
-      up: isUp.value,
-    },
-    {
-      label: '成交量',
-      value: formatVolume(props.index.volume),
-      up: undefined,
-    },
+    { label: '最新价', value: formatPrice(props.index.price), up: isUp.value },
+    { label: '涨跌额', value: `${isUp.value ? '+' : ''}${formatPrice(props.index.change)}`, up: isUp.value },
+    { label: '涨跌幅', value: `${isUp.value ? '+' : ''}${props.index.change_pct.toFixed(2)}%`, up: isUp.value },
+    { label: '成交量', value: formatVolume(props.index.volume), up: undefined },
     {
       label: '成交额',
       value: props.index.turnover >= 100000000
@@ -80,34 +51,15 @@ const statCards = computed(() => {
     },
   ];
 
-  const vc = volumeCompare.value;
-  if (vc) {
-    const deltaText = formatCapitalDelta(vc.latest_turnover_delta);
-    const ratio = vc.latest_volume_ratio;
-    if (deltaText || ratio != null) {
-      const ratioSub = ratio != null && Number.isFinite(ratio) ? `比 ${ratio.toFixed(2)}` : undefined;
-      const dir =
-        vc.latest_turnover_delta != null
-          ? vc.latest_turnover_delta > 0
-            ? true
-            : vc.latest_turnover_delta < 0
-              ? false
-              : undefined
-          : ratio != null
-            ? ratio > 1
-              ? true
-              : ratio < 1
-                ? false
-                : undefined
-            : undefined;
-      cards.push({
-        label: '较昨同期',
-        value: deltaText || (ratio != null ? `${ratio.toFixed(2)}x` : '--'),
-        sub: deltaText ? ratioSub : undefined,
-        up: dir,
-        title: `对比上一交易日 (${vc.prev_date}) 同一分钟累计成交`,
-      });
-    }
+  const badge = formatVolumeCompareBadge(volumeCompare.value);
+  if (badge) {
+    cards.push({
+      label: '较昨同期',
+      value: badge.deltaText || (badge.ratioValue != null ? `${badge.ratioValue.toFixed(2)}x` : '--'),
+      sub: badge.deltaText && badge.ratioLabel ? badge.ratioLabel : undefined,
+      up: badge.direction === 'up' ? true : badge.direction === 'down' ? false : undefined,
+      title: badge.tooltip,
+    });
   }
   return cards;
 });
@@ -124,82 +76,38 @@ const statCards = computed(() => {
     </div>
 
     <div class="detail-body">
-      <!-- 摘要卡片网格 -->
       <div class="summary-grid" :class="{ 'cols-6': statCards.length === 6 }">
         <div
           v-for="card in statCards"
           :key="card.label"
           class="summary-card"
-          :class="{
-            'card-up': card.up === true,
-            'card-down': card.up === false,
-          }"
+          :class="{ 'card-up': card.up === true, 'card-down': card.up === false }"
           :title="card.title"
         >
           <span class="card-label">{{ card.label }}</span>
           <span class="card-value-row">
-            <span
-              class="card-value tabular-nums"
-              :class="{
-                'up': card.up === true,
-                'down': card.up === false,
-              }"
-            >{{ card.value }}</span>
+            <span class="card-value tabular-nums" :class="{ up: card.up === true, down: card.up === false }">
+              {{ card.value }}
+            </span>
             <span v-if="card.sub" class="card-sub tabular-nums">{{ card.sub }}</span>
           </span>
         </div>
       </div>
 
-      <!-- 全宽图表 -->
-      <div class="chart-section">
-        <div class="chart-toolbar">
-          <div class="chart-toolbar-group">
-            <ChartSwitcher v-model="activePeriod" />
-            <template v-if="activePeriod === 'minute'">
-              <MinuteMaToggle />
-              <CompareAvg5Toggle />
-            </template>
-            <MainOverlaySwitcher
-              v-else
-              v-model="activeMainOverlay"
-            />
-          </div>
-          <MinuteRefChips
-            v-if="activePeriod === 'minute'"
-            compact
-            :nearby-ma-items="minuteRefState.nearbyMaItems"
-            :cost-display="minuteRefState.costDisplay"
-            @hover-ma="minuteChartRef?.setHoveredNearbyMa($event)"
-            @hover-cost="minuteChartRef?.setHoveredPositionCost($event)"
-          />
-          <div v-else class="chart-toolbar-group">
-            <span v-if="activePeriod === 'daily'" class="kline-hint">双击K线看分时</span>
-            <SubIndicatorSwitcher v-model="activeSubIndicator" />
-          </div>
-        </div>
-        <MinuteChart
-          v-if="activePeriod === 'minute'"
-          ref="minuteChartRef"
-          :code="index.code"
-          market="CN"
-          :name="index.name"
-          :prev-close="index.price - index.change"
-          :volume-compare="volumeCompare"
-          hide-ref-bar
-          @ref-state="minuteRefState = $event"
-        />
-        <KLineChart
-          v-else
-          :code="index.code"
-          market="CN"
-          :name="index.name"
-          :period="activePeriod"
-          :sub-indicator="activeSubIndicator"
-          :main-overlay="activeMainOverlay"
-          :live-quote="{ price: index.price, volume: index.volume }"
-          @select-day="historicalSelection = $event"
-        />
-      </div>
+      <DetailChartPane
+        v-model:period="activePeriod"
+        v-model:sub-indicator="activeSubIndicator"
+        v-model:main-overlay="activeMainOverlay"
+        :code="index.code"
+        market="CN"
+        :name="index.name"
+        :prev-close="index.price - index.change"
+        :volume-compare="volumeCompare"
+        :live-quote="{ price: index.price, volume: index.volume }"
+        :show-signals="false"
+        show-daily-hint
+        @select-day="historicalSelection = $event"
+      />
     </div>
 
     <HistoricalMinuteDialog
@@ -223,9 +131,6 @@ const statCards = computed(() => {
   border-top: 1px solid var(--color-border, rgba(255,255,255,0.08));
   background: var(--color-surface-1);
   padding: 12px 16px;
-  /* 确定高度（而不是 max-height）才能让图表 flex 到剩余空间。上限同时受两条约束：
-     560px 是桌面上的舒适高度，100vh - 160px 保证小视口下不压到状态栏。
-     内容极短时由 overflow-y 兜底滚动，图表本身不再溢出。 */
   height: min(560px, calc(100vh - 160px));
   display: flex;
   flex-direction: column;
@@ -278,7 +183,6 @@ const statCards = computed(() => {
   gap: 12px;
 }
 
-/* 摘要卡片网格 */
 .summary-grid {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
@@ -315,12 +219,8 @@ const statCards = computed(() => {
   transition: background var(--transition-fast);
 }
 
-.summary-card.card-up {
-  background: var(--color-up-bg);
-}
-.summary-card.card-down {
-  background: var(--color-down-bg);
-}
+.summary-card.card-up { background: var(--color-up-bg); }
+.summary-card.card-down { background: var(--color-down-bg); }
 
 .card-label {
   font-size: 10px;
@@ -338,36 +238,6 @@ const statCards = computed(() => {
 .card-value.up { color: var(--color-up); }
 .card-value.down { color: var(--color-down); }
 
-.chart-section {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.chart-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-  flex-shrink: 0;
-}
-
-.chart-toolbar-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.kline-hint {
-  font-size: 11px;
-  color: var(--color-text-tertiary);
-  white-space: nowrap;
-  user-select: none;
-}
-
-/* 矮视口收紧留白，摘要卡与标题各让出几像素给图表 */
 @media (max-height: 820px) {
   .index-detail {
     padding: 8px 16px 10px;
