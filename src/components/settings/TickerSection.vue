@@ -21,17 +21,23 @@ import {
   type TickerSignalMode,
 } from '@/utils/prefs';
 import SparklinePreview from './SparklinePreview.vue';
+import MarketOverviewStrip from '@/components/market/MarketOverviewStrip.vue';
+import TickerAlertBanner from '@/components/ticker/TickerAlertBanner.vue';
+import TickerItemRow from '@/components/ticker/TickerItemRow.vue';
+import type { TickerMaRowData } from '@/components/ticker/TickerSubRows.vue';
+import type { MarketSummary } from '@/types';
+import type { TickerSignalDisplay } from '@/utils/strategyFormat';
 import {
   DAILY_MA_PERIODS,
   evaluateMaProximity,
+  formatMaDistance,
   type DailyMaLevel,
-  type MaProximityInfo,
 } from '@/utils/nearbyMa';
 import SettingsRow from './SettingsRow.vue';
 import SegmentedControl from './SegmentedControl.vue';
 import HotkeyInput from './HotkeyInput.vue';
 import { NSwitch } from 'naive-ui';
-import { CircleAlert, X, Zap } from '@lucide/vue';
+import { CircleAlert, Zap } from '@lucide/vue';
 
 const settings = useSettingsStore();
 
@@ -216,14 +222,18 @@ function commitCustomItems() {
   if (clamped !== settings.tickerItemsPerPage) void settings.setTickerItemsPerPage(clamped);
 }
 
-interface PreviewSignal {
-  badge: string;
-  meta: string;
-  rightText: string;
-  tone: 'buy' | 'watch' | 'sell' | 'neutral';
-  strong: boolean;
+interface PreviewSignal extends TickerSignalDisplay {
   actionable: boolean;
 }
+
+const PREVIEW_OVERVIEW_SUMMARY: MarketSummary = {
+  turnover: 1.67e12,
+  turnover_delta: 2455e8,
+  estimated_turnover: 2.15e12,
+  up: 4558,
+  flat: 106,
+  down: 722,
+};
 
 interface PreviewRow {
   name: string;
@@ -251,7 +261,7 @@ const PREVIEW_ROWS: PreviewRow[] = [
     pct: '+1.24%',
     delta: '+3.2亿',
     ma: previewMa(20, 1482.50),
-    signal: { badge: '买·回踩', meta: '68%', rightText: '止1435.00', tone: 'buy', strong: true, actionable: true },
+    signal: { badge: '买·回踩', meta: '68%', rightText: '止1435.00', tone: 'buy', strong: true, actionable: true, title: '' },
   },
   {
     name: '宁德时代',
@@ -259,7 +269,7 @@ const PREVIEW_ROWS: PreviewRow[] = [
     pct: '+0.31%',
     delta: '-860万',
     ma: previewMa(5, 272.20),
-    signal: { badge: '临买·突破', meta: '64%', rightText: '距-0.8%', tone: 'watch', strong: false, actionable: true },
+    signal: { badge: '临买·突破', meta: '64%', rightText: '距-0.8%', tone: 'watch', strong: false, actionable: true, title: '' },
   },
   {
     name: '比亚迪',
@@ -267,7 +277,7 @@ const PREVIEW_ROWS: PreviewRow[] = [
     pct: '+2.31%',
     delta: '+5.8亿',
     ma: previewMa(30, 309.40),
-    signal: { badge: '卖·止盈', meta: '', rightText: '盈+6.4%', tone: 'sell', strong: true, actionable: true },
+    signal: { badge: '卖·止盈', meta: '', rightText: '盈+6.4%', tone: 'sell', strong: true, actionable: true, title: '' },
   },
   { name: '招商银行', price: '42.18', pct: '-0.52%', delta: '-1.4亿', ma: previewMa(10, 42.36) },
   { name: '中国平安', price: '56.72', pct: '+0.88%', delta: '+2.1亿', ma: previewMa(120, 55.80) },
@@ -294,19 +304,26 @@ const PREVIEW_INDEX_ROWS: PreviewRow[] = [
 ];
 
 /** 复用与行情条相同的 evaluateMaProximity 规则，让预览随模式与阈值实时联动。 */
-function previewMaOf(row: PreviewRow): MaProximityInfo | null {
+function previewMaOf(row: PreviewRow): TickerMaRowData | null {
   const mode = settings.tickerNearbyMaMode;
   if (mode === 'off') return null;
   const info = evaluateMaProximity(row.ma, Number(row.price), settings.tickerNearbyMaThreshold);
   if (mode === 'nearby' && !info.withinThreshold) return null;
-  return info;
+  return {
+    label: info.ma.label,
+    priceText: info.ma.value.toFixed(2),
+    distanceText: formatMaDistance(info.distancePct),
+    side: info.side,
+    level: info.level,
+    colorIndex: info.ma.colorIndex,
+  };
 }
 
 const previewIndexRows = computed(() =>
   settings.tickerShowIndices ? PREVIEW_INDEX_ROWS : [],
 );
 
-function previewSignalOf(row: PreviewRow): PreviewSignal | null {
+function previewSignalOf(row: PreviewRow): TickerSignalDisplay | null {
   const mode = settings.tickerSignalMode;
   if (mode === 'off') return null;
   const sig: PreviewSignal = row.signal ?? {
@@ -316,6 +333,7 @@ function previewSignalOf(row: PreviewRow): PreviewSignal | null {
     tone: 'neutral',
     strong: false,
     actionable: false,
+    title: '',
   };
   if (mode === 'active' && !sig.actionable) return null;
   return sig;
@@ -328,12 +346,6 @@ const previewStockRows = computed(() =>
     signalInfo: previewSignalOf(row),
   })),
 );
-
-function formatPreviewMaDistance(pct: number): string {
-  if (Math.abs(pct) < 0.005) return '0.00%';
-  const sign = pct > 0 ? '+' : '';
-  return `${sign}${pct.toFixed(2)}%`;
-}
 
 /** 预览行的方向。以前价与涨跌都写死 up，跌的行会显示成红色，与实物不符。 */
 function rowTone(pct: string): 'up' | 'down' {
@@ -604,86 +616,48 @@ function rowTone(pct: string): 'up' | 'down' {
       <div class="preview-wrap">
         <div class="preview" :class="{ transparent: settings.tickerTransparent }">
           <div class="preview-pill" :class="{ bare: settings.tickerTransparent }" :style="previewPlateStyle">
-            <div
+            <TickerAlertBanner
               v-if="settings.tickerSignalAlertMode !== 'off'"
-              class="preview-alert-banner tabular-nums"
-              :class="{ bare: settings.tickerTransparent }"
-            >
-              <span class="preview-alert-left">
-                <Zap :size="10" class="preview-alert-icon" aria-hidden="true" />
-                <span class="preview-alert-badge">新买</span>
-                <span class="preview-alert-text">贵州茅台</span>
-              </span>
-              <span class="preview-alert-right">
-                <span>买·回踩</span>
-                <X :size="9" class="preview-alert-x" aria-hidden="true" />
-              </span>
-            </div>
+              variant="preview"
+              badge="新买"
+              text="贵州茅台"
+              right-text="买·回踩"
+              tone="buy"
+              :transparent="settings.tickerTransparent"
+            />
 
-            <div v-if="settings.tickerShowOverview" class="preview-overview" :class="{ bare: settings.tickerTransparent }">
-              <div class="preview-ov-line">
-                <span class="preview-ov-left">
-                  <span><span class="ov-muted">两市</span> 1.67万亿</span>
-                  <span class="up">+2455亿</span>
-                </span>
-                <span><span class="ov-muted">预</span> <span class="ov-est">2.15万亿</span></span>
-              </div>
-              <div class="preview-ov-line">
-                <span class="up">涨 4558</span>
-                <span class="ov-muted">平 106</span>
-                <span class="down">跌 722</span>
-              </div>
-              <div class="preview-breadth-bar" aria-hidden="true">
-                <span class="bar-up" style="width: 84.6%" />
-                <span class="bar-flat" style="width: 2.0%" />
-                <span class="bar-down" style="width: 13.4%" />
-              </div>
-            </div>
+            <MarketOverviewStrip
+              v-if="settings.tickerShowOverview"
+              variant="preview"
+              :summary="PREVIEW_OVERVIEW_SUMMARY"
+              :transparent="settings.tickerTransparent"
+            />
 
             <div
               v-if="previewIndexRows.length > 0"
               class="preview-indices"
               :class="{ bare: settings.tickerTransparent }"
             >
-              <div
+              <TickerItemRow
                 v-for="row in previewIndexRows"
                 :key="row.name"
-                class="preview-item"
-                :class="{
-                  'with-chart': settings.tickerChartEnabled,
-                  'is-transparent': settings.tickerTransparent,
-                }"
+                :name="row.name"
+                :price-text="row.price"
+                :change-pct-text="row.pct"
+                :tone="rowTone(row.pct)"
+                :delta-text="row.delta"
+                :delta-tone="rowTone(row.delta)"
+                :show-chart="settings.tickerChartEnabled"
+                :show-turnover-delta="settings.tickerShowTurnoverDelta"
+                :transparent="settings.tickerTransparent"
               >
-                <div
-                  class="preview-row"
-                  :class="{ 'with-chart': settings.tickerChartEnabled, 'with-delta': settings.tickerShowTurnoverDelta }"
-                >
-                  <span class="preview-text">
-                    <span class="preview-name-row">
-                      <span class="preview-name">{{ row.name }}</span>
-                      <span
-                        v-if="settings.tickerChartEnabled && settings.tickerShowTurnoverDelta"
-                        class="preview-delta"
-                        :class="rowTone(row.delta)"
-                      >{{ row.delta }}</span>
-                    </span>
-                    <span class="preview-figures">
-                      <span class="preview-price" :class="rowTone(row.pct)">{{ row.price }}</span>
-                      <span class="preview-pct" :class="rowTone(row.pct)">{{ row.pct }}</span>
-                      <span
-                        v-if="!settings.tickerChartEnabled && settings.tickerShowTurnoverDelta"
-                        class="preview-delta compact-delta"
-                        :class="rowTone(row.delta)"
-                      >{{ row.delta }}</span>
-                    </span>
-                  </span>
+                <template #chart>
                   <SparklinePreview
-                    v-if="settings.tickerChartEnabled"
                     :chart-style="settings.tickerChartStyle"
                     :rising="rowTone(row.pct) === 'up'"
                   />
-                </div>
-              </div>
+                </template>
+              </TickerItemRow>
             </div>
 
             <div class="preview-group-bar" :class="{ bare: settings.tickerTransparent }">
@@ -701,78 +675,28 @@ function rowTone(pct: string): 'up' | 'down' {
 
             <div class="preview-stock-wrap">
               <div class="preview-stock-list">
-                <div
+                <TickerItemRow
                   v-for="{ row, maInfo, signalInfo } in previewStockRows"
                   :key="row.name"
-                  class="preview-item"
-                  :class="{
-                    'with-chart': settings.tickerChartEnabled,
-                    'with-ma': Boolean(maInfo || signalInfo),
-                    'is-transparent': settings.tickerTransparent,
-                  }"
+                  :name="row.name"
+                  :price-text="row.price"
+                  :change-pct-text="row.pct"
+                  :tone="rowTone(row.pct)"
+                  :delta-text="row.delta"
+                  :delta-tone="rowTone(row.delta)"
+                  :show-chart="settings.tickerChartEnabled"
+                  :show-turnover-delta="settings.tickerShowTurnoverDelta"
+                  :transparent="settings.tickerTransparent"
+                  :ma="maInfo"
+                  :signal="signalInfo"
                 >
-                  <div
-                    class="preview-row"
-                    :class="{ 'with-chart': settings.tickerChartEnabled, 'with-delta': settings.tickerShowTurnoverDelta }"
-                  >
-                    <span class="preview-text">
-                      <span class="preview-name-row">
-                        <span class="preview-name">{{ row.name }}</span>
-                        <span
-                          v-if="settings.tickerChartEnabled && settings.tickerShowTurnoverDelta"
-                          class="preview-delta"
-                          :class="rowTone(row.delta)"
-                        >{{ row.delta }}</span>
-                      </span>
-                      <span class="preview-figures">
-                        <span class="preview-price" :class="rowTone(row.pct)">{{ row.price }}</span>
-                        <span class="preview-pct" :class="rowTone(row.pct)">{{ row.pct }}</span>
-                        <span
-                          v-if="!settings.tickerChartEnabled && settings.tickerShowTurnoverDelta"
-                          class="preview-delta compact-delta"
-                          :class="rowTone(row.delta)"
-                        >{{ row.delta }}</span>
-                      </span>
-                    </span>
+                  <template #chart>
                     <SparklinePreview
-                      v-if="settings.tickerChartEnabled"
                       :chart-style="settings.tickerChartStyle"
                       :rising="rowTone(row.pct) === 'up'"
                     />
-                  </div>
-
-                  <div
-                    v-if="maInfo"
-                    class="preview-ma-row tabular-nums"
-                    :class="[
-                      `ma-lv-${maInfo.level}`,
-                      `ma-${maInfo.side}`,
-                      `ma-c-${maInfo.ma.colorIndex}`,
-                    ]"
-                  >
-                    <span class="ma-left">
-                      <span class="ma-bar" aria-hidden="true" />
-                      <span class="ma-name">{{ maInfo.ma.label }}</span>
-                      <span class="ma-price">{{ maInfo.ma.value.toFixed(2) }}</span>
-                    </span>
-                    <span class="ma-pill">
-                      <span class="ma-dist">{{ formatPreviewMaDistance(maInfo.distancePct) }}</span>
-                    </span>
-                  </div>
-
-                  <div
-                    v-if="signalInfo"
-                    class="preview-signal-row tabular-nums"
-                    :class="[`sig-${signalInfo.tone}`, { 'sig-strong': signalInfo.strong }]"
-                  >
-                    <span class="sig-left">
-                      <span class="sig-dot" aria-hidden="true" />
-                      <span class="sig-badge">{{ signalInfo.badge }}</span>
-                      <span v-if="signalInfo.meta" class="sig-meta">{{ signalInfo.meta }}</span>
-                    </span>
-                    <span class="sig-right">{{ signalInfo.rightText }}</span>
-                  </div>
-                </div>
+                  </template>
+                </TickerItemRow>
               </div>
               <span
                 v-if="settings.tickerItemsPerPage < PREVIEW_ROWS.length"
@@ -894,57 +818,6 @@ function rowTone(pct: string): 'up' | 'down' {
   border-radius: 9999px;
   background: var(--color-up);
 }
-.preview-alert-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  margin-bottom: 4px;
-  padding: 2px 4px 2px 5px;
-  border-radius: 4px;
-  border: 1px solid color-mix(in srgb, var(--color-up) 40%, transparent);
-  background: var(--color-up-bg);
-  font-size: 9.5px;
-  line-height: 1.3;
-}
-.preview-alert-banner.bare {
-  background: color-mix(in srgb, var(--color-surface-1) 76%, var(--color-up-bg));
-}
-.preview-alert-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  min-width: 0;
-}
-.preview-alert-icon {
-  color: var(--color-up);
-  flex-shrink: 0;
-}
-.preview-alert-badge {
-  padding: 0 3px;
-  border-radius: 2px;
-  background: var(--color-up);
-  color: #fff;
-  font-size: 8.5px;
-  font-weight: var(--font-weight-semibold);
-  line-height: 13px;
-}
-.preview-alert-text {
-  color: var(--color-text-primary);
-  font-weight: var(--font-weight-medium);
-}
-.preview-alert-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  color: var(--color-up);
-  font-family: var(--font-mono);
-  font-size: 9px;
-  font-weight: var(--font-weight-semibold);
-}
-.preview-alert-x {
-  color: var(--color-text-tertiary);
-}
 .preview-group-tab.active {
   color: var(--color-accent);
   background: var(--color-accent-dim);
@@ -979,250 +852,6 @@ function rowTone(pct: string): 'up' | 'down' {
   background: var(--color-border-1);
 }
 
-.preview-item {
-  display: flex;
-  flex-direction: column;
-}
-.preview-item.with-chart + .preview-item.with-chart {
-  margin-top: var(--space-1);
-}
-.preview-item.with-ma + .preview-item,
-.preview-item + .preview-item.with-ma {
-  margin-top: 3px;
-  padding-top: 3px;
-  border-top: 1px solid var(--color-border-0);
-}
-.preview-item.is-transparent.with-ma + .preview-item,
-.preview-item.is-transparent + .preview-item.with-ma {
-  border-top-color: rgba(128, 128, 128, 0.22);
-}
-.preview-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  line-height: 1.4;
-  font-size: var(--text-xs);
-}
-.preview-row.with-chart {
-  gap: var(--space-2);
-}
-
-/* ── 均线副行预览：与 TickerBar.vue 的 .ticker-ma-row 保持同款视觉 ── */
-.preview-ma-row {
-  --ma-color: var(--color-text-secondary);
-  --ma-dist-color: var(--color-text-tertiary);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  margin-top: 1px;
-  padding: 2px 0 0;
-  font-size: 9.5px;
-  font-family: var(--font-mono);
-  line-height: 1.3;
-  white-space: nowrap;
-}
-.preview-ma-row.ma-c-0 { --ma-color: var(--color-ma-5); }
-.preview-ma-row.ma-c-1 { --ma-color: var(--color-ma-10); }
-.preview-ma-row.ma-c-2 { --ma-color: var(--color-ma-20); }
-.preview-ma-row.ma-c-3 { --ma-color: var(--color-ma-30); }
-.preview-ma-row.ma-c-4 { --ma-color: var(--color-ma-60); }
-.preview-ma-row.ma-c-5 { --ma-color: var(--color-ma-120); }
-.preview-ma-row.ma-resistance { --ma-dist-color: var(--color-down); }
-.preview-ma-row.ma-support { --ma-dist-color: var(--color-up); }
-.preview-ma-row .ma-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  color: var(--color-text-secondary);
-}
-.preview-ma-row .ma-bar {
-  --mark: var(--ma-color);
-  width: 5px;
-  height: 9px;
-  flex-shrink: 0;
-  position: relative;
-}
-.preview-ma-row .ma-bar::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 2.5px;
-  height: 9px;
-  border-radius: 1px;
-  background: var(--mark);
-}
-.preview-ma-row .ma-name {
-  color: var(--ma-color);
-  font-weight: var(--font-weight-medium);
-}
-.preview-ma-row .ma-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-shrink: 0;
-  padding: 1px 0;
-  background: transparent;
-  color: var(--ma-dist-color);
-  line-height: 13px;
-}
-.preview-ma-row.ma-lv-1 .ma-bar { opacity: 0.52; }
-.preview-ma-row.ma-lv-1 .ma-name { opacity: 0.78; }
-.preview-ma-row.ma-lv-1 .ma-price { color: var(--color-text-secondary); }
-.preview-ma-row.ma-lv-1 .ma-pill { opacity: 0.78; }
-.preview-ma-row.ma-lv-1.ma-resistance .ma-pill { border-top: 1px dashed var(--ma-dist-color); }
-.preview-ma-row.ma-lv-1.ma-support .ma-pill { border-bottom: 1px dashed var(--ma-dist-color); }
-.preview-ma-row.ma-lv-2 .ma-name,
-.preview-ma-row.ma-lv-2 .ma-price { font-weight: var(--font-weight-semibold); }
-.preview-ma-row.ma-lv-2 .ma-price { color: var(--color-text-primary); }
-.preview-ma-row.ma-lv-2 .ma-pill { font-weight: var(--font-weight-bold); }
-.preview-ma-row.ma-lv-2.ma-resistance .ma-pill {
-  padding: 1px 0 0;
-  border-top: 2px solid var(--ma-dist-color);
-}
-.preview-ma-row.ma-lv-2.ma-support .ma-pill {
-  padding: 0 0 1px;
-  border-bottom: 2px solid var(--ma-dist-color);
-}
-.preview-text {
-  display: contents;
-}
-.preview-name-row {
-  display: contents;
-}
-.preview-row.with-chart .preview-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
-  min-width: 0;
-}
-.preview-row.with-chart .preview-name-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px;
-  width: 100%;
-  min-width: 0;
-}
-.preview-delta {
-  flex-shrink: 0;
-  font-size: 10px;
-  font-family: var(--font-mono);
-  text-align: right;
-  white-space: nowrap;
-}
-.preview-delta.compact-delta {
-  min-width: 36px;
-}
-.preview-row.with-delta:not(.with-chart) .preview-pct {
-  width: 42px;
-}
-.preview-figures {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-1);
-}
-.preview-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  color: var(--color-text-primary);
-}
-.preview-row.with-chart .preview-name {
-  flex: 0 1 auto;
-  line-height: 1.3;
-}
-.preview-price {
-  text-align: right;
-  font-family: var(--font-mono);
-}
-.preview-pct {
-  width: 48px;
-  text-align: right;
-  font-family: var(--font-mono);
-}
-/* 与行情条的挂图态一致：价格 12px/600、涨跌收进同色胶囊 */
-.preview-row.with-chart .preview-figures {
-  width: 100%;
-  align-items: center;
-  justify-content: space-between;
-}
-.preview-row.with-chart .preview-price {
-  width: auto;
-  font-size: var(--text-sm);
-  line-height: 1.3;
-  font-weight: var(--font-weight-semibold);
-}
-.preview-row.with-chart .preview-pct {
-  width: auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 3px;
-  border-radius: var(--radius-sm);
-  font-size: 10px;
-  line-height: 14px;
-  font-weight: var(--font-weight-semibold);
-  background: var(--color-up-bg);
-}
-.preview-row.with-chart .preview-pct.down {
-  background: var(--color-down-bg);
-}
-.up { color: var(--color-up); }
-.down { color: var(--color-down); }
-.preview-overview {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding-bottom: 4px;
-  margin-bottom: 4px;
-  border-bottom: 1px solid var(--color-border-0);
-  font-size: 10px;
-  line-height: 1.35;
-  font-family: var(--font-mono);
-  min-width: 196px;
-}
-.preview-overview.bare {
-  border-bottom-color: rgba(128, 128, 128, 0.28);
-}
-.preview-ov-line {
-  display: flex;
-  justify-content: space-between;
-  gap: 6px;
-  white-space: nowrap;
-  color: var(--color-text-primary);
-}
-.preview-ov-left {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 4px;
-}
-.ov-muted {
-  color: var(--color-text-tertiary);
-  font-family: var(--font-sans);
-}
-.ov-est {
-  color: var(--color-text-secondary);
-}
-.preview-breadth-bar {
-  display: flex;
-  height: 2px;
-  margin-top: 2px;
-  border-radius: 2px;
-  overflow: hidden;
-  background: var(--color-surface-2);
-  gap: 1px;
-}
-.preview-overview.bare .preview-breadth-bar {
-  background: rgba(128, 128, 128, 0.2);
-}
-.preview-breadth-bar .bar-up { background: var(--color-up); }
-.preview-breadth-bar .bar-flat { background: var(--color-text-tertiary); }
-.preview-breadth-bar .bar-down { background: var(--color-down); }
 .input-with-unit {
   display: inline-flex;
   align-items: center;
@@ -1231,55 +860,6 @@ function rowTone(pct: string): 'up' | 'down' {
 .input-unit {
   font-size: var(--text-xs);
   color: var(--color-text-tertiary);
-}
-.preview-signal-row {
-  --sig-color: var(--color-text-tertiary);
-  --sig-bg: transparent;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  margin-top: 1px;
-  padding: 1px 0;
-  border-radius: 3px;
-  background: var(--sig-bg);
-  font-size: 9.5px;
-  font-family: var(--font-mono);
-  line-height: 1.3;
-  white-space: nowrap;
-}
-.preview-signal-row.sig-buy { --sig-color: var(--color-up); }
-.preview-signal-row.sig-buy.sig-strong { --sig-bg: var(--color-up-bg); }
-.preview-signal-row.sig-watch { --sig-color: var(--color-warning); }
-.preview-signal-row.sig-sell { --sig-color: var(--color-down); }
-.preview-signal-row.sig-sell.sig-strong { --sig-bg: var(--color-down-bg); }
-.preview-signal-row .sig-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.preview-signal-row .sig-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 9999px;
-  background: var(--sig-color);
-}
-.preview-signal-row .sig-badge {
-  color: var(--sig-color);
-  font-family: var(--font-sans);
-  font-weight: var(--font-weight-semibold);
-}
-.preview-signal-row .sig-meta {
-  color: var(--color-text-secondary);
-  font-size: 9px;
-}
-.preview-signal-row .sig-right {
-  color: var(--color-text-secondary);
-  font-size: 9px;
-}
-.preview-signal-row.sig-strong .sig-right {
-  color: var(--sig-color);
-  font-weight: var(--font-weight-semibold);
 }
 .plate-slider {
   width: 120px;

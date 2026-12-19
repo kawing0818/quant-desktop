@@ -1,12 +1,12 @@
 // src/stores/market.ts
 import { defineStore } from 'pinia';
 import { ref, watch } from 'vue';
-import type { MarketOverview } from '@/types';
+import type { MarketDirection, MarketOverview } from '@/types';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { useSettingsStore } from '@/stores/settings';
 
-export type MarketDirection = 'up' | 'down';
+export type { MarketDirection };
 
 /** 兜底刷新间隔(ms) —— 与盘中一致。真正的节奏由后端 `market_clock` 按时段给出:
  *  盘中/盘前 60s、午休 120s、休市 300s。休市时段这几块数据完全不动,退避以免整夜空转。 */

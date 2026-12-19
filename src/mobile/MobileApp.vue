@@ -11,7 +11,6 @@ import {
   Trash2,
   TrendingUp,
   Wallet,
-  X,
   Zap,
 } from '@lucide/vue';
 import type { LiveSignal, PeriodType, SignalAlertEvent, StockPosition } from '@/types';
@@ -46,9 +45,10 @@ import {
   TICKER_SORT_MODES,
   type TickerSortMode,
 } from '@/utils/tickerSort';
+import MarketOverviewStrip from '@/components/market/MarketOverviewStrip.vue';
+import TickerAlertBanner from '@/components/ticker/TickerAlertBanner.vue';
 import MobileDetailDrawer from './MobileDetailDrawer.vue';
 import MobileOverviewDrawer from './MobileOverviewDrawer.vue';
-import MobileOverviewStrip from './MobileOverviewStrip.vue';
 import MobilePositionSheet, { type MobilePositionTarget } from './MobilePositionSheet.vue';
 import MobileStrategyDrawer from './MobileStrategyDrawer.vue';
 import MobileTickerRow from './MobileTickerRow.vue';
@@ -1043,36 +1043,22 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 盘中新信号内联提醒条（点击直达日 K 买卖点并定位到买卖点汇总） -->
-      <div
+      <TickerAlertBanner
         v-if="mobileAlertBanner"
-        class="mobile-alert-banner tabular-nums"
-        :class="`sig-${mobileAlertBanner.tone}`"
-        role="status"
-        aria-live="polite"
+        variant="mobile"
+        :badge="mobileAlertBanner.badge"
+        :text="mobileAlertBanner.text"
+        :right-text="mobileAlertBanner.rightText"
+        :tone="mobileAlertBanner.tone"
         @click="handleAlertBannerClick"
-      >
-        <span class="m-alert-left">
-          <Zap :size="13" class="m-alert-icon" aria-hidden="true" />
-          <span class="m-alert-badge">{{ mobileAlertBanner.badge }}</span>
-          <span class="m-alert-text">{{ mobileAlertBanner.text }}</span>
-        </span>
-        <span class="m-alert-right">
-          <span v-if="mobileAlertBanner.rightText" class="m-alert-meta">{{ mobileAlertBanner.rightText }}</span>
-          <button
-            type="button"
-            class="m-alert-close"
-            aria-label="关闭提醒"
-            @click.stop="dismissMobileAlertBanner"
-          >
-            <X :size="14" />
-          </button>
-        </span>
-      </div>
+        @dismiss="dismissMobileAlertBanner"
+      />
 
-      <MobileOverviewStrip
+      <MarketOverviewStrip
         v-if="settings.ticker_show_overview && feed?.overview"
-        :overview="feed.overview"
-        @select="overviewDrawerOpen = true"
+        variant="mobile"
+        :summary="feed.overview"
+        @click="overviewDrawerOpen = true"
       />
 
       <main class="feed-content">
@@ -1666,87 +1652,6 @@ onBeforeUnmount(() => {
 }
 .strategy-badge.is-unread {
   animation: mobile-sig-pulse 1.6s ease-in-out infinite;
-}
-
-/* ── 盘中新信号内联提醒条 ── */
-.mobile-alert-banner {
-  --ma-color: var(--color-up);
-  --ma-bg: var(--color-up-bg);
-  --ma-border: color-mix(in srgb, var(--color-up) 38%, transparent);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px 8px 12px;
-  background: var(--ma-bg);
-  border-bottom: 1px solid var(--ma-border);
-  font-size: 12px;
-  cursor: pointer;
-}
-.mobile-alert-banner.sig-sell,
-.mobile-alert-banner.sig-stop {
-  --ma-color: var(--color-down);
-  --ma-bg: var(--color-down-bg);
-  --ma-border: color-mix(in srgb, var(--color-down) 38%, transparent);
-}
-.mobile-alert-banner.sig-watch {
-  --ma-color: var(--color-warning);
-  --ma-bg: var(--color-warning-bg);
-  --ma-border: color-mix(in srgb, var(--color-warning) 38%, transparent);
-}
-.m-alert-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex: 1;
-}
-.m-alert-icon {
-  color: var(--ma-color);
-  flex-shrink: 0;
-}
-.m-alert-badge {
-  flex-shrink: 0;
-  padding: 1px 5px;
-  border-radius: 3px;
-  background: var(--ma-color);
-  color: #ffffff;
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1.3;
-}
-.m-alert-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 600;
-  color: var(--color-text-primary);
-}
-.m-alert-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-.m-alert-meta {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--ma-color);
-}
-.m-alert-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text-secondary);
-  cursor: pointer;
 }
 
 .icon-btn {

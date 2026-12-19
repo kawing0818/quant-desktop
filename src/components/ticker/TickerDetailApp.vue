@@ -31,14 +31,13 @@ import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import { buildNaiveThemeOverrides } from '@/utils/naiveTheme';
 import {
   cnCategory,
-  formatAmount,
   formatCode,
   formatIndexCode,
   formatPrice,
-  formatTurnoverDelta,
   getQuotePrecision,
 } from '@/utils/format';
 import MarketTag from '@/components/watchlist/MarketTag.vue';
+import MarketOverviewSummary from '@/components/market/MarketOverviewSummary.vue';
 import MarketOverviewSectors from '@/components/market/MarketOverviewSectors.vue';
 import ChartSwitcher from '@/components/detail/ChartSwitcher.vue';
 import MainOverlaySwitcher from '@/components/detail/MainOverlaySwitcher.vue';
@@ -66,19 +65,6 @@ const target = ref<TickerDetailTarget | null>(null);
 const visible = ref(false);
 
 const isOverview = computed(() => target.value?.kind === 'overview');
-const overviewTurnoverText = computed(() => formatAmount(marketStore.overview?.turnover));
-const overviewDelta = computed(() => marketStore.overview?.turnover_delta ?? null);
-const overviewDeltaText = computed(() => formatTurnoverDelta(overviewDelta.value));
-const overviewEstimatedText = computed(() => {
-  const est = marketStore.overview?.estimated_turnover;
-  return est != null && est > 0 ? formatAmount(est, '') : '';
-});
-const overviewUp = computed(() => marketStore.overview?.up ?? 0);
-const overviewFlat = computed(() => marketStore.overview?.flat ?? 0);
-const overviewDown = computed(() => marketStore.overview?.down ?? 0);
-const overviewBreadthAvailable = computed(
-  () => overviewUp.value + overviewFlat.value + overviewDown.value > 0,
-);
 
 watch(
   () => visible.value && isOverview.value,
@@ -359,42 +345,11 @@ onUnmounted(() => {
           </div>
 
           <div class="popover-right overview-popover-right">
-            <span class="ov-turnover">
-              <span class="ov-label">两市成交额</span>
-              <span class="ov-value tabular-nums">{{ overviewTurnoverText }}</span>
-              <span v-if="overviewDelta !== null" class="ov-delta">
-                <span class="ov-label">较昨同期</span>
-                <span
-                  class="ov-delta-val tabular-nums"
-                  :class="{ up: overviewDelta > 0, down: overviewDelta < 0 }"
-                >{{ overviewDeltaText }}</span>
-              </span>
-              <span
-                v-if="overviewEstimatedText"
-                class="ov-estimated"
-                title="按近 4 个交易日同分钟累计成交占比推算的全天预计成交额"
-              >
-                <span class="ov-label">预计成交</span>
-                <span class="ov-estimated-val tabular-nums">{{ overviewEstimatedText }}</span>
-              </span>
-            </span>
-
-            <span v-if="overviewBreadthAvailable" class="ov-breadth">
-              <span class="ov-breadth-counts tabular-nums">
-                <span class="up">涨 {{ overviewUp }}</span>
-                <span class="flat">平 {{ overviewFlat }}</span>
-                <span class="down">跌 {{ overviewDown }}</span>
-              </span>
-              <span
-                class="ov-breadth-bar"
-                role="img"
-                :aria-label="`上涨${overviewUp}家，下跌${overviewDown}家，平盘${overviewFlat}家`"
-              >
-                <span class="bar-up" :style="{ flex: overviewUp }"></span>
-                <span class="bar-flat" :style="{ flex: overviewFlat }"></span>
-                <span class="bar-down" :style="{ flex: overviewDown }"></span>
-              </span>
-            </span>
+            <MarketOverviewSummary
+              :summary="marketStore.overview"
+              variant="popover"
+              estimated-label="预计成交"
+            />
 
             <button
               type="button"
@@ -408,7 +363,15 @@ onUnmounted(() => {
         </header>
 
         <div class="popover-overview">
-          <MarketOverviewSectors />
+          <MarketOverviewSectors
+            variant="popover"
+            :industry="marketStore.overview?.industry ?? []"
+            :concept="marketStore.overview?.concept ?? []"
+            :direction="marketStore.direction"
+            :loading="marketStore.loading"
+            :error="marketStore.error"
+            @update:direction="marketStore.setDirection"
+          />
         </div>
       </template>
 
@@ -967,74 +930,6 @@ onUnmounted(() => {
 .overview-popover-right {
   gap: 10px;
 }
-
-.ov-turnover {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  white-space: nowrap;
-}
-
-.ov-label {
-  font-size: var(--text-xs);
-  color: var(--color-text-tertiary);
-}
-
-.ov-value {
-  font-size: var(--text-md);
-  font-weight: var(--font-weight-semibold);
-  color: var(--color-text-primary);
-}
-
-.ov-delta {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 4px;
-  font-size: var(--text-xs);
-}
-
-.ov-delta-val {
-  color: var(--color-text-secondary);
-}
-
-.ov-estimated {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 4px;
-  font-size: var(--text-xs);
-}
-
-.ov-estimated-val {
-  color: var(--color-text-secondary);
-  font-weight: var(--font-weight-medium);
-}
-
-.ov-breadth {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.ov-breadth-counts {
-  display: inline-flex;
-  gap: 6px;
-  font-size: var(--text-xs);
-  white-space: nowrap;
-}
-
-.ov-breadth-bar {
-  display: flex;
-  width: 72px;
-  height: 6px;
-  border-radius: var(--radius-full);
-  overflow: hidden;
-  background: var(--color-surface-2);
-}
-
-.bar-up { background: var(--color-up); }
-.bar-flat { background: var(--color-text-tertiary); }
-.bar-down { background: var(--color-down); }
-.flat { color: var(--color-text-tertiary); }
 
 .popover-overview {
   flex: 1;

@@ -619,3 +619,10 @@ export function evaluateMaProximity(
     level,
   };
 }
+
+/** 格式化均线乖离率百分比（消除 `-0.00%` 显示抖动）。 */
+export function formatMaDistance(pct: number): string {
+  if (Math.abs(pct) < 0.005) return '0.00%';
+  const sign = pct > 0 ? '+' : '';
+  return `${sign}${pct.toFixed(2)}%`;
+}

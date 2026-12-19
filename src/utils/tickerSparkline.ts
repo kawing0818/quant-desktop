@@ -96,6 +96,150 @@ export function withLiveTail<T extends { timestamp: number; close: number }>(
   return [...bars, { timestamp: tailTimestamp, close: price }];
 }
 
+/**
+ * 仅保留已走完的分钟 bar（`bar.timestamp <= now`）。
+ *
+ * 腾讯 m1 / 新浪等分时接口最后一根是进行中的分钟，标签是「下一分钟终点」，
+ * 与 `withLiveTail` 追加的实时报价点落在同一横坐标；桌面与手机迷你分时必须
+ * 共用本函数裁剪后再接实时尾点，避免同格双点与极值污染。
+ */
+export function completedSparklineBars<T extends { timestamp: number }>(
+  bars: readonly T[],
+  now: number = beijingNow(),
+): T[] {
+  return bars.filter((bar) => bar.timestamp <= now);
+}
+
+export interface PreparedSparklineInput {
+  /** 已按交易日切分好的分时 bar（`mapMinuteBars` 输出） */
+  bars: readonly { timestamp: number; close: number }[];
+  /** 数据自身算出的昨收（`sessionPrevClose`）；<= 0 时退回 `fallbackPrevClose` */
+  dataPrevClose?: number | null;
+  /** 实时行情兜底昨收 */
+  fallbackPrevClose?: number | null;
+  /** 实时报价（用于 `withLiveTail` 追加末端实时点） */
+  price?: number | null;
+  /** 实时报价时间（Unix 秒） */
+  quoteTime?: number | null;
+  /** 昨收不可用时用于判断末端圆点方向 */
+  fallbackRising?: boolean;
+  /** 北京墙钟当前毫秒时间戳（默认 `beijingNow()`） */
+  now?: number;
+  /** 是否在裁剪后追加实时价尾点（默认 true） */
+  liveTail?: boolean;
+  /** 传入的 `bars` 是否已做过 `completedSparklineBars` 裁剪（默认 false） */
+  alreadyCompleted?: boolean;
+}
+
+export interface PreparedSparklineSeries {
+  bars: readonly { timestamp: number; close: number }[];
+  prevClose: number;
+  xSpanMinutes: number;
+  range: SparklineRange;
+  lastClose: number | null;
+  rising: boolean;
+}
+
+/** 统一完成「北京墙钟裁剪 → 实时尾点 → 昨收/纵轴/跨度/方向」准备步骤。 */
+export function prepareSparklineSeries(
+  input: PreparedSparklineInput,
+): PreparedSparklineSeries {
+  const now = input.now ?? beijingNow();
+  const baseBars = input.alreadyCompleted
+    ? input.bars
+    : completedSparklineBars(input.bars, now);
+  const displayBars =
+    input.liveTail === false
+      ? baseBars
+      : withLiveTail(baseBars, input.price, now, input.quoteTime);
+  const rawDataPrev = Number(input.dataPrevClose ?? 0);
+  const rawFallbackPrev = Number(input.fallbackPrevClose ?? 0);
+  const prevClose =
+    Number.isFinite(rawDataPrev) && rawDataPrev > 0
+      ? rawDataPrev
+      : Number.isFinite(rawFallbackPrev) && rawFallbackPrev > 0
+        ? rawFallbackPrev
+        : 0;
+  const range = resolveSparklineRange(displayBars, prevClose);
+  const xSpanMinutes = sparklineSpanMinutes(displayBars, now);
+  const lastBar = displayBars[displayBars.length - 1];
+  const lastClose = lastBar ? lastBar.close : null;
+  const rising =
+    prevClose > 0 && lastClose !== null
+      ? lastClose >= prevClose
+      : Boolean(input.fallbackRising);
+  return { bars: displayBars, prevClose, xSpanMinutes, range, lastClose, rising };
+}
+
+export interface RenderSparklineCanvasOptions extends PreparedSparklineInput {
+  style: TickerChartStyle;
+  width: number;
+  height: number;
+  dpr: number;
+  palette: SparklinePalette;
+  /** 昨收不可用时是否仍绘制末端圆点（默认 false） */
+  dotWithoutPrevClose?: boolean;
+}
+
+/** 从文档 CSS 变量读取分时线调色板（非法 hex 自动回退）。 */
+export function readSparklinePalette(root: Element = document.documentElement): SparklinePalette {
+  const css = getComputedStyle(root);
+  const safeHex = (name: string, fallback: string) => {
+    const value = css.getPropertyValue(name).trim();
+    return /^#[0-9a-f]{6}$/i.test(value) ? value : fallback;
+  };
+  return {
+    accent: safeHex('--color-accent', '#58a6ff'),
+    up: safeHex('--color-up', '#f85149'),
+    down: safeHex('--color-down', '#3fb950'),
+    baseline: css.getPropertyValue('--color-text-tertiary').trim() || '#8b949e',
+  };
+}
+
+/** 统一负责 canvas DPR 尺寸同步、清空、裁剪/尾点准备与 `paintTickerSparkline` 绘制。 */
+export function renderSparklineCanvas(
+  canvas: HTMLCanvasElement,
+  options: RenderSparklineCanvasOptions,
+): boolean {
+  const { width, height, dpr } = options;
+  if (!(width > 0) || !(height > 0)) return false;
+
+  const bitmapWidth = Math.round(width * dpr);
+  const bitmapHeight = Math.round(height * dpr);
+  if (canvas.width !== bitmapWidth) canvas.width = bitmapWidth;
+  if (canvas.height !== bitmapHeight) canvas.height = bitmapHeight;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return false;
+
+  const series = prepareSparklineSeries(options);
+  if (series.bars.length === 0) {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    return false;
+  }
+
+  const points = sparklineCanvasPoints(series.bars, series.range, width, series.xSpanMinutes);
+  const lastPoint = points[points.length - 1];
+  const showDot = lastPoint && (series.prevClose > 0 || options.dotWithoutPrevClose);
+
+  paintTickerSparkline(
+    ctx,
+    {
+      style: options.style,
+      baselineY: series.prevClose > 0 ? sparklineBaselineY() : null,
+      points,
+      dot: showDot ? { x: lastPoint.x, y: lastPoint.y, rising: series.rising } : null,
+      width,
+      height,
+      xSpanMinutes: series.xSpanMinutes,
+    },
+    options.palette,
+    dpr,
+  );
+  return true;
+}
+
 export interface SparklinePoint {
   x: number;
   y: number;

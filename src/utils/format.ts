@@ -1,4 +1,5 @@
 // src/utils/format.ts
+import type { MarketSummaryLike } from '@/types';
 
 /**
  * 根据价格的实际小数位数返回合适的显示精度。
@@ -226,4 +227,68 @@ export function formatVolume(volume: number | null | undefined, fallback = '--')
   }
   if (shou > 0) return shou.toFixed(0) + '手';
   return '0手';
+}
+
+export interface MarketSummaryMetrics {
+  turnoverText: string;
+  fullTurnoverText: string;
+  delta: number | null;
+  deltaText: string;
+  deltaClass: 'up' | 'down' | 'flat';
+  estimatedText: string;
+  up: number;
+  flat: number;
+  down: number;
+  totalCount: number;
+  breadthAvailable: boolean;
+  upPct: string;
+  flatPct: string;
+  downPct: string;
+}
+
+/**
+ * 统一计算市场概览条 / 概览头 / 概览浮窗的格式化指标。
+ * `deltaClass` 统一按 `formatTurnoverDelta` 的文案判定（`'持平'` 视为中性），消除桌面与手机端阈值漂移。
+ */
+export function formatMarketSummaryMetrics(
+  summary: MarketSummaryLike | null | undefined,
+  options?: { compact?: boolean },
+): MarketSummaryMetrics {
+  const fmt = options?.compact ? formatCompactAmount : formatAmount;
+  const turnoverText = fmt(summary?.turnover);
+  const fullTurnoverText = formatAmount(summary?.turnover);
+  const delta = summary?.turnover_delta ?? null;
+  const deltaText = formatTurnoverDelta(delta);
+  const deltaClass: 'up' | 'down' | 'flat' =
+    delta == null || !deltaText || deltaText === '持平'
+      ? 'flat'
+      : delta > 0
+        ? 'up'
+        : delta < 0
+          ? 'down'
+          : 'flat';
+  const est = summary?.estimated_turnover;
+  const estimatedText = est != null && est > 0 ? fmt(est, '') : '';
+  const up = summary?.up ?? 0;
+  const flat = summary?.flat ?? 0;
+  const down = summary?.down ?? 0;
+  const totalCount = up + flat + down;
+  const pct = (n: number) =>
+    totalCount > 0 ? `${((n / totalCount) * 100).toFixed(1)}%` : '0%';
+  return {
+    turnoverText,
+    fullTurnoverText,
+    delta,
+    deltaText,
+    deltaClass,
+    estimatedText,
+    up,
+    flat,
+    down,
+    totalCount,
+    breadthAvailable: totalCount > 0,
+    upPct: pct(up),
+    flatPct: pct(flat),
+    downPct: pct(down),
+  };
 }

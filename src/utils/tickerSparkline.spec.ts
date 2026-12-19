@@ -13,7 +13,9 @@ import {
   SPARKLINE_PLOT_HEIGHT,
   SPARKLINE_TICK_HEIGHT,
   axisTickPositions,
+  completedSparklineBars,
   paintTickerSparkline,
+  prepareSparklineSeries,
   sparklineBaselineY,
   sparklineCanvasPoints,
   sparklinePoints,
@@ -95,6 +97,52 @@ describe('withLiveTail', () => {
 
   it('没有数据时原样返回', () => {
     expect(withLiveTail([], 105.5, now, quoteTime)).toEqual([]);
+  });
+});
+
+describe('completedSparklineBars / prepareSparklineSeries', () => {
+  const now = new Date(2026, 8, 24, 10, 0).getTime();
+  // 北京时间 10:00 对应的真实 Unix 秒
+  const quoteTime = Date.UTC(2026, 8, 24, 2, 0) / 1000;
+
+  it('在追加实时尾点前剔除进行中与未来 bar，避免同格双点与极值污染', () => {
+    const raw = [
+      bar(100, 9, 30),
+      bar(101, 9, 59),
+      bar(102, 10, 0),
+      bar(120, 10, 1), // 进行中分钟（与 live tail 同格）
+      bar(130, 10, 5), // 未来 bar
+    ];
+
+    expect(completedSparklineBars(raw, now)).toEqual(raw.slice(0, 3));
+
+    const prepared = prepareSparklineSeries({
+      bars: raw,
+      dataPrevClose: 100,
+      price: 103,
+      quoteTime,
+      now,
+    });
+    const tailTimestamp = now + 60_000;
+    expect(prepared.bars).toHaveLength(4);
+    expect(prepared.bars.filter((b) => b.timestamp === tailTimestamp)).toEqual([
+      { timestamp: tailTimestamp, close: 103 },
+    ]);
+    // 纵轴区间基于已完成 bar 与实时尾点，不受被剔除的 120 / 130 影响
+    expect(prepared.range.to).toBeCloseTo(103);
+    expect(prepared.range.from).toBeCloseTo(97);
+    expect(prepared.rising).toBe(true);
+  });
+
+  it('全部 bar 均晚于当前时刻时返回空序列', () => {
+    const prepared = prepareSparklineSeries({
+      bars: [bar(101, 10, 1)],
+      dataPrevClose: 100,
+      price: 101.5,
+      quoteTime,
+      now,
+    });
+    expect(prepared.bars).toEqual([]);
   });
 });
 

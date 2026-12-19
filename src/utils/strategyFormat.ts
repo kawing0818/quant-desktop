@@ -62,6 +62,31 @@ export function calcPositionPnlPct(
   return ((price - costPrice) / costPrice) * 100;
 }
 
+export interface TickerPositionDisplay {
+  costText: string;
+  pnlText: string;
+  tone: 'up' | 'down' | 'flat';
+}
+
+/** 格式化行情条 / 手机端紧凑持仓副行数据（桌面 TickerBar 与手机 MobileTickerRow 共用）。 */
+export function formatTickerPositionDisplay(
+  costPrice: number | null | undefined,
+  currentPrice: number | null | undefined,
+  precision: number,
+): TickerPositionDisplay | null {
+  if (costPrice == null || !Number.isFinite(costPrice) || !(costPrice > 0)) {
+    return null;
+  }
+  const pnl = calcPositionPnlPct(currentPrice, costPrice);
+  const tone: 'up' | 'down' | 'flat' =
+    pnl === null || Math.abs(pnl) < 1e-6 ? 'flat' : pnl > 0 ? 'up' : 'down';
+  return {
+    costText: costPrice.toFixed(precision),
+    pnlText: pnl !== null ? formatSignedPct(pnl, 1) : '--',
+    tone,
+  };
+}
+
 export function isActionableSignal(kind: SignalKind): boolean {
   return kind === 'buy' || kind === 'watch_buy' || kind === 'sell' || kind === 'stop_loss';
 }

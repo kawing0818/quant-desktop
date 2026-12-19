@@ -57,13 +57,19 @@ export interface MarketOverview {
   concept: SectorItem[];
 }
 
-export interface MarketSummary {
+export type MarketDirection = 'up' | 'down';
+
+export interface MarketSummaryLike {
   turnover: number;
   turnover_delta: number | null;
-  estimated_turnover: number | null;
+  estimated_turnover?: number | null;
   up: number;
   down: number;
   flat: number;
+}
+
+export interface MarketSummary extends MarketSummaryLike {
+  estimated_turnover: number | null;
 }
 
 export interface WatchItem {

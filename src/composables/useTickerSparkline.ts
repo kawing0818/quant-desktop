@@ -24,12 +24,12 @@ import { useSettingsStore } from '@/stores/settings';
 import { beijingNow, mapMinuteBars, sessionPrevClose } from '@/utils/minuteBars';
 import type { TickerChartStyle } from '@/utils/prefs';
 import {
+  completedSparklineBars,
   paintTickerSparkline,
-  resolveSparklineRange,
+  prepareSparklineSeries,
+  readSparklinePalette,
   sparklineBaselineY,
   sparklineCanvasPoints,
-  sparklineSpanMinutes,
-  withLiveTail,
   type SparklinePalette,
 } from '@/utils/tickerSparkline';
 
@@ -109,11 +109,6 @@ function isTradingSession(now = new Date(beijingNow())): boolean {
   );
 }
 
-/** CSS 令牌可能是空串或被改坏；这里只接受 #rrggbb。 */
-function safeHex(value: string, fallback: string): string {
-  return /^#[0-9a-f]{6}$/i.test(value) ? value : fallback;
-}
-
 export interface TickerSparklineOptions {
   canvas: Ref<HTMLCanvasElement | null>;
   code: MaybeRef<string>;
@@ -158,12 +153,6 @@ export function useTickerSparkline(options: TickerSparklineOptions) {
 
   function keyOf(): string {
     return `${unref(options.market)}:${unref(options.code)}`;
-  }
-
-  function effectivePrevClose(): number {
-    if (dataPrevClose > 0) return dataPrevClose;
-    const fallback = Number(unref(options.prevClose ?? 0));
-    return Number.isFinite(fallback) && fallback > 0 ? fallback : 0;
   }
 
   /**
@@ -265,11 +254,8 @@ export function useTickerSparkline(options: TickerSparklineOptions) {
         // 切源后旧请求才回来：不回写缓存，否则会把旧源口径的数据塞进新源。
         if (source !== settings.activeDatasource) return false;
         const all = mapMinuteBars(data);
-        const boundary = beijingNow();
-        // 这里只留**已走完**的分钟：进行中那根的横坐标与 withLiveTail 追加的
-        // 实时价点相同，两者都留会在同一格画出两个点。详情页的分时图相反 ——
-        // 它没有实时价尾点，放行进行中分钟才有 5s 的推进（见 visibleMinuteBars）。
-        const valid = all.filter((bar) => bar.timestamp <= boundary);
+        // 与手机端共用 completedSparklineBars，只留已走完分钟（避免与 withLiveTail 重叠）
+        const valid = completedSparklineBars(all, beijingNow());
         const prev = sessionPrevClose(data) ?? 0;
         cache.set(key, { bars: valid, dataPrevClose: prev, fetchedAt: Date.now() });
         trimCache();
@@ -325,16 +311,6 @@ export function useTickerSparkline(options: TickerSparklineOptions) {
     });
   }
 
-  function readColors() {
-    const style = getComputedStyle(document.documentElement);
-    return {
-      accent: safeHex(style.getPropertyValue('--color-accent').trim(), '#58a6ff'),
-      up: safeHex(style.getPropertyValue('--color-up').trim(), '#f85149'),
-      down: safeHex(style.getPropertyValue('--color-down').trim(), '#3fb950'),
-      baseline: style.getPropertyValue('--color-text-tertiary').trim() || '#8b949e',
-    };
-  }
-
   function draw() {
     const canvas = options.canvas.value;
     if (!canvas) return;
@@ -355,38 +331,34 @@ export function useTickerSparkline(options: TickerSparklineOptions) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const prevClose = effectivePrevClose();
-    // 末端追加实时报价：分时轮询只补齐已走完的分钟，曲线要跟着 2s 行情动
-    // 必须靠这一下（原因见 withLiveTail）。
-    const displayBars = withLiveTail(
+    // 末端追加实时报价、计算纵轴/跨度/方向（与手机端共用 prepareSparklineSeries）
+    const series = prepareSparklineSeries({
       bars,
-      unref(options.price ?? 0),
-      beijingNow(),
-      unref(options.quoteTime ?? 0),
-    );
-    const range = resolveSparklineRange(displayBars, prevClose);
-    const lastBar = displayBars[displayBars.length - 1];
-    // 早盘只铺 09:30–11:30，11:30 后切全天（见 sparklineSpanMinutes）。
-    const xSpan = sparklineSpanMinutes(displayBars);
+      dataPrevClose,
+      fallbackPrevClose: unref(options.prevClose ?? 0),
+      price: unref(options.price ?? 0),
+      quoteTime: unref(options.quoteTime ?? 0),
+      alreadyCompleted: true,
+    });
     // 坐标只算一次：末端圆点直接复用最后一个点，别再对同一批数据重映射一遍。
-    const points = sparklineCanvasPoints(displayBars, range, cssWidth, xSpan);
+    const points = sparklineCanvasPoints(series.bars, series.range, cssWidth, series.xSpanMinutes);
     const dotPoint = points[points.length - 1];
-    if (!palette) palette = readColors();
+    if (!palette) palette = readSparklinePalette();
 
     paintTickerSparkline(
       ctx,
       {
         style: unref(options.style),
         // 昨收是猜出来的（新股首日）时给 null：那条线本身就没有意义。
-        baselineY: prevClose > 0 ? sparklineBaselineY() : null,
+        baselineY: series.prevClose > 0 ? sparklineBaselineY() : null,
         points,
         dot:
-          prevClose > 0 && lastBar && dotPoint
-            ? { x: dotPoint.x, y: dotPoint.y, rising: lastBar.close >= prevClose }
+          series.prevClose > 0 && dotPoint
+            ? { x: dotPoint.x, y: dotPoint.y, rising: series.rising }
             : null,
         width: cssWidth,
         height: cssHeight,
-        xSpanMinutes: xSpan,
+        xSpanMinutes: series.xSpanMinutes,
       },
       palette,
       dpr,
