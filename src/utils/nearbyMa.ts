@@ -6,6 +6,9 @@
 // 5 秒分时轮询时零网络开销重算。
 
 import { cnCategory, formatIndexCode } from './format';
+import { expandSymmetricPriceRange, isPriceInRange, type PriceRange } from './minuteAxis';
+
+export type { PriceRange };
 
 /** 日线均线周期集合，与 K 线主图 `MA` 指标及 `lineColors` 色槽一一对应。 */
 export const DAILY_MA_PERIODS = [5, 10, 20, 30, 60, 120] as const;
@@ -47,11 +50,6 @@ export interface NearbyMaPair {
   upper: DailyMaLevel | null;
   /** 当前价格下方最近的一条均线；所有均线都在上方时为 null */
   lower: DailyMaLevel | null;
-}
-
-export interface PriceRange {
-  from: number;
-  to: number;
 }
 
 /**
@@ -183,41 +181,14 @@ export function expandRangeWithNearbyMAs(
   nearby: NearbyMaPair,
   options?: ExpandNearbyMaOptions,
 ): PriceRange {
-  if (!(prevClose > 0) || !Number.isFinite(prevClose)) return baseRange;
-
-  const maxExpandRate = options?.maxExpandRate ?? MAX_MA_AXIS_EXPAND_RATE;
-  const headroomFactor = options?.headroomFactor ?? MA_AXIS_HEADROOM_FACTOR;
-  const validLimit =
-    typeof options?.limitRate === 'number' &&
-    Number.isFinite(options.limitRate) &&
-    options.limitRate > 0
-      ? options.limitRate
-      : null;
-
-  const baseHalf = Math.max(baseRange.to - prevClose, prevClose - baseRange.from, 0);
-  const margin = Math.abs(prevClose) * maxExpandRate;
-  const eps = 1e-9 * Math.abs(prevClose);
-
-  const limitHalf = validLimit !== null ? Math.abs(prevClose) * validLimit : null;
-  const capByLimit = limitHalf !== null && baseHalf <= limitHalf + eps;
-  const maxAllowedHalf = capByLimit
-    ? Math.min(baseHalf + margin, limitHalf)
-    : baseHalf + margin;
-
-  let targetDev = 0;
-  for (const level of [nearby.upper, nearby.lower]) {
-    if (!level || !Number.isFinite(level.value) || level.value <= 0) continue;
-    const dev = Math.abs(level.value - prevClose);
-    if (dev > baseHalf + eps && dev <= maxAllowedHalf + eps && dev > targetDev) {
-      targetDev = dev;
-    }
-  }
-
-  if (targetDev === 0) return baseRange;
-
-  const expanded = targetDev * headroomFactor;
-  const half = Math.max(baseHalf, capByLimit ? Math.min(expanded, limitHalf) : expanded);
-  return { from: prevClose - half, to: prevClose + half };
+  return expandSymmetricPriceRange(
+    baseRange,
+    [nearby.upper?.value, nearby.lower?.value],
+    prevClose,
+    options?.limitRate,
+    options?.maxExpandRate ?? MAX_MA_AXIS_EXPAND_RATE,
+    options?.headroomFactor ?? MA_AXIS_HEADROOM_FACTOR,
+  );
 }
 
 /**
@@ -225,11 +196,7 @@ export function expandRangeWithNearbyMAs(
  * 容忍极小浮点误差，与 `expandRangeWithNearbyMAs` 保持严格一致。
  */
 export function isMaInPriceRange(level: DailyMaLevel, range: PriceRange): boolean {
-  if (!Number.isFinite(level.value) || !Number.isFinite(range.from) || !Number.isFinite(range.to)) {
-    return false;
-  }
-  const eps = 1e-9;
-  return level.value >= range.from - eps && level.value <= range.to + eps;
+  return isPriceInRange(level.value, range);
 }
 
 export interface MiniTagRect {

@@ -15,7 +15,7 @@ import type {
 import type { KLineData, MinuteData, VolumeCompareData } from '@/types';
 import { useSettingsStore } from '@/stores/settings';
 import { hexToRgba } from '@/utils/color';
-import { formatCapitalDelta, formatVolumeCompact, getQuotePrecision } from '@/utils/format';
+import { formatCapitalDelta, formatPriceWithCommas, formatVolumeCompact, getQuotePrecision } from '@/utils/format';
 import { mapMinuteBars, sessionKeyOf, sessionPrevClose, sessionUpdate, visibleMinuteBars } from '@/utils/minuteBars';
 import {
   MINUTE_Y_AXIS_GAP,
@@ -162,6 +162,95 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
+/** 收集落入水平像素区间 `[xStart, xEnd]` 内的曲线采样点 Y（价格线 + 均价/领先线），用于短标避让。 */
+function collectCurveYs(
+  dataList: readonly KCLineData[],
+  xAxis: { convertFromPixel?: (pixel: number) => number } | undefined,
+  yAxis: { convertToPixel: (value: number) => number },
+  xStart: number,
+  xEnd: number,
+): number[] {
+  if (dataList.length === 0 || !xAxis?.convertFromPixel) return [];
+  const rawStart = xAxis.convertFromPixel(xStart);
+  const rawEnd = xAxis.convertFromPixel(xEnd);
+  if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd)) return [];
+  const lo = Math.max(0, Math.floor(Math.min(rawStart, rawEnd)));
+  const hi = Math.min(dataList.length - 1, Math.ceil(Math.max(rawStart, rawEnd)));
+  if (lo > hi) return [];
+  const ys: number[] = [];
+  for (let i = lo; i <= hi; i++) {
+    const bar = dataList[i];
+    if (!bar) continue;
+    if (Number.isFinite(bar.close)) {
+      const py = yAxis.convertToPixel(bar.close);
+      if (Number.isFinite(py)) ys.push(py);
+    }
+    const avg = (bar as { avgPrice?: unknown }).avgPrice;
+    if (typeof avg === 'number' && Number.isFinite(avg)) {
+      const py = yAxis.convertToPixel(avg);
+      if (Number.isFinite(py)) ys.push(py);
+    }
+  }
+  return ys;
+}
+
+/** 在主图绘制全宽水平虚线参考线（像素对齐 0.5px）。 */
+function drawHorizontalRefLine(
+  ctx: CanvasRenderingContext2D,
+  left: number,
+  width: number,
+  rawY: number,
+  color: string,
+  alpha: number,
+  lineWidth: number,
+  dash: number[],
+) {
+  const lineY = Math.round(rawY) + 0.5;
+  ctx.save();
+  ctx.strokeStyle = hexToRgba(color, alpha);
+  ctx.lineWidth = lineWidth;
+  ctx.setLineDash(dash);
+  ctx.beginPath();
+  ctx.moveTo(left, lineY);
+  ctx.lineTo(left + width, lineY);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** 在参考线旁绘制圆角标签胶囊（可选描边），供最近均线与持仓成本共用。 */
+function drawRefTagPill(
+  ctx: CanvasRenderingContext2D,
+  opts: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    radius: number;
+    padX: number;
+    text: string;
+    color: string;
+    bg: string;
+    alpha: number;
+    borderAlpha?: number;
+  },
+) {
+  ctx.save();
+  ctx.globalAlpha = opts.alpha;
+  drawRoundedRect(ctx, opts.x, opts.y, opts.width, opts.height, opts.radius);
+  ctx.fillStyle = opts.bg;
+  ctx.fill();
+  if (opts.borderAlpha !== undefined) {
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = hexToRgba(opts.color, opts.borderAlpha);
+    ctx.stroke();
+  }
+  ctx.fillStyle = opts.color;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(opts.text, opts.x + opts.padX, opts.y + opts.height / 2 + 0.5);
+  ctx.restore();
+}
+
 interface HourlyVolExtendData {
   slots: HourlyVolumeSlot[];
   barMinutes: number;
@@ -273,38 +362,13 @@ registerIndicator<Record<string, never>, unknown, NearbyMaExtendData>({
     if (maxTickW <= 0) {
       const samplePrice = Math.max(data.prevClose, data.upper?.value ?? 0, data.lower?.value ?? 0);
       const sampleStr = samplePrice > 0
-        ? samplePrice.toFixed(precision).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+        ? formatPriceWithCommas(samplePrice, precision)
         : '0.00';
       maxTickW = ctx.measureText(sampleStr).width;
     }
     const rightInset = Math.max(36, Math.ceil(maxTickW) + 10);
 
-    // 收集落入短标水平区间的曲线采样点 Y 坐标（价格线 + 均价/领先线），用于避让选择线上/线下
     const dataList = chart.getDataList?.() ?? [];
-    const collectCurveYs = (xStart: number, xEnd: number): number[] => {
-      if (dataList.length === 0 || !xAxis?.convertFromPixel) return [];
-      const rawStart = xAxis.convertFromPixel(xStart);
-      const rawEnd = xAxis.convertFromPixel(xEnd);
-      if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd)) return [];
-      const lo = Math.max(0, Math.floor(Math.min(rawStart, rawEnd)));
-      const hi = Math.min(dataList.length - 1, Math.ceil(Math.max(rawStart, rawEnd)));
-      if (lo > hi) return [];
-      const ys: number[] = [];
-      for (let i = lo; i <= hi; i++) {
-        const bar = dataList[i];
-        if (!bar) continue;
-        if (Number.isFinite(bar.close)) {
-          const py = yAxis.convertToPixel(bar.close);
-          if (Number.isFinite(py)) ys.push(py);
-        }
-        const avg = (bar as { avgPrice?: unknown }).avgPrice;
-        if (typeof avg === 'number' && Number.isFinite(avg)) {
-          const py = yAxis.convertToPixel(avg);
-          if (Number.isFinite(py)) ys.push(py);
-        }
-      }
-      return ys;
-    };
 
     type PreparedLine = {
       side: 'upper' | 'lower';
@@ -330,7 +394,7 @@ registerIndicator<Record<string, never>, unknown, NearbyMaExtendData>({
         bounding.left + 44,
         Math.round(bounding.left + bounding.width - rightInset - width),
       );
-      const curveYs = collectCurveYs(tagX - 3, tagX + width + 3);
+      const curveYs = collectCurveYs(dataList, xAxis, yAxis, tagX - 3, tagX + width + 3);
       const desiredY = chooseMiniTagDesiredY({
         lineY: rawY,
         preferredSide: side === 'upper' ? 'above' : 'below',
@@ -365,7 +429,6 @@ registerIndicator<Record<string, never>, unknown, NearbyMaExtendData>({
 
     // 1. 先画水平虚线
     for (const item of items) {
-      const lineY = Math.round(item.rawY) + 0.5;
       const isEmphasized = data.emphasizedSide === item.side;
       const isDimmed = data.emphasizedSide !== null && !isEmphasized;
       const lineAlpha = isEmphasized
@@ -374,15 +437,16 @@ registerIndicator<Record<string, never>, unknown, NearbyMaExtendData>({
           ? (data.isDark ? 0.3 : 0.32)
           : (data.isDark ? 0.76 : 0.82);
 
-      ctx.save();
-      ctx.strokeStyle = hexToRgba(item.color, lineAlpha);
-      ctx.lineWidth = isEmphasized ? 1.6 : 1;
-      ctx.setLineDash(isEmphasized ? [5, 3] : [4, 3]);
-      ctx.beginPath();
-      ctx.moveTo(bounding.left, lineY);
-      ctx.lineTo(bounding.left + bounding.width, lineY);
-      ctx.stroke();
-      ctx.restore();
+      drawHorizontalRefLine(
+        ctx,
+        bounding.left,
+        bounding.width,
+        item.rawY,
+        item.color,
+        lineAlpha,
+        isEmphasized ? 1.6 : 1,
+        isEmphasized ? [5, 3] : [4, 3],
+      );
     }
 
     // 2. 再画贴边极简周期短标（仅 MA10 等，轻透明底无重框；十字光标靠近时淡出）
@@ -397,22 +461,19 @@ registerIndicator<Record<string, never>, unknown, NearbyMaExtendData>({
       const isDimmed = data.emphasizedSide !== null && !isEmphasized;
       const tagAlpha = isEmphasized ? 1 : isFaded ? 0.14 : isDimmed ? 0.38 : 0.92;
 
-      ctx.save();
-      ctx.globalAlpha = tagAlpha;
-      drawRoundedRect(ctx, item.tagX, py, item.width, TAG_H, TAG_RADIUS);
-      ctx.fillStyle = data.tagBg;
-      ctx.fill();
-      if (isEmphasized) {
-        ctx.lineWidth = 1;
-        ctx.strokeStyle = hexToRgba(item.color, 0.75);
-        ctx.stroke();
-      }
-
-      ctx.fillStyle = item.color;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(item.text, item.tagX + TAG_PAD_X, py + TAG_H / 2 + 0.5);
-      ctx.restore();
+      drawRefTagPill(ctx, {
+        x: item.tagX,
+        y: py,
+        width: item.width,
+        height: TAG_H,
+        radius: TAG_RADIUS,
+        padX: TAG_PAD_X,
+        text: item.text,
+        color: item.color,
+        bg: data.tagBg,
+        alpha: tagAlpha,
+        borderAlpha: isEmphasized ? 0.75 : undefined,
+      });
     }
 
     ctx.restore();
@@ -460,17 +521,16 @@ registerIndicator<Record<string, never>, unknown, PositionCostExtendData>({
     ctx.font = '600 9.5px "JetBrains Mono", "Cascadia Code", Consolas, Menlo, monospace';
 
     // 1. 水平虚线（略粗于最近均线，确保在价格线与均价线之间一眼可辨）
-    const lineY = Math.round(rawY) + 0.5;
-    const lineAlpha = data.emphasized ? 1 : (data.isDark ? 0.86 : 0.92);
-    ctx.save();
-    ctx.strokeStyle = hexToRgba(data.color, lineAlpha);
-    ctx.lineWidth = data.emphasized ? 1.8 : 1.25;
-    ctx.setLineDash(data.emphasized ? [7, 3] : [6, 3]);
-    ctx.beginPath();
-    ctx.moveTo(bounding.left, lineY);
-    ctx.lineTo(bounding.left + bounding.width, lineY);
-    ctx.stroke();
-    ctx.restore();
+    drawHorizontalRefLine(
+      ctx,
+      bounding.left,
+      bounding.width,
+      rawY,
+      data.color,
+      data.emphasized ? 1 : (data.isDark ? 0.86 : 0.92),
+      data.emphasized ? 1.8 : 1.25,
+      data.emphasized ? [7, 3] : [6, 3],
+    );
 
     // 2. 胶囊默认靠左（避让左侧 inside 涨跌幅刻度）。这段被分时价线/均价线穿过时，
     //    沿成本线向右找最近的空隙；右侧同高的均线短标留给 MA，避免两枚胶囊叠在一起。
@@ -492,31 +552,6 @@ registerIndicator<Record<string, never>, unknown, PositionCostExtendData>({
     if (maxTagX < homeX) maxTagX = homeX;
 
     const dataList = chart.getDataList?.() ?? [];
-    const collectCurveYs = (xStart: number, xEnd: number): number[] => {
-      if (dataList.length === 0 || !xAxis?.convertFromPixel) return [];
-      const rawStart = xAxis.convertFromPixel(xStart);
-      const rawEnd = xAxis.convertFromPixel(xEnd);
-      if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd)) return [];
-      const lo = Math.max(0, Math.floor(Math.min(rawStart, rawEnd)));
-      const hi = Math.min(dataList.length - 1, Math.ceil(Math.max(rawStart, rawEnd)));
-      if (lo > hi) return [];
-      const ys: number[] = [];
-      for (let i = lo; i <= hi; i++) {
-        const bar = dataList[i];
-        if (!bar) continue;
-        if (Number.isFinite(bar.close)) {
-          const py = yAxis.convertToPixel(bar.close);
-          if (Number.isFinite(py)) ys.push(py);
-        }
-        const avg = (bar as { avgPrice?: unknown }).avgPrice;
-        if (typeof avg === 'number' && Number.isFinite(avg)) {
-          const py = yAxis.convertToPixel(avg);
-          if (Number.isFinite(py)) ys.push(py);
-        }
-      }
-      return ys;
-    };
-
     const tagX = chooseMiniTagAnchorX({
       preferredX: homeX,
       minX: homeX,
@@ -528,7 +563,7 @@ registerIndicator<Record<string, never>, unknown, PositionCostExtendData>({
       lineGap: 2,
       minY: topLineLimit,
       maxBottomY: bottomLineLimit,
-      curveYsAt: (x) => collectCurveYs(x - 3, x + width + 3),
+      curveYsAt: (x) => collectCurveYs(dataList, xAxis, yAxis, x - 3, x + width + 3),
     });
     if (data.anchorX) data.anchorX.value = tagX;
 
@@ -539,26 +574,24 @@ registerIndicator<Record<string, never>, unknown, PositionCostExtendData>({
       lineGap: 2,
       minY: topLineLimit,
       maxBottomY: bottomLineLimit,
-      curveYs: collectCurveYs(tagX - 3, tagX + width + 3),
+      curveYs: collectCurveYs(dataList, xAxis, yAxis, tagX - 3, tagX + width + 3),
     });
     const py = Math.round(desiredY);
     data.tagRect.value = { x: tagX, y: py, width, height: TAG_H };
 
-    const tagAlpha = data.emphasized ? 1 : data.faded ? 0.14 : 0.96;
-    ctx.save();
-    ctx.globalAlpha = tagAlpha;
-    drawRoundedRect(ctx, tagX, py, width, TAG_H, TAG_RADIUS);
-    ctx.fillStyle = data.tagBg;
-    ctx.fill();
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = hexToRgba(data.color, data.emphasized ? 0.95 : 0.55);
-    ctx.stroke();
-
-    ctx.fillStyle = data.color;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(data.label, tagX + TAG_PAD_X, py + TAG_H / 2 + 0.5);
-    ctx.restore();
+    drawRefTagPill(ctx, {
+      x: tagX,
+      y: py,
+      width,
+      height: TAG_H,
+      radius: TAG_RADIUS,
+      padX: TAG_PAD_X,
+      text: data.label,
+      color: data.color,
+      bg: data.tagBg,
+      alpha: data.emphasized ? 1 : data.faded ? 0.14 : 0.96,
+      borderAlpha: data.emphasized ? 0.95 : 0.55,
+    });
 
     ctx.restore();
     return true;
@@ -1179,7 +1212,7 @@ export function useMinuteChart(options: {
   }
 
   function formatAxisPrice(value: number, precision: number): string {
-    return value.toFixed(precision).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return formatPriceWithCommas(value, precision);
   }
 
   /**
@@ -1972,6 +2005,35 @@ export function useMinuteChart(options: {
 
   // ---- 数据加载 ----
 
+  function resetOverlayState(clearCostDisplay = false) {
+    dailyBarsForCurrent = [];
+    dailyBarsLoadedKey = '';
+    currentNearbyMAs = { upper: null, lower: null };
+    clearNearbyMaInteraction();
+    clearPositionCostInteraction();
+    nearbyMaDisplay.value = { upper: null, lower: null };
+    if (clearCostDisplay) costDisplay.value = null;
+    lastRenderedMaSig = '';
+    lastRenderedCostSig = '';
+    lastRenderedHourlySig = '';
+  }
+
+  function renderSessionBars(code: string, forceNearbyMaSync: boolean) {
+    if (!chart.value) return;
+    chart.value.setSymbol({ ticker: code, name: unref(options.name) || code });
+    chart.value.setPeriod(periodToKlinecharts('minute'));
+    syncComparePane();
+    chart.value.setDataLoader(dataLoader);
+    syncPrecision(klineData.value);
+    markRenderedSession();
+    applySessionAxis();
+    applyPriceScale(true);
+    applyMinuteLineStyle(true);
+    syncHourlyVolumeIndicator(true);
+    syncNearbyMaIndicator(forceNearbyMaSync);
+    syncPositionCostIndicator();
+  }
+
   /** 历史只读模式：直接将外部传入的该日分钟序列渲染到图表，不发 IPC、不截断、不启定时器 */
   function applyHistoricalBars() {
     stopAutoRefresh();
@@ -1989,35 +2051,13 @@ export function useMinuteChart(options: {
     rebuildAttachedBars();
 
     const histDaily = unref(options.historicalDailyBars);
+    resetOverlayState(true);
     dailyBarsForCurrent = histDaily && histDaily.length > 0 ? histDaily : [];
-    dailyBarsLoadedKey = '';
-    currentNearbyMAs = { upper: null, lower: null };
-    clearNearbyMaInteraction();
-    clearPositionCostInteraction();
-    nearbyMaDisplay.value = { upper: null, lower: null };
-    costDisplay.value = null;
-    lastRenderedMaSig = '';
-    lastRenderedCostSig = '';
-    lastRenderedHourlySig = '';
     if (settings.minuteShowNearbyMa && rawBars.length > 0 && dailyBarsForCurrent.length > 0) {
       recomputeNearbyMAs();
     }
 
-    if (chart.value) {
-      const code = unref(options.code);
-      chart.value.setSymbol({ ticker: code, name: unref(options.name) || code });
-      chart.value.setPeriod(periodToKlinecharts('minute'));
-      syncComparePane();
-      chart.value.setDataLoader(dataLoader);
-      syncPrecision(klineData.value);
-      markRenderedSession();
-      applySessionAxis();
-      applyPriceScale(true);
-      applyMinuteLineStyle(true);
-      syncHourlyVolumeIndicator(true);
-      syncNearbyMaIndicator(true);
-      syncPositionCostIndicator();
-    }
+    renderSessionBars(unref(options.code), true);
   }
 
   async function loadData() {
@@ -2043,15 +2083,7 @@ export function useMinuteChart(options: {
     const targetDailyKey = dailyCacheKey(ds, market, code);
 
     // 切股先清空上一只标的的均线与成本交互状态，避免旧参考线闪在新标的分时图上
-    dailyBarsForCurrent = [];
-    dailyBarsLoadedKey = '';
-    currentNearbyMAs = { upper: null, lower: null };
-    clearNearbyMaInteraction();
-    clearPositionCostInteraction();
-    nearbyMaDisplay.value = { upper: null, lower: null };
-    lastRenderedMaSig = '';
-    lastRenderedCostSig = '';
-    lastRenderedHourlySig = '';
+    resetOverlayState();
 
     // 开启「最近均线」时与分时并行拉日 K，不拖慢分时图首帧呈现
     const cachedDaily = settings.minuteShowNearbyMa ? readFreshDailyKlineCache(ds, code, market) : null;
@@ -2085,20 +2117,7 @@ export function useMinuteChart(options: {
       }
 
       if (signal.aborted) return;
-      if (chart.value) {
-        chart.value.setSymbol({ ticker: code, name: unref(options.name) || code });
-        chart.value.setPeriod(periodToKlinecharts('minute'));
-        syncComparePane();
-        chart.value.setDataLoader(dataLoader);
-        syncPrecision(klineData.value);
-        markRenderedSession();
-        applySessionAxis();
-        applyPriceScale(true);
-        applyMinuteLineStyle(true);
-        syncHourlyVolumeIndicator(true);
-        syncNearbyMaIndicator();
-        syncPositionCostIndicator();
-      }
+      renderSessionBars(code, false);
 
       if (dailyPromise) {
         void dailyPromise.then((bars) => {

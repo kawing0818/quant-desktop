@@ -122,51 +122,68 @@ const hoverDetailLayoutOptions: { value: HoverDetailLayoutMode; label: string }[
   { value: 'single', label: '单图' },
 ];
 
+function usePresetOrCustomNumber(opts: {
+  presets: readonly number[];
+  getValue: () => number;
+  setValue: (n: number) => Promise<void> | void;
+  parse: (raw: string) => number;
+  clamp: (n: number) => number;
+}) {
+  type Mode = number | 'custom';
+  const deriveMode = (n: number): Mode => (opts.presets.includes(n) ? n : 'custom');
+  // mode 是本地状态而不是 computed：刚点「自定义」时还没输入任何数字，需停在自定义态等用户填。
+  const mode = ref<Mode>(deriveMode(opts.getValue()));
+  const customText = ref(String(opts.getValue()));
+
+  // 反向同步：值从别处变了（另一窗口广播的设置，或提交后被夹取）时模式跟着走。
+  watch(opts.getValue, (n) => {
+    mode.value = deriveMode(n);
+    customText.value = String(n);
+  });
+
+  function onModeChange(m: Mode) {
+    mode.value = m;
+    if (m === 'custom') return; // 等用户在输入框里填，不在这里改设置
+    void opts.setValue(m);
+  }
+
+  /** 失焦/回车时提交。解析失败就回滚到当前值，不写库里一个 NaN。 */
+  function commitCustom() {
+    const n = opts.parse(customText.value);
+    if (!Number.isFinite(n)) {
+      customText.value = String(opts.getValue());
+      return;
+    }
+    const clamped = opts.clamp(n);
+    customText.value = String(clamped);
+    if (clamped !== opts.getValue()) void opts.setValue(clamped);
+  }
+
+  return { mode, customText, onModeChange, commitCustom };
+}
+
 // ── 均线警示阈值 ──
 // 与「自选最多显示条数」同一套交互：预设 1% / 2% / 3%，其余值走「自定义」（0.1–20%）。
 const thresholdPresets: readonly number[] = TICKER_NEARBY_MA_THRESHOLD_PRESETS;
-
-type ThresholdMode = number | 'custom';
-
-function deriveThresholdMode(n: number): ThresholdMode {
-  return thresholdPresets.includes(n) ? n : 'custom';
-}
-
 const nearbyMaThresholdOptions = [
   ...thresholdPresets.map((p) => ({ value: p as number, label: `${p}%` })),
   { value: 'custom' as const, label: '自定义' },
 ];
-
-const thresholdMode = ref<ThresholdMode>(deriveThresholdMode(settings.tickerNearbyMaThreshold));
-const customThresholdText = ref(String(settings.tickerNearbyMaThreshold));
-
-watch(
-  () => settings.tickerNearbyMaThreshold,
-  (n) => {
-    thresholdMode.value = deriveThresholdMode(n);
-    customThresholdText.value = String(n);
+const {
+  mode: thresholdMode,
+  customText: customThresholdText,
+  onModeChange: onThresholdModeChange,
+  commitCustom: commitCustomThreshold,
+} = usePresetOrCustomNumber({
+  presets: thresholdPresets,
+  getValue: () => settings.tickerNearbyMaThreshold,
+  setValue: (n) => settings.setTickerNearbyMaThreshold(n),
+  parse: (raw) => {
+    const s = raw.trim().replace(/%$/, '');
+    return s ? Number(s) : Number.NaN;
   },
-);
-
-function onThresholdModeChange(m: ThresholdMode) {
-  thresholdMode.value = m;
-  if (m === 'custom') return; // 等用户在输入框里填，不在这里改设置
-  void settings.setTickerNearbyMaThreshold(m);
-}
-
-function commitCustomThreshold() {
-  const raw = customThresholdText.value.trim().replace(/%$/, '');
-  const n = raw ? Number(raw) : Number.NaN;
-  if (!Number.isFinite(n)) {
-    customThresholdText.value = String(settings.tickerNearbyMaThreshold);
-    return;
-  }
-  const clamped = clampTickerNearbyMaThreshold(n);
-  customThresholdText.value = String(clamped);
-  if (clamped !== settings.tickerNearbyMaThreshold) {
-    void settings.setTickerNearbyMaThreshold(clamped);
-  }
-}
+  clamp: clampTickerNearbyMaThreshold,
+});
 
 // ── 自选最多显示条数 ──
 // 预设只列到 TICKER_ITEMS_PRESET_MAX，更大的走「自定义」输入框（上限 TICKER_ITEMS_MAX）。
@@ -177,50 +194,22 @@ const itemPresets = Array.from(
     return { value: n, label: `${n} 条` };
   },
 );
-
-type ItemsMode = number | 'custom';
-
-function deriveItemsMode(n: number): ItemsMode {
-  return itemPresets.some((o) => o.value === n) ? n : 'custom';
-}
-
-// mode 是本地状态而不是从设置推导的 computed：刚点「自定义」时还没输入任何数字，
-// 此时推不推导都得停在自定义态等用户填，用本地值表达最直接。
-const itemsMode = ref<ItemsMode>(deriveItemsMode(settings.tickerItemsPerPage));
-const customItemsText = ref(String(settings.tickerItemsPerPage));
-
-// 反向同步：值从别处变了（另一窗口广播的设置，或提交后被夹取）时模式跟着走 ——
-// itemsMode 是本地状态，不跟就会与真实值脱节。
-watch(
-  () => settings.tickerItemsPerPage,
-  (n) => {
-    itemsMode.value = deriveItemsMode(n);
-    customItemsText.value = String(n);
-  },
-);
-
 const itemOptions = computed(() => [
   ...itemPresets,
   { value: 'custom' as const, label: '自定义' },
 ]);
-
-function onItemsModeChange(m: ItemsMode) {
-  itemsMode.value = m;
-  if (m === 'custom') return; // 等用户在输入框里填，不在这里改设置
-  void settings.setTickerItemsPerPage(m);
-}
-
-/** 失焦/回车时提交。解析失败就回滚到当前值，不写库里一个 NaN。 */
-function commitCustomItems() {
-  const n = Number.parseInt(customItemsText.value, 10);
-  if (Number.isNaN(n)) {
-    customItemsText.value = String(settings.tickerItemsPerPage);
-    return;
-  }
-  const clamped = clampTickerItems(n);
-  customItemsText.value = String(clamped);
-  if (clamped !== settings.tickerItemsPerPage) void settings.setTickerItemsPerPage(clamped);
-}
+const {
+  mode: itemsMode,
+  customText: customItemsText,
+  onModeChange: onItemsModeChange,
+  commitCustom: commitCustomItems,
+} = usePresetOrCustomNumber({
+  presets: itemPresets.map((o) => o.value),
+  getValue: () => settings.tickerItemsPerPage,
+  setValue: (n) => settings.setTickerItemsPerPage(n),
+  parse: (raw) => Number.parseInt(raw, 10),
+  clamp: clampTickerItems,
+});
 
 interface PreviewSignal extends TickerSignalDisplay {
   actionable: boolean;

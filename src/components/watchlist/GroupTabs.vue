@@ -9,7 +9,8 @@ import { useWatchlistStore } from '@/stores/watchlist';
 import { useStrategyStore } from '@/stores/strategy';
 import { GROUP_NAME_MAX_LEN } from '@/utils/prefs';
 import { computeGroupRemovalImpact, type GroupRemovalImpact } from '@/utils/watchGroups';
-import { computeDropTarget, moveByStep, moveItem } from '@/utils/dragSort';
+import { moveByStep } from '@/utils/dragSort';
+import { reorderByDrop, useDragReorder } from '@/composables/useDragReorder';
 import { summarizeGroupSignals, type GroupSignalSummary } from '@/utils/strategyFormat';
 import { ChevronLeft, ChevronRight, Plus } from '@lucide/vue';
 import DeleteGroupDialog from './DeleteGroupDialog.vue';
@@ -162,47 +163,24 @@ function moveGroup(index: number, direction: -1 | 1) {
 
 // ── 拖拽排序 ──
 
-const dragIndex = ref<number | null>(null);
-const overIndex = ref<number | null>(null);
-const dropAfter = ref(false);
 const canDragGroups = computed(() => watchlist.groups.length > 1 && editing.value === null);
-
-function onGroupDragStart(index: number, e: DragEvent) {
-  if (!canDragGroups.value) return;
-  dragIndex.value = index;
-  e.dataTransfer?.setData('text/plain', String(watchlist.groups[index].id));
-  if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
-}
-
-function onGroupDragOver(index: number, e: DragEvent) {
-  if (!canDragGroups.value || dragIndex.value === null) return;
-  e.preventDefault();
-  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-  if (index === dragIndex.value) {
-    overIndex.value = null;
-    return;
-  }
-  overIndex.value = index;
-  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-  dropAfter.value = e.clientX > rect.left + rect.width / 2;
-}
-
-function onGroupDrop() {
-  if (dragIndex.value === null || overIndex.value === null) return;
-  const from = dragIndex.value;
-  const to = computeDropTarget(from, overIndex.value, dropAfter.value);
-  if (from !== to) {
-    const next = moveItem(watchlist.groups.map((g) => g.id), from, to);
-    void watchlist.reorderGroups(next);
-  }
-  onGroupDragEnd();
-}
-
-function onGroupDragEnd() {
-  dragIndex.value = null;
-  overIndex.value = null;
-  dropAfter.value = false;
-}
+const {
+  dragKey: dragIndex,
+  overKey: overIndex,
+  dropAfter,
+  onDragStart: onGroupDragStart,
+  onDragOver: onGroupDragOver,
+  onDrop: onGroupDrop,
+  onDragEnd: onGroupDragEnd,
+} = useDragReorder<number>({
+  enabled: canDragGroups,
+  axis: 'x',
+  transferText: (index) => String(watchlist.groups[index].id),
+  onDrop: (from, over, after) => {
+    const next = reorderByDrop(watchlist.groups.map((g) => g.id), from, over, after);
+    if (next) void watchlist.reorderGroups(next);
+  },
+});
 
 function handleCtxSelect(key: string) {
   const g = ctxGroup.value;

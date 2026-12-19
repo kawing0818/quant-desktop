@@ -1,6 +1,8 @@
 // src/utils/volumeCompare.ts
 import type { VolumeCompareData } from '@/types';
-import { formatCapitalDelta } from './format';
+import { formatBeijingDate, formatCapitalDelta } from './format';
+
+export { formatBeijingDate as extractBeijingDate };
 
 const CST_OFFSET_MS = 8 * 3600 * 1000;
 
@@ -21,15 +23,6 @@ export interface AttachedVolumeCompare<T> {
   maxCumVol: number;
   /** 今/昨比值的全局最大值，用于左轴范围 */
   maxRatio: number;
-}
-
-/** 将 UTC 毫秒时间戳转换为北京时间（UTC+8）的 `YYYY-MM-DD`。 */
-export function extractBeijingDate(timestampMs: number): string {
-  const d = new Date(timestampMs + CST_OFFSET_MS);
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(d.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
 }
 
 /** 将 UTC 毫秒时间戳转换为北京时间（UTC+8）的 `HHMM` 整数（如 `930`、`1459`）。 */
@@ -55,7 +48,7 @@ export function attachVolumeCompare<T extends { timestamp: number }>(
     return { attached: false, bars: bars.map((b) => ({ ...b })), maxCumVol: 0, maxRatio: 0 };
   }
 
-  const barDate = extractBeijingDate(bars[0].timestamp);
+  const barDate = formatBeijingDate(bars[0].timestamp);
   if (barDate !== compare.date) {
     return { attached: false, bars: bars.map((b) => ({ ...b })), maxCumVol: 0, maxRatio: 0 };
   }

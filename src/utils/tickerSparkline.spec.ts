@@ -449,7 +449,7 @@ describe('paintTickerSparkline', () => {
       .map((r) => r.detail as [number, string]);
     expect(rising.rec.some((r) => r.op === 'gradient')).toBe(true);
     expect(stops).toHaveLength(2);
-    expect(stops[0][1]).toContain('rgba(248, 81, 73');
+    expect(stops[0][1]).toContain('rgba(248,81,73');
     expect(rising.fillStyle).toBe(palette.up);
 
     const falling = fakeCtx();

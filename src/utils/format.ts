@@ -97,6 +97,22 @@ export function formatPrice(
   return price.toFixed(precision ?? getPricePrecision(price));
 }
 
+/** 固定精度 + 千分位价格文本（与 klinecharts `thousandSeparator` 口径一致）。 */
+export function formatPriceWithCommas(value: number, precision: number): string {
+  return value.toFixed(precision).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+/** 将 UTC 毫秒时间戳转换为北京时间（UTC+8）的 `YYYY-MM-DD`。 */
+export function formatBeijingDate(tsMs: number): string {
+  const bj = new Date(tsMs + BEIJING_OFFSET_MS);
+  const y = bj.getUTCFullYear();
+  const m = String(bj.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(bj.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 /**
  * 报价显示精度 —— 按**标的类别**而不是数值决定。
  *

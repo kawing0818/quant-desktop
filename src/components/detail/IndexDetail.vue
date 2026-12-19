@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
 import type { IndexQuote, PeriodType, SubIndicatorType, MainOverlayType, DailyBarSelection } from '@/types';
-import { formatPrice, formatVolume, formatIndexCode } from '@/utils/format';
+import { formatAmount, formatPrice, formatVolume, formatIndexCode } from '@/utils/format';
 import { formatVolumeCompareBadge } from '@/utils/volumeCompare';
 import { useEscapeKey } from '@/composables/useEscapeKey';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
@@ -44,9 +44,7 @@ const statCards = computed(() => {
     { label: '成交量', value: formatVolume(props.index.volume), up: undefined },
     {
       label: '成交额',
-      value: props.index.turnover >= 100000000
-        ? (props.index.turnover / 100000000).toFixed(2) + '亿'
-        : (props.index.turnover / 10000).toFixed(2) + '万',
+      value: formatAmount(props.index.turnover),
       up: undefined,
     },
   ];

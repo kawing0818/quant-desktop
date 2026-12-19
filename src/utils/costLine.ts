@@ -4,7 +4,7 @@
 // - 不依赖 canvas/DOM，单测直接钉行为；
 // - 分时图与 K 线图共用同一色系与盈亏口径，双端视图保持一致。
 
-import type { PriceRange } from './nearbyMa';
+import { expandSymmetricPriceRange, isPriceInRange, type PriceRange } from './minuteAxis';
 import { calcPositionPnlPct, formatSignedPct } from './strategyFormat';
 
 /** 深/浅主题下的持仓成本线独立强调色（琥珀橙，与均线 6 色及红绿涨跌色明显区分）。 */
@@ -37,43 +37,14 @@ export function expandRangeWithCostLine(
   costPrice: number | null | undefined,
   options?: ExpandCostRangeOptions,
 ): PriceRange {
-  if (
-    costPrice == null ||
-    !Number.isFinite(costPrice) ||
-    costPrice <= 0 ||
-    !(prevClose > 0) ||
-    !Number.isFinite(prevClose)
-  ) {
-    return baseRange;
-  }
-
-  const maxExpandRate = options?.maxExpandRate ?? MAX_COST_AXIS_EXPAND_RATE;
-  const headroomFactor = options?.headroomFactor ?? COST_AXIS_HEADROOM_FACTOR;
-  const validLimit =
-    typeof options?.limitRate === 'number' &&
-    Number.isFinite(options.limitRate) &&
-    options.limitRate > 0
-      ? options.limitRate
-      : null;
-
-  const baseHalf = Math.max(baseRange.to - prevClose, prevClose - baseRange.from, 0);
-  const margin = Math.abs(prevClose) * maxExpandRate;
-  const eps = 1e-9 * Math.abs(prevClose);
-
-  const limitHalf = validLimit !== null ? Math.abs(prevClose) * validLimit : null;
-  const capByLimit = limitHalf !== null && baseHalf <= limitHalf + eps;
-  const maxAllowedHalf = capByLimit
-    ? Math.min(baseHalf + margin, limitHalf)
-    : baseHalf + margin;
-
-  const dev = Math.abs(costPrice - prevClose);
-  if (dev <= baseHalf + eps || dev > maxAllowedHalf + eps) {
-    return baseRange;
-  }
-
-  const expanded = dev * headroomFactor;
-  const half = Math.max(baseHalf, capByLimit ? Math.min(expanded, limitHalf) : expanded);
-  return { from: prevClose - half, to: prevClose + half };
+  return expandSymmetricPriceRange(
+    baseRange,
+    [costPrice],
+    prevClose,
+    options?.limitRate,
+    options?.maxExpandRate ?? MAX_COST_AXIS_EXPAND_RATE,
+    options?.headroomFactor ?? COST_AXIS_HEADROOM_FACTOR,
+  );
 }
 
 /** 判断持仓成本价是否落在当前价格区间内（容忍浮点尾差）。 */
@@ -81,18 +52,7 @@ export function isCostInPriceRange(
   costPrice: number | null | undefined,
   range: PriceRange | null,
 ): boolean {
-  if (
-    costPrice == null ||
-    !Number.isFinite(costPrice) ||
-    costPrice <= 0 ||
-    !range ||
-    !Number.isFinite(range.from) ||
-    !Number.isFinite(range.to)
-  ) {
-    return false;
-  }
-  const eps = 1e-9;
-  return costPrice >= range.from - eps && costPrice <= range.to + eps;
+  return costPrice != null && costPrice > 0 && isPriceInRange(costPrice, range);
 }
 
 export interface CostLineDisplay {

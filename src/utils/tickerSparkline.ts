@@ -7,6 +7,7 @@
 //
 // 不依赖 canvas，方便单测；绘制在 useTickerSparkline 里。
 
+import { hexToRgba } from './color';
 import { MIN_RANGE_RATE, SESSION_MINUTES, tradingMinutesOfDay } from './minuteAxis';
 import { beijingNow, sessionKeyOf } from './minuteBars';
 import type { TickerChartStyle } from './prefs';
@@ -404,10 +405,8 @@ export interface SparklinePalette {
 
 /** `#rrggbb` → `rgba(...)`，只给同色渐变加 alpha；无法解析时原样返回。 */
 function withAlpha(color: string, alpha: number): string {
-  const match = /^#([0-9a-f]{6})$/i.exec(color.trim());
-  if (!match) return color;
-  const n = Number.parseInt(match[1], 16);
-  return `rgba(${(n >> 16) & 0xff}, ${(n >> 8) & 0xff}, ${n & 0xff}, ${alpha})`;
+  const trimmed = color.trim();
+  return /^#[0-9a-f]{6}$/i.test(trimmed) ? hexToRgba(trimmed, alpha) : color;
 }
 
 /**

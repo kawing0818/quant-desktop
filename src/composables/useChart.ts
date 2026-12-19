@@ -83,50 +83,11 @@ function ensureStrategyOverlaysRegistered() {
       const minX = halfW + 2;
       const maxX = Math.max(minX, bounding.width - halfW - 2);
       const textX = Math.max(minX, Math.min(maxX, pt.x));
-      if (isBuy) {
-        const tipY = Math.min(bounding.height - 22, pt.y + 4 + staggerPx);
-        const baseY = tipY + 5;
-        return [
-          {
-            type: 'polygon',
-            attrs: {
-              coordinates: [
-                { x: pt.x, y: tipY },
-                { x: pt.x - 3.5, y: baseY },
-                { x: pt.x + 3.5, y: baseY },
-              ],
-            },
-            styles: { style: 'fill', color: ext.color },
-            ignoreEvent: true,
-          },
-          {
-            type: 'text',
-            attrs: {
-              x: textX,
-              y: baseY + 2,
-              text: ext.label,
-              align: 'center',
-              baseline: 'top',
-            },
-            styles: {
-              style: 'fill',
-              color: ext.textColor,
-              backgroundColor: ext.color,
-              borderRadius: 3,
-              paddingLeft: 4,
-              paddingRight: 4,
-              paddingTop: 1,
-              paddingBottom: 1,
-              size: 10,
-              weight: 600,
-            },
-            ignoreEvent: true,
-          },
-        ];
-      }
       // 卖点气泡避开顶部 OHLC + MA 图例行
-      const tipY = Math.max(bounding.width < 460 ? 60 : 50, pt.y - 4 - staggerPx);
-      const baseY = tipY - 5;
+      const tipY = isBuy
+        ? Math.min(bounding.height - 22, pt.y + 4 + staggerPx)
+        : Math.max(bounding.width < 460 ? 60 : 50, pt.y - 4 - staggerPx);
+      const baseY = isBuy ? tipY + 5 : tipY - 5;
       return [
         {
           type: 'polygon',
@@ -144,10 +105,10 @@ function ensureStrategyOverlaysRegistered() {
           type: 'text',
           attrs: {
             x: textX,
-            y: baseY - 2,
+            y: isBuy ? baseY + 2 : baseY - 2,
             text: ext.label,
             align: 'center',
-            baseline: 'bottom',
+            baseline: isBuy ? 'top' : 'bottom',
           },
           styles: {
             style: 'fill',
@@ -181,6 +142,32 @@ function ensureStrategyOverlaysRegistered() {
       const topLimit = bounding.width < 460 ? 48 : 36;
       const bottomLimit = bounding.height - 8;
 
+      const makeTextFigure = (
+        y: number,
+        text: string,
+        baseline: 'top' | 'bottom',
+        bgAlpha: number,
+        borderAlpha: number,
+      ) => ({
+        type: 'text',
+        attrs: { x: tagX, y, text, align: 'left', baseline },
+        styles: {
+          style: 'stroke_fill',
+          color: ext.color,
+          backgroundColor: ext.tagBg ?? hexToRgba(ext.color, bgAlpha),
+          borderColor: hexToRgba(ext.color, borderAlpha),
+          borderSize: 1,
+          borderRadius: 3,
+          paddingLeft: 5,
+          paddingRight: 5,
+          paddingTop: 1,
+          paddingBottom: 1,
+          size: 10,
+          weight: 600,
+        },
+        ignoreEvent: true,
+      });
+
       // 超出当前纵轴可见价格区间时：
       // - 止损/目标保持隐藏（避免误导）；
       // - 持仓成本线（pinOutOfRange）改为贴顶/贴底展示带 ↑/↓ 箭头的紧凑胶囊，方便随时感知浮盈亏位置。
@@ -188,31 +175,13 @@ function ensureStrategyOverlaysRegistered() {
         if (!ext.pinOutOfRange) return [];
         const isAbove = pt.y < topLimit;
         return [
-          {
-            type: 'text',
-            attrs: {
-              x: tagX,
-              y: isAbove ? topLimit + 2 : Math.max(topLimit + 16, bottomLimit),
-              text: `${isAbove ? '↑' : '↓'} ${ext.label}`,
-              align: 'left',
-              baseline: isAbove ? 'top' : 'bottom',
-            },
-            styles: {
-              style: 'stroke_fill',
-              color: ext.color,
-              backgroundColor: ext.tagBg ?? hexToRgba(ext.color, 0.16),
-              borderColor: hexToRgba(ext.color, 0.72),
-              borderSize: 1,
-              borderRadius: 3,
-              paddingLeft: 5,
-              paddingRight: 5,
-              paddingTop: 1,
-              paddingBottom: 1,
-              size: 10,
-              weight: 600,
-            },
-            ignoreEvent: true,
-          },
+          makeTextFigure(
+            isAbove ? topLimit + 2 : Math.max(topLimit + 16, bottomLimit),
+            `${isAbove ? '↑' : '↓'} ${ext.label}`,
+            isAbove ? 'top' : 'bottom',
+            0.16,
+            0.72,
+          ),
         ];
       }
 
@@ -238,31 +207,13 @@ function ensureStrategyOverlaysRegistered() {
           },
           ignoreEvent: true,
         },
-        {
-          type: 'text',
-          attrs: {
-            x: tagX,
-            y: putBelow ? pt.y + 2 : pt.y - 2,
-            text: ext.label,
-            align: 'left',
-            baseline: putBelow ? 'top' : 'bottom',
-          },
-          styles: {
-            style: 'stroke_fill',
-            color: ext.color,
-            backgroundColor: ext.tagBg ?? hexToRgba(ext.color, emphasized ? 0.18 : 0.12),
-            borderColor: hexToRgba(ext.color, emphasized ? 0.72 : 0.45),
-            borderSize: 1,
-            borderRadius: 3,
-            paddingLeft: 5,
-            paddingRight: 5,
-            paddingTop: 1,
-            paddingBottom: 1,
-            size: 10,
-            weight: 600,
-          },
-          ignoreEvent: true,
-        },
+        makeTextFigure(
+          putBelow ? pt.y + 2 : pt.y - 2,
+          ext.label,
+          putBelow ? 'top' : 'bottom',
+          emphasized ? 0.18 : 0.12,
+          emphasized ? 0.72 : 0.45,
+        ),
       ];
     },
   });

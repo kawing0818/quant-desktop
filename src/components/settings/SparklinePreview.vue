@@ -16,6 +16,7 @@ import {
   SPARKLINE_CANVAS_HEIGHT,
   SPARKLINE_CANVAS_WIDTH,
   paintTickerSparkline,
+  readSparklinePalette,
   resolveSparklineRange,
   sparklineBaselineY,
   sparklineCanvasPoints,
@@ -55,20 +56,6 @@ function minuteOfDay(minute: number): number {
   const wall = minute <= morning ? 9 * 60 + 30 + minute : 13 * 60 + (minute - morning);
   // 2026-01-05 是周一；预览数据不要求真实交易日，只要落在 09:30–15:00 之间。
   return new Date(2026, 0, 5, Math.floor(wall / 60), wall % 60).getTime();
-}
-
-function palette() {
-  const css = getComputedStyle(document.documentElement);
-  const hex = (name: string, fallback: string) => {
-    const v = css.getPropertyValue(name).trim();
-    return /^#[0-9a-f]{6}$/i.test(v) ? v : fallback;
-  };
-  return {
-    accent: hex('--color-accent', '#58a6ff'),
-    up: hex('--color-up', '#f85149'),
-    down: hex('--color-down', '#3fb950'),
-    baseline: css.getPropertyValue('--color-text-tertiary').trim() || '#8b949e',
-  };
 }
 
 /**
@@ -134,7 +121,7 @@ function paint() {
       width,
       height,
     },
-    palette(),
+    readSparklinePalette(),
     dpr,
   );
 }

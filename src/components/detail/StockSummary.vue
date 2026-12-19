@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { Quote, VolumeCompareData } from '@/types';
-import { formatPrice, formatVolume } from '@/utils/format';
+import { formatAmount, formatPrice, formatVolume } from '@/utils/format';
 import { formatVolumeCompareBadge } from '@/utils/volumeCompare';
 
 const props = defineProps<{
@@ -14,7 +14,7 @@ const items = computed(() => [
   { label: '最高', value: formatPrice(props.quote.high) },
   { label: '最低', value: formatPrice(props.quote.low) },
   { label: '成交量', value: formatVolume(props.quote.volume) },
-  { label: '成交额', value: (props.quote.turnover / 100000000).toFixed(2) + '亿' },
+  { label: '成交额', value: formatAmount(props.quote.turnover) },
   {
     label: '换手率',
     value: props.quote.turnover_rate != null ? props.quote.turnover_rate.toFixed(2) + '%' : '--',

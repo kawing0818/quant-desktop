@@ -328,43 +328,8 @@ const orderOptions = [
   font-size: var(--text-xs);
   color: var(--color-text-tertiary);
 }
-.empty-note {
-  margin: 0;
-  padding: var(--space-3) var(--space-4);
-  font-size: var(--text-xs);
-  color: var(--color-text-tertiary);
-}
 .card-head.sub {
   border-top: 1px solid var(--color-border-0);
-}
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
-}
-.chip {
-  display: inline-flex;
-  align-items: center;
-  height: 26px;
-  padding: 0 10px;
-  border: 1px dashed var(--color-border-1);
-  border-radius: var(--radius-full);
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-family: var(--font-sans);
-  font-size: var(--text-xs);
-  cursor: pointer;
-  transition: border-color var(--transition-fast), color var(--transition-fast);
-}
-.chip:hover {
-  border-style: solid;
-  border-color: var(--color-accent);
-  color: var(--color-accent);
-}
-.chip:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
 }
 .row-hint {
   margin: 0 0 var(--space-3);

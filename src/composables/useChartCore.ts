@@ -12,20 +12,10 @@ import type {
 } from 'klinecharts';
 import type { PeriodType } from '@/types';
 import { useSettingsStore } from '@/stores/settings';
-import { formatVolumeCompact, getPricePrecision } from '@/utils/format';
+import { formatPriceWithCommas, formatVolumeCompact, getPricePrecision } from '@/utils/format';
 import { hexToRgba } from '@/utils/color';
 import { percentText } from '@/utils/minuteAxis';
 import { minuteKSpan } from './minutePeriod';
-
-/**
- * tooltip 里的价格文本：固定精度 + 千分位。
- * klinecharts 自带的 `{open}` 等占位符会按 chart 的 thousandSeparator（`,`）格式化，
- * 均价是我们自己算好塞进图例的，得用同样的口径才不会在同一行里出现 `1438.03` 与
- * `1,438.03` 两种写法。
- */
-function tooltipPriceText(value: number, precision: number): string {
-  return value.toFixed(precision).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-}
 
 /**
  * 分时图例的时间。bar 时间戳按数据源钟点在本机时区拼出（见 minuteBars.stamp），
@@ -258,7 +248,7 @@ export function useChartCore(options: {
                 typeof current?.leadingPrice === 'number' && Number.isFinite(current.leadingPrice);
               const avgValue = current?.avgPrice;
               let avg = typeof avgValue === 'number' && Number.isFinite(avgValue)
-                ? tooltipPriceText(avgValue, precision)
+                ? formatPriceWithCommas(avgValue, precision)
                 : '--';
               if (isLeading && typeof avgValue === 'number' && Number.isFinite(avgValue)) {
                 const pct = prev > 0 ? percentText(avgValue, prev) : '';
@@ -267,7 +257,7 @@ export function useChartCore(options: {
 
               const close = current?.close;
               const hasClose = typeof close === 'number' && Number.isFinite(close);
-              let priceText = hasClose ? tooltipPriceText(close, precision) : '--';
+              let priceText = hasClose ? formatPriceWithCommas(close, precision) : '--';
               let priceColor = c.tooltipText;
               if (hasClose && prev > 0) {
                 const pct = percentText(close, prev);

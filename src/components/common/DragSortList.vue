@@ -7,9 +7,8 @@
 //
 // 键盘可达性：拖拽本身对键盘用户不可用，所以每行都带 ↑/↓ 按钮（首行禁用上移、
 // 末行禁用下移），并支持 Alt+↑/↓。拖拽是快捷方式，不是唯一路径。
-import { ref } from 'vue';
 import { ChevronDown, ChevronUp, GripVertical } from '@lucide/vue';
-import { computeDropTarget, moveItem } from '@/utils/dragSort';
+import { reorderByDrop, useDragReorder } from '@/composables/useDragReorder';
 
 const props = withDefaults(defineProps<{
   items: T[];
@@ -30,50 +29,23 @@ const emit = defineEmits<{
   (e: 'move', index: number, direction: -1 | 1): void;
 }>();
 
-const dragIndex = ref<number | null>(null);
-const overIndex = ref<number | null>(null);
-const dropAfter = ref(false);
-
-function reorder(from: number, to: number) {
-  emit('reorder', moveItem(props.items.map((it) => it.id), from, to));
-}
-
-function onDragStart(index: number, e: DragEvent) {
-  if (!props.draggable) return;
-  dragIndex.value = index;
-  // 不设 dataTransfer 的话 Firefox/部分 webview 不会启动拖拽
-  e.dataTransfer?.setData('text/plain', String(props.items[index].id));
-  if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
-}
-
-function onDragOver(index: number, e: DragEvent) {
-  if (!props.draggable || dragIndex.value === null) return;
-  e.preventDefault();
-  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-  if (index === dragIndex.value) {
-    overIndex.value = null;
-    return;
-  }
-  overIndex.value = index;
-  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-  // 落在行的下半部分 → 插到它后面。没有这个判断的话只能往上拖，
-  // 因为「插到目标之前」永远无法表达「移到列表末尾」。
-  dropAfter.value = e.clientY > rect.top + rect.height / 2;
-}
-
-function onDrop() {
-  if (dragIndex.value === null || overIndex.value === null) return;
-  const from = dragIndex.value;
-  const to = computeDropTarget(from, overIndex.value, dropAfter.value);
-  if (from !== to) reorder(from, to);
-  onDragEnd();
-}
-
-function onDragEnd() {
-  dragIndex.value = null;
-  overIndex.value = null;
-  dropAfter.value = false;
-}
+const {
+  dragKey: dragIndex,
+  overKey: overIndex,
+  dropAfter,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd,
+} = useDragReorder<number>({
+  enabled: () => props.draggable,
+  axis: 'y',
+  transferText: (index) => String(props.items[index].id),
+  onDrop: (from, over, after) => {
+    const next = reorderByDrop(props.items.map((it) => it.id), from, over, after);
+    if (next) emit('reorder', next);
+  },
+});
 
 function onKeydown(index: number, e: KeyboardEvent) {
   if (!e.altKey) return;

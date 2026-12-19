@@ -361,3 +361,74 @@ export function percentText(price: number, prevClose: number, digits = 2): strin
   if (num === 0) return `${(0).toFixed(digits)}%`;
   return `${num > 0 ? '+' : ''}${raw}%`;
 }
+
+export interface PriceRange {
+  from: number;
+  to: number;
+}
+
+/**
+ * 在基础分时对称纵轴区间上，适度对称扩展以容纳目标参考价（最近均线 / 持仓成本线等）。
+ *
+ * - 始终保持以 `prevClose`（0.00%）为中心对称；
+ * - 偏离超出 `baseHalf + prevClose * maxExpandRate` 的远端价格不参与撑轴；
+ * - 传入 `limitRate` 且基础区间未超过涨跌停时，扩展封顶在 ±涨跌停。
+ */
+export function expandSymmetricPriceRange(
+  baseRange: PriceRange,
+  targetPrices: readonly (number | null | undefined)[],
+  prevClose: number,
+  limitRate: number | null | undefined,
+  maxExpandRate: number,
+  headroomFactor: number,
+): PriceRange {
+  if (!(prevClose > 0) || !Number.isFinite(prevClose)) return baseRange;
+
+  const validLimit =
+    typeof limitRate === 'number' && Number.isFinite(limitRate) && limitRate > 0
+      ? limitRate
+      : null;
+
+  const baseHalf = Math.max(baseRange.to - prevClose, prevClose - baseRange.from, 0);
+  const margin = Math.abs(prevClose) * maxExpandRate;
+  const eps = 1e-9 * Math.abs(prevClose);
+
+  const limitHalf = validLimit !== null ? Math.abs(prevClose) * validLimit : null;
+  const capByLimit = limitHalf !== null && baseHalf <= limitHalf + eps;
+  const maxAllowedHalf = capByLimit
+    ? Math.min(baseHalf + margin, limitHalf)
+    : baseHalf + margin;
+
+  let targetDev = 0;
+  for (const price of targetPrices) {
+    if (price == null || !Number.isFinite(price) || price <= 0) continue;
+    const dev = Math.abs(price - prevClose);
+    if (dev > baseHalf + eps && dev <= maxAllowedHalf + eps && dev > targetDev) {
+      targetDev = dev;
+    }
+  }
+
+  if (targetDev === 0) return baseRange;
+
+  const expanded = targetDev * headroomFactor;
+  const half = Math.max(baseHalf, capByLimit ? Math.min(expanded, limitHalf) : expanded);
+  return { from: prevClose - half, to: prevClose + half };
+}
+
+/** 判断价格是否落在当前区间内（容忍浮点尾差）。 */
+export function isPriceInRange(
+  price: number | null | undefined,
+  range: PriceRange | null,
+): boolean {
+  if (
+    price == null ||
+    !Number.isFinite(price) ||
+    !range ||
+    !Number.isFinite(range.from) ||
+    !Number.isFinite(range.to)
+  ) {
+    return false;
+  }
+  const eps = 1e-9;
+  return price >= range.from - eps && price <= range.to + eps;
+}

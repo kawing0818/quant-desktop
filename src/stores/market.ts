@@ -3,14 +3,10 @@ import { defineStore } from 'pinia';
 import { ref, watch } from 'vue';
 import type { MarketDirection, MarketOverview } from '@/types';
 import { invoke } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { useSettingsStore } from '@/stores/settings';
+import { useSessionPoller } from '@/composables/useSessionPoller';
 
 export type { MarketDirection };
-
-/** 兜底刷新间隔(ms) —— 与盘中一致。真正的节奏由后端 `market_clock` 按时段给出:
- *  盘中/盘前 60s、午休 120s、休市 300s。休市时段这几块数据完全不动,退避以免整夜空转。 */
-const DEFAULT_INTERVAL_MS = 60_000;
 
 export const useMarketStore = defineStore('market', () => {
   const settings = useSettingsStore();
@@ -22,16 +18,9 @@ export const useMarketStore = defineStore('market', () => {
   const loading = ref(false);
   const error = ref<string | null>(null);
 
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let unlistenSession: UnlistenFn | null = null;
-  let intervalMs = DEFAULT_INTERVAL_MS;
-  let running = false;
   /** 是否有请求在途,以及在途期间是否又有人要数据(见 fetchOverview)。 */
   let inFlight = false;
   let refetchQueued = false;
-  /** 递增的轮次号。tick 是 async,期间可能被事件触发的下一轮或 stopRefresh 打断,
-   *  用它保证只有最新一轮有权排期,避免残留多个 setTimeout 造成重复轮询。 */
-  let generation = 0;
 
   /**
    * 拉一次概览。
@@ -96,58 +85,10 @@ export const useMarketStore = defineStore('market', () => {
     if (v) fetchOverview();
   }
 
-  /** 拉一次数据,再按当前时段间隔排下一次。
-   *  时段切换时也会调用它 —— 先取消在途排期再重排,所以 9:30 开盘不必等休市的 5 分钟。 */
-  async function tick() {
-    const gen = ++generation;
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
-    await fetchOverview();
-    if (!running || gen !== generation) return;
-    timer = setTimeout(tick, intervalMs);
-  }
-
-  async function startRefresh() {
-    stopRefresh();
-    running = true;
-
-    // 初始节奏种子 —— market-session-changed 只在时段切换时推送,启动时不补发
-    try {
-      intervalMs = (await invoke<number>('get_overview_interval')) * 1000;
-    } catch (e) {
-      console.error('[market store] get_overview_interval 失败,回退 60s:', e);
-    }
-
-    try {
-      unlistenSession = await listen<{ overview_interval_secs?: number }>(
-        'market-session-changed',
-        (event) => {
-          const secs = event.payload?.overview_interval_secs;
-          if (typeof secs === 'number' && secs > 0) intervalMs = secs * 1000;
-          if (running) void tick();
-        }
-      );
-    } catch (e) {
-      console.error('[market store] 监听 market-session-changed 失败:', e);
-    }
-
-    if (running) await tick();
-  }
-
-  function stopRefresh() {
-    running = false;
-    generation++;
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
-    if (unlistenSession) {
-      unlistenSession();
-      unlistenSession = null;
-    }
-  }
+  const poller = useSessionPoller({
+    onTick: fetchOverview,
+    logPrefix: '[market store]',
+  });
 
   /**
    * 榜单条数改了要立刻按新条数拉一次，而不是干等到下一个轮询周期 ——
@@ -159,7 +100,7 @@ export const useMarketStore = defineStore('market', () => {
   watch(
     () => settings.sectorTopN,
     () => {
-      if (running) void fetchOverview();
+      if (poller.isRunning()) void fetchOverview();
     },
   );
 
@@ -172,7 +113,7 @@ export const useMarketStore = defineStore('market', () => {
     fetchOverview,
     setDirection,
     setExpanded,
-    startRefresh,
-    stopRefresh,
+    startRefresh: poller.start,
+    stopRefresh: poller.stop,
   };
 });

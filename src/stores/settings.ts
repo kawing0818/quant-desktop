@@ -93,9 +93,15 @@ export const useSettingsStore = defineStore('settings', () => {
   // 全部做成 computed 而不是各自维护一份 ref：设置的唯一真源是 `settings` 这个
   // 字符串表，写回后派生值自动更新，不存在「本地 state 与库里不一致」的窗口。
 
+  const boolPref = (key: string, fallback: boolean) =>
+    computed(() => parseBool(settings.value[key], fallback));
+  const boolSetter = (key: string) => (v: boolean) => setSetting(key, v ? '1' : '0');
+  const strSetter = <T extends string>(key: string) => (v: T) => setSetting(key, v);
+  const intSetter = (key: string, clampFn: (n: number) => number) => (v: number) =>
+    setSetting(key, String(clampFn(v)));
+
   /** 静默启动：启动程序时不自动打开主界面，仅在托盘与行情条后台运行。默认开。 */
-  const silentStart = computed(() =>
-    parseBool(settings.value['silent_start'], true));
+  const silentStart = boolPref('silent_start', true);
 
   /** 顶栏展示哪些指数、以及从左到右的顺序。 */
   const indexCodes = computed<string[]>(() => {
@@ -103,13 +109,12 @@ export const useSettingsStore = defineStore('settings', () => {
     return parsed.length > 0 ? parsed : FALLBACK_INDEX_CODES;
   });
 
-  const marketOverviewVisible = computed(() =>
-    parseBool(settings.value['market_overview_visible'], true));
+  const marketOverviewVisible = boolPref('market_overview_visible', true);
 
   const sectorTopN = computed(() =>
     parseCount(settings.value['sector_top_n'] ?? DEFAULTS.sector_top_n, 5, clampTopN));
 
-  const tickerVisible = computed(() => parseBool(settings.value['ticker_visible'], true));
+  const tickerVisible = boolPref('ticker_visible', true);
 
   /**
    * 底板模式。缺 `ticker_plate_mode` 时按旧开关回退，见 `parseTickerPlateMode`。
@@ -131,8 +136,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const tickerTransparent = computed(() => tickerPlateMode.value === 'clear');
 
   /** 点击行情条是否唤醒主界面。默认开 —— 这是它一直以来的行为。 */
-  const tickerClickWakes = computed(() =>
-    parseBool(settings.value['ticker_click_wakes'], true));
+  const tickerClickWakes = boolPref('ticker_click_wakes', true);
 
   const tickerItemsPerPage = computed(() =>
     parseCount(
@@ -142,15 +146,13 @@ export const useSettingsStore = defineStore('settings', () => {
     ));
 
   /** 行情条是否限制在显示器工作区内。默认开 —— 与后端 `keep_in_screen` 的缺键口径一致。 */
-  const tickerKeepInScreen = computed(() =>
-    parseBool(settings.value['ticker_keep_in_screen'], true));
+  const tickerKeepInScreen = boolPref('ticker_keep_in_screen', true);
 
   /** 行情条显隐快捷键；空串表示未设置。 */
   const tickerHotkey = computed(() => parseAccelerator(settings.value['ticker_hotkey']));
 
   /** 行情条是否在顶部固定显示主界面勾选的指数。默认关。 */
-  const tickerShowIndices = computed(() =>
-    parseBool(settings.value['ticker_show_indices'], false));
+  const tickerShowIndices = boolPref('ticker_show_indices', false);
 
   /** 行情条上次选中的自选分组 id（设备本地记忆；缺失或非法返回 null，回落到默认分组）。 */
   const tickerActiveGroupId = computed<number | null>(() => {
@@ -161,20 +163,16 @@ export const useSettingsStore = defineStore('settings', () => {
   });
 
   /** 行情条顶部是否固定展示市场概览条。默认关。 */
-  const tickerShowOverview = computed(() =>
-    parseBool(settings.value['ticker_show_overview'], false));
+  const tickerShowOverview = boolPref('ticker_show_overview', false);
 
   /** 悬停行情条股票/指数是否弹出详情图表浮窗。默认开。 */
-  const tickerHoverDetail = computed(() =>
-    parseBool(settings.value['ticker_hover_detail'], true));
+  const tickerHoverDetail = boolPref('ticker_hover_detail', true);
 
   /** 悬停详情浮窗是否采用左右并排双图（分时 + 日K）。默认开。 */
-  const tickerHoverDetailDual = computed(() =>
-    parseBool(settings.value['ticker_hover_detail_dual'], true));
+  const tickerHoverDetailDual = boolPref('ticker_hover_detail_dual', true);
 
   /** 行情条每行是否显示较昨日同期的放量/缩量资金。默认关。 */
-  const tickerShowTurnoverDelta = computed(() =>
-    parseBool(settings.value['ticker_show_turnover_delta'], false));
+  const tickerShowTurnoverDelta = boolPref('ticker_show_turnover_delta', false);
 
   /** 行情条最近日线均线显示模式：off / nearby / always。默认 off。 */
   const tickerNearbyMaMode = computed<TickerNearbyMaMode>(() =>
@@ -214,12 +212,10 @@ export const useSettingsStore = defineStore('settings', () => {
     settings.value['color_scheme'] === 'us' ? 'us' : 'cn');
 
   /** 分时图是否显示离当前价格最近的上下两条日线均线（MA5/10/20/30/60/120）。默认关。 */
-  const minuteShowNearbyMa = computed(() =>
-    parseBool(settings.value['minute_show_nearby_ma'], false));
+  const minuteShowNearbyMa = boolPref('minute_show_nearby_ma', false);
 
   /** 分时图「今昨成交比」副图是否显示近 5 日均量曲线。默认开。 */
-  const minuteShowCompareAvg5 = computed(() =>
-    parseBool(settings.value['minute_show_compare_avg5'], true));
+  const minuteShowCompareAvg5 = boolPref('minute_show_compare_avg5', true);
 
   /** 老板键；空串表示未设置（见 utils/prefs 的 parseAccelerator）。 */
   const bossKey = computed(() => parseAccelerator(settings.value['boss_key']));
@@ -277,21 +273,14 @@ export const useSettingsStore = defineStore('settings', () => {
   // ── 各配置项的写入入口 ──
   // 统一在这里做序列化与夹取，调用方（设置页各分区）只管传语义上的值。
 
-  async function setSilentStart(v: boolean) {
-    await setSetting('silent_start', v ? '1' : '0');
-  }
+  const setSilentStart = boolSetter('silent_start');
 
   async function setIndexCodes(codes: string[]) {
     await setSetting('index_codes', JSON.stringify(codes));
   }
 
-  async function setMarketOverviewVisible(v: boolean) {
-    await setSetting('market_overview_visible', v ? '1' : '0');
-  }
-
-  async function setSectorTopN(n: number) {
-    await setSetting('sector_top_n', String(clampTopN(n)));
-  }
+  const setMarketOverviewVisible = boolSetter('market_overview_visible');
+  const setSectorTopN = intSetter('sector_top_n', clampTopN);
 
   /**
    * 显示/隐藏行情条。走 IPC 命令而不是前端窗口 API —— 窗口的显示需要补
@@ -320,65 +309,28 @@ export const useSettingsStore = defineStore('settings', () => {
     }
   }
 
-  async function setTickerPlateOpacity(n: number) {
-    await setSetting('ticker_plate_opacity', String(clampTickerPlateOpacity(n)));
-  }
-
-  async function setTickerClickWakes(v: boolean) {
-    await setSetting('ticker_click_wakes', v ? '1' : '0');
-  }
-
-  async function setTickerItemsPerPage(n: number) {
-    await setSetting('ticker_items_per_page', String(clampTickerItems(n)));
-  }
-
-  async function setTickerKeepInScreen(v: boolean) {
-    await setSetting('ticker_keep_in_screen', v ? '1' : '0');
-  }
-
-  async function setTickerShowIndices(v: boolean) {
-    await setSetting('ticker_show_indices', v ? '1' : '0');
-  }
+  const setTickerPlateOpacity = intSetter('ticker_plate_opacity', clampTickerPlateOpacity);
+  const setTickerClickWakes = boolSetter('ticker_click_wakes');
+  const setTickerItemsPerPage = intSetter('ticker_items_per_page', clampTickerItems);
+  const setTickerKeepInScreen = boolSetter('ticker_keep_in_screen');
+  const setTickerShowIndices = boolSetter('ticker_show_indices');
 
   async function setTickerActiveGroupId(groupId: number) {
     if (!Number.isInteger(groupId) || groupId <= 0) return;
     await setSetting('ticker_active_group_id', String(groupId));
   }
 
-  async function setTickerShowOverview(v: boolean) {
-    await setSetting('ticker_show_overview', v ? '1' : '0');
-  }
-
-  async function setTickerHoverDetail(v: boolean) {
-    await setSetting('ticker_hover_detail', v ? '1' : '0');
-  }
-
-  async function setTickerHoverDetailDual(v: boolean) {
-    await setSetting('ticker_hover_detail_dual', v ? '1' : '0');
-  }
-
-  async function setTickerShowTurnoverDelta(v: boolean) {
-    await setSetting('ticker_show_turnover_delta', v ? '1' : '0');
-  }
-
-  async function setTickerNearbyMaMode(mode: TickerNearbyMaMode) {
-    await setSetting('ticker_nearby_ma_mode', mode);
-  }
-
-  async function setTickerNearbyMaThreshold(threshold: number) {
-    await setSetting(
-      'ticker_nearby_ma_threshold',
-      String(clampTickerNearbyMaThreshold(threshold)),
-    );
-  }
-
-  async function setTickerSignalMode(mode: TickerSignalMode) {
-    await setSetting('ticker_signal_mode', mode);
-  }
-
-  async function setTickerSignalAlertMode(mode: TickerSignalAlertMode) {
-    await setSetting('ticker_signal_alert_mode', mode);
-  }
+  const setTickerShowOverview = boolSetter('ticker_show_overview');
+  const setTickerHoverDetail = boolSetter('ticker_hover_detail');
+  const setTickerHoverDetailDual = boolSetter('ticker_hover_detail_dual');
+  const setTickerShowTurnoverDelta = boolSetter('ticker_show_turnover_delta');
+  const setTickerNearbyMaMode = strSetter<TickerNearbyMaMode>('ticker_nearby_ma_mode');
+  const setTickerNearbyMaThreshold = intSetter(
+    'ticker_nearby_ma_threshold',
+    clampTickerNearbyMaThreshold,
+  );
+  const setTickerSignalMode = strSetter<TickerSignalMode>('ticker_signal_mode');
+  const setTickerSignalAlertMode = strSetter<TickerSignalAlertMode>('ticker_signal_alert_mode');
 
   async function setTickerHotkey(accelerator: string) {
     try {
@@ -395,13 +347,8 @@ export const useSettingsStore = defineStore('settings', () => {
     await setSetting('ticker_chart_mode', enabled ? 'on' : 'off');
   }
 
-  async function setTickerChartStyle(style: TickerChartStyle) {
-    await setSetting('ticker_chart_style', style);
-  }
-
-  async function setTickerSortMode(mode: TickerSortMode) {
-    await setSetting('ticker_sort_mode', mode);
-  }
+  const setTickerChartStyle = strSetter<TickerChartStyle>('ticker_chart_style');
+  const setTickerSortMode = strSetter<TickerSortMode>('ticker_sort_mode');
 
   async function setWatchlistColumns(cols: ColumnKey[]) {
     await setSetting('watchlist_columns', JSON.stringify(cols));
@@ -416,13 +363,8 @@ export const useSettingsStore = defineStore('settings', () => {
     applyColorScheme(scheme);
   }
 
-  async function setMinuteShowNearbyMa(v: boolean) {
-    await setSetting('minute_show_nearby_ma', v ? '1' : '0');
-  }
-
-  async function setMinuteShowCompareAvg5(v: boolean) {
-    await setSetting('minute_show_compare_avg5', v ? '1' : '0');
-  }
+  const setMinuteShowNearbyMa = boolSetter('minute_show_nearby_ma');
+  const setMinuteShowCompareAvg5 = boolSetter('minute_show_compare_avg5');
 
   /**
    * 老板键。走 IPC 命令而不是 `setSetting` —— 改热键要真的去操作系统注册，
@@ -519,9 +461,7 @@ export const useSettingsStore = defineStore('settings', () => {
    * set_app_theme；行情条读到的仍是系统真值），多一条通道只会多一份「两边说法
    * 不一致」的机会。
    */
-  async function setThemeMode(mode: ThemeMode) {
-    await setSetting('theme', mode);
-  }
+  const setThemeMode = strSetter<ThemeMode>('theme');
 
   /**
    * 应用涨跌配色方案（A 股红涨绿跌 / 欧美绿涨红跌）。

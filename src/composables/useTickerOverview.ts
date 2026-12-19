@@ -10,90 +10,49 @@ import { onUnmounted, ref, watch, type Ref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { MarketSummary } from '@/types';
-
-const DEFAULT_INTERVAL_MS = 60_000;
+import { useSessionPoller } from './useSessionPoller';
 
 export function useTickerOverview(enabled: Ref<boolean>) {
   const summary = ref<MarketSummary | null>(null);
-
-  let timer: ReturnType<typeof setTimeout> | null = null;
   let unlistenSummary: UnlistenFn | null = null;
-  let unlistenSession: UnlistenFn | null = null;
-  let intervalMs = DEFAULT_INTERVAL_MS;
-  let running = false;
-  let generation = 0;
 
   async function fetchSummary() {
     if (document.visibilityState !== 'visible') return;
     try {
       const data = await invoke<MarketSummary>('get_market_summary');
-      if (running) summary.value = data;
+      if (poller.isRunning()) summary.value = data;
     } catch (e) {
       console.error('[ticker-overview] get_market_summary failed:', e);
     }
   }
 
-  async function tick() {
-    const gen = ++generation;
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
-    await fetchSummary();
-    if (!running || gen !== generation) return;
-    timer = setTimeout(tick, intervalMs);
-  }
-
-  async function start() {
-    if (running) return;
-    running = true;
-
-    try {
-      intervalMs = (await invoke<number>('get_overview_interval')) * 1000;
-    } catch (e) {
-      console.error('[ticker-overview] get_overview_interval failed:', e);
-    }
-
-    try {
-      unlistenSummary = await listen<MarketSummary>('market-summary-updated', (event) => {
-        if (running) summary.value = event.payload;
-      });
-    } catch (e) {
-      console.error('[ticker-overview] listen market-summary-updated failed:', e);
-    }
-
-    try {
-      unlistenSession = await listen<{ overview_interval_secs?: number }>(
-        'market-session-changed',
-        (event) => {
-          const secs = event.payload?.overview_interval_secs;
-          if (typeof secs === 'number' && secs > 0) intervalMs = secs * 1000;
-          if (running) void tick();
-        },
-      );
-    } catch (e) {
-      console.error('[ticker-overview] listen market-session-changed failed:', e);
-    }
-
-    if (running) await tick();
-  }
-
-  function stop() {
-    running = false;
-    generation++;
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
-    unlistenSummary?.();
-    unlistenSummary = null;
-    unlistenSession?.();
-    unlistenSession = null;
-  }
+  const poller = useSessionPoller({
+    onTick: fetchSummary,
+    logPrefix: '[ticker-overview]',
+    ignoreIfRunning: true,
+    onStart: async () => {
+      try {
+        const unlisten = await listen<MarketSummary>('market-summary-updated', (event) => {
+          if (poller.isRunning()) summary.value = event.payload;
+        });
+        if (!poller.isRunning()) {
+          unlisten();
+          return;
+        }
+        unlistenSummary = unlisten;
+      } catch (e) {
+        console.error('[ticker-overview] listen market-summary-updated failed:', e);
+      }
+    },
+    onStop: () => {
+      unlistenSummary?.();
+      unlistenSummary = null;
+    },
+  });
 
   const onVisibilityChange = () => {
-    if (running && document.visibilityState === 'visible') {
-      void tick();
+    if (poller.isRunning() && document.visibilityState === 'visible') {
+      void poller.tick();
     }
   };
   document.addEventListener('visibilitychange', onVisibilityChange);
@@ -101,15 +60,15 @@ export function useTickerOverview(enabled: Ref<boolean>) {
   watch(
     enabled,
     (v) => {
-      if (v) void start();
-      else stop();
+      if (v) void poller.start();
+      else poller.stop();
     },
     { immediate: true },
   );
 
   onUnmounted(() => {
     document.removeEventListener('visibilitychange', onVisibilityChange);
-    stop();
+    poller.stop();
   });
 
   return { summary };

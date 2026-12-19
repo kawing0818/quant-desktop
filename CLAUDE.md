@@ -33,7 +33,7 @@ npm run site:assets                                                     # 改官
 ## 状态、持久化与金融数据红线
 
 - **跨窗口设置同步**：`setSetting` 写库并广播 `settings-changed`；接收窗口用 `applyRemoteSetting` 就地更新，**严禁回写库或重广播**（防死循环）。所有设置派生值必须为 `settings.value` 上的 `computed`；布尔 wire format 只用 `"0"/"1"`；云同步白名单须在 [src-tauri/src/sync.rs](src-tauri/src/sync.rs) 与 [src/stores/sync.ts](src/stores/sync.ts) 双端同步。
-- **自选与 SQLite**：自选写操作一律「一次 IPC + 重拉快照」，不做乐观更新（仅 `setTickerEnabled` 例外）。`db/mod.rs` 持锁函数内部须调用 `*_conn` 无锁助手（`Mutex` 不可重入）。缺键触发逻辑的内部键（如 `groups_migrated`、`ticker_plate_mode`）故意不进 `DEFAULT_SETTINGS`。
+- **自选与 SQLite**：自选写操作一律「一次 IPC + 重拉快照」，不做乐观更新。`db/mod.rs` 持锁函数内部须调用 `*_conn` 无锁助手（`Mutex` 不可重入）。缺键触发逻辑的内部键（如 `groups_migrated`、`ticker_plate_mode`）故意不进 `DEFAULT_SETTINGS`。
 - **全局热键**：变更须先 `unregister_all()`，注册失败与落库失败均回滚旧键。
 - **行情数据口径**：涨跌额保持 4 位精度不截到分（兼容 ETF/LOF/可转债 0.001 最小变动价位）；市场概览 `turnover_delta` 须同源同时刻对比，缺失给 `null` 不给 `0`；新增指数须在腾讯与新浪双源实测；行业榜先合并同名再截断，概念榜保留名字规则过滤。
 - **依赖与 Store 发版**：突破 [src/repoInvariants.spec.ts](src/repoInvariants.spec.ts) 中的 Tauri 插件版本钉子须单独提 PR 并复测三端窗口行为。MSIX 打包后须回读 `resources.pri` dump 确认包含 `AlternateForm-UNPLATED/LIGHTUNPLATED`（`makepri` 空索引也返回 0）。

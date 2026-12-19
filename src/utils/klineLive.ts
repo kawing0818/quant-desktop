@@ -1,5 +1,8 @@
 import type { KLineData as KCLineData } from 'klinecharts';
 import type { PeriodType } from '@/types';
+import { formatBeijingDate } from './format';
+
+export { formatBeijingDate };
 
 /** 实时报价快照（用于盘中同步日/周/月 K 最后一根在途柱，免等 30s 轮询）。 */
 export interface LiveKlineQuote {
@@ -8,16 +11,6 @@ export interface LiveKlineQuote {
   high?: number;
   low?: number;
   volume?: number;
-}
-
-const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
-
-export function formatBeijingDate(ts: number): string {
-  const bj = new Date(ts + BEIJING_OFFSET_MS);
-  const y = bj.getUTCFullYear();
-  const m = String(bj.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(bj.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
 }
 
 export function beijingTodayString(nowMs: number = Date.now()): string {

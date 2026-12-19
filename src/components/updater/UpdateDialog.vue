@@ -3,17 +3,13 @@ import { computed } from 'vue';
 import { NModal, NCard, NButton, NProgress, NSpace, NScrollbar, NDivider } from 'naive-ui';
 import { ArrowRight, Calendar, Clock } from '@lucide/vue';
 import { useUpdaterStore } from '@/stores/updater';
+import { parseChangelog } from '@/utils/changelog';
 
 const updater = useUpdaterStore();
 
-interface ChangelogSection {
-  title: string;
-  items: string[];
-}
-
 const formattedNotes = computed(() => {
   if (!updater.updateInfo?.notes) return [];
-  return renderMarkdownLines(updater.updateInfo.notes);
+  return parseChangelog(updater.updateInfo.notes).flatMap((entry) => entry.sections);
 });
 
 const progressStatus = computed(() => {
@@ -78,48 +74,6 @@ function handleRetry() {
   updater.checkForUpdate().then((info) => {
     if (info) updater.showDialog();
   });
-}
-
-/**
- * Lightweight Markdown renderer — zero dependencies.
- * Converts Keep a Changelog style markdown to structured sections.
- */
-function renderMarkdownLines(raw: string): ChangelogSection[] {
-  const sections: ChangelogSection[] = [];
-  const lines = raw.split('\n');
-  let currentSection: ChangelogSection | null = null;
-  let passedHeader = false;
-
-  for (const line of lines) {
-    // Skip everything until we've passed the version header
-    if (!passedHeader) {
-      if (/^##\s+v?\d+\.\d+\.\d+/.test(line)) {
-        passedHeader = true;
-      }
-      continue;
-    }
-
-    // Skip date line that immediately follows the version header
-    if (passedHeader && /^\d{4}-\d{2}-\d{2}/.test(line.trim())) {
-      continue;
-    }
-
-    // Section header: "### ..."
-    const h3Match = line.match(/^###\s+(.+)/);
-    if (h3Match) {
-      currentSection = { title: h3Match[1].trim(), items: [] };
-      sections.push(currentSection);
-      continue;
-    }
-
-    // List item: "- ..." or "* ..."
-    const liMatch = line.match(/^[-*]\s+(.+)/);
-    if (liMatch && currentSection) {
-      currentSection.items.push(liMatch[1].trim());
-    }
-  }
-
-  return sections;
 }
 </script>
 

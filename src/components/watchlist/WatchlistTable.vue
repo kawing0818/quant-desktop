@@ -23,9 +23,9 @@ import {
   Wallet,
   Zap,
 } from '@lucide/vue';
-import { formatPrice, formatVolume, formatCode, cnCategory, getQuotePrecision } from '@/utils/format';
+import { formatAmount, formatPrice, formatVolume, formatCode, cnCategory, getQuotePrecision } from '@/utils/format';
 import { columnLabel, type ColumnKey } from '@/utils/prefs';
-import { computeDropTarget, moveItem } from '@/utils/dragSort';
+import { reorderByDrop, useDragReorder } from '@/composables/useDragReorder';
 import {
   calcPositionPnlPct,
   formatSignedPct,
@@ -318,10 +318,7 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
         render: (row) => {
           const q = quoteStore.getQuote(row.code, row.market);
           if (!q || q.turnover == null) return '--';
-          const wan = q.turnover / 10000;
-          if (wan >= 10000) return h('span', `${(wan / 10000).toFixed(2)}亿`);
-          if (wan > 0) return h('span', `${wan.toFixed(2)}万`);
-          return h('span', '0');
+          return h('span', formatAmount(q.turnover, '0'));
         },
       };
     case 'turnover_rate':
@@ -648,53 +645,26 @@ function handleSorterChange(sorter: DataTableSortState | DataTableSortState[] | 
   isColumnSorted.value = list.some((s) => s.order === 'ascend' || s.order === 'descend');
 }
 
-const dragRowId = ref<number | null>(null);
-const overRowId = ref<number | null>(null);
-const dropAfter = ref(false);
 const canDragRows = computed(
   () => !isVirtualView.value && !isColumnSorted.value && watchlist.visibleItems.length > 1,
 );
-
-function onRowDragStart(row: WatchItem, e: DragEvent) {
-  if (!canDragRows.value) return;
-  dragRowId.value = row.id;
-  e.dataTransfer?.setData('text/plain', String(row.id));
-  if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
-}
-
-function onRowDragOver(row: WatchItem, e: DragEvent) {
-  if (!canDragRows.value || dragRowId.value === null) return;
-  e.preventDefault();
-  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-  if (row.id === dragRowId.value) {
-    overRowId.value = null;
-    return;
-  }
-  overRowId.value = row.id;
-  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-  dropAfter.value = e.clientY > rect.top + rect.height / 2;
-}
-
-function onRowDrop(e: DragEvent) {
-  e.preventDefault();
-  if (dragRowId.value === null || overRowId.value === null) return;
-  const ids = watchlist.visibleItems.map((i) => i.id);
-  const from = ids.indexOf(dragRowId.value);
-  const over = ids.indexOf(overRowId.value);
-  if (from >= 0 && over >= 0 && from !== over) {
-    const to = computeDropTarget(from, over, dropAfter.value);
-    if (from !== to) {
-      void watchlist.reorderGroupMembers(moveItem(ids, from, to));
-    }
-  }
-  onRowDragEnd();
-}
-
-function onRowDragEnd() {
-  dragRowId.value = null;
-  overRowId.value = null;
-  dropAfter.value = false;
-}
+const {
+  dragKey: dragRowId,
+  overKey: overRowId,
+  dropAfter,
+  onDragStart: onRowDragStart,
+  onDragOver: onRowDragOver,
+  onDrop: onRowDrop,
+  onDragEnd: onRowDragEnd,
+} = useDragReorder<number>({
+  enabled: canDragRows,
+  axis: 'y',
+  onDrop: (dragId, overId, after) => {
+    const ids = watchlist.visibleItems.map((i) => i.id);
+    const next = reorderByDrop(ids, ids.indexOf(dragId), ids.indexOf(overId), after);
+    if (next) void watchlist.reorderGroupMembers(next);
+  },
+});
 
 function selectByCode(code: string, market: string) {
   const found = watchlist.items.find((w) => w.code === code && w.market === market);
@@ -826,8 +796,8 @@ defineExpose({
         ].filter(Boolean).join(' '),
         style: `height: 36px; cursor: pointer; ${selectedRow?.id === row.id ? 'background: var(--color-bg-elevated, rgba(255,255,255,0.04))' : ''}`,
         onContextmenu: (e: MouseEvent) => handleContextMenu(e, row),
-        onDragstart: (e: DragEvent) => onRowDragStart(row, e),
-        onDragover: (e: DragEvent) => onRowDragOver(row, e),
+        onDragstart: (e: DragEvent) => onRowDragStart(row.id, e),
+        onDragover: (e: DragEvent) => onRowDragOver(row.id, e),
         onDrop: (e: DragEvent) => onRowDrop(e),
         onDragend: onRowDragEnd,
         onClick: () => {
