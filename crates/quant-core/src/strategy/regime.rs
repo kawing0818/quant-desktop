@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use crate::domain::KLineData;
 use super::indicators::sma;
+use super::universe::benchmark_index_for;
 
 /// 大盘/基准指数环境状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,33 +16,89 @@ pub enum MarketRegime {
     Bearish,
 }
 
-/// 根据基准指数历史日 K，逐日计算大盘环境状态映射（`YYYY-MM-DD` → `MarketRegime`）。
+/// 根据基准指数历史日 K，一次性算出逐日大盘环境映射与最新一日状态（仅计算一遍 closes/MA20/MA60）。
 ///
 /// 严格只读 `0..=i`，无未来函数。
-pub fn compute_benchmark_regimes(bench_bars: &[KLineData]) -> HashMap<String, MarketRegime> {
+pub fn compute_benchmark_regimes_with_latest(
+    bench_bars: &[KLineData],
+) -> (HashMap<String, MarketRegime>, MarketRegime) {
+    if bench_bars.is_empty() {
+        return (HashMap::new(), MarketRegime::Neutral);
+    }
     let n = bench_bars.len();
     let closes: Vec<f64> = bench_bars.iter().map(|b| b.close).collect();
     let ma20 = sma(&closes, 20);
     let ma60 = sma(&closes, 60);
 
     let mut map = HashMap::with_capacity(n);
+    let mut latest = MarketRegime::Neutral;
     for i in 0..n {
         let day = day_key(&bench_bars[i].date);
         let regime = classify_index_bar(i, &closes, &ma20, &ma60);
+        if i + 1 == n {
+            latest = regime;
+        }
         map.insert(day.to_string(), regime);
     }
-    map
+    (map, latest)
+}
+
+/// 根据基准指数历史日 K，逐日计算大盘环境状态映射（`YYYY-MM-DD` → `MarketRegime`）。
+///
+/// 严格只读 `0..=i`，无未来函数。
+pub fn compute_benchmark_regimes(bench_bars: &[KLineData]) -> HashMap<String, MarketRegime> {
+    compute_benchmark_regimes_with_latest(bench_bars).0
 }
 
 /// 计算基准指数最新一期的日线环境状态（可用于组合总览卡片）。
 pub fn latest_benchmark_regime(bench_bars: &[KLineData]) -> MarketRegime {
-    if bench_bars.is_empty() {
-        return MarketRegime::Neutral;
+    compute_benchmark_regimes_with_latest(bench_bars).1
+}
+
+/// 跨端复用的基准指数大盘环境内存仓库（按指数代码保存逐日映射与最新状态）。
+#[derive(Debug, Clone, Default)]
+pub struct BenchmarkRegimeStore {
+    by_date: HashMap<String, HashMap<String, MarketRegime>>,
+    latest: HashMap<String, MarketRegime>,
+}
+
+impl BenchmarkRegimeStore {
+    pub fn new() -> Self {
+        Self::default()
     }
-    let closes: Vec<f64> = bench_bars.iter().map(|b| b.close).collect();
-    let ma20 = sma(&closes, 20);
-    let ma60 = sma(&closes, 60);
-    classify_index_bar(bench_bars.len() - 1, &closes, &ma20, &ma60)
+
+    /// 用基准指数日 K 一次性更新逐日与最新大盘状态。
+    pub fn update(&mut self, index_code: &str, bars: &[KLineData]) {
+        if bars.is_empty() {
+            return;
+        }
+        let (series, latest) = compute_benchmark_regimes_with_latest(bars);
+        self.by_date.insert(index_code.to_string(), series);
+        self.latest.insert(index_code.to_string(), latest);
+    }
+
+    /// 按个股代码查询其对应基准指数的逐日大盘状态映射。
+    pub fn regimes_for(&self, stock_code: &str) -> Option<&HashMap<String, MarketRegime>> {
+        self.by_date.get(benchmark_index_for(stock_code))
+    }
+
+    /// 按个股代码查询其对应基准指数的最新大盘状态。
+    pub fn latest_for(&self, stock_code: &str) -> Option<MarketRegime> {
+        self.latest.get(benchmark_index_for(stock_code)).copied()
+    }
+
+    /// 返回该基准指数是否已加载非空的逐日状态。
+    pub fn has_index(&self, index_code: &str) -> bool {
+        self.by_date
+            .get(index_code)
+            .map(|m| !m.is_empty())
+            .unwrap_or(false)
+    }
+
+    /// 返回全部已加载基准指数的最新状态快照。
+    pub fn all_latest(&self) -> HashMap<String, MarketRegime> {
+        self.latest.clone()
+    }
 }
 
 fn classify_index_bar(
@@ -160,5 +217,22 @@ mod tests {
         let ok = adjust_regime_intraday(MarketRegime::Bullish, 2800, 2000);
         assert!(!ok.headwind_downgrade);
         assert_eq!(ok.regime, MarketRegime::Bullish);
+    }
+
+    #[test]
+    fn benchmark_store_updates_once_and_maps_stock_to_index() {
+        let up_bars: Vec<KLineData> = (0..70).map(|i| mk_bar(i, 3000.0 + i as f64 * 8.0)).collect();
+        let (map, latest) = compute_benchmark_regimes_with_latest(&up_bars);
+        assert_eq!(map.len(), up_bars.len());
+        assert_eq!(latest, MarketRegime::Bullish);
+        assert_eq!(latest, latest_benchmark_regime(&up_bars));
+
+        let mut store = BenchmarkRegimeStore::new();
+        assert!(!store.has_index("sh000001"));
+        store.update("sh000001", &up_bars);
+        assert!(store.has_index("sh000001"));
+        assert_eq!(store.latest_for("sh600519"), Some(MarketRegime::Bullish));
+        assert!(store.regimes_for("sh600519").is_some());
+        assert_eq!(store.all_latest().get("sh000001").copied(), Some(MarketRegime::Bullish));
     }
 }

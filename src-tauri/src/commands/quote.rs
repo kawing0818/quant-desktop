@@ -57,41 +57,30 @@ pub async fn get_intraday(
 
     let fetch_bars = async {
         // 优先用活跃源；返回空时回退到备用源（如腾讯对北交所 bj 代码无分时数据）。
-        let active_name = manager.active_name();
-        if let Some(source) = manager.get_source(&active_name) {
-            match source.fetch_minute_data(&code, &market).await {
-                Ok(data) if !data.is_empty() => return data,
-                Ok(_) => log::debug!(
-                    "Intraday empty from active source {} for {}:{}",
-                    active_name, market, code
-                ),
-                Err(e) => {
-                    // 活跃源报错以前被 `if let Ok` 吞掉，图表空白时日志里什么都没有
+        let data = manager
+            .fetch_minute_with_fallback(&code, &market, |name, is_active, e| {
+                if is_active {
                     crate::logging::warn_throttled(
                         &format!("quote.intraday:{}:{}", market, code),
-                        || format!(
-                            "Intraday fetch failed on active source {} ({}:{}): {}",
-                            active_name, market, code, e
-                        ),
+                        || {
+                            format!(
+                                "Intraday fetch failed on active source {} ({}:{}): {}",
+                                name, market, code, e
+                            )
+                        },
+                    );
+                } else {
+                    crate::logging::warn_throttled(
+                        &format!("quote.intraday-fallback:{}:{}:{}", name, market, code),
+                        || format!("分时回退数据源 {} 失败: {}", name, e),
                     );
                 }
-            }
+            })
+            .await;
+        if data.is_empty() {
+            log::debug!("No intraday data for {}:{} from any source", market, code);
         }
-        for (name, source) in manager.all_sources() {
-            if name == active_name {
-                continue;
-            }
-            match source.fetch_minute_data(&code, &market).await {
-                Ok(data) if !data.is_empty() => return data,
-                Ok(_) => {}
-                Err(e) => crate::logging::warn_throttled(
-                    &format!("quote.intraday-fallback:{}:{}:{}", name, market, code),
-                    || format!("分时回退数据源 {} 失败: {}", name, e),
-                ),
-            }
-        }
-        log::debug!("No intraday data for {}:{} from any source", market, code);
-        vec![]
+        data
     };
 
     let fetch_leading = async {
@@ -126,53 +115,36 @@ pub async fn get_kline(
     count: Option<u32>,
     manager: State<'_, Arc<DataSourceManager>>,
 ) -> Result<Vec<KLineData>, String> {
-    // 优先用活跃源；仅返回单根 K 线时视为数据缺失（如腾讯对北交所仅返回当日），回退备用源。
-    let active_name = manager.active_name();
-    let mut active_result: Vec<KLineData> = Vec::new();
-    if let Some(source) = manager.get_source(&active_name) {
-        match source
-            .fetch_kline(&code, &market, &period, end_date.as_deref(), count)
-            .await
-        {
-            Ok(data) => {
-                active_result = data;
-                if active_result.len() >= 2 {
-                    return Ok(active_result);
+    // 优先用活跃源；仅返回单根 K 线时视为数据缺失（如腾讯对北交所仅返回当日），回退备用源并取最长结果。
+    let bars = manager
+        .fetch_kline_with_fallback(
+            &code,
+            &market,
+            &period,
+            end_date.as_deref(),
+            count,
+            2,
+            |name, is_active, e| {
+                if is_active {
+                    crate::logging::warn_throttled(
+                        &format!("quote.kline:{}:{}:{}", market, code, period),
+                        || {
+                            format!(
+                                "Kline {} fetch failed on active source {} ({}:{}): {}",
+                                period, name, market, code, e
+                            )
+                        },
+                    );
+                } else {
+                    crate::logging::warn_throttled(
+                        &format!("quote.kline-fallback:{}:{}:{}:{}", name, market, code, period),
+                        || format!("K线回退数据源 {} 失败: {}", name, e),
+                    );
                 }
-                log::debug!(
-                    "Kline {} from active source {} for {}:{} has {} bar(s), trying fallback",
-                    period, active_name, market, code, active_result.len()
-                );
-            }
-            Err(e) => {
-                crate::logging::warn_throttled(
-                    &format!("quote.kline:{}:{}:{}", market, code, period),
-                    || format!(
-                        "Kline {} fetch failed on active source {} ({}:{}): {}",
-                        period, active_name, market, code, e
-                    ),
-                );
-            }
-        }
-    }
-    for (name, source) in manager.all_sources() {
-        if name == active_name {
-            continue;
-        }
-        match source
-            .fetch_kline(&code, &market, &period, end_date.as_deref(), count)
-            .await
-        {
-            Ok(data) if !data.is_empty() => return Ok(data),
-            Ok(_) => {}
-            Err(e) => crate::logging::warn_throttled(
-                &format!("quote.kline-fallback:{}:{}:{}:{}", name, market, code, period),
-                || format!("K线回退数据源 {} 失败: {}", name, e),
-            ),
-        }
-    }
-    // 回退失败时返回活跃源的结果（可能为空或单根）。
-    Ok(active_result)
+            },
+        )
+        .await;
+    Ok(bars)
 }
 
 #[derive(Debug, Deserialize)]

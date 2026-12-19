@@ -370,6 +370,71 @@ pub fn volume_compare_is_complete(
     true
 }
 
+/// Attach historical `volume_compare` (当日 vs 前一日 + 近5日均量) onto `data` using
+/// `prior_dates` (strictly earlier trading days, up to 4) and any pre-loaded `archived_priors`.
+///
+/// Missing prior dates are fetched in a single TDX batch call and returned to the caller so
+/// server-side callers can persist them into SQLite archive.
+pub async fn attach_historical_volume_compare(
+    data: &mut HistoricalMinuteData,
+    code: &str,
+    market: &str,
+    prior_dates: &[String],
+    archived_priors: Vec<(String, Vec<MinuteData>)>,
+) -> Vec<(String, HistoricalMinuteData)> {
+    let mut clean_prior: Vec<String> = prior_dates
+        .iter()
+        .filter_map(|d| normalize_ymd_dash(d))
+        .filter(|d| d.as_str() < data.date.as_str())
+        .collect();
+    clean_prior.dedup();
+    clean_prior.truncate(4);
+
+    if clean_prior.is_empty() || volume_compare_is_complete(&data.volume_compare, clean_prior.len()) {
+        return Vec::new();
+    }
+
+    let mut prior_pairs: Vec<(String, Vec<MinuteData>)> = archived_priors
+        .into_iter()
+        .filter_map(|(d, bars)| {
+            let norm = normalize_ymd_dash(&d)?;
+            (norm.as_str() < data.date.as_str() && !bars.is_empty()).then_some((norm, bars))
+        })
+        .collect();
+
+    let missing_dates: Vec<String> = clean_prior
+        .iter()
+        .filter(|d| !prior_pairs.iter().any(|(have, _)| have == *d))
+        .cloned()
+        .collect();
+
+    let mut newly_fetched = Vec::new();
+    if !missing_dates.is_empty() {
+        if let Ok(fetched) = tdx::fetch_tdx_history_minutes_batch(code, market, &missing_dates).await {
+            for (d, item) in fetched {
+                prior_pairs.push((d.clone(), item.bars.clone()));
+                newly_fetched.push((d, item));
+            }
+        }
+    }
+
+    if let Some(built) = volume_compare::build_compare_from_minute_bars(
+        code,
+        &data.date,
+        &data.bars,
+        &prior_pairs,
+    ) {
+        // Keep Tencent's exact turnover_delta when prior count didn't grow, otherwise upgrade
+        let upgrade = data.volume_compare.is_none()
+            || built.points.last().and_then(|p| p.avg5_volume).is_some();
+        if upgrade {
+            data.volume_compare = Some(built);
+        }
+    }
+
+    newly_fetched
+}
+
 /// Fetch historical single-day intraday AND compute that day's `volume_compare`
 /// (当日 vs 前一日 + 近5日均量) using `prior_dates` (strictly earlier trading days, up to 4).
 pub async fn fetch_historical_minute_with_compare(
@@ -383,36 +448,7 @@ pub async fn fetch_historical_minute_with_compare(
     let Some(mut target) = fetch_historical_minute(code, market, date, prev_close_hint, paid_cfg).await? else {
         return Ok(None);
     };
-
-    let clean_prior: Vec<String> = prior_dates
-        .iter()
-        .filter_map(|d| normalize_ymd_dash(d))
-        .filter(|d| d.as_str() < target.date.as_str())
-        .take(4)
-        .collect();
-
-    if !clean_prior.is_empty() && !volume_compare_is_complete(&target.volume_compare, clean_prior.len()) {
-        if let Ok(fetched) = tdx::fetch_tdx_history_minutes_batch(code, market, &clean_prior).await {
-            let prior_pairs: Vec<(String, Vec<MinuteData>)> = fetched
-                .into_iter()
-                .map(|(d, item)| (d, item.bars))
-                .collect();
-            if let Some(built) = volume_compare::build_compare_from_minute_bars(
-                code,
-                &target.date,
-                &target.bars,
-                &prior_pairs,
-            ) {
-                // Keep Tencent's exact turnover_delta when prior count didn't grow, otherwise upgrade
-                let upgrade = target.volume_compare.is_none()
-                    || built.points.last().and_then(|p| p.avg5_volume).is_some();
-                if upgrade {
-                    target.volume_compare = Some(built);
-                }
-            }
-        }
-    }
-
+    let _ = attach_historical_volume_compare(&mut target, code, market, prior_dates, Vec::new()).await;
     Ok(Some(target))
 }
 

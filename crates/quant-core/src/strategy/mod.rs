@@ -16,12 +16,13 @@ pub use backtest::{
 };
 pub use indicators::IndicatorSeries;
 pub use realtime::{
-    evaluate_live_signal_raw, merge_live_daily_bars, IntradayContext, LiveSignal, SignalDebouncer,
+    compute_intraday_vwap, evaluate_live_signal_raw, evaluate_symbol_signal_debounced,
+    merge_live_daily_bars, trim_stale_last_close, IntradayContext, LiveSignal, SignalDebouncer,
     SignalKind, StockPosition,
 };
 pub use regime::{
-    adjust_regime_intraday, compute_benchmark_regimes, day_key, latest_benchmark_regime,
-    IntradayMarketAdjustment, MarketRegime,
+    adjust_regime_intraday, compute_benchmark_regimes, compute_benchmark_regimes_with_latest,
+    day_key, latest_benchmark_regime, BenchmarkRegimeStore, IntradayMarketAdjustment, MarketRegime,
 };
 pub use templates::{ExitReason, StrategyId};
 pub use universe::{
@@ -87,6 +88,60 @@ pub struct StrategyOverviewResponse {
     pub progress_total: usize,
 }
 
+/// Sort strategy profiles consistently across desktop & server:
+/// `confidence DESC, win_rate DESC, expectancy_pct DESC`.
+pub fn sort_profiles_by_rank(profiles: &mut [StockStrategyProfile]) {
+    profiles.sort_by(|a, b| {
+        b.confidence
+            .cmp(&a.confidence)
+            .then_with(|| {
+                b.win_rate
+                    .partial_cmp(&a.win_rate)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| {
+                b.expectancy_pct
+                    .partial_cmp(&a.expectancy_pct)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
+}
+
+impl StrategyOverviewResponse {
+    /// Build a sorted strategy overview response and compute High/Medium confidence counts.
+    pub fn build(
+        mut profiles: Vec<StockStrategyProfile>,
+        eligible_count: usize,
+        skipped_non_a_count: usize,
+        benchmark_regimes: HashMap<String, MarketRegime>,
+        analyzing: bool,
+        progress_done: usize,
+        progress_total: usize,
+    ) -> Self {
+        let mut high_confidence_count = 0usize;
+        let mut medium_confidence_count = 0usize;
+        for p in &profiles {
+            match p.confidence {
+                ConfidenceLevel::High => high_confidence_count += 1,
+                ConfidenceLevel::Medium => medium_confidence_count += 1,
+                ConfidenceLevel::Low => {}
+            }
+        }
+        sort_profiles_by_rank(&mut profiles);
+        Self {
+            profiles,
+            eligible_count,
+            skipped_non_a_count,
+            high_confidence_count,
+            medium_confidence_count,
+            benchmark_regimes,
+            analyzing,
+            progress_done,
+            progress_total,
+        }
+    }
+}
+
 /// 对单只 A 股基于历史前复权日 K 与对应基准大盘日 K 运行全部 4 套波段策略的 1 年回测。
 pub fn evaluate_stock_profile(
     code: &str,
@@ -136,5 +191,67 @@ pub fn evaluate_stock_profile(
         engine_version: STRATEGY_ENGINE_VERSION,
         trend_summary,
         all_strategies,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_profile(
+        code: &str,
+        confidence: ConfidenceLevel,
+        win_rate: f64,
+        expectancy_pct: f64,
+    ) -> StockStrategyProfile {
+        StockStrategyProfile {
+            code: code.to_string(),
+            market: "CN".to_string(),
+            name: code.to_string(),
+            benchmark_code: "sh000001".to_string(),
+            best_strategy: StrategyId::TrendPullback,
+            best_strategy_name: "顺势回踩".to_string(),
+            confidence,
+            win_rate,
+            oos_win_rate: 50.0,
+            profit_factor: 1.5,
+            expectancy_pct,
+            total_return_pct: 10.0,
+            max_drawdown_pct: 5.0,
+            trade_count: 6,
+            oos_trade_count: 2,
+            avg_holding_days: 5.0,
+            bar_count: 200,
+            last_bar_date: "2026-12-19".to_string(),
+            updated_at: "2026-12-19T15:00:00".to_string(),
+            engine_version: STRATEGY_ENGINE_VERSION,
+            trend_summary: None,
+            all_strategies: vec![],
+        }
+    }
+
+    #[test]
+    fn overview_build_counts_and_sorts_by_rank() {
+        let resp = StrategyOverviewResponse::build(
+            vec![
+                dummy_profile("low", ConfidenceLevel::Low, 80.0, 5.0),
+                dummy_profile("med", ConfidenceLevel::Medium, 65.0, 2.0),
+                dummy_profile("hi_lo_exp", ConfidenceLevel::High, 62.0, 1.5),
+                dummy_profile("hi_hi_exp", ConfidenceLevel::High, 62.0, 3.0),
+                dummy_profile("hi_best_wr", ConfidenceLevel::High, 70.0, 1.0),
+            ],
+            5,
+            2,
+            HashMap::new(),
+            false,
+            5,
+            5,
+        );
+        assert_eq!(resp.high_confidence_count, 3);
+        assert_eq!(resp.medium_confidence_count, 1);
+        assert_eq!(resp.eligible_count, 5);
+        assert_eq!(resp.skipped_non_a_count, 2);
+        let codes: Vec<&str> = resp.profiles.iter().map(|p| p.code.as_str()).collect();
+        assert_eq!(codes, vec!["hi_best_wr", "hi_hi_exp", "hi_lo_exp", "med", "low"]);
     }
 }

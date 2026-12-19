@@ -329,33 +329,17 @@ pub async fn search_cn(manager: &super::DataSourceManager, keyword: &str) -> Vec
     }
 
     // ── Tier 3: DataSource-based exact-code search ──
-    let mut results: Vec<StockBrief> = Vec::new();
-    let active_name = if let Some(source) = manager.active_source() {
+    let active = manager.active_name();
+    for (name, source) in manager.sources_ordered() {
         match source.search(keyword, "CN").await {
-            Ok(r) => results = r,
-            Err(e) => log::warn!("Search via {} failed: {}", source.name(), e),
-        }
-        source.name().to_string()
-    } else {
-        String::new()
-    };
-
-    if results.is_empty() {
-        for (name, source) in manager.all_sources() {
-            if name != active_name {
-                match source.search(keyword, "CN").await {
-                    Ok(fb_results) if !fb_results.is_empty() => {
-                        results = fb_results;
-                        break;
-                    }
-                    Ok(_) => {}
-                    Err(e) => log::warn!("Fallback search via {} failed: {}", name, e),
-                }
-            }
+            Ok(results) if !results.is_empty() => return results,
+            Ok(_) => {}
+            Err(e) if name == active => log::warn!("Search via {} failed: {}", name, e),
+            Err(e) => log::warn!("Fallback search via {} failed: {}", name, e),
         }
     }
 
-    results
+    Vec::new()
 }
 
 #[cfg(test)]

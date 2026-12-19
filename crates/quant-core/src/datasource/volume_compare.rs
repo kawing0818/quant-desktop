@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{FixedOffset, Utc};
+use super::market_clock::{beijing_today_compact, MarketSession};
 use tokio::sync::Semaphore;
 
 use crate::domain::{
@@ -10,7 +10,6 @@ use crate::domain::{
     VolumeComparePoint,
 };
 use super::headers;
-use super::market_clock::MarketSession;
 use super::tencent;
 
 /// 腾讯当日分时（~12KB）：`data.<code>.data = { date, data: [...] }`
@@ -83,7 +82,7 @@ impl VolumeCompareClient {
         let Some(tc_code) = normalize_tencent_symbol(code, market) else {
             return Ok(None);
         };
-        let today_str = beijing_today();
+        let today_str = beijing_today_compact();
         self.fetch_compare_inner(&tc_code, &today_str, DETAIL_TODAY_TTL)
             .await
     }
@@ -98,13 +97,15 @@ impl VolumeCompareClient {
         symbols: Vec<(String, String)>,
     ) -> HashMap<String, SymbolTurnoverDelta> {
         let session = MarketSession::current();
-        let ttl = match session {
-            MarketSession::MorningTrade | MarketSession::AfternoonTrade => Duration::from_secs(30),
-            MarketSession::LunchBreak | MarketSession::PreOpen => Duration::from_secs(60),
-            MarketSession::Closed => Duration::from_secs(300),
+        let ttl = if session.is_trading() {
+            Duration::from_secs(30)
+        } else if matches!(session, MarketSession::LunchBreak | MarketSession::PreOpen) {
+            Duration::from_secs(60)
+        } else {
+            Duration::from_secs(300)
         };
         let suppress_stale_preopen = session == MarketSession::PreOpen;
-        let today_str = beijing_today();
+        let today_str = beijing_today_compact();
         let sem = Arc::new(Semaphore::new(BATCH_MAX_CONCURRENCY));
 
         let mut handles = Vec::with_capacity(symbols.len());
@@ -290,11 +291,6 @@ pub(crate) fn normalize_tencent_symbol(code: &str, market: &str) -> Option<Strin
         return Some(format!("sz{}", stripped));
     }
     None
-}
-
-fn beijing_today() -> String {
-    let offset = FixedOffset::east_opt(8 * 3600).expect("UTC+8 is a valid offset");
-    Utc::now().with_timezone(&offset).format("%Y%m%d").to_string()
 }
 
 /// 将 `YYYYMMDD` 转为 `YYYY-MM-DD`（与前端 `MinuteChart` 的交易日键一致）。

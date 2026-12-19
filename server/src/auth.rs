@@ -13,6 +13,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::db::UserRow;
 use crate::state::AppState;
 
 const ACCESS_TOKEN_TTL_SECS: i64 = 2 * 3600; // 2 hours
@@ -73,7 +74,7 @@ impl FromRequestParts<AppState> for AuthUser {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct RegisterReq {
+pub struct CredentialsReq {
     pub username: String,
     pub password: String,
     #[serde(default)]
@@ -81,20 +82,7 @@ pub struct RegisterReq {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct LoginReq {
-    pub username: String,
-    pub password: String,
-    #[serde(default)]
-    pub device_name: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct RefreshReq {
-    pub refresh_token: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct LogoutReq {
+pub struct RefreshTokenReq {
     pub refresh_token: String,
 }
 
@@ -150,27 +138,47 @@ fn issue_access_token(user_id: i64, username: &str, secret: &str) -> Result<Stri
     .map_err(|e| format!("签发令牌失败: {}", e))
 }
 
-fn generate_refresh_token() -> String {
-    let mut bytes = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut bytes);
-    hex::encode(bytes)
-}
-
 fn hash_refresh_token(raw: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(raw.as_bytes());
     hex::encode(hasher.finalize())
 }
 
-pub fn generate_random_secret() -> String {
-    let mut bytes = [0u8; 32];
+pub fn generate_random_hex(bytes_len: usize) -> String {
+    let mut bytes = vec![0u8; bytes_len];
     rand::thread_rng().fill_bytes(&mut bytes);
     hex::encode(bytes)
 }
 
+fn issue_token_pair(
+    state: &AppState,
+    user: &UserRow,
+    device_name: &str,
+) -> Result<(String, String), Response> {
+    let access_token = issue_access_token(user.id, &user.username, &state.jwt_secret)
+        .map_err(|e| json_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let refresh_token = generate_random_hex(32);
+    let token_hash = hash_refresh_token(&refresh_token);
+    let expires_at = (Utc::now() + ChronoDuration::days(REFRESH_TOKEN_TTL_DAYS)).timestamp();
+
+    state
+        .db
+        .insert_refresh_token(user.id, &token_hash, device_name, expires_at)
+        .map_err(|e| {
+            tracing::error!("insert_refresh_token failed: {}", e);
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "保存登录会话失败")
+        })?;
+
+    Ok((access_token, refresh_token))
+}
+
+fn normalized_device_name(raw: Option<&str>) -> &str {
+    raw.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Unknown")
+}
+
 pub async fn register(
     State(state): State<AppState>,
-    Json(req): Json<RegisterReq>,
+    Json(req): Json<CredentialsReq>,
 ) -> Response {
     if !state.allow_registration {
         return json_error(StatusCode::FORBIDDEN, "服务器已关闭新用户注册");
@@ -206,27 +214,11 @@ pub async fn register(
         }
     };
 
-    let access_token = match issue_access_token(user.id, &user.username, &state.jwt_secret) {
-        Ok(t) => t,
-        Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e),
-    };
-    let refresh_token = generate_refresh_token();
-    let token_hash = hash_refresh_token(&refresh_token);
-    let expires_at = (Utc::now() + ChronoDuration::days(REFRESH_TOKEN_TTL_DAYS)).timestamp();
-    let device_name = req
-        .device_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Unknown");
-
-    if let Err(e) = state
-        .db
-        .insert_refresh_token(user.id, &token_hash, device_name, expires_at)
-    {
-        tracing::error!("insert_refresh_token failed: {}", e);
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "保存登录会话失败");
-    }
+    let (access_token, refresh_token) =
+        match issue_token_pair(&state, &user, normalized_device_name(req.device_name.as_deref())) {
+            Ok(pair) => pair,
+            Err(resp) => return resp,
+        };
 
     (
         StatusCode::CREATED,
@@ -242,7 +234,7 @@ pub async fn register(
         .into_response()
 }
 
-pub async fn login(State(state): State<AppState>, Json(req): Json<LoginReq>) -> Response {
+pub async fn login(State(state): State<AppState>, Json(req): Json<CredentialsReq>) -> Response {
     let username = req.username.trim();
     let user = match state.db.find_user_by_username(username) {
         Ok(Some(u)) => u,
@@ -257,27 +249,11 @@ pub async fn login(State(state): State<AppState>, Json(req): Json<LoginReq>) -> 
         return json_error(StatusCode::UNAUTHORIZED, "用户名或密码错误");
     }
 
-    let access_token = match issue_access_token(user.id, &user.username, &state.jwt_secret) {
-        Ok(t) => t,
-        Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e),
-    };
-    let refresh_token = generate_refresh_token();
-    let token_hash = hash_refresh_token(&refresh_token);
-    let expires_at = (Utc::now() + ChronoDuration::days(REFRESH_TOKEN_TTL_DAYS)).timestamp();
-    let device_name = req
-        .device_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Unknown");
-
-    if let Err(e) = state
-        .db
-        .insert_refresh_token(user.id, &token_hash, device_name, expires_at)
-    {
-        tracing::error!("insert_refresh_token failed: {}", e);
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "保存登录会话失败");
-    }
+    let (access_token, refresh_token) =
+        match issue_token_pair(&state, &user, normalized_device_name(req.device_name.as_deref())) {
+            Ok(pair) => pair,
+            Err(resp) => return resp,
+        };
 
     (
         StatusCode::OK,
@@ -293,7 +269,7 @@ pub async fn login(State(state): State<AppState>, Json(req): Json<LoginReq>) -> 
         .into_response()
 }
 
-pub async fn refresh(State(state): State<AppState>, Json(req): Json<RefreshReq>) -> Response {
+pub async fn refresh(State(state): State<AppState>, Json(req): Json<RefreshTokenReq>) -> Response {
     let raw = req.refresh_token.trim();
     if raw.is_empty() {
         return json_error(StatusCode::UNAUTHORIZED, "缺少刷新令牌");
@@ -329,33 +305,22 @@ pub async fn refresh(State(state): State<AppState>, Json(req): Json<RefreshReq>)
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "刷新令牌失败");
     }
 
-    let access_token = match issue_access_token(user.id, &user.username, &state.jwt_secret) {
-        Ok(t) => t,
-        Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    let (access_token, refresh_token) = match issue_token_pair(&state, &user, &row.device_name) {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
     };
-    let new_refresh = generate_refresh_token();
-    let new_hash = hash_refresh_token(&new_refresh);
-    let expires_at = (Utc::now() + ChronoDuration::days(REFRESH_TOKEN_TTL_DAYS)).timestamp();
-
-    if let Err(e) = state
-        .db
-        .insert_refresh_token(user.id, &new_hash, &row.device_name, expires_at)
-    {
-        tracing::error!("insert rotated refresh token failed: {}", e);
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "保存刷新令牌失败");
-    }
 
     (
         StatusCode::OK,
         Json(RefreshResp {
             access_token,
-            refresh_token: new_refresh,
+            refresh_token,
         }),
     )
         .into_response()
 }
 
-pub async fn logout(State(state): State<AppState>, Json(req): Json<LogoutReq>) -> Response {
+pub async fn logout(State(state): State<AppState>, Json(req): Json<RefreshTokenReq>) -> Response {
     let raw = req.refresh_token.trim();
     if !raw.is_empty() {
         let hash = hash_refresh_token(raw);

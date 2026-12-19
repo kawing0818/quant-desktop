@@ -2,24 +2,24 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{Datelike, FixedOffset, Utc};
+use chrono::Datelike;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use crate::cache::QuoteCache;
 use crate::datasource::market::MarketOverviewClient;
-use crate::datasource::market_clock::MarketSession;
+use crate::datasource::market_clock::{beijing_now, beijing_now_iso, beijing_today_dash, MarketSession};
 use crate::datasource::volume_compare::VolumeCompareClient;
 use crate::datasource::DataSourceManager;
 use crate::db::Database;
-use crate::domain::{KLineData, Quote};
+use crate::domain::{sym_key, KLineData, Quote};
 use crate::events::emit_or_warn;
 
 use quant_core::strategy::{
-    benchmark_index_for, compute_benchmark_regimes, day_key, evaluate_live_signal_raw,
-    evaluate_stock_profile, is_eligible_a_share, latest_benchmark_regime, supports_position,
-    ConfidenceLevel, IntradayContext, LiveSignal, MarketRegime, SignalDebouncer, SignalKind,
-    StockPosition, StockStrategyProfile, StrategyId, StrategyOverviewResponse, BENCHMARK_INDICES,
+    benchmark_index_for, compute_intraday_vwap, day_key, evaluate_stock_profile,
+    evaluate_symbol_signal_debounced, is_eligible_a_share, supports_position,
+    BenchmarkRegimeStore, IntradayContext, LiveSignal, SignalDebouncer, SignalKind, StockPosition,
+    StockStrategyProfile, StrategyOverviewResponse, BENCHMARK_INDICES, MIN_BARS_FOR_BACKTEST,
     STRATEGY_ENGINE_VERSION,
 };
 
@@ -114,8 +114,7 @@ impl IntradayAlertTracker {
 
 struct EngineState {
     daily_bars: HashMap<String, Vec<KLineData>>,
-    bench_regimes_by_day: HashMap<String, HashMap<String, MarketRegime>>,
-    bench_latest_regime: HashMap<String, MarketRegime>,
+    benchmarks: BenchmarkRegimeStore,
     profiles: HashMap<String, StockStrategyProfile>,
     positions: HashMap<String, StockPosition>,
     live_signals: HashMap<String, LiveSignal>,
@@ -133,8 +132,7 @@ impl EngineState {
     fn new() -> Self {
         Self {
             daily_bars: HashMap::new(),
-            bench_regimes_by_day: HashMap::new(),
-            bench_latest_regime: HashMap::new(),
+            benchmarks: BenchmarkRegimeStore::new(),
             profiles: HashMap::new(),
             positions: HashMap::new(),
             live_signals: HashMap::new(),
@@ -180,28 +178,9 @@ impl StrategyEngine {
         }
     }
 
-    #[inline]
-    fn sym_key(market: &str, code: &str) -> String {
-        format!("{}:{}", market, code)
-    }
-
-    fn beijing_today() -> String {
-        let tz = FixedOffset::east_opt(8 * 3600).unwrap();
-        Utc::now().with_timezone(&tz).format("%Y-%m-%d").to_string()
-    }
-
-    fn beijing_now_iso() -> String {
-        let tz = FixedOffset::east_opt(8 * 3600).unwrap();
-        Utc::now()
-            .with_timezone(&tz)
-            .format("%Y-%m-%dT%H:%M:%S")
-            .to_string()
-    }
-
     /// 计算用于判断本地日 K 是否新鲜的最小基准日期（上一个工作日，容忍周末/小长假）。
     fn recent_trading_cutoff_date() -> String {
-        let tz = FixedOffset::east_opt(8 * 3600).unwrap();
-        let mut d = Utc::now().with_timezone(&tz).date_naive() - chrono::Duration::days(1);
+        let mut d = beijing_now().date_naive() - chrono::Duration::days(1);
         while matches!(d.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun) {
             d -= chrono::Duration::days(1);
         }
@@ -217,21 +196,18 @@ impl StrategyEngine {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         for p in profiles {
             if is_eligible_a_share(&p.code, &p.market) {
-                st.profiles.insert(Self::sym_key(&p.market, &p.code), p);
+                st.profiles.insert(sym_key(&p.market, &p.code), p);
             }
         }
         for pos in positions {
             if supports_position(&pos.code, &pos.market) {
-                st.positions.insert(Self::sym_key(&pos.market, &pos.code), pos);
+                st.positions.insert(sym_key(&pos.market, &pos.code), pos);
             }
         }
         for &(idx_code, _) in BENCHMARK_INDICES {
             if let Ok(bars) = self.db.get_daily_klines(idx_code, "CN") {
                 if !bars.is_empty() {
-                    let regimes = compute_benchmark_regimes(&bars);
-                    let latest = latest_benchmark_regime(&bars);
-                    st.bench_regimes_by_day.insert(idx_code.to_string(), regimes);
-                    st.bench_latest_regime.insert(idx_code.to_string(), latest);
+                    st.benchmarks.update(idx_code, &bars);
                 }
             }
         }
@@ -242,7 +218,7 @@ impl StrategyEngine {
             if let Ok(bars) = self.db.get_daily_klines(&item.code, &item.market) {
                 if !bars.is_empty() {
                     st.daily_bars
-                        .insert(Self::sym_key(&item.market, &item.code), bars);
+                        .insert(sym_key(&item.market, &item.code), bars);
                 }
             }
         }
@@ -266,11 +242,7 @@ impl StrategyEngine {
             // 首次稍等几秒让报价与概览就绪
             tokio::time::sleep(Duration::from_secs(6)).await;
             loop {
-                let session = MarketSession::current();
-                if matches!(
-                    session,
-                    MarketSession::MorningTrade | MarketSession::AfternoonTrade
-                ) {
+                if MarketSession::current().is_trading() {
                     engine_aux.refresh_intraday_aux(&app_handle).await;
                 }
                 tokio::time::sleep(Duration::from_secs(INTRADAY_AUX_INTERVAL_SECS)).await;
@@ -297,7 +269,7 @@ impl StrategyEngine {
             let alive: HashSet<String> = watchlist
                 .iter()
                 .filter(|w| is_eligible_a_share(&w.code, &w.market))
-                .map(|w| Self::sym_key(&w.market, &w.code))
+                .map(|w| sym_key(&w.market, &w.code))
                 .collect();
 
             let mut missing = Vec::new();
@@ -318,7 +290,7 @@ impl StrategyEngine {
                     if !is_eligible_a_share(&item.code, &item.market) {
                         continue;
                     }
-                    let key = Self::sym_key(&item.market, &item.code);
+                    let key = sym_key(&item.market, &item.code);
                     let up_to_date = st
                         .profiles
                         .get(&key)
@@ -372,13 +344,8 @@ impl StrategyEngine {
                         let _ = self.db.upsert_daily_klines(bench_code, "CN", &completed);
                     }
                     let effective = if !completed.is_empty() { completed } else { bars };
-                    let regimes = compute_benchmark_regimes(&effective);
-                    let latest = latest_benchmark_regime(&effective);
                     let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    st.bench_regimes_by_day
-                        .insert(bench_code.to_string(), regimes);
-                    st.bench_latest_regime
-                        .insert(bench_code.to_string(), latest);
+                    st.benchmarks.update(bench_code, &effective);
                 }
             }
         }
@@ -424,7 +391,7 @@ impl StrategyEngine {
         if !is_eligible_a_share(code, market) {
             return;
         }
-        let key = Self::sym_key(market, code);
+        let key = sym_key(market, code);
         let need_fetch = force_fetch || self.needs_daily_refresh(code, market, cutoff);
         let bars = if need_fetch {
             match self.fetch_daily_kline_with_fallback(code, market).await {
@@ -455,16 +422,12 @@ impl StrategyEngine {
             return;
         }
 
-        let bench_code = benchmark_index_for(code);
         let bench_regimes = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.bench_regimes_by_day
-                .get(bench_code)
-                .cloned()
-                .unwrap_or_default()
+            st.benchmarks.regimes_for(code).cloned().unwrap_or_default()
         };
 
-        let updated_at = Self::beijing_now_iso();
+        let updated_at = beijing_now_iso();
         let profile = evaluate_stock_profile(code, market, name, &bars, &bench_regimes, updated_at);
         if let Err(e) = self.db.upsert_strategy_profile(&profile) {
             log::warn!(
@@ -523,11 +486,11 @@ impl StrategyEngine {
             list
         };
 
-        let today = Self::beijing_today();
+        let today = beijing_today_dash();
         let mut fresh_vwaps: HashMap<String, f64> = HashMap::new();
         for (code, market) in vwap_candidates {
             if let Some(vwap) = self.fetch_intraday_vwap(&code, &market, &today).await {
-                fresh_vwaps.insert(Self::sym_key(&market, &code), vwap);
+                fresh_vwaps.insert(sym_key(&market, &code), vwap);
             }
         }
 
@@ -557,25 +520,11 @@ impl StrategyEngine {
     }
 
     async fn fetch_intraday_vwap(&self, code: &str, market: &str, today: &str) -> Option<f64> {
-        let source = self.ds_manager.active_source()?;
-        let bars = source.fetch_minute_data(code, market).await.ok()?;
-        let mut sum_pv = 0.0;
-        let mut sum_v = 0.0;
-        for b in bars {
-            if day_key(&b.time) != today {
-                continue;
-            }
-            if b.price > 0.0 && b.price.is_finite() && b.volume > 0 {
-                let v = b.volume as f64;
-                sum_pv += b.price * v;
-                sum_v += v;
-            }
-        }
-        if sum_v > 0.0 {
-            Some(sum_pv / sum_v)
-        } else {
-            None
-        }
+        let bars = self
+            .ds_manager
+            .fetch_minute_with_fallback(code, market, |_, _, _| {})
+            .await;
+        compute_intraday_vwap(&bars, today)
     }
 
     fn needs_daily_refresh(&self, code: &str, market: &str, cutoff: &str) -> bool {
@@ -592,7 +541,7 @@ impl StrategyEngine {
     /// 盘中（15:00 之前）不把尚未收盘的今日在途日 K 写死进历史缓存表，避免盘中陈旧价污染后续计算。
     fn strip_today_incomplete_if_trading(bars: &[KLineData]) -> Vec<KLineData> {
         let session = MarketSession::current();
-        let today = Self::beijing_today();
+        let today = beijing_today_dash();
         let keep_today = matches!(session, MarketSession::Closed);
         bars.iter()
             .filter(|b| keep_today || day_key(&b.date) < today.as_str())
@@ -605,31 +554,19 @@ impl StrategyEngine {
         code: &str,
         market: &str,
     ) -> Option<Vec<KLineData>> {
-        let active = self.ds_manager.active_name();
-        if let Some(src) = self.ds_manager.get_source(&active) {
-            if let Ok(bars) = src
-                .fetch_kline(code, market, "daily", None, Some(DAILY_FETCH_COUNT))
-                .await
-            {
-                if bars.len() >= 20 {
-                    return Some(bars);
-                }
-            }
-        }
-        for (name, src) in self.ds_manager.all_sources() {
-            if name == active {
-                continue;
-            }
-            if let Ok(bars) = src
-                .fetch_kline(code, market, "daily", None, Some(DAILY_FETCH_COUNT))
-                .await
-            {
-                if bars.len() >= 20 {
-                    return Some(bars);
-                }
-            }
-        }
-        None
+        let bars = self
+            .ds_manager
+            .fetch_kline_with_fallback(
+                code,
+                market,
+                "daily",
+                None,
+                Some(DAILY_FETCH_COUNT),
+                MIN_BARS_FOR_BACKTEST,
+                |_, _, _| {},
+            )
+            .await;
+        (!bars.is_empty()).then_some(bars)
     }
 
     fn set_progress(&self, app_handle: &AppHandle, analyzing: bool, done: usize, total: usize) {
@@ -651,10 +588,7 @@ impl StrategyEngine {
     }
 
     fn is_trading_session() -> bool {
-        matches!(
-            MarketSession::current(),
-            MarketSession::MorningTrade | MarketSession::AfternoonTrade
-        )
+        MarketSession::current().is_trading()
     }
 
     fn sort_alert_events(alerts: &mut [SignalAlertEvent]) {
@@ -684,11 +618,11 @@ impl StrategyEngine {
             .quote_cache
             .get_all_quotes()
             .into_iter()
-            .map(|q| (Self::sym_key(&q.market, &q.code), q))
+            .map(|q| (sym_key(&q.market, &q.code), q))
             .collect();
 
-        let today = Self::beijing_today();
-        let now_ts = Utc::now().timestamp();
+        let today = beijing_today_dash();
+        let now_ts = chrono::Utc::now().timestamp();
         let now_inst = Instant::now();
         let emit_alerts = allow_alerts && !immediate && Self::is_trading_session();
 
@@ -703,7 +637,7 @@ impl StrategyEngine {
             if !is_eligible_a_share(&item.code, &item.market) {
                 continue;
             }
-            let key = Self::sym_key(&item.market, &item.code);
+            let key = sym_key(&item.market, &item.code);
             let Some(quote) = quotes.get(&key) else {
                 continue;
             };
@@ -711,27 +645,8 @@ impl StrategyEngine {
                 continue;
             };
 
-            let (best_strategy, confidence, win_rate, oos_win_rate, open_trade) =
-                if let Some(p) = st.profiles.get(&key) {
-                    (
-                        p.best_strategy,
-                        p.confidence,
-                        p.win_rate,
-                        p.oos_win_rate,
-                        p.best_eval().and_then(|e| e.active_open_trade.clone()),
-                    )
-                } else {
-                    (
-                        StrategyId::TrendPullback,
-                        ConfidenceLevel::Low,
-                        0.0,
-                        0.0,
-                        None,
-                    )
-                };
-
-            let bench_code = benchmark_index_for(&item.code);
-            let bench_regime = st.bench_latest_regime.get(bench_code).copied();
+            let profile = st.profiles.get(&key).cloned();
+            let bench_regime = st.benchmarks.latest_for(&item.code);
             let vol_ratio = st
                 .volume_ratios
                 .get(&key)
@@ -753,28 +668,21 @@ impl StrategyEngine {
                 vwap,
             };
 
-            let raw = evaluate_live_signal_raw(
+            let prev_kind = st.live_signals.get(&key).map(|s| s.kind);
+            let confirmed = evaluate_symbol_signal_debounced(
+                &mut st.debouncer,
+                &key,
                 &item.code,
                 &item.market,
                 &item.name,
                 &hist_bars,
                 quote,
-                best_strategy,
-                confidence,
-                win_rate,
-                oos_win_rate,
-                open_trade.as_ref(),
+                profile.as_ref(),
                 pos.as_ref(),
                 &ctx,
                 now_ts,
+                immediate,
             );
-
-            let prev_kind = st.live_signals.get(&key).map(|s| s.kind);
-            let confirmed = if immediate {
-                st.debouncer.apply_immediate(&key, raw)
-            } else {
-                st.debouncer.update(&key, raw)
-            };
 
             if emit_alerts {
                 if let Some(ev) = st
@@ -825,55 +733,27 @@ impl StrategyEngine {
         let mut skipped_non_a_count = 0usize;
         for w in watchlist {
             if is_eligible_a_share(&w.code, &w.market) {
-                eligible_keys.push((Self::sym_key(&w.market, &w.code), w.code, w.market));
+                eligible_keys.push((sym_key(&w.market, &w.code), w.code, w.market));
             } else {
                 skipped_non_a_count += 1;
             }
         }
 
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let mut profiles: Vec<StockStrategyProfile> = Vec::new();
-        let mut high_confidence_count = 0usize;
-        let mut medium_confidence_count = 0usize;
+        let profiles: Vec<StockStrategyProfile> = eligible_keys
+            .iter()
+            .filter_map(|(key, _, _)| st.profiles.get(key).cloned())
+            .collect();
 
-        for (key, _, _) in &eligible_keys {
-            if let Some(p) = st.profiles.get(key) {
-                match p.confidence {
-                    ConfidenceLevel::High => high_confidence_count += 1,
-                    ConfidenceLevel::Medium => medium_confidence_count += 1,
-                    ConfidenceLevel::Low => {}
-                }
-                profiles.push(p.clone());
-            }
-        }
-
-        // 默认按置信度 → 样本外胜率 → 1年胜率排序，高胜率标的优先展示
-        profiles.sort_by(|a, b| {
-            b.confidence
-                .cmp(&a.confidence)
-                .then_with(|| {
-                    b.win_rate
-                        .partial_cmp(&a.win_rate)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .then_with(|| {
-                    b.expectancy_pct
-                        .partial_cmp(&a.expectancy_pct)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-        });
-
-        StrategyOverviewResponse {
+        StrategyOverviewResponse::build(
             profiles,
-            eligible_count: eligible_keys.len(),
+            eligible_keys.len(),
             skipped_non_a_count,
-            high_confidence_count,
-            medium_confidence_count,
-            benchmark_regimes: st.bench_latest_regime.clone(),
-            analyzing: st.analyzing,
-            progress_done: st.progress_done,
-            progress_total: st.progress_total,
-        }
+            st.benchmarks.all_latest(),
+            st.analyzing,
+            st.progress_done,
+            st.progress_total,
+        )
     }
 
     pub fn get_live_signals(&self) -> Vec<LiveSignal> {
@@ -885,7 +765,7 @@ impl StrategyEngine {
         if !is_eligible_a_share(code, market) {
             return None;
         }
-        let key = Self::sym_key(market, code);
+        let key = sym_key(market, code);
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.profiles.get(&key).cloned()
     }
@@ -908,26 +788,22 @@ impl StrategyEngine {
         if !supports_position(&code, &market) {
             return Err("指数不支持设置持仓成本".to_string());
         }
-        if !cost_price.is_finite() || cost_price <= 0.0 {
-            return Err("成本价必须大于 0".to_string());
-        }
-        let pos = StockPosition {
-            code: code.clone(),
-            market: market.clone(),
+        let pos = StockPosition::validated_new(
+            code.clone(),
+            market.clone(),
             cost_price,
-            quantity: quantity.filter(|&v| v.is_finite() && v > 0.0),
-            stop_loss_pct: stop_loss_pct.filter(|&v| v.is_finite() && v > 0.0 && v <= 50.0),
-            take_profit_pct: take_profit_pct.filter(|&v| v.is_finite() && v > 0.0 && v <= 300.0),
-            updated_at: Self::beijing_now_iso(),
-        };
+            quantity,
+            stop_loss_pct,
+            take_profit_pct,
+            beijing_now_iso(),
+        )?;
         self.db
             .upsert_position(&pos)
             .map_err(|e| format!("保存持仓失败: {}", e))?;
 
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.positions
-                .insert(Self::sym_key(&market, &code), pos.clone());
+            st.positions.insert(sym_key(&market, &code), pos.clone());
         }
         emit_or_warn(app_handle, "positions-changed", ());
         if let (Some(signals), _) = self.evaluate_all_in_memory(true, false) {
@@ -947,7 +823,7 @@ impl StrategyEngine {
             .map_err(|e| format!("删除持仓失败: {}", e))?;
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.positions.remove(&Self::sym_key(market, code));
+            st.positions.remove(&sym_key(market, code));
         }
         emit_or_warn(app_handle, "positions-changed", ());
         if let (Some(signals), _) = self.evaluate_all_in_memory(true, false) {
@@ -987,13 +863,8 @@ impl StrategyEngine {
                 } else {
                     bars
                 };
-                let regimes = compute_benchmark_regimes(&effective);
-                let latest = latest_benchmark_regime(&effective);
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.bench_regimes_by_day
-                    .insert(bench_code.to_string(), regimes);
-                st.bench_latest_regime
-                    .insert(bench_code.to_string(), latest);
+                st.benchmarks.update(bench_code, &effective);
             }
         }
 
@@ -1013,7 +884,7 @@ impl StrategyEngine {
             st.positions.clear();
             for pos in positions {
                 if supports_position(&pos.code, &pos.market) {
-                    st.positions.insert(Self::sym_key(&pos.market, &pos.code), pos);
+                    st.positions.insert(sym_key(&pos.market, &pos.code), pos);
                 }
             }
         }
@@ -1041,6 +912,7 @@ pub fn notify_positions_reloaded(app_handle: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quant_core::strategy::{ConfidenceLevel, MarketRegime, StrategyId};
 
     fn sample_live_signal(code: &str, name: &str, kind: SignalKind, win_rate: f64) -> LiveSignal {
         LiveSignal {

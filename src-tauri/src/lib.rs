@@ -933,8 +933,8 @@ fn saved_ticker_height(db: &Database) -> u32 {
         .ok()
         .flatten()
         .and_then(|v| v.parse::<u32>().ok())
-        .map(|h| h.clamp(24, crate::datasource::TICKER_HEIGHT_MAX))
-        .unwrap_or(crate::datasource::TICKER_HEIGHT)
+        .map(|h| h.clamp(24, crate::window_bounds::TICKER_HEIGHT_MAX))
+        .unwrap_or(crate::window_bounds::TICKER_HEIGHT)
 }
 
 /// 显示/隐藏行情条窗口，并把可见性落盘到 `ticker_visible`。
@@ -969,7 +969,7 @@ pub fn set_ticker_visible(
     // 用配置里的 40px 建窗会让前端的长高补偿把窗口一路往上推（见
     // saved_ticker_height 的注释）。
     let height = saved_ticker_height(db);
-    set_ticker_size(&window, crate::datasource::TICKER_WIDTH, height);
+    set_ticker_size(&window, crate::window_bounds::TICKER_WIDTH, height);
 
     window.show().map_err(|e| e.to_string())?;
     let _ = window.set_always_on_top(true);
@@ -1435,7 +1435,7 @@ pub fn run() {
                 let initial_ticker_height = saved_ticker_height(&db);
                 set_ticker_size(
                     &ticker,
-                    crate::datasource::TICKER_WIDTH,
+                    crate::window_bounds::TICKER_WIDTH,
                     initial_ticker_height,
                 );
 
@@ -1681,7 +1681,7 @@ mod tests {
 
         assert_eq!(
             saved_ticker_height(&db),
-            crate::datasource::TICKER_HEIGHT,
+            crate::window_bounds::TICKER_HEIGHT,
             "首次启动没有持久化高度时用配置兜底"
         );
 
@@ -1691,14 +1691,14 @@ mod tests {
         db.set_setting(keys::TICKER_HEIGHT, "9999").unwrap();
         assert_eq!(
             saved_ticker_height(&db),
-            crate::datasource::TICKER_HEIGHT_MAX,
+            crate::window_bounds::TICKER_HEIGHT_MAX,
             "过大夹到上限"
         );
 
         db.set_setting(keys::TICKER_HEIGHT, "not-a-number").unwrap();
         assert_eq!(
             saved_ticker_height(&db),
-            crate::datasource::TICKER_HEIGHT,
+            crate::window_bounds::TICKER_HEIGHT,
             "坏值退回配置兜底"
         );
 
@@ -2127,8 +2127,8 @@ mod repo_invariants {
             .expect("ticker window missing from tauri.conf.json");
         assert_eq!(
             ticker["width"].as_u64(),
-            Some(crate::datasource::TICKER_WIDTH as u64),
-            "ticker window width in tauri.conf.json must match datasource::TICKER_WIDTH"
+            Some(crate::window_bounds::TICKER_WIDTH as u64),
+            "ticker window width in tauri.conf.json must match window_bounds::TICKER_WIDTH"
         );
     }
 }

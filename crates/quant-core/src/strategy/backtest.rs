@@ -234,32 +234,96 @@ pub fn backtest_strategy(
     summarize_trades(strategy, trades, active_open_trade)
 }
 
+struct TradeStats {
+    trade_count: usize,
+    win_count: usize,
+    win_rate: f64,
+    avg_win_pct: f64,
+    avg_loss_pct: f64,
+    profit_factor: f64,
+    expectancy_pct: f64,
+    total_return_pct: f64,
+    max_dd: f64,
+    avg_holding_days: f64,
+    oos_count: usize,
+    oos_win_rate: f64,
+    oos_expectancy_pct: f64,
+    oos_total_return_pct: f64,
+    // Raw sums kept for OOS open-winner adjustment in `classify_confidence`
+    sum_win: f64,
+    sum_loss: f64,
+    oos_sum_ret: f64,
+}
+
+#[inline]
+fn pct_ratio(part: usize, total: usize) -> f64 {
+    if total > 0 { (part as f64 / total as f64) * 100.0 } else { 0.0 }
+}
+
+impl TradeStats {
+    #[allow(clippy::too_many_arguments)]
+    fn from_totals(
+        trade_count: usize,
+        win_count: usize,
+        sum_win: f64,
+        sum_loss: f64,
+        sum_ret: f64,
+        sum_days: usize,
+        equity: f64,
+        max_dd: f64,
+        oos_count: usize,
+        oos_wins: usize,
+        oos_sum_ret: f64,
+        oos_eq: f64,
+    ) -> Self {
+        let loss_count = trade_count.saturating_sub(win_count);
+        Self {
+            trade_count,
+            win_count,
+            win_rate: pct_ratio(win_count, trade_count),
+            avg_win_pct: if win_count > 0 { sum_win / win_count as f64 } else { 0.0 },
+            avg_loss_pct: if loss_count > 0 { sum_loss / loss_count as f64 } else { 0.0 },
+            profit_factor: calc_profit_factor(sum_win, sum_loss),
+            expectancy_pct: if trade_count > 0 { sum_ret / trade_count as f64 } else { 0.0 },
+            total_return_pct: (equity - 1.0) * 100.0,
+            max_dd,
+            avg_holding_days: if trade_count > 0 { sum_days as f64 / trade_count as f64 } else { 0.0 },
+            oos_count,
+            oos_win_rate: pct_ratio(oos_wins, oos_count),
+            oos_expectancy_pct: if oos_count > 0 { oos_sum_ret / oos_count as f64 } else { 0.0 },
+            oos_total_return_pct: (oos_eq - 1.0) * 100.0,
+            sum_win,
+            sum_loss,
+            oos_sum_ret,
+        }
+    }
+}
+
+#[inline]
+fn calc_profit_factor(sum_win: f64, sum_loss: f64) -> f64 {
+    if sum_loss > 1e-6 { (sum_win / sum_loss).min(99.9) } else if sum_win > 0.0 { 9.99 } else { 0.0 }
+}
+
+#[inline]
+fn is_qualifying_oos_open_winner(op: &ActiveOpenTradeSnapshot) -> bool {
+    op.is_oos && op.holding_days >= 5 && op.unrealized_pnl_pct >= 5.0
+}
+
 fn summarize_trades(
     strategy: StrategyId,
     trades: Vec<TradeRecord>,
     active_open_trade: Option<ActiveOpenTradeSnapshot>,
 ) -> StrategyEvalResult {
-    let trade_count = trades.len();
-    if trade_count == 0 {
+    if trades.is_empty() {
         let mut res = empty_eval(strategy);
         res.active_open_trade = active_open_trade;
         return res;
     }
 
-    let mut win_count = 0usize;
-    let mut sum_win = 0.0;
-    let mut sum_loss = 0.0;
-    let mut loss_count = 0usize;
-    let mut sum_ret = 0.0;
-    let mut sum_days = 0usize;
-    let mut equity = 1.0f64;
-    let mut peak_eq = 1.0f64;
-    let mut max_dd = 0.0f64;
-
-    let mut oos_count = 0usize;
-    let mut oos_wins = 0usize;
-    let mut oos_sum_ret = 0.0;
-    let mut oos_eq = 1.0f64;
+    let (mut win_count, mut sum_days, mut oos_count, mut oos_wins) = (0usize, 0usize, 0usize, 0usize);
+    let (mut sum_win, mut sum_loss, mut sum_ret, mut equity, mut peak_eq, mut max_dd) =
+        (0.0f64, 0.0f64, 0.0f64, 1.0f64, 1.0f64, 0.0f64);
+    let (mut oos_sum_ret, mut oos_eq) = (0.0f64, 1.0f64);
 
     for t in &trades {
         sum_ret += t.return_pct;
@@ -268,18 +332,11 @@ fn summarize_trades(
             win_count += 1;
             sum_win += t.return_pct;
         } else {
-            loss_count += 1;
             sum_loss += t.return_pct.abs();
         }
         equity *= 1.0 + t.return_pct / 100.0;
-        if equity > peak_eq {
-            peak_eq = equity;
-        }
-        let dd = ((peak_eq - equity) / peak_eq) * 100.0;
-        if dd > max_dd {
-            max_dd = dd;
-        }
-
+        peak_eq = peak_eq.max(equity);
+        max_dd = max_dd.max(((peak_eq - equity) / peak_eq) * 100.0);
         if t.is_oos {
             oos_count += 1;
             oos_sum_ret += t.return_pct;
@@ -290,76 +347,31 @@ fn summarize_trades(
         }
     }
 
-    let win_rate = (win_count as f64 / trade_count as f64) * 100.0;
-    let avg_win_pct = if win_count > 0 {
-        sum_win / win_count as f64
-    } else {
-        0.0
-    };
-    let avg_loss_pct = if loss_count > 0 {
-        sum_loss / loss_count as f64
-    } else {
-        0.0
-    };
-    let profit_factor = if sum_loss > 1e-6 {
-        (sum_win / sum_loss).min(99.9)
-    } else if sum_win > 0.0 {
-        9.99
-    } else {
-        0.0
-    };
-    let expectancy_pct = sum_ret / trade_count as f64;
-    let total_return_pct = (equity - 1.0) * 100.0;
-    let avg_holding_days = sum_days as f64 / trade_count as f64;
-
-    let oos_win_rate = if oos_count > 0 {
-        (oos_wins as f64 / oos_count as f64) * 100.0
-    } else {
-        0.0
-    };
-    let oos_expectancy_pct = if oos_count > 0 {
-        oos_sum_ret / oos_count as f64
-    } else {
-        0.0
-    };
-    let oos_total_return_pct = (oos_eq - 1.0) * 100.0;
-
-    let confidence = classify_confidence(
-        strategy,
-        trade_count,
-        win_count,
-        sum_win,
-        sum_loss,
-        win_rate,
-        avg_win_pct,
-        avg_loss_pct,
-        profit_factor,
-        expectancy_pct,
-        oos_count,
-        oos_sum_ret,
-        oos_win_rate,
-        oos_expectancy_pct,
-        active_open_trade.as_ref(),
+    let stats = TradeStats::from_totals(
+        trades.len(), win_count, sum_win, sum_loss, sum_ret, sum_days,
+        equity, max_dd, oos_count, oos_wins, oos_sum_ret, oos_eq,
     );
+
+    let confidence = classify_confidence(strategy, &stats, active_open_trade.as_ref());
 
     StrategyEvalResult {
         strategy,
         strategy_name: strategy.display_name().to_string(),
         confidence,
-        trade_count,
-        win_count,
-        win_rate: round2(win_rate),
-        avg_win_pct: round2(avg_win_pct),
-        avg_loss_pct: round2(avg_loss_pct),
-        profit_factor: round2(profit_factor),
-        expectancy_pct: round2(expectancy_pct),
-        total_return_pct: round2(total_return_pct),
-        max_drawdown_pct: round2(max_dd),
-        avg_holding_days: round2(avg_holding_days),
-        oos_trade_count: oos_count,
-        oos_win_rate: round2(oos_win_rate),
-        oos_expectancy_pct: round2(oos_expectancy_pct),
-        oos_total_return_pct: round2(oos_total_return_pct),
+        trade_count: stats.trade_count,
+        win_count: stats.win_count,
+        win_rate: round2(stats.win_rate),
+        avg_win_pct: round2(stats.avg_win_pct),
+        avg_loss_pct: round2(stats.avg_loss_pct),
+        profit_factor: round2(stats.profit_factor),
+        expectancy_pct: round2(stats.expectancy_pct),
+        total_return_pct: round2(stats.total_return_pct),
+        max_drawdown_pct: round2(stats.max_dd),
+        avg_holding_days: round2(stats.avg_holding_days),
+        oos_trade_count: stats.oos_count,
+        oos_win_rate: round2(stats.oos_win_rate),
+        oos_expectancy_pct: round2(stats.oos_expectancy_pct),
+        oos_total_return_pct: round2(stats.oos_total_return_pct),
         trades,
         active_open_trade,
     }
@@ -369,27 +381,24 @@ fn summarize_trades(
 /// - **高胜率短打轨**（全策略通用）：适合超跌反弹 / 顺势回踩等快进快出策略；
 /// - **高盈亏比趋势波段轨**（`MaTrendSwing` / `VolumeBreakout`）：认可「胜率 35%–50% × 高盈亏比 ≥ 2.0 × 高 Profit Factor」的趋势肥尾特征；
 ///   对于趋势波段策略，若当前在途模拟持仓位于 OOS、已持有 ≥ 5 天且浮盈 ≥ +5%，纳入样本外有效性参考（不改动已平仓逐笔表）。
-#[allow(clippy::too_many_arguments)]
 fn classify_confidence(
     strategy: StrategyId,
-    trade_count: usize,
-    win_count: usize,
-    sum_win: f64,
-    sum_loss: f64,
-    win_rate: f64,
-    avg_win_pct: f64,
-    avg_loss_pct: f64,
-    profit_factor: f64,
-    expectancy_pct: f64,
-    oos_count: usize,
-    oos_sum_ret: f64,
-    oos_win_rate: f64,
-    oos_expectancy_pct: f64,
+    stats: &TradeStats,
     active_open_trade: Option<&ActiveOpenTradeSnapshot>,
 ) -> ConfidenceLevel {
+    let (win_rate, avg_win_pct, avg_loss_pct, profit_factor, expectancy_pct, oos_win_rate, oos_expectancy_pct) = (
+        stats.win_rate,
+        stats.avg_win_pct,
+        stats.avg_loss_pct,
+        stats.profit_factor,
+        stats.expectancy_pct,
+        stats.oos_win_rate,
+        stats.oos_expectancy_pct,
+    );
+
     // 轨道 1：高胜率短打标准
-    let oos_strong = oos_count >= 2 && oos_win_rate >= 50.0 && oos_expectancy_pct > 0.0;
-    if trade_count >= 6
+    let oos_strong = stats.oos_count >= 2 && oos_win_rate >= 50.0 && oos_expectancy_pct > 0.0;
+    if stats.trade_count >= 6
         && win_rate >= 60.0
         && profit_factor >= 1.2
         && expectancy_pct > 0.0
@@ -404,19 +413,13 @@ fn classify_confidence(
         StrategyId::MaTrendSwing | StrategyId::VolumeBreakout
     );
     if is_trend_strategy {
-        let open_winner = active_open_trade.filter(|op| {
-            op.is_oos && op.holding_days >= 5 && op.unrealized_pnl_pct >= 5.0
-        });
-        let eff_count = trade_count + usize::from(open_winner.is_some());
-        let eff_wins = win_count + usize::from(open_winner.is_some());
-        let eff_sum_win = sum_win + open_winner.map(|o| o.unrealized_pnl_pct).unwrap_or(0.0);
-        let eff_sum_ret =
-            (sum_win - sum_loss) + open_winner.map(|o| o.unrealized_pnl_pct).unwrap_or(0.0);
-        let eff_win_rate = if eff_count > 0 {
-            (eff_wins as f64 / eff_count as f64) * 100.0
-        } else {
-            0.0
-        };
+        let open_winner = active_open_trade.filter(|op| is_qualifying_oos_open_winner(op));
+        let bonus = open_winner.map(|o| o.unrealized_pnl_pct).unwrap_or(0.0);
+        let eff_count = stats.trade_count + usize::from(open_winner.is_some());
+        let eff_wins = stats.win_count + usize::from(open_winner.is_some());
+        let eff_sum_win = stats.sum_win + bonus;
+        let eff_sum_ret = (stats.sum_win - stats.sum_loss) + bonus;
+        let eff_win_rate = pct_ratio(eff_wins, eff_count);
         let eff_avg_win = if eff_wins > 0 {
             eff_sum_win / eff_wins as f64
         } else {
@@ -429,22 +432,15 @@ fn classify_confidence(
         } else {
             0.0
         };
-        let eff_pf = if sum_loss > 1e-6 {
-            (eff_sum_win / sum_loss).min(99.9)
-        } else if eff_sum_win > 0.0 {
-            9.99
-        } else {
-            0.0
-        };
+        let eff_pf = calc_profit_factor(eff_sum_win, stats.sum_loss);
         let eff_exp = if eff_count > 0 {
             eff_sum_ret / eff_count as f64
         } else {
             0.0
         };
-        let eff_oos_count = oos_count + usize::from(open_winner.is_some());
+        let eff_oos_count = stats.oos_count + usize::from(open_winner.is_some());
         let eff_oos_exp = if eff_oos_count > 0 {
-            (oos_sum_ret + open_winner.map(|o| o.unrealized_pnl_pct).unwrap_or(0.0))
-                / eff_oos_count as f64
+            (stats.oos_sum_ret + bonus) / eff_oos_count as f64
         } else {
             0.0
         };
@@ -469,8 +465,9 @@ fn classify_confidence(
         }
     }
 
-    let oos_acceptable = oos_count == 0 || (oos_win_rate >= 40.0 && oos_expectancy_pct >= -0.5);
-    if trade_count >= 4 && win_rate >= 55.0 && expectancy_pct > 0.0 && oos_acceptable {
+    let oos_acceptable =
+        stats.oos_count == 0 || (oos_win_rate >= 40.0 && oos_expectancy_pct >= -0.5);
+    if stats.trade_count >= 4 && win_rate >= 55.0 && expectancy_pct > 0.0 && oos_acceptable {
         return ConfidenceLevel::Medium;
     }
     ConfidenceLevel::Low
@@ -489,7 +486,7 @@ pub fn select_best_strategy(evals: &[StrategyEvalResult]) -> usize {
         let open_bonus = e
             .active_open_trade
             .as_ref()
-            .filter(|op| op.is_oos && op.holding_days >= 5 && op.unrealized_pnl_pct >= 5.0)
+            .filter(|op| is_qualifying_oos_open_winner(op))
             .map(|op| (op.unrealized_pnl_pct * 0.15).min(3.5))
             .unwrap_or(0.0);
 
@@ -805,69 +802,33 @@ mod tests {
 
     #[test]
     fn walk_forward_downgrades_when_oos_fails() {
+        let mk_stats = |trade_count, win_count, sum_win, sum_loss, oos_count, oos_wins, oos_sum_ret| {
+            TradeStats::from_totals(
+                trade_count, win_count, sum_win, sum_loss, sum_win - sum_loss,
+                trade_count * 5, 1.0, 5.0, oos_count, oos_wins, oos_sum_ret, 1.0,
+            )
+        };
+
         // 样本内高胜率但样本外失效，不得给 High 置信度
-        let conf = classify_confidence(
-            StrategyId::OversoldRebound,
-            10,
-            7,
-            42.0,
-            21.0,
-            70.0,
-            6.0,
-            7.0,
-            2.0,
-            3.0,
-            3,
-            -4.5,
-            33.3,
-            -1.5,
-            None,
-        );
+        let fail_stats = mk_stats(10, 7, 42.0, 21.0, 3, 1, -4.5);
+        let conf = classify_confidence(StrategyId::OversoldRebound, &fail_stats, None);
         assert_ne!(conf, ConfidenceLevel::High);
         assert_eq!(conf, ConfidenceLevel::Low);
 
         // 样本内外都稳健时才给 High（短打高胜率轨）
-        let high = classify_confidence(
-            StrategyId::OversoldRebound,
-            8,
-            5,
-            36.0,
-            20.0,
-            65.0,
-            7.2,
-            6.6,
-            1.8,
-            2.2,
-            3,
-            5.4,
-            66.7,
-            1.8,
-            None,
-        );
+        let pass_stats = mk_stats(8, 5, 36.0, 20.0, 3, 2, 5.4);
+        let high = classify_confidence(StrategyId::OversoldRebound, &pass_stats, None);
         assert_eq!(high, ConfidenceLevel::High);
     }
 
     #[test]
     fn dual_track_confidence_rewards_high_payoff_trend_swing() {
         // 均线波段：4 笔、胜率 50%、盈亏比 4.0（均盈 +24%、均亏 -6%）、PF 4.0、OOS 为正 -> 应评高置信
-        let high = classify_confidence(
-            StrategyId::MaTrendSwing,
-            4,
-            2,
-            48.0,
-            12.0,
-            50.0,
-            24.0,
-            6.0,
-            4.0,
-            9.0,
-            1,
-            20.0,
-            100.0,
-            20.0,
-            None,
+        let trend_stats = TradeStats::from_totals(4, 2, 48.0, 12.0, 36.0, 40, 1.36, 6.0, 1, 1, 20.0, 1.2);
+        assert_eq!(
+            classify_confidence(StrategyId::MaTrendSwing, &trend_stats, None),
+            ConfidenceLevel::High
         );
-        assert_eq!(high, ConfidenceLevel::High);
 
         // 在途 OOS 大赚波段纳入有效性验证：闭仓 2 笔(1胜1负) + 在途 OOS +18%(持有12天) -> 应达高置信
         let open = ActiveOpenTradeSnapshot {
@@ -883,24 +844,11 @@ mod tests {
             unrealized_pnl_pct: 18.0,
             is_oos: true,
         };
-        let with_open = classify_confidence(
-            StrategyId::MaTrendSwing,
-            2,
-            1,
-            18.0,
-            6.0,
-            50.0,
-            18.0,
-            6.0,
-            3.0,
-            6.0,
-            0,
-            0.0,
-            0.0,
-            0.0,
-            Some(&open),
+        let open_stats = TradeStats::from_totals(2, 1, 18.0, 6.0, 12.0, 20, 1.12, 6.0, 0, 0, 0.0, 1.0);
+        assert_eq!(
+            classify_confidence(StrategyId::MaTrendSwing, &open_stats, Some(&open)),
+            ConfidenceLevel::High
         );
-        assert_eq!(with_open, ConfidenceLevel::High);
     }
 
     #[test]

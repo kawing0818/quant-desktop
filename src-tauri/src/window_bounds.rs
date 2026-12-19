@@ -22,6 +22,28 @@ pub(crate) struct WorkArea {
 /// 工作区右下角的默认边距（物理像素）。
 const DEFAULT_MARGIN: i32 = 10;
 
+/// Ticker window default dimensions (logical pixels — keep in sync with
+/// `tauri.conf.json` → `app.windows[ticker]` and `SPARKLINE_CANVAS_WIDTH`;
+/// the frontend no longer carries a width constant).
+///
+/// 宽度按内容配平：内边距 16 + 文字列 108 + 图前间距 8 + 分时图 88 = 220。
+/// 文字列（名称 / 价格 + 涨跌）吃掉剩余宽度；再窄会截长名称、再把涨跌条挤出
+/// 右缘，再宽只会在文字与图之间多出一块空白。
+///
+/// The ticker's height is only a first-launch fallback: the frontend measures the
+/// real content height, calls `set_ticker_size`, and persists it to the internal
+/// `ticker_height` setting (see `useTickerWindowHeight.ts`). Startup and
+/// `set_ticker_visible` restore that saved height before restoring the window
+/// position, so the bottom-edge anchor never mistakes a size change for a move.
+///
+/// Consumers needing *physical* pixels (e.g. `window_bounds` sizing) must
+/// multiply by the relevant monitor's `scale_factor()` — the raw value
+/// undersizes the window at DPI ≠ 100%.
+pub const TICKER_WIDTH: u32 = 220;
+pub const TICKER_HEIGHT: u32 = 40;
+/// 行情条窗口逻辑高度上限（兼容最多 20 条 + 迷你分时 + 均线副行 + 市场概览）。
+pub const TICKER_HEIGHT_MAX: u32 = 1200;
+
 pub(crate) fn work_area_of(monitor: &tauri::Monitor) -> WorkArea {
     let wa = monitor.work_area();
     WorkArea {
@@ -309,7 +331,7 @@ pub(crate) fn restore_ticker_position(
         })
         .unwrap_or_else(|| window.scale_factor().unwrap_or(1.0));
     let size = (
-        (crate::datasource::TICKER_WIDTH as f64 * scale).round().max(1.0) as u32,
+        (TICKER_WIDTH as f64 * scale).round().max(1.0) as u32,
         (logical_height as f64 * scale).round().max(1.0) as u32,
     );
 

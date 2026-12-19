@@ -2,10 +2,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{FixedOffset, Timelike, Utc};
+use chrono::Timelike;
 use encoding_rs::GBK;
-use crate::domain::{MarketSummary, SectorItem, AppError};
+use crate::domain::{MarketOverview, MarketSummary, SectorItem, AppError};
 use super::headers;
+use super::market_clock::beijing_now;
 
 /// 市场概览聚合客户端 —— 专门负责「全市场聚合数据」,与报价数据源(腾讯/新浪)解耦。
 ///
@@ -118,6 +119,76 @@ impl MarketOverviewClient {
     pub fn store_summary(&self, summary: MarketSummary) {
         let mut guard = self.summary_cache.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some((Instant::now(), summary));
+    }
+
+    fn build_summary(
+        &self,
+        turnover_res: Result<f64, AppError>,
+        breadth_res: Result<(u32, u32, u32), AppError>,
+        metrics: TurnoverMetrics,
+        on_err: &mut impl FnMut(&str, &AppError),
+    ) -> MarketSummary {
+        let turnover = turnover_res.unwrap_or_else(|e| { on_err("turnover", &e); 0.0 });
+        let (up, down, flat) = breadth_res.unwrap_or_else(|e| { on_err("breadth", &e); (0, 0, 0) });
+        let summary = MarketSummary {
+            turnover,
+            turnover_delta: metrics.delta,
+            estimated_turnover: reconcile_estimated_turnover(metrics.estimated, turnover),
+            up,
+            down,
+            flat,
+        };
+        self.store_summary(summary.clone());
+        summary
+    }
+
+    /// Fetch cached lightweight market summary (turnover, delta, estimated, breadth),
+    /// refreshing upstream on cache miss or expiration.
+    pub async fn fetch_summary_cached(
+        &self,
+        ttl: Duration,
+        mut on_err: impl FnMut(&str, &AppError),
+    ) -> MarketSummary {
+        if let Some(cached) = self.cached_summary(ttl) {
+            return cached;
+        }
+        let (turnover_res, breadth_res, metrics) = tokio::join!(
+            self.fetch_total_turnover(),
+            self.fetch_market_breadth(),
+            self.fetch_turnover_metrics(),
+        );
+        self.build_summary(turnover_res, breadth_res, metrics, &mut on_err)
+    }
+
+    /// Fetch full market overview (turnover, delta, estimated, breadth, industry & concept rankings)
+    /// concurrently and populate `summary_cache` with the lightweight summary slice.
+    pub async fn fetch_overview(
+        &self,
+        direction: &str,
+        top_n: usize,
+        mut on_err: impl FnMut(&str, &AppError),
+    ) -> MarketOverview {
+        let n = clamp_top_n(top_n);
+        let (turnover_res, breadth_res, industry_res, concept_res, metrics) = tokio::join!(
+            self.fetch_total_turnover(),
+            self.fetch_market_breadth(),
+            self.fetch_sector_ranking("m:90+t:2", direction, n),
+            self.fetch_concept_ranking(direction, n),
+            self.fetch_turnover_metrics(),
+        );
+        let s = self.build_summary(turnover_res, breadth_res, metrics, &mut on_err);
+        let industry = industry_res.unwrap_or_else(|e| { on_err("industry", &e); Vec::new() });
+        let concept = concept_res.unwrap_or_else(|e| { on_err("concept", &e); Vec::new() });
+        MarketOverview {
+            turnover: s.turnover,
+            turnover_delta: s.turnover_delta,
+            estimated_turnover: s.estimated_turnover,
+            up: s.up,
+            down: s.down,
+            flat: s.flat,
+            industry,
+            concept,
+        }
     }
 
     /// 沪深两市总成交额(元)。
@@ -566,11 +637,6 @@ struct HistoryDayCurves {
     for_date: String,
     /// 按日期倒序排列，最多 `HISTORY_DAYS_MAX` 天，`[0]` 是上一交易日。
     days: Vec<PairedDayCurve>,
-}
-
-/// UTC+8 的当前时间 —— 盘中判断与时间戳都按北京时间,不看本机时区。
-fn beijing_now() -> chrono::DateTime<FixedOffset> {
-    Utc::now().with_timezone(&FixedOffset::east_opt(8 * 3600).expect("UTC+8 is a valid offset"))
 }
 
 /// 解析腾讯分时的单行:`0930 3671.00 4371035 7416126878.20`

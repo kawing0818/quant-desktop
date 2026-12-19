@@ -5,21 +5,25 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::{FixedOffset, Utc};
-use quant_core::datasource::hist_minute::fetch_historical_minute;
-use quant_core::datasource::market::{clamp_top_n, reconcile_estimated_turnover};
-use quant_core::datasource::market_clock::MarketSession;
+use chrono::Utc;
+use quant_core::datasource::hist_minute::{
+    attach_historical_volume_compare, fetch_historical_minute,
+};
+use quant_core::datasource::market::clamp_top_n;
+use quant_core::datasource::market_clock::{beijing_today_dash, MarketSession};
 use quant_core::datasource::{cn_category, DEFAULT_INDEX_CODES, INDEX_POOL_NAMES};
 use quant_core::domain::{
-    HistoricalMinuteData, IndexQuote, KLineData, MarketOverview, MarketSummary, MinuteData, Quote,
-    VolumeCompareData,
+    sym_key, HistoricalMinuteData, IndexQuote, KLineData, MarketOverview, MarketSummary,
+    MinuteData, Quote, SyncPayload, VolumeCompareData,
 };
-use quant_core::strategy::{is_eligible_a_share, LiveSignal, StockPosition};
+use quant_core::strategy::{
+    is_eligible_a_share, trim_stale_last_close, LiveSignal, StockPosition,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::{json_error, AuthUser};
 use crate::state::AppState;
-use crate::strategy_api::{compute_vwap_from_bars, extract_user_positions, sym_key};
+use crate::strategy_api::{collect_cached_vwaps, load_user_sync_payload};
 
 // ── Mobile Ticker Feed Types (matches src/mobile/types.ts) ──
 
@@ -92,7 +96,7 @@ pub struct MobileTickerFeed {
 // ── Query Parameters ──
 
 #[derive(Debug, Deserialize)]
-pub struct SymbolQuery {
+pub(crate) struct SymbolQuery {
     pub code: String,
     #[serde(default = "default_market")]
     pub market: String,
@@ -135,7 +139,7 @@ fn default_direction() -> String {
     "up".to_string()
 }
 
-fn default_market() -> String {
+pub(crate) fn default_market() -> String {
     "CN".to_string()
 }
 
@@ -153,35 +157,27 @@ fn session_label(session: MarketSession) -> &'static str {
     }
 }
 
-fn quote_ttl(session: MarketSession) -> Duration {
-    match session {
-        MarketSession::MorningTrade | MarketSession::AfternoonTrade => Duration::from_secs(2),
-        MarketSession::PreOpen => Duration::from_secs(5),
-        MarketSession::LunchBreak => Duration::from_secs(10),
-        MarketSession::Closed => Duration::from_secs(30),
-    }
-}
-
 fn intraday_ttl(session: MarketSession) -> Duration {
-    match session {
-        MarketSession::MorningTrade | MarketSession::AfternoonTrade => Duration::from_secs(5),
-        MarketSession::PreOpen => Duration::from_secs(15),
-        MarketSession::LunchBreak => Duration::from_secs(30),
-        MarketSession::Closed => Duration::from_secs(120),
+    if session.is_trading() {
+        Duration::from_secs(5)
+    } else {
+        match session {
+            MarketSession::PreOpen => Duration::from_secs(15),
+            MarketSession::LunchBreak => Duration::from_secs(30),
+            _ => Duration::from_secs(120),
+        }
     }
 }
 
 fn kline_ttl(session: MarketSession) -> Duration {
-    match session {
-        MarketSession::MorningTrade | MarketSession::AfternoonTrade => Duration::from_secs(30),
-        MarketSession::PreOpen | MarketSession::LunchBreak => Duration::from_secs(120),
-        MarketSession::Closed => Duration::from_secs(300),
+    if session.is_trading() {
+        Duration::from_secs(30)
+    } else {
+        match session {
+            MarketSession::PreOpen | MarketSession::LunchBreak => Duration::from_secs(120),
+            _ => Duration::from_secs(300),
+        }
     }
-}
-
-fn beijing_today_dash() -> String {
-    let offset = FixedOffset::east_opt(8 * 3600).expect("UTC+8 valid");
-    Utc::now().with_timezone(&offset).format("%Y-%m-%d").to_string()
 }
 
 fn normalize_archive_symbol(code: &str, market: &str) -> String {
@@ -193,79 +189,62 @@ fn normalize_archive_symbol(code: &str, market: &str) -> String {
 // ── Sync Payload Extraction ──
 
 #[derive(Debug, Clone)]
-struct SyncWatchEntry {
-    code: String,
-    market: String,
-    name: String,
-}
-
-#[derive(Debug, Clone)]
 struct ParsedUserFeedPrefs {
     settings: MobileTickerSettings,
     ticker_show_indices: bool,
     index_codes: Vec<String>,
     ticker_nearby_ma_threshold: f64,
-    watch_items: Vec<SyncWatchEntry>,
     watch_groups: Vec<MobileWatchGroup>,
 }
 
-fn parse_user_feed_prefs(payload: Option<&serde_json::Value>) -> ParsedUserFeedPrefs {
-    let settings_map = payload
-        .and_then(|p| p.get("settings"))
-        .and_then(|s| s.as_object());
+fn parse_user_feed_prefs(payload: &SyncPayload) -> ParsedUserFeedPrefs {
+    let get_str = |k: &str| -> Option<&str> { payload.settings.get(k).map(String::as_str) };
 
-    let get_str = |k: &str| -> Option<String> {
-        settings_map
-            .and_then(|m| m.get(k))
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-    };
-
-    let theme = match get_str("theme").as_deref() {
+    let theme = match get_str("theme") {
         Some("dark") => "dark",
         Some("light") => "light",
         _ => "system",
     }
     .to_string();
 
-    let color_scheme = match get_str("color_scheme").as_deref() {
+    let color_scheme = match get_str("color_scheme") {
         Some("us") => "us",
         _ => "cn",
     }
     .to_string();
 
-    let ticker_chart_enabled = match get_str("ticker_chart_mode").as_deref() {
+    let ticker_chart_enabled = match get_str("ticker_chart_mode") {
         Some("off") | None => false,
         Some(_) => true,
     };
 
-    let ticker_chart_style = match get_str("ticker_chart_style").as_deref() {
+    let ticker_chart_style = match get_str("ticker_chart_style") {
         Some("plain") => "plain",
         _ => "axis",
     }
     .to_string();
 
-    let ticker_show_overview = get_str("ticker_show_overview").as_deref() == Some("1");
-    let ticker_show_turnover_delta = get_str("ticker_show_turnover_delta").as_deref() == Some("1");
-    let ticker_show_indices = get_str("ticker_show_indices").as_deref() == Some("1");
-    let minute_show_nearby_ma = get_str("minute_show_nearby_ma").as_deref() != Some("0");
-    let minute_show_compare_avg5 = get_str("minute_show_compare_avg5").as_deref() != Some("0");
+    let ticker_show_overview = get_str("ticker_show_overview") == Some("1");
+    let ticker_show_turnover_delta = get_str("ticker_show_turnover_delta") == Some("1");
+    let ticker_show_indices = get_str("ticker_show_indices") == Some("1");
+    let minute_show_nearby_ma = get_str("minute_show_nearby_ma") != Some("0");
+    let minute_show_compare_avg5 = get_str("minute_show_compare_avg5") != Some("0");
 
-    let ticker_nearby_ma_mode = match get_str("ticker_nearby_ma_mode").as_deref() {
+    let ticker_nearby_ma_mode = match get_str("ticker_nearby_ma_mode") {
         Some("nearby") => "nearby",
         Some("always") => "always",
         _ => "off",
     }
     .to_string();
 
-    let ticker_signal_mode = match get_str("ticker_signal_mode").as_deref() {
+    let ticker_signal_mode = match get_str("ticker_signal_mode") {
         Some("off") => "off",
         Some("always") => "always",
         _ => "active",
     }
     .to_string();
 
-    let ticker_signal_alert_mode = match get_str("ticker_signal_alert_mode").as_deref() {
+    let ticker_signal_alert_mode = match get_str("ticker_signal_alert_mode") {
         Some("off") => "off",
         Some("actionable") => "actionable",
         _ => "strong",
@@ -288,82 +267,31 @@ fn parse_user_feed_prefs(payload: Option<&serde_json::Value>) -> ParsedUserFeedP
         .unwrap_or(5);
 
     let index_codes: Vec<String> = get_str("index_codes")
-        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| DEFAULT_INDEX_CODES.iter().map(|s| (*s).to_string()).collect());
 
-    let raw_items = payload
-        .and_then(|p| {
-            p.pointer("/watchlist/items")
-                .or_else(|| p.get("items"))
-                .and_then(|v| v.as_array())
-        })
-        .cloned()
-        .unwrap_or_default();
-
-    let watch_items: Vec<SyncWatchEntry> = raw_items
-        .into_iter()
-        .filter_map(|v| {
-            let code = v.get("code")?.as_str()?.trim().to_string();
-            if code.is_empty() {
-                return None;
-            }
-            let market = v
-                .get("market")
-                .and_then(|m| m.as_str())
-                .unwrap_or("CN")
-                .to_string();
-            let name = v
-                .get("name")
-                .and_then(|n| n.as_str())
-                .unwrap_or(&code)
-                .to_string();
-            Some(SyncWatchEntry { code, market, name })
-        })
-        .collect();
-
+    let watch_items = &payload.watchlist.items;
     let known_stock_keys: std::collections::HashSet<String> = watch_items
         .iter()
-        .map(|it| format!("stock:{}:{}", it.market, it.code))
+        .map(|it| format!("stock:{}", sym_key(&it.market, &it.code)))
         .collect();
 
-    let raw_groups = payload
-        .and_then(|p| {
-            p.pointer("/watchlist/groups")
-                .or_else(|| p.get("groups"))
-                .and_then(|v| v.as_array())
-        })
-        .cloned()
-        .unwrap_or_default();
-
-    let mut parsed_groups: Vec<(i32, usize, MobileWatchGroup)> = raw_groups
-        .into_iter()
+    let mut parsed_groups: Vec<(i32, usize, MobileWatchGroup)> = payload
+        .watchlist
+        .groups
+        .iter()
         .enumerate()
-        .filter_map(|(idx, g)| {
-            let name = g.get("name")?.as_str()?.trim().to_string();
-            if name.is_empty() {
-                return None;
-            }
-            let sort_order = g.get("sort_order").and_then(|n| n.as_i64()).unwrap_or(idx as i64) as i32;
+        .map(|(idx, g)| {
             let keys: Vec<String> = g
-                .get("members")
-                .and_then(|m| m.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|pair| {
-                            let tuple = pair.as_array()?;
-                            let code = tuple.first()?.as_str()?.trim();
-                            let market = tuple.get(1).and_then(|m| m.as_str()).unwrap_or("CN").trim();
-                            if code.is_empty() {
-                                return None;
-                            }
-                            let key = format!("stock:{}:{}", market, code);
-                            known_stock_keys.contains(&key).then_some(key)
-                        })
-                        .collect()
+                .members
+                .iter()
+                .filter_map(|(code, market)| {
+                    let key = format!("stock:{}", sym_key(market, code));
+                    known_stock_keys.contains(&key).then_some(key)
                 })
-                .unwrap_or_default();
-            Some((sort_order, idx, MobileWatchGroup { name, keys }))
+                .collect();
+            (g.sort_order, idx, MobileWatchGroup { name: g.name.clone(), keys })
         })
         .collect();
 
@@ -377,7 +305,7 @@ fn parse_user_feed_prefs(payload: Option<&serde_json::Value>) -> ParsedUserFeedP
             name: "自选股".to_string(),
             keys: watch_items
                 .iter()
-                .map(|it| format!("stock:{}:{}", it.market, it.code))
+                .map(|it| format!("stock:{}", sym_key(&it.market, &it.code)))
                 .collect(),
         });
     }
@@ -401,7 +329,6 @@ fn parse_user_feed_prefs(payload: Option<&serde_json::Value>) -> ParsedUserFeedP
         ticker_show_indices,
         index_codes,
         ticker_nearby_ma_threshold,
-        watch_items,
         watch_groups,
     }
 }
@@ -454,16 +381,8 @@ fn compute_nearby_ma(
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let mut prior: Vec<f64> = entries.into_iter().map(|(_, c)| c).collect();
 
-    if prior.len() >= 2 {
-        if let Some(pc) = prev_close.filter(|v| v.is_finite() && *v > 0.0) {
-            let last_close = prior[prior.len() - 1];
-            let second_last = prior[prior.len() - 2];
-            let err_last = (last_close - pc).abs();
-            let err_second = (second_last - pc).abs();
-            if err_second <= pc * 0.001 && err_last > err_second {
-                prior.pop();
-            }
-        }
+    if let Some(pc) = prev_close {
+        trim_stale_last_close(&mut prior, |c| *c, pc);
     }
 
     let mut best: Option<(u32, usize, f64, f64)> = None; // (period, color_idx, value, abs_price_diff)
@@ -526,16 +445,18 @@ async fn fetch_indices_cached(state: &AppState, session: MarketSession) -> Vec<I
     };
     match source.fetch_indices().await {
         Ok(list) if !list.is_empty() => {
-            state
-                .market_cache
-                .set(key.to_string(), quote_ttl(session), &list);
+            state.market_cache.set(
+                key.to_string(),
+                Duration::from_secs(session.recommended_interval()),
+                &list,
+            );
             list
         }
         _ => Vec::new(),
     }
 }
 
-async fn fetch_quotes_cached(
+pub(crate) async fn fetch_quotes_cached(
     state: &AppState,
     market: &str,
     codes: &[String],
@@ -556,7 +477,11 @@ async fn fetch_quotes_cached(
     };
     match source.fetch_realtime(&sorted, market).await {
         Ok(list) if !list.is_empty() => {
-            state.market_cache.set(key, quote_ttl(session), &list);
+            state.market_cache.set(
+                key,
+                Duration::from_secs(session.recommended_interval()),
+                &list,
+            );
             list
         }
         _ => Vec::new(),
@@ -580,27 +505,9 @@ async fn fetch_intraday_cached(
         return cached;
     }
 
-    let fetch_bars = async {
-        let active_name = state.ds_manager.active_name();
-        if let Some(source) = state.ds_manager.get_source(&active_name) {
-            if let Ok(data) = source.fetch_minute_data(code, market).await {
-                if !data.is_empty() {
-                    return data;
-                }
-            }
-        }
-        for (name, source) in state.ds_manager.all_sources() {
-            if name == active_name {
-                continue;
-            }
-            if let Ok(data) = source.fetch_minute_data(code, market).await {
-                if !data.is_empty() {
-                    return data;
-                }
-            }
-        }
-        Vec::new()
-    };
+    let fetch_bars = state
+        .ds_manager
+        .fetch_minute_with_fallback(code, market, |_, _, _| {});
 
     let fetch_leading = async {
         if !want_leading {
@@ -640,29 +547,14 @@ async fn fetch_kline_cached(
     if let Some(cached) = state.market_cache.get::<Vec<KLineData>>(&key) {
         return cached;
     }
-    let active_name = state.ds_manager.active_name();
-    let mut active_res = Vec::new();
-    if let Some(source) = state.ds_manager.get_source(&active_name) {
-        if let Ok(data) = source.fetch_kline(code, market, period, end_date, count).await {
-            active_res = data;
-            if active_res.len() >= 2 {
-                state.market_cache.set(key, kline_ttl(session), &active_res);
-                return active_res;
-            }
-        }
+    let data = state
+        .ds_manager
+        .fetch_kline_with_fallback(code, market, period, end_date, count, 2, |_, _, _| {})
+        .await;
+    if !data.is_empty() {
+        state.market_cache.set(key, kline_ttl(session), &data);
     }
-    for (name, source) in state.ds_manager.all_sources() {
-        if name == active_name {
-            continue;
-        }
-        if let Ok(data) = source.fetch_kline(code, market, period, end_date, count).await {
-            if !data.is_empty() {
-                state.market_cache.set(key, kline_ttl(session), &data);
-                return data;
-            }
-        }
-    }
-    active_res
+    data
 }
 
 async fn fetch_overview_summary_cached(
@@ -670,46 +562,24 @@ async fn fetch_overview_summary_cached(
     session: MarketSession,
 ) -> Option<MobileOverview> {
     let max_age = Duration::from_secs(session.overview_interval());
-    if let Some(summary) = state.overview_client.cached_summary(max_age) {
-        return Some(summary);
-    }
-    let (turnover_res, breadth_res, metrics) = tokio::join!(
-        state.overview_client.fetch_total_turnover(),
-        state.overview_client.fetch_market_breadth(),
-        state.overview_client.fetch_turnover_metrics(),
-    );
-    let turnover = turnover_res.unwrap_or(0.0);
-    let (up, down, flat) = breadth_res.unwrap_or((0, 0, 0));
-    let turnover_delta = metrics.delta;
-    let estimated_turnover = reconcile_estimated_turnover(metrics.estimated, turnover);
-    let summary = MarketSummary {
-        turnover,
-        turnover_delta,
-        estimated_turnover,
-        up,
-        down,
-        flat,
-    };
-    state.overview_client.store_summary(summary.clone());
-    Some(summary)
+    Some(
+        state
+            .overview_client
+            .fetch_summary_cached(max_age, |_, _| {})
+            .await,
+    )
 }
 
 // ── Route Handlers ──
 
 pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Response {
     let session = MarketSession::current();
-    let payload_val = state
-        .db
-        .get_sync_snapshot(user.user_id)
-        .ok()
-        .flatten()
-        .and_then(|row| serde_json::from_str::<serde_json::Value>(&row.payload_json).ok());
-
-    let prefs = parse_user_feed_prefs(payload_val.as_ref());
+    let payload = load_user_sync_payload(&state, user.user_id);
+    let prefs = parse_user_feed_prefs(&payload);
 
     // Group stock codes by market for batch quote fetching
     let mut by_market: HashMap<String, Vec<String>> = HashMap::new();
-    for item in &prefs.watch_items {
+    for item in &payload.watchlist.items {
         by_market
             .entry(item.market.clone())
             .or_default()
@@ -781,8 +651,8 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
         }
     }
 
-    for entry in &prefs.watch_items {
-        let qkey = format!("{}:{}", entry.market, entry.code);
+    for entry in &payload.watchlist.items {
+        let qkey = sym_key(&entry.market, &entry.code);
         let q = quote_map.get(&qkey);
         let prev_close = q.map(|x| x.price - x.change).filter(|v| v.is_finite() && *v > 0.0);
         items.push(MobileTickerItem {
@@ -821,8 +691,8 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
     }
 
     // Optional: nearby daily MA (指数不在行情条展示均线警示，跳过日 K 拉取)
+    let today_bj = beijing_today_dash();
     if prefs.settings.ticker_nearby_ma_mode != "off" && !items.is_empty() {
-        let today_bj = beijing_today_dash();
         let mut ma_futs = Vec::with_capacity(items.len());
         for (idx, it) in items.iter().enumerate() {
             if is_index_ticker_item(&it.code, it.kind == "index") {
@@ -858,7 +728,7 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
     }
 
     // Strategy live signals + positions for eligible A-shares (non-blocking warmup)
-    let positions = extract_user_positions(payload_val.as_ref());
+    let positions = payload.positions.unwrap_or_default();
     let positions_map: HashMap<String, StockPosition> = positions
         .into_iter()
         .map(|p| (sym_key(&p.market, &p.code), p))
@@ -887,22 +757,22 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
             .unwrap_or((0, 0));
 
         let mut volume_ratios: HashMap<String, f64> = HashMap::new();
-        let mut vwap_map: HashMap<String, f64> = HashMap::new();
         for it in &items {
             if it.kind != "stock" {
                 continue;
             }
-            let sk = sym_key(&it.market, &it.code);
             if let Some(vr) = it.volume_ratio {
-                volume_ratios.insert(sk.clone(), vr);
-            }
-            let ik = format!("intraday:{}:{}", it.market, it.code);
-            if let Some(bars) = state.market_cache.get::<Vec<MinuteData>>(&ik) {
-                if let Some(v) = compute_vwap_from_bars(&bars) {
-                    vwap_map.insert(sk, v);
-                }
+                volume_ratios.insert(sym_key(&it.market, &it.code), vr);
             }
         }
+        let vwap_map = collect_cached_vwaps(
+            &state,
+            items
+                .iter()
+                .filter(|it| it.kind == "stock")
+                .map(|it| (it.code.clone(), it.market.clone())),
+            &today_bj,
+        );
 
         let live_signals = state.strategy_engine.evaluate_live_signals_for_user(
             user.user_id,
@@ -962,56 +832,12 @@ pub async fn market_overview(
         return (StatusCode::OK, Json(cached)).into_response();
     }
 
-    let (turnover_res, breadth_res, industry_res, concept_res, metrics) = tokio::join!(
-        state.overview_client.fetch_total_turnover(),
-        state.overview_client.fetch_market_breadth(),
-        state
-            .overview_client
-            .fetch_sector_ranking("m:90+t:2", direction, top_n),
-        state
-            .overview_client
-            .fetch_concept_ranking(direction, top_n),
-        state.overview_client.fetch_turnover_metrics(),
-    );
-
-    let turnover = turnover_res.unwrap_or_else(|e| {
-        tracing::warn!("market_overview turnover failed: {}", e);
-        0.0
-    });
-    let turnover_delta = metrics.delta;
-    let estimated_turnover = reconcile_estimated_turnover(metrics.estimated, turnover);
-    let (up, down, flat) = breadth_res.unwrap_or_else(|e| {
-        tracing::warn!("market_overview breadth failed: {}", e);
-        (0, 0, 0)
-    });
-    let industry = industry_res.unwrap_or_else(|e| {
-        tracing::warn!("market_overview industry failed: {}", e);
-        Vec::new()
-    });
-    let concept = concept_res.unwrap_or_else(|e| {
-        tracing::warn!("market_overview concept failed: {}", e);
-        Vec::new()
-    });
-
-    state.overview_client.store_summary(MarketSummary {
-        turnover,
-        turnover_delta,
-        estimated_turnover,
-        up,
-        down,
-        flat,
-    });
-
-    let overview = MarketOverview {
-        turnover,
-        turnover_delta,
-        estimated_turnover,
-        up,
-        down,
-        flat,
-        industry,
-        concept,
-    };
+    let overview = state
+        .overview_client
+        .fetch_overview(direction, top_n, |section, e| {
+            tracing::warn!("market_overview {} failed: {}", section, e);
+        })
+        .await;
 
     let ttl = Duration::from_secs(session.overview_interval().min(60));
     state.market_cache.set(cache_key, ttl, &overview);
@@ -1139,54 +965,30 @@ pub async fn market_hist_minute(
         }
     };
 
-    // 2. Attach historical 今昨成交比 (+ 5日均量) when prior_dates are provided and not already complete
-    if !prior_dates.is_empty()
-        && !quant_core::datasource::hist_minute::volume_compare_is_complete(
-            &target.volume_compare,
-            prior_dates.len(),
-        )
-    {
-        let mut prior_bars: Vec<(String, Vec<MinuteData>)> = Vec::with_capacity(prior_dates.len());
-        let mut missing_dates: Vec<String> = Vec::new();
-
+    // 2. Attach historical 今昨成交比 (+ 5日均量) checking SQLite archive first, fetching missing via TDX batch
+    if !prior_dates.is_empty() {
+        let mut archived_priors: Vec<(String, Vec<MinuteData>)> =
+            Vec::with_capacity(prior_dates.len());
         for pd in &prior_dates {
-            match state
+            if let Ok(Some(archived_prior)) = state
                 .db
                 .get_archived_hist_minute(&archive_symbol, &q.code, &q.market, pd)
             {
-                Ok(Some(archived_prior)) if !archived_prior.bars.is_empty() => {
-                    prior_bars.push((archived_prior.date, archived_prior.bars));
-                }
-                _ => missing_dates.push(pd.clone()),
-            }
-        }
-
-        if !missing_dates.is_empty() {
-            if let Ok(batch) = quant_core::datasource::tdx::fetch_tdx_history_minutes_batch(
-                &q.code,
-                &q.market,
-                &missing_dates,
-            )
-            .await
-            {
-                for (d, item) in batch {
-                    let _ = state.db.store_archived_hist_minute(&archive_symbol, &item);
-                    prior_bars.push((d, item.bars));
+                if !archived_prior.bars.is_empty() {
+                    archived_priors.push((archived_prior.date, archived_prior.bars));
                 }
             }
         }
-
-        if let Some(built) = quant_core::datasource::volume_compare::build_compare_from_minute_bars(
+        let fetched_priors = attach_historical_volume_compare(
+            &mut target,
             &q.code,
-            &target.date,
-            &target.bars,
-            &prior_bars,
-        ) {
-            let should_upgrade = target.volume_compare.is_none()
-                || built.points.last().and_then(|p| p.avg5_volume).is_some();
-            if should_upgrade {
-                target.volume_compare = Some(built);
-            }
+            &q.market,
+            &prior_dates,
+            archived_priors,
+        )
+        .await;
+        for (_, item) in fetched_priors {
+            let _ = state.db.store_archived_hist_minute(&archive_symbol, &item);
         }
     }
 

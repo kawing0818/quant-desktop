@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::{Emitter, Manager};
-use crate::domain::{Quote, IndexQuote};
+use crate::domain::{sym_key, IndexQuote, Quote};
 use crate::datasource::market_clock::MarketSession;
 
 /// Quote cache (in-memory + SQLite dual-write)
@@ -37,8 +37,7 @@ impl QuoteCache {
         {
             let mut quotes = self.quotes.lock().unwrap_or_else(|e| e.into_inner());
             for q in cached {
-                let key = format!("{}:{}", q.market, q.code);
-                quotes.insert(key, q);
+                quotes.insert(sym_key(&q.market, &q.code), q);
             }
         }
         // 放出锁再写日志：日志后端可能因为轮转而做文件 IO，不该占着缓存锁。
@@ -51,8 +50,7 @@ impl QuoteCache {
     pub fn update_quotes_memory(&self, quotes: &[Quote]) {
         let mut cache = self.quotes.lock().unwrap_or_else(|e| e.into_inner());
         for q in quotes {
-            let key = format!("{}:{}", q.market, q.code);
-            cache.insert(key, q.clone());
+            cache.insert(sym_key(&q.market, &q.code), q.clone());
         }
     }
 
@@ -252,7 +250,7 @@ impl Scheduler {
                 // MorningTrade and AfternoonTrade sessions. During PreOpen,
                 // LunchBreak, and Closed, prices are expected to be static, so
                 // we skip the state machine and use the fixed recommended interval.
-                let in_trading = matches!(session, MarketSession::MorningTrade | MarketSession::AfternoonTrade);
+                let in_trading = session.is_trading();
                 let new_interval = match (outcome, in_trading) {
                     (Some(o), true) => state.update(o.prices_changed, session),
                     _ => session.recommended_interval(),
@@ -406,7 +404,7 @@ impl Scheduler {
             return true;
         }
         for q in quotes {
-            let key = format!("{}:{}", q.market, q.code);
+            let key = sym_key(&q.market, &q.code);
             match snapshot.get(&key) {
                 Some(&prev_price) if (prev_price - q.price).abs() > Self::PRICE_CHANGE_EPSILON => return true,
                 Some(_) => {} // same price (within tolerance)

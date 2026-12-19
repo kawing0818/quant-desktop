@@ -1,9 +1,11 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use chrono::{Datelike, FixedOffset, NaiveTime, Utc, Weekday};
+use chrono::{Datelike, FixedOffset, NaiveTime, Weekday};
+use quant_core::datasource::market_clock::beijing_now;
 use quant_core::datasource::volume_compare::fetch_tencent_day_minute;
 use quant_core::datasource::INDEX_POOL_NAMES;
+use quant_core::domain::SyncPayload;
 
 use crate::state::AppState;
 
@@ -12,11 +14,10 @@ use crate::state::AppState;
 /// for all distinct symbols across all users' `user_sync_state` + `INDEX_POOL_NAMES`.
 pub fn spawn_daily_archiver(state: AppState) {
     tokio::spawn(async move {
-        let cst = FixedOffset::east_opt(8 * 3600).expect("UTC+8 valid");
         let target_time = NaiveTime::from_hms_opt(15, 10, 0).expect("valid 15:10");
 
         loop {
-            let now = Utc::now().with_timezone(&cst);
+            let now = beijing_now();
             let wait = duration_until_next_run(now, target_time);
             tracing::info!(
                 "[archiver] next post-close archive scheduled in {}s",
@@ -24,7 +25,7 @@ pub fn spawn_daily_archiver(state: AppState) {
             );
             tokio::time::sleep(wait).await;
 
-            let run_now = Utc::now().with_timezone(&cst);
+            let run_now = beijing_now();
             if matches!(run_now.weekday(), Weekday::Sat | Weekday::Sun) {
                 continue;
             }
@@ -70,22 +71,10 @@ async fn run_archive_pass(state: &AppState, today_ymd: &str) {
     if let Ok(payloads) = state.db.list_all_sync_payloads() {
         for raw in payloads {
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if let Some(arr) = val
-                    .pointer("/watchlist/items")
-                    .or_else(|| val.get("items"))
-                    .and_then(|v| v.as_array())
-                {
-                    for item in arr {
-                        let Some(code) = item.get("code").and_then(|v| v.as_str()) else {
-                            continue;
-                        };
-                        let market = item
-                            .get("market")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("CN");
-                        if !code.trim().is_empty() && market == "CN" {
-                            symbols.insert((market.to_string(), code.trim().to_string()));
-                        }
+                let payload = SyncPayload::from_json_value_compat(&val);
+                for item in payload.watchlist.items {
+                    if !item.code.is_empty() && item.market == "CN" {
+                        symbols.insert((item.market, item.code));
                     }
                 }
             }

@@ -6,9 +6,36 @@ use chrono::Utc;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
-use quant_core::domain::{HistoricalMinuteData, KLineData, MinuteData};
+use quant_core::domain::{HistoricalMinuteData, KLineData, MinuteData, SyncPayload};
 use quant_core::strategy::{StockPosition, StockStrategyProfile};
-use rusqlite::{params, Connection, OptionalExtension, Result as SqliteResult};
+use rusqlite::{params, Connection, OptionalExtension, Result as SqliteResult, Row, Transaction};
+
+fn map_user_row(row: &Row<'_>) -> SqliteResult<UserRow> {
+    Ok(UserRow {
+        id: row.get(0)?,
+        username: row.get(1)?,
+        password_hash: row.get(2)?,
+    })
+}
+
+fn upsert_sync_state_tx(
+    tx: &Transaction<'_>,
+    user_id: i64,
+    version: i64,
+    payload_json: &str,
+) -> SqliteResult<String> {
+    let now = Utc::now().to_rfc3339();
+    tx.execute(
+        "INSERT INTO user_sync_state (user_id, version, payload_json, updated_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(user_id) DO UPDATE SET
+           version = excluded.version,
+           payload_json = excluded.payload_json,
+           updated_at = excluded.updated_at",
+        params![user_id, version, payload_json, now],
+    )?;
+    Ok(now)
+}
 
 #[derive(Debug, Clone)]
 pub struct UserRow {
@@ -168,13 +195,7 @@ impl ServerDb {
         conn.query_row(
             "SELECT id, username, password_hash FROM users WHERE username = ?1",
             params![username],
-            |row| {
-                Ok(UserRow {
-                    id: row.get(0)?,
-                    username: row.get(1)?,
-                    password_hash: row.get(2)?,
-                })
-            },
+            map_user_row,
         )
         .optional()
     }
@@ -184,13 +205,7 @@ impl ServerDb {
         conn.query_row(
             "SELECT id, username, password_hash FROM users WHERE id = ?1",
             params![user_id],
-            |row| {
-                Ok(UserRow {
-                    id: row.get(0)?,
-                    username: row.get(1)?,
-                    password_hash: row.get(2)?,
-                })
-            },
+            map_user_row,
         )
         .optional()
     }
@@ -305,17 +320,8 @@ impl ServerDb {
         }
 
         let new_version = current_version + 1;
-        let now = Utc::now().to_rfc3339();
-        tx.execute(
-            "INSERT INTO user_sync_state (user_id, version, payload_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(user_id) DO UPDATE SET
-               version = excluded.version,
-               payload_json = excluded.payload_json,
-               updated_at = excluded.updated_at",
-            params![user_id, new_version, payload_json, now],
-        )
-        .map_err(SyncUpdateError::Db)?;
+        let now = upsert_sync_state_tx(&tx, user_id, new_version, payload_json)
+            .map_err(SyncUpdateError::Db)?;
 
         tx.commit().map_err(SyncUpdateError::Db)?;
         Ok((new_version, now))
@@ -524,69 +530,27 @@ impl ServerDb {
             )
             .optional()?;
 
-        let (current_version, mut payload_val) = match current {
+        let (current_version, mut payload) = match current {
             Some((v, raw)) => {
-                let parsed = serde_json::from_str::<serde_json::Value>(&raw).unwrap_or_else(|_| {
-                    serde_json::json!({
-                        "schema_version": 1,
-                        "watchlist": { "items": [], "groups": [] },
-                        "settings": {},
-                        "positions": []
-                    })
-                });
+                let parsed = serde_json::from_str::<serde_json::Value>(&raw)
+                    .map(|val| SyncPayload::from_json_value_compat(&val))
+                    .unwrap_or_default();
                 (v, parsed)
             }
-            None => (
-                0,
-                serde_json::json!({
-                    "schema_version": 1,
-                    "watchlist": { "items": [], "groups": [] },
-                    "settings": {},
-                    "positions": []
-                }),
-            ),
+            None => (0, SyncPayload::default()),
         };
 
-        if !payload_val.is_object() {
-            payload_val = serde_json::json!({
-                "schema_version": 1,
-                "watchlist": { "items": [], "groups": [] },
-                "settings": {},
-                "positions": []
-            });
-        }
-
-        let mut positions: Vec<StockPosition> = payload_val
-            .get("positions")
-            .and_then(|v| serde_json::from_value::<Vec<StockPosition>>(v.clone()).ok())
-            .unwrap_or_default();
-
+        let mut positions = payload.positions.take().unwrap_or_default();
         positions.retain(|p| !(p.code == code && p.market.eq_ignore_ascii_case(market)));
         if let Some(pos) = upsert {
             positions.push(pos);
         }
         positions.sort_by(|a, b| a.market.cmp(&b.market).then_with(|| a.code.cmp(&b.code)));
+        payload.positions = Some(positions.clone());
 
-        if let Some(obj) = payload_val.as_object_mut() {
-            obj.insert(
-                "positions".to_string(),
-                serde_json::to_value(&positions).unwrap_or_else(|_| serde_json::json!([])),
-            );
-        }
-
-        let payload_json = serde_json::to_string(&payload_val).unwrap_or_else(|_| "{}".to_string());
+        let payload_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
         let new_version = current_version + 1;
-        let now = Utc::now().to_rfc3339();
-
-        tx.execute(
-            "INSERT INTO user_sync_state (user_id, version, payload_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(user_id) DO UPDATE SET
-               version = excluded.version,
-               payload_json = excluded.payload_json,
-               updated_at = excluded.updated_at",
-            params![user_id, new_version, payload_json, now],
-        )?;
+        let _ = upsert_sync_state_tx(&tx, user_id, new_version, &payload_json)?;
 
         tx.commit()?;
         Ok((new_version, positions))

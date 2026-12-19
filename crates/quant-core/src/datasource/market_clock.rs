@@ -1,4 +1,34 @@
-use chrono::{Utc, FixedOffset, Datelike, NaiveTime, Weekday};
+use chrono::{DateTime, Datelike, FixedOffset, NaiveTime, TimeZone, Utc, Weekday};
+
+const CST_OFFSET_SECS: i32 = 8 * 3600;
+
+/// Current time in China Standard Time (UTC+8), independent of the host timezone.
+pub fn beijing_now() -> DateTime<FixedOffset> {
+    let cst = FixedOffset::east_opt(CST_OFFSET_SECS).expect("UTC+8 is a valid offset");
+    Utc::now().with_timezone(&cst)
+}
+
+/// Current Beijing calendar date formatted as `YYYY-MM-DD`.
+pub fn beijing_today_dash() -> String {
+    beijing_now().format("%Y-%m-%d").to_string()
+}
+
+/// Current Beijing calendar date formatted as `YYYYMMDD`.
+pub fn beijing_today_compact() -> String {
+    beijing_now().format("%Y%m%d").to_string()
+}
+
+/// Current Beijing timestamp formatted as `YYYY-MM-DDTHH:MM:SS`.
+pub fn beijing_now_iso() -> String {
+    beijing_now().format("%Y-%m-%dT%H:%M:%S").to_string()
+}
+
+/// Convert a UTC `DateTime` to Beijing time (UTC+8).
+#[allow(dead_code)]
+pub fn to_beijing(dt: DateTime<Utc>) -> DateTime<FixedOffset> {
+    let cst = FixedOffset::east_opt(CST_OFFSET_SECS).expect("UTC+8 is a valid offset");
+    cst.from_utc_datetime(&dt.naive_utc())
+}
 
 /// A-share market trading session
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -20,8 +50,7 @@ impl MarketSession {
     /// Uses a fixed UTC+8 offset instead of the system local timezone so that
     /// session detection is correct regardless of where the user is located.
     pub fn current() -> Self {
-        let cst_offset = FixedOffset::east_opt(8 * 3600).expect("UTC+8 is a valid offset");
-        let now = Utc::now().with_timezone(&cst_offset);
+        let now = beijing_now();
 
         // Check weekend
         match now.weekday() {
@@ -47,6 +76,11 @@ impl MarketSession {
         } else {
             Self::Closed
         }
+    }
+
+    /// Whether the session is an active continuous trading window (9:30–11:30 or 13:00–15:00).
+    pub fn is_trading(&self) -> bool {
+        matches!(self, Self::MorningTrade | Self::AfternoonTrade)
     }
 
     /// Recommended polling interval in seconds for this session
@@ -116,5 +150,27 @@ mod tests {
                 s.recommended_interval()
             );
         }
+    }
+
+    #[test]
+    fn is_trading_matches_active_sessions_only() {
+        assert!(!MarketSession::PreOpen.is_trading());
+        assert!(MarketSession::MorningTrade.is_trading());
+        assert!(!MarketSession::LunchBreak.is_trading());
+        assert!(MarketSession::AfternoonTrade.is_trading());
+        assert!(!MarketSession::Closed.is_trading());
+    }
+
+    #[test]
+    fn beijing_clock_helpers_have_expected_formats() {
+        let dash = beijing_today_dash();
+        let compact = beijing_today_compact();
+        let iso = beijing_now_iso();
+        assert_eq!(dash.len(), 10);
+        assert_eq!(compact.len(), 8);
+        assert_eq!(dash.replace('-', ""), compact);
+        assert_eq!(iso.len(), 19);
+        assert!(iso.starts_with(&dash));
+        assert_eq!(iso.as_bytes()[10], b'T');
     }
 }

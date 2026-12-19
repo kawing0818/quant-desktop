@@ -47,8 +47,8 @@ pub fn set_ticker_size(app: tauri::AppHandle, height: u32) -> Result<(), String>
         .ok_or_else(|| "Ticker window not found".to_string())?;
     crate::set_ticker_size(
         &window,
-        crate::datasource::TICKER_WIDTH,
-        height.clamp(24, crate::datasource::TICKER_HEIGHT_MAX),
+        crate::window_bounds::TICKER_WIDTH,
+        height.clamp(24, crate::window_bounds::TICKER_HEIGHT_MAX),
     );
     Ok(())
 }

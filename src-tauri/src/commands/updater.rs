@@ -263,9 +263,5 @@ pub async fn install_update(
 /// Check if currently in an active A-share trading session (9:30-11:30 or 13:00-15:00)
 #[tauri::command]
 pub fn is_trading_session() -> bool {
-    let session = MarketSession::current();
-    matches!(
-        session,
-        MarketSession::MorningTrade | MarketSession::AfternoonTrade
-    )
+    MarketSession::current().is_trading()
 }

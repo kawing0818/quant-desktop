@@ -1,5 +1,4 @@
 use async_trait::async_trait;
-use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -98,28 +97,6 @@ pub const DEFAULT_INDEX_CODES: &[&str] = &[
     "s_sh000905", // 中证500
     "s_sh000680", // 科创综指
 ];
-
-/// Ticker window default dimensions (logical pixels — keep in sync with
-/// `tauri.conf.json` → `app.windows[ticker]` and `SPARKLINE_CANVAS_WIDTH`;
-/// the frontend no longer carries a width constant).
-///
-/// 宽度按内容配平：内边距 16 + 文字列 108 + 图前间距 8 + 分时图 88 = 220。
-/// 文字列（名称 / 价格 + 涨跌）吃掉剩余宽度；再窄会截长名称、再把涨跌条挤出
-/// 右缘，再宽只会在文字与图之间多出一块空白。
-///
-/// The ticker's height is only a first-launch fallback: the frontend measures the
-/// real content height, calls `set_ticker_size`, and persists it to the internal
-/// `ticker_height` setting (see `useTickerWindowHeight.ts`). Startup and
-/// `set_ticker_visible` restore that saved height before restoring the window
-/// position, so the bottom-edge anchor never mistakes a size change for a move.
-///
-/// Consumers needing *physical* pixels (e.g. `window_bounds` sizing) must
-/// multiply by the relevant monitor's `scale_factor()` — the raw value
-/// undersizes the window at DPI ≠ 100%.
-pub const TICKER_WIDTH: u32 = 220;
-pub const TICKER_HEIGHT: u32 = 40;
-/// 行情条窗口逻辑高度上限（兼容最多 20 条 + 迷你分时 + 均线副行 + 市场概览）。
-pub const TICKER_HEIGHT_MAX: u32 = 1200;
 
 // ── Data Normalization ──
 
@@ -255,11 +232,8 @@ pub trait DataSource: Send + Sync {
 
 /// Data source manager — registration, switching, unified dispatch
 pub struct DataSourceManager {
-    sources: HashMap<String, Box<dyn DataSource>>,
-    /// 注册顺序。`HashMap` 的迭代顺序每个进程随机 —— 直接迭代它的话，
-    /// 设置页与顶栏下拉里「备用源」可能排到「主数据源」前面，且每次启动
-    /// 顺序都可能不同。对外列表一律按注册顺序给出。
-    order: Vec<String>,
+    /// Registered sources in insertion order (deterministic for UI dropdowns & fallback order).
+    sources: Vec<Box<dyn DataSource>>,
     active: RwLock<String>,
     pub wakeup: Notify,
 }
@@ -267,28 +241,33 @@ pub struct DataSourceManager {
 impl DataSourceManager {
     pub fn new() -> Self {
         Self {
-            sources: HashMap::new(),
-            order: Vec::new(),
+            sources: Vec::new(),
             active: RwLock::new(String::new()),
             wakeup: Notify::new(),
         }
     }
 
     /// Register a data source. First registered source becomes active automatically.
+    /// Re-registering an existing name replaces it in place without changing order.
     pub fn register(&mut self, source: Box<dyn DataSource>) {
         let name = source.name().to_string();
         if self.sources.is_empty() {
             *self.active.write().unwrap_or_else(|e| e.into_inner()) = name.clone();
         }
-        if !self.sources.contains_key(&name) {
-            self.order.push(name.clone());
+        if let Some(existing) = self.sources.iter_mut().find(|s| s.name() == name) {
+            *existing = source;
+        } else {
+            self.sources.push(source);
         }
-        self.sources.insert(name, source);
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.sources.iter().any(|s| s.name() == name)
     }
 
     /// Switch the active data source (notifies the scheduler to refresh immediately).
     pub fn set_active(&self, name: &str) -> Result<(), String> {
-        if self.sources.contains_key(name) {
+        if self.contains(name) {
             *self.active.write().unwrap_or_else(|e| e.into_inner()) = name.to_string();
             log::info!("Data source switched to: {}", name);
             self.wakeup.notify_one();
@@ -303,7 +282,7 @@ impl DataSourceManager {
     /// Used during initial setup — the scheduler's main loop will pick up
     /// the correct source on its first tick without a duplicate wakeup fetch.
     pub fn set_active_initial(&self, name: &str) -> Result<(), String> {
-        if self.sources.contains_key(name) {
+        if self.contains(name) {
             *self.active.write().unwrap_or_else(|e| e.into_inner()) = name.to_string();
             log::info!("Data source set (initial): {}", name);
             Ok(())
@@ -322,35 +301,106 @@ impl DataSourceManager {
     /// Returns None if no source is registered (shouldn't happen after setup).
     pub fn active_source(&self) -> Option<&dyn DataSource> {
         let name = self.active.read().unwrap_or_else(|e| e.into_inner());
-        self.sources.get(&*name).map(|s| s.as_ref())
+        self.sources
+            .iter()
+            .find(|s| s.name() == *name)
+            .map(|s| s.as_ref())
     }
 
     /// Get a reference to a specific data source by name
     pub fn get_source(&self, name: &str) -> Option<&dyn DataSource> {
-        self.sources.get(name).map(|s| s.as_ref())
+        self.sources
+            .iter()
+            .find(|s| s.name() == name)
+            .map(|s| s.as_ref())
+    }
+
+    /// Return all registered sources with the active source first, followed by remaining sources
+    /// in registration order.
+    pub fn sources_ordered(&self) -> Vec<(&str, &dyn DataSource)> {
+        let active = self.active_name();
+        let mut out = Vec::with_capacity(self.sources.len());
+        if let Some(src) = self.sources.iter().find(|s| s.name() == active) {
+            out.push((src.name(), src.as_ref()));
+        }
+        for src in &self.sources {
+            if src.name() != active {
+                out.push((src.name(), src.as_ref()));
+            }
+        }
+        out
+    }
+
+    /// Fetch K-lines trying the active source first, then fallbacks in registration order.
+    ///
+    /// Keeps the longest result across sources and returns early as soon as a source yields
+    /// at least `min_bars` bars. `on_error` receives `(source_name, is_active, error)`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn fetch_kline_with_fallback(
+        &self,
+        code: &str,
+        market: &str,
+        period: &str,
+        end_date: Option<&str>,
+        count: Option<u32>,
+        min_bars: usize,
+        mut on_error: impl FnMut(&str, bool, &AppError),
+    ) -> Vec<KLineData> {
+        let active = self.active_name();
+        let mut best = Vec::new();
+        for (name, source) in self.sources_ordered() {
+            let is_active = name == active;
+            match source
+                .fetch_kline(code, market, period, end_date, count)
+                .await
+            {
+                Ok(bars) => {
+                    if bars.len() >= min_bars {
+                        return bars;
+                    }
+                    if bars.len() > best.len() {
+                        best = bars;
+                    }
+                }
+                Err(e) => on_error(name, is_active, &e),
+            }
+        }
+        best
+    }
+
+    /// Fetch intraday minute bars trying the active source first, then fallbacks in
+    /// registration order. Returns the first non-empty response.
+    pub async fn fetch_minute_with_fallback(
+        &self,
+        code: &str,
+        market: &str,
+        mut on_error: impl FnMut(&str, bool, &AppError),
+    ) -> Vec<MinuteData> {
+        let active = self.active_name();
+        for (name, source) in self.sources_ordered() {
+            let is_active = name == active;
+            match source.fetch_minute_data(code, market).await {
+                Ok(bars) if !bars.is_empty() => return bars,
+                Ok(_) => {}
+                Err(e) => on_error(name, is_active, &e),
+            }
+        }
+        Vec::new()
     }
 
     /// Iterate over all registered data sources (name, source), in registration order
     pub fn all_sources(&self) -> Vec<(String, &dyn DataSource)> {
-        self.order
+        self.sources
             .iter()
-            .filter_map(|name| {
-                self.sources
-                    .get(name)
-                    .map(|source| (name.clone(), source.as_ref()))
-            })
+            .map(|source| (source.name().to_string(), source.as_ref()))
             .collect()
     }
 
     /// List all registered data sources (id, display_name), in registration order
     pub fn list_sources(&self) -> Vec<(&str, &str)> {
-        self.order
+        self.sources
             .iter()
-            .filter_map(|name| {
-                self.sources
-                    .get(name)
-                    .map(|source| (name.as_str(), source.display_name()))
-            })
+            .map(|source| (source.name(), source.display_name()))
             .collect()
     }
 }
@@ -478,6 +528,137 @@ mod tests {
             .map(|(_, name)| name)
             .collect();
         assert_eq!(names, vec!["主数据源", "备用源"]);
+    }
+
+    #[tokio::test]
+    async fn sources_ordered_and_fallback_helpers_work() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        struct StubSource {
+            id: &'static str,
+            kline_len: Option<usize>,
+            minute_len: Option<usize>,
+            calls: Arc<AtomicUsize>,
+        }
+
+        #[async_trait]
+        impl DataSource for StubSource {
+            fn name(&self) -> &str {
+                self.id
+            }
+            fn display_name(&self) -> &str {
+                self.id
+            }
+            async fn fetch_realtime(&self, _: &[String], _: &str) -> Result<Vec<Quote>, AppError> {
+                Ok(vec![])
+            }
+            async fn fetch_indices(&self) -> Result<Vec<IndexQuote>, AppError> {
+                Ok(vec![])
+            }
+            async fn search(&self, _: &str, _: &str) -> Result<Vec<StockBrief>, AppError> {
+                Ok(vec![])
+            }
+            async fn fetch_depth(&self, code: &str, _: &str) -> Result<Depth, AppError> {
+                Ok(Depth {
+                    code: code.to_string(),
+                    bids: vec![],
+                    asks: vec![],
+                })
+            }
+            async fn fetch_minute_data(&self, _: &str, _: &str) -> Result<Vec<MinuteData>, AppError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                match self.minute_len {
+                    Some(n) => Ok((0..n)
+                        .map(|i| MinuteData {
+                            time: format!("2026-12-19 09:{:02}", 30 + i),
+                            price: 10.0,
+                            open: 10.0,
+                            high: 10.0,
+                            low: 10.0,
+                            volume: 100,
+                            avg_price: 10.0,
+                            leading_price: None,
+                        })
+                        .collect()),
+                    None => Err(AppError::network(self.id, "minute boom")),
+                }
+            }
+            async fn fetch_kline(
+                &self,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: Option<&str>,
+                _: Option<u32>,
+            ) -> Result<Vec<KLineData>, AppError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                match self.kline_len {
+                    Some(n) => Ok((0..n)
+                        .map(|i| KLineData {
+                            date: format!("2026-01-{:02}", (i % 28) + 1),
+                            open: 10.0,
+                            high: 10.5,
+                            low: 9.5,
+                            close: 10.0,
+                            volume: 100,
+                            turnover: 1000.0,
+                        })
+                        .collect()),
+                    None => Err(AppError::network(self.id, "kline boom")),
+                }
+            }
+        }
+
+        // 1. Active-first ordering after switching active source
+        let c1 = Arc::new(AtomicUsize::new(0));
+        let c2 = Arc::new(AtomicUsize::new(0));
+        let c3 = Arc::new(AtomicUsize::new(0));
+        let mut manager = DataSourceManager::new();
+        manager.register(Box::new(StubSource { id: "s1", kline_len: Some(10), minute_len: None, calls: c1.clone() }));
+        manager.register(Box::new(StubSource { id: "s2", kline_len: None, minute_len: Some(0), calls: c2.clone() }));
+        manager.register(Box::new(StubSource { id: "s3", kline_len: Some(50), minute_len: Some(3), calls: c3.clone() }));
+        manager.set_active_initial("s2").unwrap();
+
+        let order: Vec<&str> = manager.sources_ordered().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(order, vec!["s2", "s1", "s3"]);
+
+        // 2. Fallback keeps longest result when none hits min_bars (120)
+        let mut errs = Vec::new();
+        let bars = manager
+            .fetch_kline_with_fallback("sh600519", "CN", "daily", None, Some(200), 120, |name, is_active, _| {
+                errs.push((name.to_string(), is_active));
+            })
+            .await;
+        assert_eq!(bars.len(), 50);
+        assert_eq!(errs, vec![("s2".to_string(), true)]);
+        assert_eq!(c1.load(Ordering::SeqCst), 1);
+        assert_eq!(c2.load(Ordering::SeqCst), 1);
+        assert_eq!(c3.load(Ordering::SeqCst), 1);
+
+        // 3. Early exit once >= min_bars (s1 returns 10 >= 10, so s3 is NOT called)
+        c1.store(0, Ordering::SeqCst);
+        c2.store(0, Ordering::SeqCst);
+        c3.store(0, Ordering::SeqCst);
+        let bars_early = manager
+            .fetch_kline_with_fallback("sh600519", "CN", "daily", None, Some(200), 10, |_, _, _| {})
+            .await;
+        assert_eq!(bars_early.len(), 10);
+        assert_eq!(c2.load(Ordering::SeqCst), 1);
+        assert_eq!(c1.load(Ordering::SeqCst), 1);
+        assert_eq!(c3.load(Ordering::SeqCst), 0);
+
+        // 4. Minute fallback skips empty active and returns first non-empty
+        let mut min_errs = Vec::new();
+        let mins = manager
+            .fetch_minute_with_fallback("sh600519", "CN", |name, is_active, _| {
+                min_errs.push((name.to_string(), is_active));
+            })
+            .await;
+        assert_eq!(mins.len(), 3);
+        assert_eq!(min_errs, vec![("s1".to_string(), false)]);
     }
 }
 

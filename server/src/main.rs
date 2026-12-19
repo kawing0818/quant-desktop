@@ -87,7 +87,7 @@ fn resolve_jwt_secret(cfg: &ServerConfig, db: &ServerDb) -> String {
         tracing::warn!("JWT_SECRET not set in env — using persisted auto-generated secret from DB");
         return saved;
     }
-    let generated = auth::generate_random_secret();
+    let generated = auth::generate_random_hex(32);
     if let Err(e) = db.set_meta("jwt_secret", &generated) {
         tracing::warn!("Failed to persist auto-generated JWT secret: {}", e);
     }

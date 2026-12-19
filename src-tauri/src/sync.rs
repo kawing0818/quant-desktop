@@ -3,9 +3,11 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use rusqlite::params;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::db::{keys, Database, DEFAULT_GROUP_NAME};
+pub use quant_core::domain::{SyncPayload, SyncWatchGroup, SyncWatchItem, SyncWatchlist};
+use quant_core::strategy::StockPosition;
 
 /// Explicit whitelist of cross-device settings eligible for cloud sync.
 ///
@@ -42,65 +44,6 @@ pub const SYNCABLE_SETTING_KEYS: &[&str] = &[
     keys::MINUTE_SHOW_NEARBY_MA,
     keys::MINUTE_SHOW_COMPARE_AVG5,
 ];
-
-fn default_schema_version() -> u32 {
-    1
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SyncWatchItem {
-    pub code: String,
-    pub market: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SyncWatchGroup {
-    pub name: String,
-    pub sort_order: i32,
-    /// Ordered list of `(code, market)` pairs belonging to this group.
-    pub members: Vec<(String, String)>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SyncWatchlist {
-    #[serde(default)]
-    pub items: Vec<SyncWatchItem>,
-    #[serde(default)]
-    pub groups: Vec<SyncWatchGroup>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct SyncPosition {
-    pub code: String,
-    pub market: String,
-    pub cost_price: f64,
-    #[serde(default)]
-    pub quantity: Option<f64>,
-    #[serde(default)]
-    pub stop_loss_pct: Option<f64>,
-    #[serde(default)]
-    pub take_profit_pct: Option<f64>,
-    #[serde(default)]
-    pub updated_at: String,
-}
-
-/// Cloud sync snapshot payload.
-///
-/// JSON layout matches `server/src/market_api.rs` (`/watchlist/items` + `/settings` + `/positions`)
-/// and `server/src/archiver.rs` (`/watchlist/items`).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct SyncPayload {
-    #[serde(default = "default_schema_version")]
-    pub schema_version: u32,
-    #[serde(default)]
-    pub watchlist: SyncWatchlist,
-    #[serde(default)]
-    pub settings: HashMap<String, String>,
-    /// 个股持仓成本与止盈止损配置（旧版快照缺此字段时为 `None`，拉取时不覆盖本地持仓）。
-    #[serde(default)]
-    pub positions: Option<Vec<SyncPosition>>,
-}
 
 /// Normalize and validate a sync server base URL (must be `http://` or `https://`).
 pub fn normalize_server_url(raw: &str) -> Result<String, String> {
@@ -197,13 +140,13 @@ pub fn export_sync_payload(db: &Database) -> Result<SyncPayload, String> {
             }
         }
 
-        let positions: Vec<SyncPosition> = {
+        let positions: Vec<StockPosition> = {
             let mut stmt = conn.prepare(
                 "SELECT code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, updated_at
                  FROM positions ORDER BY market ASC, code ASC",
             )?;
             let rows = stmt.query_map([], |row| {
-                Ok(SyncPosition {
+                Ok(StockPosition {
                     code: row.get(0)?,
                     market: row.get(1)?,
                     cost_price: row.get(2)?,

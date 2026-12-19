@@ -1,5 +1,13 @@
 // crates/quant-core/src/domain/mod.rs
+use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
+use crate::strategy::StockPosition;
+
+/// Canonical symbol map key across desktop & server caches (`"{market}:{code}"`).
+#[inline]
+pub fn sym_key(market: &str, code: &str) -> String {
+    format!("{}:{}", market, code)
+}
 
 // Note: market is stored as a String (e.g. "CN", "HK", "US") in Quote/IndexQuote
 // rather than using a typed enum, to keep the IPC boundary simple.
@@ -278,4 +286,180 @@ pub struct WatchlistSnapshot {
     pub items: Vec<WatchItem>,
     pub groups: Vec<WatchGroup>,
     pub default_group_id: i64,
+}
+
+// ── Cross-Device Cloud Sync Payload ──
+
+fn default_schema_version() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SyncWatchItem {
+    pub code: String,
+    pub market: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SyncWatchGroup {
+    pub name: String,
+    pub sort_order: i32,
+    /// Ordered list of `(code, market)` pairs belonging to this group.
+    pub members: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SyncWatchlist {
+    #[serde(default)]
+    pub items: Vec<SyncWatchItem>,
+    #[serde(default)]
+    pub groups: Vec<SyncWatchGroup>,
+}
+
+/// Cloud sync snapshot payload shared between desktop client and self-hosted server.
+///
+/// JSON layout uses `/watchlist/items`, `/watchlist/groups`, `/settings`, and optional `/positions`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SyncPayload {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub watchlist: SyncWatchlist,
+    #[serde(default)]
+    pub settings: HashMap<String, String>,
+    /// Stock cost-basis & stop-loss/take-profit overrides. `None` when omitted by legacy snapshots
+    /// (desktop pull must not overwrite local positions in that case).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub positions: Option<Vec<StockPosition>>,
+}
+
+impl Default for SyncPayload {
+    fn default() -> Self {
+        Self {
+            schema_version: default_schema_version(),
+            watchlist: SyncWatchlist::default(),
+            settings: HashMap::new(),
+            positions: None,
+        }
+    }
+}
+
+impl SyncPayload {
+    /// Parse a JSON snapshot flexibly, supporting both standard `/watchlist/{items,groups}`
+    /// and legacy top-level `{items,groups}` layouts, as well as partial/missing fields.
+    pub fn from_json_value_compat(val: &serde_json::Value) -> Self {
+        let Some(obj) = val.as_object() else { return Self::default() };
+        let non_empty_market = |v: Option<&serde_json::Value>| {
+            v.and_then(|m| m.as_str()).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("CN").to_string()
+        };
+
+        let items = val.pointer("/watchlist/items").or_else(|| obj.get("items"))
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| {
+                let code = v.get("code")?.as_str()?.trim();
+                (!code.is_empty()).then(|| SyncWatchItem {
+                    code: code.to_string(),
+                    market: non_empty_market(v.get("market")),
+                    name: v.get("name").and_then(|n| n.as_str()).unwrap_or(code).to_string(),
+                })
+            }).collect())
+            .unwrap_or_default();
+
+        let groups = val.pointer("/watchlist/groups").or_else(|| obj.get("groups"))
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().enumerate().filter_map(|(idx, g)| {
+                let name = g.get("name")?.as_str()?.trim();
+                if name.is_empty() { return None; }
+                let sort_order = g.get("sort_order").and_then(|n| n.as_i64()).unwrap_or(idx as i64) as i32;
+                let members = g.get("members").and_then(|m| m.as_array()).map(|m_arr| {
+                    m_arr.iter().filter_map(|pair| {
+                        let t = pair.as_array()?;
+                        let code = t.first()?.as_str()?.trim();
+                        (!code.is_empty()).then(|| (code.to_string(), non_empty_market(t.get(1))))
+                    }).collect()
+                }).unwrap_or_default();
+                Some(SyncWatchGroup { name: name.to_string(), sort_order, members })
+            }).collect())
+            .unwrap_or_default();
+
+        let settings = obj.get("settings").and_then(|s| s.as_object())
+            .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect())
+            .unwrap_or_default();
+
+        let positions = obj.get("positions").and_then(|v| v.as_array()).map(|arr| {
+            arr.iter()
+                .filter_map(|v| serde_json::from_value::<StockPosition>(v.clone()).ok())
+                .filter(|p| !p.code.trim().is_empty() && p.cost_price.is_finite() && p.cost_price > 0.0)
+                .collect()
+        });
+
+        Self {
+            schema_version: obj.get("schema_version").and_then(|v| v.as_u64()).map(|v| v as u32).unwrap_or_else(default_schema_version),
+            watchlist: SyncWatchlist { items, groups },
+            settings,
+            positions,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sym_key_uses_market_colon_code_order() {
+        assert_eq!(sym_key("CN", "sh600519"), "CN:sh600519");
+    }
+
+    #[test]
+    fn sync_payload_compat_parses_modern_layout() {
+        let raw = serde_json::json!({
+            "schema_version": 2,
+            "watchlist": {
+                "items": [
+                    { "code": " sh600519 ", "market": "CN", "name": "贵州茅台" },
+                    { "code": "", "market": "CN", "name": "invalid" }
+                ],
+                "groups": [
+                    { "name": "核心", "sort_order": 3, "members": [["sh600519", "CN"]] }
+                ]
+            },
+            "settings": { "theme": "dark", "ignored_num": 42 },
+            "positions": [
+                { "code": "sh600519", "market": "CN", "cost_price": 1500.0 },
+                { "code": "sz000001", "market": "CN", "cost_price": -1.0 }
+            ]
+        });
+        let p = SyncPayload::from_json_value_compat(&raw);
+        assert_eq!(p.schema_version, 2);
+        assert_eq!(p.watchlist.items.len(), 1);
+        assert_eq!(p.watchlist.items[0].code, "sh600519");
+        assert_eq!(p.watchlist.groups.len(), 1);
+        assert_eq!(p.watchlist.groups[0].sort_order, 3);
+        assert_eq!(p.settings.get("theme").map(String::as_str), Some("dark"));
+        assert!(!p.settings.contains_key("ignored_num"));
+        let pos = p.positions.expect("positions should be Some");
+        assert_eq!(pos.len(), 1);
+        assert_eq!(pos[0].code, "sh600519");
+        assert_eq!(pos[0].updated_at, "");
+    }
+
+    #[test]
+    fn sync_payload_compat_parses_legacy_top_level_and_missing_fields() {
+        let legacy = serde_json::json!({
+            "items": [{ "code": "sz300750", "name": "宁德时代" }],
+            "groups": [{ "name": "新能源", "members": [["sz300750"]] }]
+        });
+        let p = SyncPayload::from_json_value_compat(&legacy);
+        assert_eq!(p.schema_version, 1);
+        assert_eq!(p.watchlist.items.len(), 1);
+        assert_eq!(p.watchlist.items[0].market, "CN");
+        assert_eq!(p.watchlist.groups[0].members, vec![("sz300750".to_string(), "CN".to_string())]);
+        assert!(p.positions.is_none());
+
+        let empty = SyncPayload::from_json_value_compat(&serde_json::json!(null));
+        assert_eq!(empty, SyncPayload::default());
+        assert!(empty.positions.is_none());
+    }
 }

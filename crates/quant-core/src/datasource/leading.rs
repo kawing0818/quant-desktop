@@ -295,10 +295,12 @@ pub fn attach_leading_prices(bars: &mut [MinuteData], curve: &LeadingCurve) -> b
 }
 
 fn cache_ttl(session: MarketSession) -> Duration {
-    match session {
-        MarketSession::MorningTrade | MarketSession::AfternoonTrade => Duration::from_secs(8),
-        MarketSession::LunchBreak | MarketSession::PreOpen => Duration::from_secs(30),
-        MarketSession::Closed => Duration::from_secs(300),
+    if session.is_trading() {
+        Duration::from_secs(8)
+    } else if matches!(session, MarketSession::LunchBreak | MarketSession::PreOpen) {
+        Duration::from_secs(30)
+    } else {
+        Duration::from_secs(300)
     }
 }
 

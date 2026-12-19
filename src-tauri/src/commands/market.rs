@@ -25,6 +25,17 @@ pub fn get_overview_interval() -> u64 {
 ///
 /// `top_n` 由设置页配置(默认 5)。这里再夹一次区间而不是直接透传:
 /// IPC 参数来自前端,不能假设它已经被界面校验过。
+fn log_overview_err(section: &str, err: &crate::domain::AppError) {
+    let (key, label) = match section {
+        "turnover" => ("market.turnover", "成交额获取失败,降级为 0"),
+        "breadth" => ("market.breadth", "涨跌家数获取失败,降级为 0"),
+        "industry" => ("market.industry", "行业板块获取失败,降级为空"),
+        "concept" => ("market.concept", "概念板块获取失败,降级为空"),
+        _ => ("market.other", "市场概览子项获取失败"),
+    };
+    crate::logging::warn_throttled(key, || format!("[market] {}: {}", label, err));
+}
+
 #[tauri::command]
 pub async fn get_market_overview(
     app: AppHandle,
@@ -32,73 +43,22 @@ pub async fn get_market_overview(
     top_n: Option<usize>,
     client: State<'_, Arc<MarketOverviewClient>>,
 ) -> Result<MarketOverview, String> {
-    let top_n = crate::datasource::market::clamp_top_n(top_n.unwrap_or(5));
-
-    // 并行发起:五块数据共用一个 10s 超时的 client,串行时一个慢端点会把整份
-    // 概览拖到最坏 ~50s;join! 并发等待后总耗时约等于最慢的那一个请求。
-    // `fetch_turnover_delta` 自己也不发错 —— 拿不到就是 None,面板隐藏那一段。
-    let (turnover, breadth, industry, concept, metrics) = tokio::join!(
-        client.fetch_total_turnover(),
-        client.fetch_market_breadth(),
-        client.fetch_sector_ranking("m:90+t:2", &direction, top_n),
-        client.fetch_concept_ranking(&direction, top_n),
-        client.fetch_turnover_metrics(),
-    );
-
-    // 概览面板每隔一分钟刷新一次；网络不通时这四块会一起失败，逐次记 warn
-    // 会把日志刷成同一句话的复读机。每类失败五分钟只记一条。
-    let turnover = turnover.unwrap_or_else(|e| {
-        crate::logging::warn_throttled("market.turnover", || {
-            format!("[market] 成交额获取失败,降级为 0: {}", e)
-        });
-        0.0
-    });
-    let turnover_delta = metrics.delta;
-    let estimated_turnover =
-        crate::datasource::market::reconcile_estimated_turnover(metrics.estimated, turnover);
-
-    let (up, down, flat) = breadth.unwrap_or_else(|e| {
-        crate::logging::warn_throttled("market.breadth", || {
-            format!("[market] 涨跌家数获取失败,降级为 0: {}", e)
-        });
-        (0, 0, 0)
-    });
-
-    let industry = industry.unwrap_or_else(|e| {
-        crate::logging::warn_throttled("market.industry", || {
-            format!("[market] 行业板块获取失败,降级为空: {}", e)
-        });
-        Vec::new()
-    });
-
-    let concept = concept.unwrap_or_else(|e| {
-        crate::logging::warn_throttled("market.concept", || {
-            format!("[market] 概念板块获取失败,降级为空: {}", e)
-        });
-        Vec::new()
-    });
+    let top_n = top_n.unwrap_or(5);
+    let overview = client
+        .fetch_overview(&direction, top_n, log_overview_err)
+        .await;
 
     let summary = MarketSummary {
-        turnover,
-        turnover_delta,
-        estimated_turnover,
-        up,
-        down,
-        flat,
+        turnover: overview.turnover,
+        turnover_delta: overview.turnover_delta,
+        estimated_turnover: overview.estimated_turnover,
+        up: overview.up,
+        down: overview.down,
+        flat: overview.flat,
     };
-    client.store_summary(summary.clone());
     crate::events::emit_or_warn(&app, "market-summary-updated", &summary);
 
-    Ok(MarketOverview {
-        turnover,
-        turnover_delta,
-        estimated_turnover,
-        up,
-        down,
-        flat,
-        industry,
-        concept,
-    })
+    Ok(overview)
 }
 
 /// 市场概览轻量汇总：仅拉取两市成交额、较昨同期增量、预计全天成交额与涨跌平家数（跳过行业/概念榜单），
@@ -107,41 +67,8 @@ pub async fn get_market_overview(
 pub async fn get_market_summary(
     client: State<'_, Arc<MarketOverviewClient>>,
 ) -> Result<MarketSummary, String> {
-    if let Some(cached) = client.cached_summary(SUMMARY_CACHE_TTL) {
-        return Ok(cached);
-    }
-
-    let (turnover, breadth, metrics) = tokio::join!(
-        client.fetch_total_turnover(),
-        client.fetch_market_breadth(),
-        client.fetch_turnover_metrics(),
-    );
-
-    let turnover = turnover.unwrap_or_else(|e| {
-        crate::logging::warn_throttled("market.turnover", || {
-            format!("[market] 成交额获取失败,降级为 0: {}", e)
-        });
-        0.0
-    });
-    let turnover_delta = metrics.delta;
-    let estimated_turnover =
-        crate::datasource::market::reconcile_estimated_turnover(metrics.estimated, turnover);
-
-    let (up, down, flat) = breadth.unwrap_or_else(|e| {
-        crate::logging::warn_throttled("market.breadth", || {
-            format!("[market] 涨跌家数获取失败,降级为 0: {}", e)
-        });
-        (0, 0, 0)
-    });
-
-    let summary = MarketSummary {
-        turnover,
-        turnover_delta,
-        estimated_turnover,
-        up,
-        down,
-        flat,
-    };
-    client.store_summary(summary.clone());
+    let summary = client
+        .fetch_summary_cached(SUMMARY_CACHE_TTL, log_overview_err)
+        .await;
     Ok(summary)
 }

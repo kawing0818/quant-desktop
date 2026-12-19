@@ -278,8 +278,8 @@ describe('repository invariants', () => {
       expect(ticker!.transparent).toBe(true);
       expect(ticker!.resizable).toBe(false);
 
-      const dsMod = readRepoFile('crates/quant-core/src/datasource/mod.rs');
-      const widthMatch = /pub\s+const\s+TICKER_WIDTH\s*:\s*u32\s*=\s*(\d+)\s*;/.exec(dsMod);
+      const boundsMod = readRepoFile('src-tauri/src/window_bounds.rs');
+      const widthMatch = /pub\s+const\s+TICKER_WIDTH\s*:\s*u32\s*=\s*(\d+)\s*;/.exec(boundsMod);
       expect(widthMatch).not.toBeNull();
       expect(ticker!.width).toBe(Number(widthMatch![1]));
     });

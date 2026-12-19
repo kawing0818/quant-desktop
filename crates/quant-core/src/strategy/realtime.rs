@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
-use crate::domain::{KLineData, Quote};
+use crate::domain::{KLineData, MinuteData, Quote};
+use super::StockStrategyProfile;
 use super::backtest::{round2, round4, ActiveOpenTradeSnapshot, ConfidenceLevel};
 use super::indicators::IndicatorSeries;
 use super::regime::{adjust_regime_intraday, day_key, MarketRegime};
 use super::templates::{evaluate_entry, evaluate_exit, OpenTradeState, StrategyId};
 
 /// 用户手工录入的个股持仓（可选，用于融合真实成本价与自定义止盈止损卖点）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StockPosition {
     pub code: String,
     pub market: String,
@@ -20,7 +21,78 @@ pub struct StockPosition {
     /// 自定义止盈百分比（正数，如 `12.0` 表示涨 12% 止盈）；未填时走策略目标/移动止盈
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub take_profit_pct: Option<f64>,
+    #[serde(default)]
     pub updated_at: String,
+}
+
+impl StockPosition {
+    /// Construct and validate a user-entered position with unified bounds across desktop & server:
+    /// - `cost_price`: finite and `> 0`
+    /// - `quantity`: kept only when finite and `> 0`
+    /// - `stop_loss_pct`: kept only when finite and in `(0, 50]`
+    /// - `take_profit_pct`: kept only when finite and in `(0, 300]`
+    pub fn validated_new(
+        code: String,
+        market: String,
+        cost_price: f64,
+        quantity: Option<f64>,
+        stop_loss_pct: Option<f64>,
+        take_profit_pct: Option<f64>,
+        updated_at: String,
+    ) -> Result<Self, String> {
+        if !cost_price.is_finite() || cost_price <= 0.0 {
+            return Err("成本价必须大于 0".to_string());
+        }
+        Ok(Self {
+            code,
+            market,
+            cost_price,
+            quantity: quantity.filter(|&v| v.is_finite() && v > 0.0),
+            stop_loss_pct: stop_loss_pct.filter(|&v| v.is_finite() && v > 0.0 && v <= 50.0),
+            take_profit_pct: take_profit_pct.filter(|&v| v.is_finite() && v > 0.0 && v <= 300.0),
+            updated_at,
+        })
+    }
+}
+
+/// Compute volume-weighted average price (VWAP) strictly for bars matching `today_date` (`YYYY-MM-DD`).
+///
+/// Intraday minute APIs return a multi-day rolling window; filtering by `day_key(&b.time) == today_date`
+/// prevents yesterday's session from polluting today's VWAP.
+pub fn compute_intraday_vwap(bars: &[MinuteData], today_date: &str) -> Option<f64> {
+    let mut sum_pv = 0.0_f64;
+    let mut sum_v = 0.0_f64;
+    for b in bars {
+        if day_key(&b.time) != today_date {
+            continue;
+        }
+        if b.price.is_finite() && b.price > 0.0 && b.volume > 0 {
+            let v = b.volume as f64;
+            sum_pv += b.price * v;
+            sum_v += v;
+        }
+    }
+    (sum_v > 0.0).then_some(sum_pv / sum_v)
+}
+
+/// Remove the trailing historical bar when the second-to-last close matches `prev_close` within 0.1%
+/// (i.e. the quote has frozen on the prior trading day on weekends/pre-open while the K-line feed
+/// already includes that day's bar). Shared by `merge_live_daily_bars` and server `compute_nearby_ma`.
+pub fn trim_stale_last_close<T>(
+    prior: &mut Vec<T>,
+    close_of: impl Fn(&T) -> f64,
+    prev_close: f64,
+) {
+    if prior.len() < 2 || !prev_close.is_finite() || prev_close <= 0.0 {
+        return;
+    }
+    let last_close = close_of(&prior[prior.len() - 1]);
+    let second_last = close_of(&prior[prior.len() - 2]);
+    let err_last = (last_close - prev_close).abs();
+    let err_second = (second_last - prev_close).abs();
+    if err_second <= prev_close * 0.001 && err_last > err_second {
+        prior.pop();
+    }
 }
 
 /// 盘中实时信号分级。
@@ -141,15 +213,7 @@ pub fn merge_live_daily_bars(
     prior.dedup_by(|a, b| day_key(&a.date) == day_key(&b.date));
 
     let prev_close = quote.price - quote.change;
-    if prior.len() >= 2 && prev_close.is_finite() && prev_close > 0.0 {
-        let last_close = prior[prior.len() - 1].close;
-        let second_last = prior[prior.len() - 2].close;
-        let err_last = (last_close - prev_close).abs();
-        let err_second = (second_last - prev_close).abs();
-        if err_second <= prev_close * 0.001 && err_last > err_second {
-            prior.pop();
-        }
-    }
+    trim_stale_last_close(&mut prior, |b| b.close, prev_close);
 
     if quote.price.is_finite() && quote.price > 0.0 {
         let open = if quote.open > 0.0 {
@@ -209,7 +273,7 @@ pub fn evaluate_live_signal_raw(
         .filter(|&v| v > 0.0 && quote.price > 0.0)
         .map(|v| round2(((quote.price - v) / v) * 100.0));
 
-    let base_neutral = |reason: String| LiveSignal {
+    let base_template = LiveSignal {
         code: code.to_string(),
         market: market.to_string(),
         name: name.to_string(),
@@ -229,9 +293,44 @@ pub fn evaluate_live_signal_raw(
         market_regime: effective_regime,
         position_pnl_pct: None,
         has_position: position.is_some(),
-        reason,
+        reason: String::new(),
         badge_text: "观望".to_string(),
         updated_at: now_ts,
+    };
+
+    let build_signal = |kind: SignalKind,
+                        score: u8,
+                        reference_price: Option<f64>,
+                        stop_loss_price: Option<f64>,
+                        target_price: Option<f64>,
+                        position_pnl_pct: Option<f64>,
+                        has_position: bool,
+                        reason: String,
+                        badge_text: String| LiveSignal {
+        kind,
+        score,
+        reference_price: reference_price.map(round4),
+        stop_loss_price: stop_loss_price.map(round4),
+        target_price: target_price.map(round4),
+        position_pnl_pct: position_pnl_pct.map(round2),
+        has_position,
+        reason,
+        badge_text,
+        ..base_template.clone()
+    };
+
+    let base_neutral = |reason: String| {
+        build_signal(
+            SignalKind::Neutral,
+            0,
+            None,
+            None,
+            None,
+            None,
+            position.is_some(),
+            reason,
+            "观望".to_string(),
+        )
     };
 
     if n < 62 || !quote.price.is_finite() || quote.price <= 0.0 {
@@ -263,64 +362,38 @@ pub fn evaluate_live_signal_raw(
 
             // 1. 跌破止损线 → 最高优先级 StopLoss
             if quote.price <= stop_price {
-                return LiveSignal {
-                    code: code.to_string(),
-                    market: market.to_string(),
-                    name: name.to_string(),
-                    kind: SignalKind::StopLoss,
-                    strategy: best_strategy,
-                    strategy_name: best_strategy.display_name().to_string(),
-                    confidence,
-                    win_rate: round2(win_rate),
-                    oos_win_rate: round2(oos_win_rate),
-                    score: 95,
-                    current_price: round4(quote.price),
-                    reference_price: Some(round4(pos.cost_price)),
-                    stop_loss_price: Some(round4(stop_price)),
-                    target_price: Some(round4(target_price)),
-                    volume_ratio: ctx.volume_ratio.map(round2),
-                    vwap_diff_pct,
-                    market_regime: effective_regime,
-                    position_pnl_pct: Some(round2(pnl_pct)),
-                    has_position: true,
-                    reason: format!(
+                return build_signal(
+                    SignalKind::StopLoss,
+                    95,
+                    Some(pos.cost_price),
+                    Some(stop_price),
+                    Some(target_price),
+                    Some(pnl_pct),
+                    true,
+                    format!(
                         "触及持仓止损位 {:.2}（成本 {:.2}，浮亏 {:.1}%）",
                         stop_price, pos.cost_price, pnl_pct
                     ),
-                    badge_text: "止损".to_string(),
-                    updated_at: now_ts,
-                };
+                    "止损".to_string(),
+                );
             }
 
             // 2. 达标止盈或技术卖点（高位放量滞涨 / 跌破 MA20 等）
             if quote.price >= target_price {
-                return LiveSignal {
-                    code: code.to_string(),
-                    market: market.to_string(),
-                    name: name.to_string(),
-                    kind: SignalKind::Sell,
-                    strategy: best_strategy,
-                    strategy_name: best_strategy.display_name().to_string(),
-                    confidence,
-                    win_rate: round2(win_rate),
-                    oos_win_rate: round2(oos_win_rate),
-                    score: 90,
-                    current_price: round4(quote.price),
-                    reference_price: Some(round4(pos.cost_price)),
-                    stop_loss_price: Some(round4(stop_price)),
-                    target_price: Some(round4(target_price)),
-                    volume_ratio: ctx.volume_ratio.map(round2),
-                    vwap_diff_pct,
-                    market_regime: effective_regime,
-                    position_pnl_pct: Some(round2(pnl_pct)),
-                    has_position: true,
-                    reason: format!(
+                return build_signal(
+                    SignalKind::Sell,
+                    90,
+                    Some(pos.cost_price),
+                    Some(stop_price),
+                    Some(target_price),
+                    Some(pnl_pct),
+                    true,
+                    format!(
                         "到达止盈目标 {:.2}（持仓浮盈 +{:.1}%）",
                         target_price, pnl_pct
                     ),
-                    badge_text: "卖·止盈".to_string(),
-                    updated_at: now_ts,
-                };
+                    "卖·止盈".to_string(),
+                );
             }
 
             // 构造虚拟持仓状态检查技术卖点（如放量滞涨、破 MA20）
@@ -337,68 +410,42 @@ pub fn evaluate_live_signal_raw(
                 evaluate_exit(best_strategy, &bars, &ind, last, &virtual_state, ctx.volume_ratio)
             {
                 let is_stop = matches!(exit.reason, super::templates::ExitReason::StopLoss);
-                return LiveSignal {
-                    code: code.to_string(),
-                    market: market.to_string(),
-                    name: name.to_string(),
-                    kind: if is_stop {
+                return build_signal(
+                    if is_stop {
                         SignalKind::StopLoss
                     } else {
                         SignalKind::Sell
                     },
-                    strategy: best_strategy,
-                    strategy_name: best_strategy.display_name().to_string(),
-                    confidence,
-                    win_rate: round2(win_rate),
-                    oos_win_rate: round2(oos_win_rate),
-                    score: 85,
-                    current_price: round4(quote.price),
-                    reference_price: Some(round4(pos.cost_price)),
-                    stop_loss_price: Some(round4(stop_price)),
-                    target_price: Some(round4(target_price)),
-                    volume_ratio: ctx.volume_ratio.map(round2),
-                    vwap_diff_pct,
-                    market_regime: effective_regime,
-                    position_pnl_pct: Some(round2(pnl_pct)),
-                    has_position: true,
-                    reason: format!("{}（持仓浮盈 {:+.1}%）", exit.note, pnl_pct),
-                    badge_text: if is_stop {
+                    85,
+                    Some(pos.cost_price),
+                    Some(stop_price),
+                    Some(target_price),
+                    Some(pnl_pct),
+                    true,
+                    format!("{}（持仓浮盈 {:+.1}%）", exit.note, pnl_pct),
+                    if is_stop {
                         "止损".to_string()
                     } else {
                         format!("卖·{}", exit.reason.label().chars().take(2).collect::<String>())
                     },
-                    updated_at: now_ts,
-                };
+                );
             }
 
             // 未触发卖点 → 持仓跟踪态
-            return LiveSignal {
-                code: code.to_string(),
-                market: market.to_string(),
-                name: name.to_string(),
-                kind: SignalKind::Hold,
-                strategy: best_strategy,
-                strategy_name: best_strategy.display_name().to_string(),
-                confidence,
-                win_rate: round2(win_rate),
-                oos_win_rate: round2(oos_win_rate),
-                score: 50,
-                current_price: round4(quote.price),
-                reference_price: Some(round4(pos.cost_price)),
-                stop_loss_price: Some(round4(stop_price)),
-                target_price: Some(round4(target_price)),
-                volume_ratio: ctx.volume_ratio.map(round2),
-                vwap_diff_pct,
-                market_regime: effective_regime,
-                position_pnl_pct: Some(round2(pnl_pct)),
-                has_position: true,
-                reason: format!(
+            return build_signal(
+                SignalKind::Hold,
+                50,
+                Some(pos.cost_price),
+                Some(stop_price),
+                Some(target_price),
+                Some(pnl_pct),
+                true,
+                format!(
                     "持仓跟踪（浮盈 {:+.1}%，止损 {:.2} / 目标 {:.2}）",
                     pnl_pct, stop_price, target_price
                 ),
-                badge_text: "持有".to_string(),
-                updated_at: now_ts,
-            };
+                "持有".to_string(),
+            );
         }
     }
 
@@ -418,38 +465,25 @@ pub fn evaluate_live_signal_raw(
             evaluate_exit(best_strategy, &bars, &ind, last, &state, ctx.volume_ratio)
         {
             let is_stop = matches!(exit.reason, super::templates::ExitReason::StopLoss);
-            return LiveSignal {
-                code: code.to_string(),
-                market: market.to_string(),
-                name: name.to_string(),
-                kind: if is_stop {
+            return build_signal(
+                if is_stop {
                     SignalKind::StopLoss
                 } else {
                     SignalKind::Sell
                 },
-                strategy: best_strategy,
-                strategy_name: best_strategy.display_name().to_string(),
-                confidence,
-                win_rate: round2(win_rate),
-                oos_win_rate: round2(oos_win_rate),
-                score: 82,
-                current_price: round4(quote.price),
-                reference_price: Some(round4(open.entry_price)),
-                stop_loss_price: Some(round4(open.stop_loss)),
-                target_price: Some(round4(open.target_price)),
-                volume_ratio: ctx.volume_ratio.map(round2),
-                vwap_diff_pct,
-                market_regime: effective_regime,
-                position_pnl_pct: None,
-                has_position: false,
-                reason: format!("跟踪信号({})触发{}", open.entry_date, exit.note),
-                badge_text: if is_stop {
+                82,
+                Some(open.entry_price),
+                Some(open.stop_loss),
+                Some(open.target_price),
+                None,
+                false,
+                format!("跟踪信号({})触发{}", open.entry_date, exit.note),
+                if is_stop {
                     "卖·破位".to_string()
                 } else {
                     "卖·止盈".to_string()
                 },
-                updated_at: now_ts,
-            };
+            );
         }
     }
 
@@ -499,30 +533,17 @@ pub fn evaluate_live_signal_raw(
             )
         };
 
-        return LiveSignal {
-            code: code.to_string(),
-            market: market.to_string(),
-            name: name.to_string(),
+        return build_signal(
             kind,
-            strategy: best_strategy,
-            strategy_name: best_strategy.display_name().to_string(),
-            confidence,
-            win_rate: round2(win_rate),
-            oos_win_rate: round2(oos_win_rate),
-            score: eval.score,
-            current_price: round4(quote.price),
-            reference_price: Some(round4(eval.reference_price)),
-            stop_loss_price: Some(round4(eval.stop_loss)),
-            target_price: Some(round4(eval.target_price)),
-            volume_ratio: ctx.volume_ratio.map(round2),
-            vwap_diff_pct,
-            market_regime: effective_regime,
-            position_pnl_pct: None,
-            has_position: false,
+            eval.score,
+            Some(eval.reference_price),
+            Some(eval.stop_loss),
+            Some(eval.target_price),
+            None,
+            false,
             reason,
-            badge_text: badge,
-            updated_at: now_ts,
-        };
+            badge,
+        );
     }
 
     // 额外处理：若大盘冰点导致原日线买点被压制，给出清晰提示
@@ -537,35 +558,77 @@ pub fn evaluate_live_signal_raw(
             ctx.volume_ratio,
         ) {
             if eval.triggered {
-                return LiveSignal {
-                    code: code.to_string(),
-                    market: market.to_string(),
-                    name: name.to_string(),
-                    kind: SignalKind::WatchBuy,
-                    strategy: best_strategy,
-                    strategy_name: best_strategy.display_name().to_string(),
-                    confidence,
-                    win_rate: round2(win_rate),
-                    oos_win_rate: round2(oos_win_rate),
-                    score: eval.score.saturating_sub(20),
-                    current_price: round4(quote.price),
-                    reference_price: Some(round4(eval.reference_price)),
-                    stop_loss_price: Some(round4(eval.stop_loss)),
-                    target_price: Some(round4(eval.target_price)),
-                    volume_ratio: ctx.volume_ratio.map(round2),
-                    vwap_diff_pct,
-                    market_regime: effective_regime,
-                    position_pnl_pct: None,
-                    has_position: false,
-                    reason: format!("大盘普跌冰点降级观察（原触发：{}）", eval.reason),
-                    badge_text: "逆风观望".to_string(),
-                    updated_at: now_ts,
-                };
+                return build_signal(
+                    SignalKind::WatchBuy,
+                    eval.score.saturating_sub(20),
+                    Some(eval.reference_price),
+                    Some(eval.stop_loss),
+                    Some(eval.target_price),
+                    None,
+                    false,
+                    format!("大盘普跌冰点降级观察（原触发：{}）", eval.reason),
+                    "逆风观望".to_string(),
+                );
             }
         }
     }
 
     base_neutral("当前处于常规波动区，耐心等待结构信号".to_string())
+}
+
+/// Evaluate a symbol's live signal from an optional cached strategy profile + optional manual position
+/// and push it through the caller's `SignalDebouncer`.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_symbol_signal_debounced(
+    debouncer: &mut SignalDebouncer,
+    key: &str,
+    code: &str,
+    market: &str,
+    name: &str,
+    bars: &[KLineData],
+    quote: &Quote,
+    profile: Option<&StockStrategyProfile>,
+    position: Option<&StockPosition>,
+    ctx: &IntradayContext,
+    now_ts: i64,
+    immediate: bool,
+) -> LiveSignal {
+    let (best_strategy, confidence, win_rate, oos_win_rate, active_open) = match profile {
+        Some(p) => (
+            p.best_strategy,
+            p.confidence,
+            p.win_rate,
+            p.oos_win_rate,
+            p.best_eval().and_then(|e| e.active_open_trade.as_ref()),
+        ),
+        None => (
+            StrategyId::TrendPullback,
+            ConfidenceLevel::Low,
+            0.0,
+            0.0,
+            None,
+        ),
+    };
+    let raw = evaluate_live_signal_raw(
+        code,
+        market,
+        name,
+        bars,
+        quote,
+        best_strategy,
+        confidence,
+        win_rate,
+        oos_win_rate,
+        active_open,
+        position,
+        ctx,
+        now_ts,
+    );
+    if immediate {
+        debouncer.apply_immediate(key, raw)
+    } else {
+        debouncer.update(key, raw)
+    }
 }
 
 /// 盘中防闪烁确认状态机：防止价格在均线/阈值上下 1 分钱反复跳变导致行情条每秒乱闪。
@@ -847,5 +910,73 @@ mod tests {
             1_700_000_000,
         );
         assert_eq!(sig.kind, SignalKind::Neutral);
+    }
+
+    #[test]
+    fn intraday_vwap_excludes_previous_day_bars() {
+        let mk_min = |time: &str, price: f64, volume: u64| MinuteData {
+            time: time.to_string(),
+            price,
+            open: price,
+            high: price,
+            low: price,
+            volume,
+            avg_price: price,
+            leading_price: None,
+        };
+        let bars = vec![
+            mk_min("2026-12-18 14:59", 100.0, 10_000),
+            mk_min("2026-12-18 15:00", 100.0, 10_000),
+            mk_min("2026-12-19 09:30", 10.0, 100),
+            mk_min("2026-12-19 09:31", 20.0, 300),
+        ];
+        let vwap = compute_intraday_vwap(&bars, "2026-12-19").expect("today has bars");
+        // (10*100 + 20*300) / 400 = 17.5 — yesterday's 100.0 bars must be ignored
+        assert!((vwap - 17.5).abs() < 1e-9, "got {}", vwap);
+        assert_eq!(compute_intraday_vwap(&bars, "2026-12-20"), None);
+    }
+
+    #[test]
+    fn stock_position_validated_new_enforces_bounds() {
+        for bad in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+            assert!(StockPosition::validated_new(
+                "sh600519".into(),
+                "CN".into(),
+                bad,
+                None,
+                None,
+                None,
+                "2026-12-19T10:00:00".into(),
+            )
+            .is_err());
+        }
+
+        let pos = StockPosition::validated_new(
+            "sh600519".into(),
+            "CN".into(),
+            1500.0,
+            Some(-10.0),
+            Some(50.1),
+            Some(300.1),
+            "2026-12-19T10:00:00".into(),
+        )
+        .unwrap();
+        assert_eq!(pos.quantity, None);
+        assert_eq!(pos.stop_loss_pct, None);
+        assert_eq!(pos.take_profit_pct, None);
+
+        let edge = StockPosition::validated_new(
+            "sh600519".into(),
+            "CN".into(),
+            1500.0,
+            Some(100.0),
+            Some(50.0),
+            Some(300.0),
+            "2026-12-19T10:00:00".into(),
+        )
+        .unwrap();
+        assert_eq!(edge.quantity, Some(100.0));
+        assert_eq!(edge.stop_loss_pct, Some(50.0));
+        assert_eq!(edge.take_profit_pct, Some(300.0));
     }
 }
