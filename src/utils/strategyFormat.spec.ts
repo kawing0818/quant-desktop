@@ -11,7 +11,6 @@ import {
   formatSignalAlertBanner,
   formatTickerSignal,
   formatTrendSummaryBadge,
-  getStrategyLogicDoc,
   isActionableSignal,
   isEligibleAShare,
   isStrongSignal,
@@ -119,9 +118,7 @@ describe('STRATEGY_LOGIC_DOCS', () => {
       'volume_breakout',
       'oversold_rebound',
     ]);
-    for (const id of ['ma_trend_swing', 'trend_pullback', 'volume_breakout', 'oversold_rebound'] as const) {
-      const doc = getStrategyLogicDoc(id);
-      expect(doc.id).toBe(id);
+    for (const doc of STRATEGY_LOGIC_DOCS) {
       expect(doc.summary.length).toBeGreaterThan(10);
       expect(doc.entry.length).toBeGreaterThan(10);
       expect(doc.stopLoss.length).toBeGreaterThan(5);

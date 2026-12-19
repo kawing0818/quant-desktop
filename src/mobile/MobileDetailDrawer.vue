@@ -9,7 +9,6 @@ import type {
   PeriodType,
   StockPosition,
   StockStrategyProfile,
-  StrategyTradeRecord,
   SubIndicatorType,
 } from '@/types';
 import {
@@ -22,6 +21,7 @@ import {
   marketTag,
 } from '@/utils/format';
 import {
+  bestStrategyTrades as selectBestStrategyTrades,
   calcPositionPnlPct,
   formatDetailSignalStrip,
   formatSignedPct,
@@ -504,14 +504,7 @@ function openHoveredDayMinute() {
   klineChartRef.value?.selectDailyBar(hoveredDailyBar.value?.date);
 }
 
-const bestStrategyTrades = computed<StrategyTradeRecord[]>(() => {
-  const prof = strategyProfile.value;
-  if (!prof) return [];
-  const best =
-    prof.all_strategies.find((s) => s.strategy === prof.best_strategy) ??
-    prof.all_strategies[0];
-  return best?.trades ?? [];
-});
+const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfile.value));
 </script>
 
 <template>
@@ -1220,24 +1213,6 @@ const bestStrategyTrades = computed<StrategyTradeRecord[]>(() => {
   font-size: 11px;
   line-height: 1.45;
   word-break: break-word;
-}
-.strip-pos-btn {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--color-border-1);
-  background: var(--color-surface-1);
-  color: var(--color-text-secondary);
-  font-size: 11px;
-  cursor: pointer;
-}
-.strip-pos-btn.active {
-  border-color: var(--color-warning);
-  color: var(--color-warning);
 }
 
 /* ── 图表容器（由 flex 填满剩余空间，确保分时双副图/K线副图全部清晰可见） ── */

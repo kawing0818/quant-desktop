@@ -52,45 +52,72 @@ pub fn set_setting(
 ///   的那个也一起丢掉。
 /// - 落库失败（DB 锁 / IO）：此时 OS 里已经在响应新键，而库与界面显示的都
 ///   还是旧键 —— 不回滚的话两边会分家到下次重启。
+enum HotkeySlot {
+    BossKey,
+    TickerHotkey,
+}
+
+fn update_hotkey(
+    app: &tauri::AppHandle,
+    db: &Database,
+    slot: HotkeySlot,
+    accelerator: &str,
+) -> Result<(), String> {
+    let boss_prev = db
+        .get_setting(crate::db::keys::BOSS_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let ticker_prev = db
+        .get_setting(crate::db::keys::TICKER_HOTKEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+
+    let (key, label, conflict_msg, next_boss, next_ticker) = match slot {
+        HotkeySlot::BossKey => (
+            crate::db::keys::BOSS_KEY,
+            "boss key",
+            "该快捷键已被行情条快捷键占用",
+            accelerator,
+            ticker_prev.as_str(),
+        ),
+        HotkeySlot::TickerHotkey => (
+            crate::db::keys::TICKER_HOTKEY,
+            "ticker hotkey",
+            "该快捷键已被老板键占用",
+            boss_prev.as_str(),
+            accelerator,
+        ),
+    };
+
+    if let Err(e) = crate::hotkey::sync(app, next_boss, next_ticker, conflict_msg) {
+        log::warn!("[hotkey] failed to apply {} '{}': {}", label, accelerator, e);
+        rollback_hotkeys(app, &boss_prev, &ticker_prev);
+        return Err(e);
+    }
+
+    if let Err(e) = db.set_setting(key, accelerator) {
+        log::warn!("[hotkey] failed to persist {}: {}", label, e);
+        rollback_hotkeys(app, &boss_prev, &ticker_prev);
+        return Err(e.to_string());
+    }
+
+    if accelerator.trim().is_empty() {
+        log::info!("[hotkey] {} cleared", label);
+    } else {
+        log::info!("[hotkey] {} set: {}", label, accelerator);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn set_boss_key(
     app: tauri::AppHandle,
     db: State<'_, Arc<Database>>,
     accelerator: String,
 ) -> Result<(), String> {
-    let previous = db
-        .get_setting(crate::db::keys::BOSS_KEY)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let ticker_hotkey = db
-        .get_setting(crate::db::keys::TICKER_HOTKEY)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-
-    if let Err(e) = crate::hotkey::sync(
-        &app,
-        &accelerator,
-        &ticker_hotkey,
-        "该快捷键已被行情条快捷键占用",
-    ) {
-        log::warn!("[hotkey] failed to apply boss key '{}': {}", accelerator, e);
-        rollback_hotkeys(&app, &previous, &ticker_hotkey);
-        return Err(e);
-    }
-
-    if let Err(e) = db.set_setting(crate::db::keys::BOSS_KEY, &accelerator) {
-        log::warn!("[hotkey] failed to persist boss key: {}", e);
-        rollback_hotkeys(&app, &previous, &ticker_hotkey);
-        return Err(e.to_string());
-    }
-    if accelerator.trim().is_empty() {
-        log::info!("[hotkey] boss key cleared");
-    } else {
-        log::info!("[hotkey] boss key set: {}", accelerator);
-    }
-    Ok(())
+    update_hotkey(&app, &db, HotkeySlot::BossKey, &accelerator)
 }
 
 /// 设置行情条显隐快捷键（设置页 → 行情条）。空串表示取消。
@@ -102,43 +129,7 @@ pub fn set_ticker_hotkey(
     db: State<'_, Arc<Database>>,
     accelerator: String,
 ) -> Result<(), String> {
-    let boss_key = db
-        .get_setting(crate::db::keys::BOSS_KEY)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let previous = db
-        .get_setting(crate::db::keys::TICKER_HOTKEY)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-
-    if let Err(e) = crate::hotkey::sync(
-        &app,
-        &boss_key,
-        &accelerator,
-        "该快捷键已被老板键占用",
-    ) {
-        log::warn!(
-            "[hotkey] failed to apply ticker hotkey '{}': {}",
-            accelerator,
-            e
-        );
-        rollback_hotkeys(&app, &boss_key, &previous);
-        return Err(e);
-    }
-
-    if let Err(e) = db.set_setting(crate::db::keys::TICKER_HOTKEY, &accelerator) {
-        log::warn!("[hotkey] failed to persist ticker hotkey: {}", e);
-        rollback_hotkeys(&app, &boss_key, &previous);
-        return Err(e.to_string());
-    }
-    if accelerator.trim().is_empty() {
-        log::info!("[hotkey] ticker hotkey cleared");
-    } else {
-        log::info!("[hotkey] ticker hotkey set: {}", accelerator);
-    }
-    Ok(())
+    update_hotkey(&app, &db, HotkeySlot::TickerHotkey, &accelerator)
 }
 
 /// 把 OS 侧的全部热键还原成库里记的那一组（失败路径共用）。

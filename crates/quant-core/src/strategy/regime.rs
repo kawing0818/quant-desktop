@@ -15,16 +15,6 @@ pub enum MarketRegime {
     Bearish,
 }
 
-impl MarketRegime {
-    pub fn label(self) -> &'static str {
-        match self {
-            MarketRegime::Bullish => "多头",
-            MarketRegime::Neutral => "震荡",
-            MarketRegime::Bearish => "弱势",
-        }
-    }
-}
-
 /// 根据基准指数历史日 K，逐日计算大盘环境状态映射（`YYYY-MM-DD` → `MarketRegime`）。
 ///
 /// 严格只读 `0..=i`，无未来函数。
@@ -96,7 +86,6 @@ pub struct IntradayMarketAdjustment {
     pub regime: MarketRegime,
     /// 是否触发普跌冰点逆风压制（上涨家数占比 < 25%）
     pub headwind_downgrade: bool,
-    pub breadth_ratio: Option<f64>,
 }
 
 /// 结合盘中 `MarketSummary` 涨跌家数对日线大盘环境做实时修正。
@@ -110,7 +99,6 @@ pub fn adjust_regime_intraday(
         return IntradayMarketAdjustment {
             regime: daily_regime,
             headwind_downgrade: false,
-            breadth_ratio: None,
         };
     }
     let ratio = up as f64 / total as f64;
@@ -118,13 +106,11 @@ pub fn adjust_regime_intraday(
         IntradayMarketAdjustment {
             regime: MarketRegime::Bearish,
             headwind_downgrade: true,
-            breadth_ratio: Some(ratio),
         }
     } else {
         IntradayMarketAdjustment {
             regime: daily_regime,
             headwind_downgrade: false,
-            breadth_ratio: Some(ratio),
         }
     }
 }

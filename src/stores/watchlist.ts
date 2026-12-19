@@ -43,13 +43,6 @@ export const useWatchlistStore = defineStore('watchlist', () => {
    */
   const visibleItems = computed<WatchItem[]>(() => itemsOfGroup(activeGroupId.value));
 
-  /** 行情条播报范围，按轮播位次排序。跨分组的扁平列表。 */
-  const tickerItems = computed<WatchItem[]>(() =>
-    items.value
-      .filter((it) => it.ticker_enabled)
-      .slice()
-      .sort((a, b) => a.ticker_order - b.ticker_order || a.id - b.id));
-
   /** 某只自选当前所属的全部分组。多归属下可能不止一个。 */
   function groupsOf(watchId: number): WatchGroup[] {
     return groups.value.filter((g) => g.watch_ids.includes(watchId));
@@ -84,7 +77,7 @@ export const useWatchlistStore = defineStore('watchlist', () => {
    *
    * 不做乐观更新 —— 分组归属、组内顺序、残留孤儿处理这类语义都在后端，
    * 本地推测一份状态很容易与库里不一致；自选表本身很小，重拉的代价是一次
-   * 本地 SQLite 读。唯一例外是 `setTickerEnabled`（见下），它需要拨开关的手感。
+   * 本地 SQLite 读。
    */
   async function mutate(action: () => Promise<unknown>, failureMessage: string) {
     error.value = null;
@@ -205,65 +198,13 @@ export const useWatchlistStore = defineStore('watchlist', () => {
     return mutate(() => invoke('reorder_watch_groups', { ids }), '调整分组顺序失败');
   }
 
-  /**
-   * 切换某个自选的行情条播报开关。
-   *
-   * 这个是**乐观更新**：先改本地再发 IPC，避免拨动开关时有可见延迟；失败则从
-   * 数据库重新同步（而非回滚到旧值）—— 用户快速连点（关→开）时，先发的请求后
-   * 失败会用旧值覆盖后发的意图，且没有任何环节会再校正。
-   *
-   * 不复用 `error` 字段 —— 该字段会让整张表被错误态替换，单次开关失败不值得
-   * 清空表格，因此只重新同步 + 记日志。
-   */
-  async function setTickerEnabled(id: number, enabled: boolean) {
-    const item = items.value.find((i) => i.id === id);
-    if (!item) return;
-    item.ticker_enabled = enabled;
-    try {
-      await invoke('set_watch_ticker_enabled', { id, enabled });
-      useSyncStore().scheduleAutoPush();
-    } catch (e) {
-      await fetchWatchlist();
-      error.value = null;
-      console.error('[watchlist] setTickerEnabled failed:', e);
-    }
-  }
-
-  /** 批量开关播报（设置页按分组全选/全不选）。 */
-  async function setTickerEnabledBulk(ids: number[], enabled: boolean) {
-    if (ids.length === 0) return;
-    error.value = null;
-    try {
-      await invoke('set_ticker_enabled_bulk', { ids, enabled });
-      await fetchWatchlist();
-      useSyncStore().scheduleAutoPush();
-    } catch (e) {
-      error.value = `批量设置播报失败: ${e}`;
-      console.error('[watchlist] setTickerEnabledBulk failed:', e);
-    }
-  }
-
-  /** 重排行情条轮播顺序。传入「全部」视图下播报范围列表的顺序。 */
-  async function reorderTicker(ids: number[]) {
-    error.value = null;
-    try {
-      await invoke('reorder_ticker', { ids });
-      await fetchWatchlist();
-      useSyncStore().scheduleAutoPush();
-    } catch (e) {
-      error.value = `调整播报顺序失败: ${e}`;
-      console.error('[watchlist] reorderTicker failed:', e);
-    }
-  }
-
   return {
     items, groups, defaultGroupId, activeGroupId, loading, error,
-    itemsById, activeGroup, visibleItems, tickerItems,
+    itemsById, activeGroup, visibleItems,
     itemsOfGroup, groupsOf, groupName,
     fetchWatchlist,
     addStock, removeStock, removeFromActiveGroup, setWatchGroups,
     moveTop, moveUp, moveDown, reorderGroupMembers,
     addGroup, renameGroup, deleteGroup, reorderGroups,
-    setTickerEnabled, setTickerEnabledBulk, reorderTicker,
   };
 });

@@ -59,8 +59,6 @@ impl StrategyId {
 pub struct EntryEvaluation {
     /// 是否完全满足买点条件
     pub triggered: bool,
-    /// 未完全触发时，是否进入「临近买点」观察区
-    pub near_trigger: bool,
     /// 条件达成度评分 `[0, 100]`
     pub score: u8,
     /// 建议止损价（严格 < 当前价）
@@ -98,7 +96,6 @@ impl ExitReason {
 #[derive(Debug, Clone)]
 pub struct OpenTradeState {
     pub entry_index: usize,
-    pub entry_date: String,
     pub entry_price: f64,
     pub stop_loss: f64,
     pub target_price: f64,
@@ -255,7 +252,6 @@ fn eval_ma_trend_swing(
 
     Some(EntryEvaluation {
         triggered,
-        near_trigger,
         score,
         stop_loss,
         target_price,
@@ -355,7 +351,6 @@ fn eval_trend_pullback(
 
     Some(EntryEvaluation {
         triggered,
-        near_trigger,
         score,
         stop_loss,
         target_price,
@@ -445,7 +440,6 @@ fn eval_volume_breakout(
 
     Some(EntryEvaluation {
         triggered,
-        near_trigger,
         score,
         stop_loss,
         target_price,
@@ -541,7 +535,6 @@ fn eval_oversold_rebound(
 
     Some(EntryEvaluation {
         triggered,
-        near_trigger,
         score,
         stop_loss,
         target_price,

@@ -41,8 +41,6 @@ pub mod keys {
     /// 点击行情条是否唤醒主窗口。默认开；关闭后点击只是纯展示，不叫出主界面。
     pub const TICKER_CLICK_WAKES: &str = "ticker_click_wakes";
     pub const TICKER_ITEMS_PER_PAGE: &str = "ticker_items_per_page";
-    /// 行情条轮播间隔（秒）：每批行情停留多久后切到下一批。默认 3。
-    pub const TICKER_ROTATE_SECONDS: &str = "ticker_rotate_seconds";
     /// 行情条迷你分时线开关：off / on（历史 price / limit / both 前端按「开」处理）。
     pub const TICKER_CHART_MODE: &str = "ticker_chart_mode";
     /// 行情条迷你分时线的画法：axis（带 x 轴线与刻度）/ plain（只有虚线与曲线）。
@@ -149,7 +147,6 @@ impl Database {
         let db = Self { conn: Mutex::new(conn) };
         db.migrate()?;
         db.migrate_watchlist_codes()?;
-        db.migrate_ticker_enabled()?;
         db.migrate_watch_groups()?;
         db.init_defaults()?;
         Ok(db)
@@ -205,8 +202,6 @@ impl Database {
                 market      TEXT NOT NULL DEFAULT 'CN',
                 name        TEXT NOT NULL,
                 added_at    TEXT NOT NULL,
-                ticker_enabled INTEGER NOT NULL DEFAULT 1,
-                ticker_order INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(code, market)
             );
             CREATE TABLE IF NOT EXISTS watch_groups (
@@ -275,34 +270,24 @@ impl Database {
         Ok(())
     }
 
-    /// 幂等迁移:给 watchlist 补 `ticker_order` 列，保证「至少有一个分组」，
-    /// 并把老库的全局自选顺序一次性搬进默认分组的关联表。
+    /// 幂等迁移:保证「至少有一个分组」，并把老库的全局自选顺序一次性搬进默认分组的关联表。
     ///
     /// 多归属模型:`watchlist` 是全局股票池,`watch_group_members` 是 (分组, 股票)
     /// 多对多关联,组内顺序存在关联表的 `sort_order` 上。同一只股票可以在多个分组
     /// 里各占一个不同位置 —— 这正是它不能沿用 watchlist 单一 sort_order 的原因。
     ///
-    /// 幂等性来自四点:
+    /// 幂等性来自三点:
     /// - `CREATE TABLE IF NOT EXISTS` 对已有库是空操作(在 `migrate` 里);
-    /// - `ALTER TABLE` 先用 PRAGMA 探测列,避免 "duplicate column name";
     /// - 默认分组只在「表里一条都没有」时插入,不会每次启动追加一个「自选股」;
     /// - 关联表的灌入由 `groups_migrated` 设置键守住,只跑一次。
     ///   用设置键而不是「关联表为空」判断:用户完全可能合法地把所有股票移出所有分组
     ///   (此时池表仍有行)，按空表判断会导致下次启动被原样灌回。
     ///
-    /// 老用户的观感:全部自选落进「自选股」且顺序不变;`ticker_order` 从遗留的
-    /// `sort_order` 回填，所以行情条播报顺序也不会变。
+    /// 老用户的观感:全部自选落进「自选股」且顺序不变。
     fn migrate_watch_groups(&self) -> SqliteResult<()> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
 
-        if !Self::column_exists(&conn, "watchlist", "ticker_order")? {
-            conn.execute(
-                "ALTER TABLE watchlist ADD COLUMN ticker_order INTEGER NOT NULL DEFAULT 0",
-                [],
-            )?;
-            log::info!("Migration: added watchlist.ticker_order");
-        }
-        // 老库(≤1.5.x)才有这一列;新装库没有，下面的回填要跳过。
+        // 老库(≤1.5.x)才有这一列;新装库没有，下面的排序要跳过。
         let has_legacy_sort = Self::column_exists(&conn, "watchlist", "sort_order")?;
 
         let group_count: i64 =
@@ -348,11 +333,6 @@ impl Database {
                  VALUES (?1, ?2, ?3)",
                 params![default_gid, wid, seq as i32],
             )?;
-        }
-        // 遗留全局顺序 → 行情条播报顺序。不回填的话所有行都是默认 0，
-        // 老用户(尤其是调整过自选顺序的)会发现行情条轮播次序被打乱。
-        if has_legacy_sort {
-            tx.execute("UPDATE watchlist SET ticker_order = sort_order", [])?;
         }
         Self::set_setting_conn(&conn, keys::GROUPS_MIGRATED, "1")?;
         tx.commit()?;
@@ -415,28 +395,6 @@ impl Database {
         Ok(())
     }
 
-    /// 幂等迁移：为历史库补上 `ticker_enabled` 列。
-    ///
-    /// `CREATE TABLE IF NOT EXISTS` 对已存在的表不会加列，所以老库需要单独
-    /// `ALTER TABLE`。SQLite 不支持 `ADD COLUMN IF NOT EXISTS`，重复执行会报
-    /// "duplicate column name: ticker_enabled"，因此先用 PRAGMA 探测。
-    ///
-    /// 两点依赖的 SQLite 语义：
-    /// - `ADD COLUMN` 是纯元数据操作，不重写表、不复制数据，任意规模均是 O(1)；
-    ///   已有行读出时返回默认值，故历史自选全部默认开启。
-    /// - `NOT NULL` 在 `ADD COLUMN` 上合法，前提是带非 NULL 默认值。
-    fn migrate_ticker_enabled(&self) -> SqliteResult<()> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        if !Self::column_exists(&conn, "watchlist", "ticker_enabled")? {
-            conn.execute(
-                "ALTER TABLE watchlist ADD COLUMN ticker_enabled INTEGER NOT NULL DEFAULT 1",
-                [],
-            )?;
-            log::info!("Migration: added watchlist.ticker_enabled");
-        }
-        Ok(())
-    }
-
     /// 首启写入的默认设置。
     ///
     /// key 一律取自 `keys` —— 字符串字面量拼错时 `get_setting` 返回 `None`，
@@ -468,9 +426,6 @@ impl Database {
         (keys::TICKER_PLATE_OPACITY, "60"),
         (keys::TICKER_CLICK_WAKES, "1"),
         (keys::TICKER_ITEMS_PER_PAGE, "2"),
-        // 轮播间隔（秒）。默认 3s 是行情条一直以来的节奏；前端 clamp 到 1–60，
-        // 超出范围按边界处理。
-        (keys::TICKER_ROTATE_SECONDS, "3"),
         // 行情条迷你分时线开关：默认 off（关）—— 新装先保持紧凑的一行三段，
         // 需要时在设置页打开。历史版本存过 price / limit / both，前端按开处理，
         // 不迁移数据。
@@ -529,7 +484,7 @@ impl Database {
     pub fn get_watchlist(&self) -> SqliteResult<Vec<WatchItem>> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
-            "SELECT id, code, market, name, added_at, ticker_enabled, ticker_order
+            "SELECT id, code, market, name, added_at
              FROM watchlist ORDER BY id ASC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -539,8 +494,6 @@ impl Database {
                 market: row.get(2)?,
                 name: row.get(3)?,
                 added_at: row.get(4)?,
-                ticker_enabled: row.get(5)?,
-                ticker_order: row.get(6)?,
             })
         })?;
         rows.collect()
@@ -580,15 +533,6 @@ impl Database {
             groups,
             default_group_id,
         })
-    }
-
-    /// 下一个可用的行情条播报位次(追加到队尾)。
-    fn next_ticker_order(conn: &Connection) -> SqliteResult<i32> {
-        conn.query_row(
-            "SELECT COALESCE(MAX(ticker_order), -1) + 1 FROM watchlist",
-            [],
-            |row| row.get(0),
-        )
     }
 
     /// 全部现存分组 id。用来挡住「往不存在的分组里加股票」。
@@ -642,10 +586,10 @@ impl Database {
         let tx = conn.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO watchlist
-                (code, market, name, added_at, ticker_enabled, ticker_order)
-             VALUES (?1, ?2, ?3, ?4, 1, ?5)
+                (code, market, name, added_at)
+             VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(code, market) DO NOTHING",
-            params![code, market, name, now, Self::next_ticker_order(&conn)?],
+            params![code, market, name, now],
         )?;
         let watch_id: i64 = tx.query_row(
             "SELECT id FROM watchlist WHERE code = ?1 AND market = ?2",
@@ -762,69 +706,6 @@ impl Database {
                 "INSERT OR IGNORE INTO watch_group_members (group_id, watch_id, sort_order)
                  VALUES (?1, ?2, ?3)",
                 params![gid, watch_id, next_sort],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    // ── Ticker (行情条播报范围) ──
-    //
-    // 播报范围是**扁平列表**，与分组正交:一只股票在几个分组里都只占一个播报位。
-    // 所以 `ticker_order` 挂在池表上，而不是关联表。
-
-    /// 切换单只自选的行情条播报开关。
-    /// 开启时把它排到播报队列末尾 —— 默认落 0 会插到队首,与「刚加进来的排最后」
-    /// 的直觉相反,也会把用户已有的播报顺序顶开。
-    pub fn set_watch_ticker_enabled(&self, id: i64, enabled: bool) -> SqliteResult<()> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        if enabled {
-            conn.execute(
-                "UPDATE watchlist SET ticker_enabled = 1, ticker_order = ?1 WHERE id = ?2",
-                params![Self::next_ticker_order(&conn)?, id],
-            )?;
-        } else {
-            conn.execute(
-                "UPDATE watchlist SET ticker_enabled = 0 WHERE id = ?1",
-                params![id],
-            )?;
-        }
-        Ok(())
-    }
-
-    /// 批量开关播报(设置页按分组整体勾选/取消)。开启时按传入顺序追加到队尾。
-    pub fn set_ticker_enabled_bulk(&self, ids: &[i64], enabled: bool) -> SqliteResult<()> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let tx = conn.unchecked_transaction()?;
-        if enabled {
-            let mut order = Self::next_ticker_order(&conn)?;
-            for id in ids {
-                tx.execute(
-                    "UPDATE watchlist SET ticker_enabled = 1, ticker_order = ?1 WHERE id = ?2",
-                    params![order, id],
-                )?;
-                order += 1;
-            }
-        } else {
-            for id in ids {
-                tx.execute(
-                    "UPDATE watchlist SET ticker_enabled = 0 WHERE id = ?1",
-                    params![id],
-                )?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    /// 重排行情条播报顺序。传入的是设置页里播报范围列表的顺序。
-    pub fn reorder_ticker(&self, ids: &[i64]) -> SqliteResult<()> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let tx = conn.unchecked_transaction()?;
-        for (i, id) in ids.iter().enumerate() {
-            tx.execute(
-                "UPDATE watchlist SET ticker_order = ?1 WHERE id = ?2",
-                params![i as i32, id],
             )?;
         }
         tx.commit()?;
@@ -1236,24 +1117,6 @@ impl Database {
         rows.collect()
     }
 
-    pub fn get_daily_kline_latest_date(
-        &self,
-        code: &str,
-        market: &str,
-    ) -> SqliteResult<Option<String>> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare(
-            "SELECT MAX(date) FROM daily_kline_cache WHERE code = ?1 AND market = ?2",
-        )?;
-        let mut rows = stmt.query_map(params![code, market], |row| {
-            row.get::<_, Option<String>>(0)
-        })?;
-        match rows.next() {
-            Some(Ok(v)) => Ok(v),
-            _ => Ok(None),
-        }
-    }
-
     // ── Strategy Profiles (1 年回测画像持久化) ──
 
     pub fn upsert_strategy_profile(
@@ -1311,31 +1174,6 @@ impl Database {
         Ok(profiles)
     }
 
-    pub fn get_strategy_profile(
-        &self,
-        code: &str,
-        market: &str,
-    ) -> SqliteResult<Option<quant_core::strategy::StockStrategyProfile>> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare(
-            "SELECT payload_json FROM strategy_profiles WHERE code = ?1 AND market = ?2",
-        )?;
-        let mut rows = stmt.query_map(params![code, market], |row| row.get::<_, String>(0))?;
-        match rows.next() {
-            Some(Ok(json)) => Ok(serde_json::from_str(&json).ok()),
-            _ => Ok(None),
-        }
-    }
-
-    pub fn delete_strategy_profile(&self, code: &str, market: &str) -> SqliteResult<()> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        conn.execute(
-            "DELETE FROM strategy_profiles WHERE code = ?1 AND market = ?2",
-            params![code, market],
-        )?;
-        Ok(())
-    }
-
     // ── Positions (可选持仓成本与自定义止盈止损) ──
 
     pub fn upsert_position(
@@ -1378,33 +1216,6 @@ impl Database {
             })
         })?;
         rows.collect()
-    }
-
-    pub fn get_position(
-        &self,
-        code: &str,
-        market: &str,
-    ) -> SqliteResult<Option<quant_core::strategy::StockPosition>> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare(
-            "SELECT code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, updated_at
-             FROM positions WHERE code = ?1 AND market = ?2",
-        )?;
-        let mut rows = stmt.query_map(params![code, market], |row| {
-            Ok(quant_core::strategy::StockPosition {
-                code: row.get(0)?,
-                market: row.get(1)?,
-                cost_price: row.get(2)?,
-                quantity: row.get(3)?,
-                stop_loss_pct: row.get(4)?,
-                take_profit_pct: row.get(5)?,
-                updated_at: row.get(6)?,
-            })
-        })?;
-        match rows.next() {
-            Some(Ok(v)) => Ok(Some(v)),
-            _ => Ok(None),
-        }
     }
 
     pub fn delete_position(&self, code: &str, market: &str) -> SqliteResult<()> {
@@ -1499,7 +1310,7 @@ mod tests {
     // ── 迁移 ──
 
     #[test]
-    fn fresh_db_add_watch_defaults_ticker_enabled() {
+    fn fresh_db_add_watch_joins_default_group() {
         let dir = temp_app_dir("fresh");
         let db = Database::open(dir.clone()).unwrap();
         let gid = db.get_watchlist_snapshot().unwrap().default_group_id;
@@ -1507,10 +1318,6 @@ mod tests {
 
         let items = db.get_watchlist().unwrap();
         assert_eq!(items.len(), 1);
-        assert!(
-            items[0].ticker_enabled,
-            "全新安装下新增自选应默认开启行情条播报"
-        );
         assert_eq!(
             group_names_of(&db, items[0].id),
             vec![DEFAULT_GROUP_NAME.to_string()],
@@ -1542,35 +1349,38 @@ mod tests {
             vec![pingan, maotai],
             "组内顺序应沿用历史的全局 sort_order"
         );
-        assert!(snap.items.iter().all(|i| i.ticker_enabled));
 
         drop(db);
         std::fs::remove_dir_all(&dir).expect("临时测试目录应可清理");
     }
 
     #[test]
-    fn legacy_db_seeds_ticker_order_from_sort_order() {
-        let dir = temp_app_dir("ticker-order");
-        seed_legacy_db(&dir);
+    fn legacy_db_with_ticker_columns_remains_readable_and_writable() {
+        let dir = temp_app_dir("legacy-ticker-cols");
+        {
+            let conn = Connection::open(dir.join("quant-desktop.db")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE watchlist (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    code        TEXT NOT NULL,
+                    market      TEXT NOT NULL DEFAULT 'CN',
+                    name        TEXT NOT NULL,
+                    added_at    TEXT NOT NULL,
+                    ticker_enabled INTEGER NOT NULL DEFAULT 1,
+                    ticker_order INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(code, market)
+                );
+                INSERT INTO watchlist (code, market, name, added_at, ticker_enabled, ticker_order)
+                VALUES ('sh600519', 'CN', '贵州茅台', '2026-01-01T00:00:00', 0, 7);",
+            )
+            .unwrap();
+        }
 
         let db = Database::open(dir.clone()).unwrap();
-        let pingan = db
-            .get_watchlist()
-            .unwrap()
-            .into_iter()
-            .find(|w| w.code == "sz000001")
-            .unwrap();
-        let maotai = db
-            .get_watchlist()
-            .unwrap()
-            .into_iter()
-            .find(|w| w.code == "sh600519")
-            .unwrap();
-        assert_eq!(pingan.ticker_order, 0);
-        assert_eq!(
-            maotai.ticker_order, 1,
-            "行情条播报顺序应从遗留的全局 sort_order 回填，否则老用户轮播次序会被打乱"
-        );
+        let gid = db.get_watchlist_snapshot().unwrap().default_group_id;
+        db.add_watch("sz000001", "CN", "平安银行", &[gid]).unwrap();
+        let codes: Vec<String> = db.get_watchlist().unwrap().into_iter().map(|i| i.code).collect();
+        assert_eq!(codes, vec!["sh600519", "sz000001"]);
 
         drop(db);
         std::fs::remove_dir_all(&dir).expect("临时测试目录应可清理");
@@ -1617,111 +1427,6 @@ mod tests {
         assert!(snap.items.is_empty(), "重启不应把已清空的自选灌回来");
         assert!(snap.groups[0].watch_ids.is_empty());
         assert_eq!(snap.groups[0].id, gid);
-
-        drop(db);
-        std::fs::remove_dir_all(&dir).expect("临时测试目录应可清理");
-    }
-
-    // ── 行情条播报开关 ──
-
-    #[test]
-    fn set_ticker_enabled_persists_across_reopen() {
-        let dir = temp_app_dir("set");
-        let id = {
-            let db = Database::open(dir.clone()).unwrap();
-            let gid = db.get_watchlist_snapshot().unwrap().default_group_id;
-            db.add_watch("sh600519", "CN", "贵州茅台", &[gid]).unwrap();
-            let id = watch_id_of(&db, "sh600519");
-            db.set_watch_ticker_enabled(id, false).unwrap();
-            assert!(!db.get_watchlist().unwrap()[0].ticker_enabled);
-            id
-        };
-
-        // 重开确认关闭状态已落盘
-        let db = Database::open(dir.clone()).unwrap();
-        let items = db.get_watchlist().unwrap();
-        assert_eq!(items[0].id, id);
-        assert!(
-            !items[0].ticker_enabled,
-            "关闭状态应持久化，不应被迁移重置为开启"
-        );
-
-        // 重新开启，覆盖 `params![enabled, id]` 的另一个方向
-        db.set_watch_ticker_enabled(id, true).unwrap();
-        assert!(db.get_watchlist().unwrap()[0].ticker_enabled);
-        drop(db);
-
-        // 再次重开确认重新开启后的 true 也已落盘
-        let db = Database::open(dir.clone()).unwrap();
-        let items = db.get_watchlist().unwrap();
-        assert_eq!(items[0].id, id);
-        assert!(items[0].ticker_enabled, "重新开启后的状态应持久化");
-
-        drop(db);
-        std::fs::remove_dir_all(&dir).expect("临时测试目录应可清理");
-    }
-
-    #[test]
-    fn enabling_ticker_appends_to_queue_tail() {
-        let dir = temp_app_dir("tail");
-        let db = Database::open(dir.clone()).unwrap();
-        let gid = db.get_watchlist_snapshot().unwrap().default_group_id;
-        for (code, name) in [("sh600519", "贵州茅台"), ("sz000001", "平安银行")] {
-            db.add_watch(code, "CN", name, &[gid]).unwrap();
-        }
-        let first = watch_id_of(&db, "sh600519");
-        let second = watch_id_of(&db, "sz000001");
-
-        db.set_watch_ticker_enabled(first, false).unwrap();
-        db.set_watch_ticker_enabled(first, true).unwrap();
-
-        let first_order = db
-            .get_watchlist()
-            .unwrap()
-            .into_iter()
-            .find(|w| w.id == first)
-            .unwrap()
-            .ticker_order;
-        let second_order = db
-            .get_watchlist()
-            .unwrap()
-            .into_iter()
-            .find(|w| w.id == second)
-            .unwrap()
-            .ticker_order;
-        assert!(
-            first_order > second_order,
-            "重新开启播报应排到队尾（{} 应大于 {}），而不是插回队首",
-            first_order,
-            second_order
-        );
-
-        drop(db);
-        std::fs::remove_dir_all(&dir).expect("临时测试目录应可清理");
-    }
-
-    #[test]
-    fn bulk_ticker_enable_assigns_sequential_order() {
-        let dir = temp_app_dir("bulk");
-        let db = Database::open(dir.clone()).unwrap();
-        let gid = db.get_watchlist_snapshot().unwrap().default_group_id;
-        for code in ["sh600519", "sz000001", "sz300750"] {
-            db.add_watch(code, "CN", code, &[gid]).unwrap();
-        }
-        let ids = vec![
-            watch_id_of(&db, "sz300750"),
-            watch_id_of(&db, "sh600519"),
-            watch_id_of(&db, "sz000001"),
-        ];
-        db.set_ticker_enabled_bulk(&ids, false).unwrap();
-        db.set_ticker_enabled_bulk(&ids, true).unwrap();
-
-        let items = db.get_watchlist().unwrap();
-        let order = |code: &str| items.iter().find(|w| w.code == code).unwrap().ticker_order;
-        assert!(
-            order("sz300750") < order("sh600519") && order("sh600519") < order("sz000001"),
-            "批量开启应按传入顺序依次追加"
-        );
 
         drop(db);
         std::fs::remove_dir_all(&dir).expect("临时测试目录应可清理");
@@ -2162,56 +1867,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).expect("临时测试目录应可清理");
     }
 
-    // ── 行情条播报范围的批量与重排 ──
-
-    #[test]
-    fn bulk_disable_clears_the_flag_without_reordering() {
-        let dir = temp_app_dir("bulk-off");
-        let db = Database::open(dir.clone()).unwrap();
-        let gid = db.get_watchlist_snapshot().unwrap().default_group_id;
-        for code in ["sh600519", "sz000001", "sz300750"] {
-            db.add_watch(code, "CN", code, &[gid]).unwrap();
-        }
-        let items_before = db.get_watchlist().unwrap();
-        let ids: Vec<i64> = items_before.iter().map(|i| i.id).collect();
-
-        db.set_ticker_enabled_bulk(&ids, false).unwrap();
-        let after = db.get_watchlist().unwrap();
-        assert!(after.iter().all(|i| !i.ticker_enabled), "全部应关闭播报");
-        // 关闭不写 ticker_order —— 重新开启时会按新顺序追加到队尾，
-        // 关闭动作去动它只会让"关一次再开一次"就换一遍顺序
-        for before in &items_before {
-            let now = after.iter().find(|i| i.id == before.id).unwrap();
-            assert_eq!(now.ticker_order, before.ticker_order);
-        }
-
-        drop(db);
-        std::fs::remove_dir_all(&dir).expect("临时测试目录应可清理");
-    }
-
-    #[test]
-    fn reorder_ticker_writes_sequential_positions() {
-        let dir = temp_app_dir("reorder-ticker");
-        let db = Database::open(dir.clone()).unwrap();
-        let gid = db.get_watchlist_snapshot().unwrap().default_group_id;
-        for code in ["a", "b", "c"] {
-            db.add_watch(code, "CN", code, &[gid]).unwrap();
-        }
-        let (a, b, c) = (
-            watch_id_of(&db, "a"),
-            watch_id_of(&db, "b"),
-            watch_id_of(&db, "c"),
-        );
-
-        db.reorder_ticker(&[c, a, b]).unwrap();
-        let items = db.get_watchlist().unwrap();
-        let order = |id: i64| items.iter().find(|i| i.id == id).unwrap().ticker_order;
-        assert_eq!((order(c), order(a), order(b)), (0, 1, 2));
-
-        drop(db);
-        std::fs::remove_dir_all(&dir).expect("临时测试目录应可清理");
-    }
-
     #[test]
     fn remove_watch_clears_all_memberships() {        let dir = temp_app_dir("purge");
         let db = Database::open(dir.clone()).unwrap();
@@ -2278,7 +1933,6 @@ mod tests {
                 "ticker_plate_opacity",
                 "ticker_click_wakes",
                 "ticker_items_per_page",
-                "ticker_rotate_seconds",
                 "ticker_chart_mode",
                 "ticker_chart_style",
                 "ticker_keep_in_screen",
@@ -2386,7 +2040,6 @@ mod tests {
         for key in [
             keys::SECTOR_TOP_N,
             keys::TICKER_ITEMS_PER_PAGE,
-            keys::TICKER_ROTATE_SECONDS,
             keys::TICKER_PLATE_OPACITY,
             keys::TICKER_NEARBY_MA_THRESHOLD,
         ] {
@@ -2412,18 +2065,6 @@ mod tests {
             .map(|(_, v)| *v)
             .expect("ticker_chart_mode 应在默认值表里");
         assert_eq!(v, "off", "迷你分时线默认关");
-    }
-
-    /// 轮播间隔默认 3 秒。这个默认值同时也是老版本的行为：改成别的值等于
-    /// 悄悄改掉现有用户看到的轮播节奏。
-    #[test]
-    fn ticker_rotate_seconds_defaults_to_three() {
-        let v = Database::DEFAULT_SETTINGS
-            .iter()
-            .find(|(k, _)| *k == keys::TICKER_ROTATE_SECONDS)
-            .map(|(_, v)| *v)
-            .expect("ticker_rotate_seconds 应在默认值表里");
-        assert_eq!(v, "3", "行情条默认每 3 秒换一批");
     }
 
     /// 排序默认是分组原顺序。写成别的模式等于悄悄改掉现有用户看到的列表。
@@ -2501,10 +2142,6 @@ mod tests {
         let loaded_bars = db.get_daily_klines("sh600519", "CN").unwrap();
         assert_eq!(loaded_bars.len(), 2);
         assert_eq!(loaded_bars[1].date, "2026-01-03");
-        assert_eq!(
-            db.get_daily_kline_latest_date("sh600519", "CN").unwrap().as_deref(),
-            Some("2026-01-03")
-        );
 
         // positions
         let pos = quant_core::strategy::StockPosition {
@@ -2517,11 +2154,11 @@ mod tests {
             updated_at: "2026-01-03T10:00:00".to_string(),
         };
         db.upsert_position(&pos).unwrap();
-        let got_pos = db.get_position("sh600519", "CN").unwrap().unwrap();
-        assert!((got_pos.cost_price - 1450.5).abs() < 1e-6);
-        assert_eq!(db.get_all_positions().unwrap().len(), 1);
+        let all_pos = db.get_all_positions().unwrap();
+        assert_eq!(all_pos.len(), 1);
+        assert!((all_pos[0].cost_price - 1450.5).abs() < 1e-6);
         db.delete_position("sh600519", "CN").unwrap();
-        assert!(db.get_position("sh600519", "CN").unwrap().is_none());
+        assert!(db.get_all_positions().unwrap().is_empty());
 
         // strategy_profiles
         let profile = quant_core::strategy::evaluate_stock_profile(
@@ -2533,7 +2170,9 @@ mod tests {
             "2026-01-03T15:05:00".to_string(),
         );
         db.upsert_strategy_profile(&profile).unwrap();
-        let loaded_profile = db.get_strategy_profile("sh600519", "CN").unwrap().unwrap();
+        let all_profiles = db.get_all_strategy_profiles().unwrap();
+        assert_eq!(all_profiles.len(), 1);
+        let loaded_profile = &all_profiles[0];
         assert_eq!(loaded_profile.code, "sh600519");
         assert_eq!(
             loaded_profile.all_strategies.len(),

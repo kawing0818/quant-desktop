@@ -49,13 +49,6 @@ impl SignalKind {
         )
     }
 
-    pub fn is_strong(self) -> bool {
-        matches!(
-            self,
-            SignalKind::Buy | SignalKind::Sell | SignalKind::StopLoss
-        )
-    }
-
     /// 排序权重（数值越大越优先）：止损 > 买点 > 卖点 > 临近买点 > 持仓 > 观望。
     pub fn sort_rank(self) -> u8 {
         match self {
@@ -333,7 +326,6 @@ pub fn evaluate_live_signal_raw(
             // 构造虚拟持仓状态检查技术卖点（如放量滞涨、破 MA20）
             let virtual_state = OpenTradeState {
                 entry_index: last.saturating_sub(2),
-                entry_date: pos.updated_at.clone(),
                 entry_price: pos.cost_price,
                 stop_loss: stop_price,
                 target_price,
@@ -415,7 +407,6 @@ pub fn evaluate_live_signal_raw(
         let entry_idx = last.saturating_sub(open.holding_days.max(1));
         let state = OpenTradeState {
             entry_index: entry_idx,
-            entry_date: open.entry_date.clone(),
             entry_price: open.entry_price,
             stop_loss: open.stop_loss,
             target_price: open.target_price,

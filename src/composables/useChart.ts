@@ -1218,12 +1218,8 @@ export function useChart(options: {
     disposeChartCore();
   }
 
-  // 组件卸载时 useChartCore 只销毁图表实例，这里补上自己起的 ResizeObserver 与双击监听
-  onUnmounted(() => {
-    detachDailySelectListeners();
-    paneResizeObserver?.disconnect();
-    paneResizeObserver = null;
-  });
+  // 组件卸载时彻底释放定时器、在途请求、监听与图表实例（与 useMinuteChart 一致）
+  onUnmounted(() => disposeChart());
 
   // ---- 主题/副图监听 ----
 

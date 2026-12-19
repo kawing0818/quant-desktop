@@ -315,6 +315,111 @@ describe('useChart 切股丢弃旧请求', () => {
     }
   });
 
+  it('组件卸载时自动停止 get_kline 刷新定时器并中止在途请求', async () => {
+    vi.useFakeTimers();
+    try {
+      invokeMock.mockImplementation(async (cmd: string, args?: any) => {
+        if (cmd !== 'get_kline') return undefined;
+        if (args?.count === 10) return [];
+        return A_MAIN;
+      });
+
+      const code = ref('sh600000');
+      const market = ref('cn');
+      const name = ref('A');
+      const chartRef = ref<HTMLElement | null>(document.createElement('div'));
+      let api!: ReturnType<typeof useChart>;
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const app = createApp({
+        setup() {
+          api = useChart({
+            chartRef,
+            code,
+            market,
+            name,
+            subIndicator: ref<SubIndicatorType>('VOL'),
+            mainOverlay: ref<MainOverlayType>('MA'),
+          });
+          return () => null;
+        },
+      });
+      app.mount(host);
+      teardown = () => {
+        host.remove();
+      };
+
+      await api.initChart('daily');
+      await api.loadData('daily'); // 启动 30s 刷新定时器
+
+      // 不手动调用 api.disposeChart()，直接卸载组件验证 onUnmounted 清理
+      app.unmount();
+      host.remove();
+      teardown = null;
+
+      vi.mocked(invokeMock).mockClear();
+      await vi.advanceTimersByTimeAsync(65_000);
+
+      expect(invokeMock.mock.calls.filter(([cmd]) => cmd === 'get_kline')).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('卸载后在途 loadData 返回时不再启动刷新定时器', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveKline!: (bars: unknown[]) => void;
+      const pendingKline = new Promise<unknown[]>((resolve) => {
+        resolveKline = resolve;
+      });
+      invokeMock.mockImplementation(async (cmd: string, args?: any) => {
+        if (cmd !== 'get_kline') return undefined;
+        if (args?.count === 10) return [];
+        return pendingKline;
+      });
+
+      const code = ref('sh600000');
+      const market = ref('cn');
+      const name = ref('A');
+      const chartRef = ref<HTMLElement | null>(document.createElement('div'));
+      let api!: ReturnType<typeof useChart>;
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const app = createApp({
+        setup() {
+          api = useChart({
+            chartRef,
+            code,
+            market,
+            name,
+            subIndicator: ref<SubIndicatorType>('VOL'),
+            mainOverlay: ref<MainOverlayType>('MA'),
+          });
+          return () => null;
+        },
+      });
+      app.mount(host);
+
+      await api.initChart('daily');
+      const loadPromise = api.loadData('daily');
+
+      // 请求仍在途时卸载组件，应中止 abortController
+      app.unmount();
+      host.remove();
+
+      resolveKline(A_MAIN);
+      await loadPromise;
+
+      vi.mocked(invokeMock).mockClear();
+      await vi.advanceTimersByTimeAsync(65_000);
+
+      expect(invokeMock.mock.calls.filter(([cmd]) => cmd === 'get_kline')).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('K 线主图默认叠加 MA5/10/20/30/60/120 均线', async () => {
     const { api } = mountChart();
     await api.initChart('daily');

@@ -1,6 +1,5 @@
 import type {
   LiveSignal,
-  MinuteData,
   StockPosition,
   StockStrategyProfile,
   StrategyOverviewResponse,
@@ -52,7 +51,6 @@ export interface MobileTickerSettings {
   ticker_signal_mode?: TickerSignalMode;
   ticker_signal_alert_mode?: TickerSignalAlertMode;
   ticker_items_per_page: number;
-  ticker_rotate_seconds: number;
   sector_top_n?: number;
   minute_show_nearby_ma?: boolean;
   minute_show_compare_avg5?: boolean;
@@ -96,16 +94,6 @@ export interface AuthLoginResponse {
 export interface AuthRefreshResponse {
   access_token: string;
   refresh_token: string;
-}
-
-export interface HistMinuteResponse {
-  code: string;
-  market: string;
-  date: string;
-  prev_close: number | null;
-  interval_minutes: number;
-  source: string;
-  bars: MinuteData[];
 }
 
 export interface MobileStrategyBundle {

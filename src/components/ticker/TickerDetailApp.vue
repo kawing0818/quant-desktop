@@ -39,7 +39,6 @@ import {
   getQuotePrecision,
 } from '@/utils/format';
 import MarketTag from '@/components/watchlist/MarketTag.vue';
-import PositionDialog from '@/components/watchlist/PositionDialog.vue';
 import MarketOverviewSectors from '@/components/market/MarketOverviewSectors.vue';
 import ChartSwitcher from '@/components/detail/ChartSwitcher.vue';
 import MainOverlaySwitcher from '@/components/detail/MainOverlaySwitcher.vue';
@@ -56,7 +55,6 @@ interface TickerDetailTarget {
   code: string;
   market: string;
   name: string;
-  open_position?: boolean;
 }
 
 const settings = useSettingsStore();
@@ -103,27 +101,19 @@ const showSignalMarkers = ref(true);
 const minuteChartRef = ref<InstanceType<typeof MinuteChart> | null>(null);
 const minuteRefState = ref<MinuteRefState>({ nearbyMaItems: [], costDisplay: null });
 const historicalSelection = ref<DailyBarSelection | null>(null);
-const showPositionDialog = ref(false);
-const positionDialogTarget = ref<{ code: string; market: string; name: string } | null>(null);
-const pointerOverPopover = ref(false);
 
 watch(
   () => [target.value?.code, target.value?.market, visible.value] as const,
-  ([, , isVis], prev) => {
+  () => {
     historicalSelection.value = null;
     minuteRefState.value = { nearbyMaItems: [], costDisplay: null };
-    // 只在浮窗从可见变为隐藏时关编辑框。目标事件到达时可见性可能还是 false，
-    // 这里若无条件关掉，点击持仓行和右键「编辑持仓成本」都会马上被清掉。
-    if (prev?.[2] && !isVis) {
-      showPositionDialog.value = false;
-    }
   },
 );
 
 useMinuteKUnavailable(singlePeriod);
 useMinuteKUnavailable(klinePeriod);
 useEscapeKey(() => {
-  if (showPositionDialog.value || historicalSelection.value !== null) return;
+  if (historicalSelection.value !== null) return;
   closeNow();
 });
 
@@ -225,33 +215,16 @@ const signalStrip = computed(() =>
     : null,
 );
 
-function openPositionDialog(explicit?: { code: string; market: string; name: string }) {
-  const t = explicit ?? target.value;
-  if (!t || !supportsPosition(t.code, t.market)) return;
-  // 钉住后，行情条因浮窗抢焦点产生的 mouseleave 不能把编辑框收掉。
-  void invoke('set_ticker_detail_position_hold', { hold: true }).catch(() => {});
-  void invoke('cancel_hide_ticker_detail').catch(() => {});
-  positionDialogTarget.value = { code: t.code, market: t.market, name: t.name };
-  showPositionDialog.value = true;
-}
-
-watch(showPositionDialog, (open, wasOpen) => {
-  if (wasOpen && !open) {
-    void releasePositionHold();
-  }
-});
-
-async function releasePositionHold() {
-  try {
-    await invoke('set_ticker_detail_position_hold', { hold: false });
-  } catch (e) {
-    console.warn('[TickerDetailApp] release position hold failed:', e);
-    return;
-  }
-  // 松开会安排一次悬停隐藏。指针还在浮窗里就取消，让图表留到真正移出。
-  if (pointerOverPopover.value) {
-    void invoke('cancel_hide_ticker_detail').catch(() => {});
-  }
+function openPositionDialog() {
+  const t = target.value;
+  if (!t || t.kind !== 'stock' || !supportsPosition(t.code, t.market)) return;
+  void invoke('open_position_in_main', {
+    code: t.code,
+    market: t.market,
+    name: t.name,
+  }).catch((e) => {
+    console.warn('[TickerDetailApp] open_position_in_main failed:', e);
+  });
 }
 
 watch(
@@ -296,17 +269,11 @@ watch(isDualMode, (dual) => {
 });
 
 function onMouseEnter() {
-  pointerOverPopover.value = true;
   void invoke('cancel_hide_ticker_detail').catch(() => {});
 }
 
 function onMouseLeave() {
-  pointerOverPopover.value = false;
-  if (
-    Date.now() < ignoreLeaveUntil ||
-    historicalSelection.value !== null ||
-    showPositionDialog.value
-  ) {
+  if (Date.now() < ignoreLeaveUntil || historicalSelection.value !== null) {
     return;
   }
   void invoke('schedule_hide_ticker_detail', { delayMs: 250 }).catch(() => {});
@@ -337,22 +304,14 @@ onMounted(async () => {
     await quoteStore.startListening();
     await strategyStore.startListening({ full: false });
 
-    const applyIncomingTarget = (incoming: TickerDetailTarget) => {
-      target.value = incoming;
-      if (incoming.open_position && incoming.kind === 'stock' && supportsPosition(incoming.code, incoming.market)) {
-        openPositionDialog({ code: incoming.code, market: incoming.market, name: incoming.name });
-      }
-    };
-
     unlistenTarget = await listen<TickerDetailTarget>('ticker-detail-target', (event) => {
-      applyIncomingTarget(event.payload);
+      target.value = event.payload;
     });
     unlistenVis = await listen<boolean>('ticker-detail-visibility', (event) => {
       visible.value = event.payload;
       if (!event.payload) {
         singlePeriod.value = 'minute';
         klinePeriod.value = 'daily';
-        showPositionDialog.value = false;
       }
     });
     unlistenSettings = await listen<{ key: string; value: string }>('settings-changed', (event) => {
@@ -368,7 +327,7 @@ onMounted(async () => {
       'get_ticker_detail_target',
     );
     visible.value = initialVis;
-    if (initialTarget) applyIncomingTarget(initialTarget);
+    if (initialTarget) target.value = initialTarget;
   } catch (e) {
     console.error('[TickerDetailApp] init failed:', e);
   }
@@ -716,11 +675,6 @@ onUnmounted(() => {
             />
           </div>
         </div>
-
-        <PositionDialog
-          v-model:show="showPositionDialog"
-          :target="positionDialogTarget"
-        />
 
         <HistoricalMinuteDialog
           :visible="historicalSelection !== null"

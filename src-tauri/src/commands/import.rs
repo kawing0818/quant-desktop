@@ -378,8 +378,6 @@ mod tests {
             market: "CN".to_string(),
             name: code.to_string(),
             added_at: String::new(),
-            ticker_enabled: true,
-            ticker_order: 0,
         }
     }
 

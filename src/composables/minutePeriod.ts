@@ -15,11 +15,6 @@ export function minuteKSpan(period: PeriodType): number | null {
   }
 }
 
-/** 判断某周期是否为分钟 K（区别于分时 'minute' 与日/周/月 K）。*/
-export function isMinuteK(period: PeriodType): boolean {
-  return minuteKSpan(period) !== null;
-}
-
 /** 新浪数据源不支持 1 分钟 K 线：若 activePeriod 为 1min 且切到新浪，自动回落到 5min。
  * 复用方传入自己持有的 activePeriod ref，本函数挂载 watcher 统一回退。 */
 export function useMinuteKUnavailable(activePeriod: Ref<PeriodType>): void {

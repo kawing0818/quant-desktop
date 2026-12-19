@@ -222,54 +222,6 @@ pub fn reorder_watch_groups(
     Ok(())
 }
 
-// ── 行情条播报范围 ──
-
-#[tauri::command]
-pub fn set_watch_ticker_enabled(
-    app_handle: tauri::AppHandle,
-    db: State<'_, Arc<Database>>,
-    id: i64,
-    enabled: bool,
-) -> Result<(), String> {
-    db.set_watch_ticker_enabled(id, enabled)
-        .map_err(|e| db_error("set_watch_ticker_enabled", e))?;
-    // 复用已有的 watchlist-changed 事件：行情条窗口正是靠它刷新列表，
-    // 因此开关一拨即在行情条生效，无需新增事件。
-    emit_or_warn(&app_handle, "watchlist-changed", ());
-    Ok(())
-}
-
-/// 批量开关播报 —— 设置页「按分组全选/全不选」用。
-#[tauri::command]
-pub fn set_ticker_enabled_bulk(
-    app_handle: tauri::AppHandle,
-    db: State<'_, Arc<Database>>,
-    ids: Vec<i64>,
-    enabled: bool,
-) -> Result<(), String> {
-    db.set_ticker_enabled_bulk(&ids, enabled)
-        .map_err(|e| db_error("set_ticker_enabled_bulk", e))?;
-    emit_or_warn(&app_handle, "watchlist-changed", ());
-    log::debug!(
-        "[watchlist] ticker enabled={} for {} watch(es)",
-        enabled, ids.len()
-    );
-    Ok(())
-}
-
-/// 重排行情条轮播顺序。传入的是设置页「全部」视图下播报范围列表的顺序。
-#[tauri::command]
-pub fn reorder_ticker(
-    app_handle: tauri::AppHandle,
-    db: State<'_, Arc<Database>>,
-    ids: Vec<i64>,
-) -> Result<(), String> {
-    db.reorder_ticker(&ids)
-        .map_err(|e| db_error("reorder_ticker", e))?;
-    emit_or_warn(&app_handle, "watchlist-changed", ());
-    Ok(())
-}
-
 #[tauri::command]
 pub async fn search_stocks(
     manager: State<'_, Arc<DataSourceManager>>,

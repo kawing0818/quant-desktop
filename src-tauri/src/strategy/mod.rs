@@ -114,7 +114,6 @@ impl IntradayAlertTracker {
 
 struct EngineState {
     daily_bars: HashMap<String, Vec<KLineData>>,
-    bench_bars: HashMap<String, Vec<KLineData>>,
     bench_regimes_by_day: HashMap<String, HashMap<String, MarketRegime>>,
     bench_latest_regime: HashMap<String, MarketRegime>,
     profiles: HashMap<String, StockStrategyProfile>,
@@ -134,7 +133,6 @@ impl EngineState {
     fn new() -> Self {
         Self {
             daily_bars: HashMap::new(),
-            bench_bars: HashMap::new(),
             bench_regimes_by_day: HashMap::new(),
             bench_latest_regime: HashMap::new(),
             profiles: HashMap::new(),
@@ -232,7 +230,6 @@ impl StrategyEngine {
                 if !bars.is_empty() {
                     let regimes = compute_benchmark_regimes(&bars);
                     let latest = latest_benchmark_regime(&bars);
-                    st.bench_bars.insert(idx_code.to_string(), bars);
                     st.bench_regimes_by_day.insert(idx_code.to_string(), regimes);
                     st.bench_latest_regime.insert(idx_code.to_string(), latest);
                 }
@@ -342,7 +339,11 @@ impl StrategyEngine {
     }
 
     /// 同步基准大盘指数 + 自选 A 股（严格过滤排除 ETF/LOF/指数）近 1 年前复权日 K 并运行 Walk-Forward 回测。
-    pub async fn sync_and_analyze_watchlist(&self, app_handle: &AppHandle, force_fetch: bool) {
+    pub async fn sync_and_analyze_watchlist(
+        self: &Arc<Self>,
+        app_handle: &AppHandle,
+        force_fetch: bool,
+    ) {
         let _guard = self.sync_lock.lock().await;
 
         let watchlist = self.db.get_watchlist().unwrap_or_default();
@@ -374,7 +375,6 @@ impl StrategyEngine {
                     let regimes = compute_benchmark_regimes(&effective);
                     let latest = latest_benchmark_regime(&effective);
                     let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    st.bench_bars.insert(bench_code.to_string(), effective);
                     st.bench_regimes_by_day
                         .insert(bench_code.to_string(), regimes);
                     st.bench_latest_regime
@@ -386,23 +386,25 @@ impl StrategyEngine {
         // 2. 限流并发拉取自选 A 股近 1 年前复权日 K 并运行回测画像
         let done_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let sem = Arc::new(tokio::sync::Semaphore::new(SYNC_CONCURRENCY));
-        let mut futs = Vec::with_capacity(total);
+        let mut join_set = tokio::task::JoinSet::new();
         for (code, market, name) in eligible {
+            let engine = Arc::clone(self);
             let sem = sem.clone();
             let done_counter = done_counter.clone();
             let cutoff = cutoff.clone();
             let app = app_handle.clone();
-            futs.push(async move {
+            join_set.spawn(async move {
                 let _permit = sem.acquire().await.ok();
-                self.analyze_one_inner(&code, &market, &name, force_fetch, &cutoff)
+                engine
+                    .analyze_one_inner(&code, &market, &name, force_fetch, &cutoff)
                     .await;
                 let done = done_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                self.set_progress(&app, true, done, total);
+                engine.set_progress(&app, true, done, total);
                 // 温和节流，防止短时大量日 K 请求触发上游限频
                 tokio::time::sleep(Duration::from_millis(60)).await;
             });
         }
-        futures_join_all(futs).await;
+        while join_set.join_next().await.is_some() {}
 
         self.set_progress(app_handle, false, total, total);
         emit_or_warn(app_handle, "strategy-profiles-updated", ());
@@ -988,7 +990,6 @@ impl StrategyEngine {
                 let regimes = compute_benchmark_regimes(&effective);
                 let latest = latest_benchmark_regime(&effective);
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.bench_bars.insert(bench_code.to_string(), effective);
                 st.bench_regimes_by_day
                     .insert(bench_code.to_string(), regimes);
                 st.bench_latest_regime
@@ -1037,38 +1038,9 @@ pub fn notify_positions_reloaded(app_handle: &AppHandle) {
     }
 }
 
-/// 轻量并发 await 助手（避免额外引入 `futures` crate 依赖）。
-/// 已完成的 future 必须立即置空，绝不能在后续 poll 中再次唤醒（否则 async fn 会 panic）。
-async fn futures_join_all<F>(futs: Vec<F>)
-where
-    F: std::future::Future<Output = ()>,
-{
-    let mut slots: Vec<Option<std::pin::Pin<Box<F>>>> =
-        futs.into_iter().map(|f| Some(Box::pin(f))).collect();
-    std::future::poll_fn(|cx| {
-        let mut all_done = true;
-        for slot in &mut slots {
-            if let Some(fut) = slot.as_mut() {
-                if fut.as_mut().poll(cx).is_ready() {
-                    *slot = None;
-                } else {
-                    all_done = false;
-                }
-            }
-        }
-        if all_done {
-            std::task::Poll::Ready(())
-        } else {
-            std::task::Poll::Pending
-        }
-    })
-    .await;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn sample_live_signal(code: &str, name: &str, kind: SignalKind, win_rate: f64) -> LiveSignal {
         LiveSignal {
@@ -1095,21 +1067,6 @@ mod tests {
             badge_text: "买·回踩".to_string(),
             updated_at: 1_700_000_000,
         }
-    }
-
-    #[tokio::test]
-    async fn futures_join_all_does_not_repoll_completed_futures() {
-        let completed = Arc::new(AtomicUsize::new(0));
-        let mut futs = Vec::new();
-        for delay_ms in [5u64, 25, 10, 40, 1] {
-            let c = completed.clone();
-            futs.push(async move {
-                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                c.fetch_add(1, Ordering::SeqCst);
-            });
-        }
-        futures_join_all(futs).await;
-        assert_eq!(completed.load(Ordering::SeqCst), 5);
     }
 
     #[test]

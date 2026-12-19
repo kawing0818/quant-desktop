@@ -64,21 +64,12 @@ pub struct MobileTickerSettings {
     pub ticker_signal_mode: String,
     pub ticker_signal_alert_mode: String,
     pub ticker_items_per_page: u32,
-    pub ticker_rotate_seconds: u32,
     pub sector_top_n: usize,
     pub minute_show_nearby_ma: bool,
     pub minute_show_compare_avg5: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct MobileOverview {
-    pub turnover: f64,
-    pub turnover_delta: Option<f64>,
-    pub estimated_turnover: Option<f64>,
-    pub up: u32,
-    pub down: u32,
-    pub flat: u32,
-}
+pub type MobileOverview = MarketSummary;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MobileWatchGroup {
@@ -206,7 +197,6 @@ struct SyncWatchEntry {
     code: String,
     market: String,
     name: String,
-    ticker_order: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -292,11 +282,6 @@ fn parse_user_feed_prefs(payload: Option<&serde_json::Value>) -> ParsedUserFeedP
         .map(|n| n.clamp(1, 20))
         .unwrap_or(2);
 
-    let ticker_rotate_seconds = get_str("ticker_rotate_seconds")
-        .and_then(|s| s.parse::<u32>().ok())
-        .map(|n| n.clamp(1, 60))
-        .unwrap_or(3);
-
     let sector_top_n = get_str("sector_top_n")
         .and_then(|s| s.parse::<usize>().ok())
         .map(clamp_top_n)
@@ -316,7 +301,7 @@ fn parse_user_feed_prefs(payload: Option<&serde_json::Value>) -> ParsedUserFeedP
         .cloned()
         .unwrap_or_default();
 
-    let mut watch_items: Vec<SyncWatchEntry> = raw_items
+    let watch_items: Vec<SyncWatchEntry> = raw_items
         .into_iter()
         .filter_map(|v| {
             let code = v.get("code")?.as_str()?.trim().to_string();
@@ -333,20 +318,9 @@ fn parse_user_feed_prefs(payload: Option<&serde_json::Value>) -> ParsedUserFeedP
                 .and_then(|n| n.as_str())
                 .unwrap_or(&code)
                 .to_string();
-            let ticker_order = v
-                .get("ticker_order")
-                .and_then(|n| n.as_i64())
-                .unwrap_or(0) as i32;
-            Some(SyncWatchEntry {
-                code,
-                market,
-                name,
-                ticker_order,
-            })
+            Some(SyncWatchEntry { code, market, name })
         })
         .collect();
-
-    watch_items.sort_by_key(|item| item.ticker_order);
 
     let known_stock_keys: std::collections::HashSet<String> = watch_items
         .iter()
@@ -420,7 +394,6 @@ fn parse_user_feed_prefs(payload: Option<&serde_json::Value>) -> ParsedUserFeedP
             ticker_signal_mode,
             ticker_signal_alert_mode,
             ticker_items_per_page,
-            ticker_rotate_seconds,
             sector_top_n,
             minute_show_nearby_ma,
             minute_show_compare_avg5,
@@ -698,14 +671,7 @@ async fn fetch_overview_summary_cached(
 ) -> Option<MobileOverview> {
     let max_age = Duration::from_secs(session.overview_interval());
     if let Some(summary) = state.overview_client.cached_summary(max_age) {
-        return Some(MobileOverview {
-            turnover: summary.turnover,
-            turnover_delta: summary.turnover_delta,
-            estimated_turnover: summary.estimated_turnover,
-            up: summary.up,
-            down: summary.down,
-            flat: summary.flat,
-        });
+        return Some(summary);
     }
     let (turnover_res, breadth_res, metrics) = tokio::join!(
         state.overview_client.fetch_total_turnover(),
@@ -725,14 +691,7 @@ async fn fetch_overview_summary_cached(
         flat,
     };
     state.overview_client.store_summary(summary.clone());
-    Some(MobileOverview {
-        turnover: summary.turnover,
-        turnover_delta: summary.turnover_delta,
-        estimated_turnover: summary.estimated_turnover,
-        up: summary.up,
-        down: summary.down,
-        flat: summary.flat,
-    })
+    Some(summary)
 }
 
 // ── Route Handlers ──

@@ -11,7 +11,6 @@ encoding_rs = "0.8"
 flate2 = "1"
 log = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-rusqlite = "0.41"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

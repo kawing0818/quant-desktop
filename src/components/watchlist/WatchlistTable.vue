@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, defineComponent, h, inject, onMounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, defineComponent, h, inject, onMounted, ref, watch, type Component } from 'vue';
 import { NButton, NDataTable, NDropdown, useMessage } from 'naive-ui';
 import type { DataTableColumns, DataTableSortState, DropdownOption } from 'naive-ui';
 import { useWatchlistStore } from '@/stores/watchlist';
@@ -8,7 +8,21 @@ import { useMarketStore } from '@/stores/market';
 import { useSettingsStore } from '@/stores/settings';
 import { useStrategyStore } from '@/stores/strategy';
 import type { WatchItem } from '@/types';
-import { Inbox, Plus, Upload, Wallet, Zap } from '@lucide/vue';
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpToLine,
+  Check,
+  FolderMinus,
+  FolderPlus,
+  Inbox,
+  LineChart,
+  Plus,
+  Trash2,
+  Upload,
+  Wallet,
+  Zap,
+} from '@lucide/vue';
 import { formatPrice, formatVolume, formatCode, cnCategory, getQuotePrecision } from '@/utils/format';
 import { columnLabel, type ColumnKey } from '@/utils/prefs';
 import { computeDropTarget, moveItem } from '@/utils/dragSort';
@@ -24,9 +38,9 @@ import {
   summarizeGroupSignals,
   supportsPosition,
 } from '@/utils/strategyFormat';
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue';
 import AddStockDialog from './AddStockDialog.vue';
 import ImportWatchlistDialog from './ImportWatchlistDialog.vue';
-import DeleteStockDialog from './DeleteStockDialog.vue';
 import PositionDialog, { type PositionDialogTarget } from './PositionDialog.vue';
 import GroupTabs from './GroupTabs.vue';
 import MarketTag from './MarketTag.vue';
@@ -466,36 +480,21 @@ const isOnlyGroup = computed(() => {
   return watchlist.groupsOf(ctxItem.value.id).length <= 1;
 });
 
-const iconTop = () => h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 2, style: 'vertical-align:middle;margin-right:6px' }, [
-  h('path', { d: 'M8 2V14' }),
-  h('polyline', { points: '4 6 8 2 12 6' }),
-  h('line', { x1: 2, y1: 14, x2: 14, y2: 14 }),
-]);
-const iconUp = () => h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 2, style: 'vertical-align:middle;margin-right:6px' }, [
-  h('polyline', { points: '4 9 8 5 12 9' }),
-]);
-const iconDown = () => h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 2, style: 'vertical-align:middle;margin-right:6px' }, [
-  h('polyline', { points: '4 5 8 9 12 5' }),
-]);
-const iconFolder = () => h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, style: 'vertical-align:middle;margin-right:6px' }, [
-  h('rect', { x: 2, y: 3.5, width: 9, height: 9, rx: 1.5 }),
-  h('path', { d: 'M13.5 5.5v6a2 2 0 0 1-2 2h-6' }),
-]);
-const iconRemove = () => h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, style: 'vertical-align:middle;margin-right:6px' }, [
-  h('path', { d: 'M3 8h10' }),
-  h('path', { d: 'M8 3l5 5-5 5' }),
-]);
-const iconDelete = () => h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: '#f85149', strokeWidth: 1.5, style: 'vertical-align:middle;margin-right:6px' }, [
-  h('path', { d: 'M3 4h10' }),
-  h('path', { d: 'M5 4V3a1 1 0 011-1h4a1 1 0 011 1v1' }),
-  h('path', { d: 'M6 7v4' }),
-  h('path', { d: 'M10 7v4' }),
-  h('path', { d: 'M4 4l1 9h6l1-9' }),
-]);
+const renderMenuIcon = (icon: Component, color?: string) => () =>
+  h(icon, {
+    size: 14,
+    color,
+    'aria-hidden': true,
+    style: 'vertical-align:middle;margin-right:6px',
+  });
 
-const checkMark = () => h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 2, style: 'vertical-align:middle;margin-right:6px' }, [
-  h('polyline', { points: '3 8.5 6.5 12 13 4' }),
-]);
+const iconTop = renderMenuIcon(ArrowUpToLine);
+const iconUp = renderMenuIcon(ArrowUp);
+const iconDown = renderMenuIcon(ArrowDown);
+const iconFolder = renderMenuIcon(FolderPlus);
+const iconRemove = renderMenuIcon(FolderMinus);
+const iconDelete = renderMenuIcon(Trash2, '#f85149');
+const checkMark = renderMenuIcon(Check);
 
 /**
  * 「添加到分组」子菜单：多归属，所以是**勾选**而不是单选移动。
@@ -523,14 +522,8 @@ const ctxHasPosition = computed(() =>
   ctxItem.value ? Boolean(strategyStore.getPosition(ctxItem.value.code, ctxItem.value.market)) : false,
 );
 
-const iconPosition = () => h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, style: 'vertical-align:middle;margin-right:6px' }, [
-  h('rect', { x: 2, y: 3, width: 12, height: 10, rx: 1.5 }),
-  h('path', { d: 'M5 8h6M8 5v6' }),
-]);
-const iconStrategy = () => h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, style: 'vertical-align:middle;margin-right:6px' }, [
-  h('polyline', { points: '2 11 6 7 9 10 14 4' }),
-  h('polyline', { points: '10.5 4 14 4 14 7.5' }),
-]);
+const iconPosition = renderMenuIcon(Wallet);
+const iconStrategy = renderMenuIcon(LineChart);
 
 const ctxOptions = computed<DropdownOption[]>(() => [
   ...(isVirtualView.value
@@ -588,6 +581,19 @@ const pendingDelete = ref<WatchItem | null>(null);
 const pendingGroups = computed(() =>
   pendingDelete.value ? watchlist.groupsOf(pendingDelete.value.id) : [],
 );
+
+/**
+ * 名称逐个列出，而不是只说「所有分组」：多归属下用户往往正看着某一个分组，
+ * 需要知道删除会连带影响其它分组。
+ */
+const pendingDeleteDescription = computed(() => {
+  const names = pendingGroups.value.map((g) => `「${g.name}」`).join('、');
+  if (!names) return '删除后不可撤销。';
+  if (pendingGroups.value.length === 1) {
+    return `删除后不可撤销。它只属于 ${names}，删除后将不再出现在自选里。`;
+  }
+  return `删除后不可撤销。它同时属于 ${names}，这些分组里都会被移除。`;
+});
 
 async function confirmDelete() {
   const item = pendingDelete.value;
@@ -849,9 +855,11 @@ defineExpose({
     <AddStockDialog v-model:show="showAddDialog" />
     <ImportWatchlistDialog v-model:show="showImportDialog" />
     <PositionDialog v-model:show="showPositionDialog" :target="positionTarget" />
-    <DeleteStockDialog
-      :stock-name="pendingDelete?.name ?? null"
-      :groups="pendingGroups"
+    <ConfirmDialog
+      :show="pendingDelete !== null"
+      :title="`删除自选「${pendingDelete?.name ?? ''}」？`"
+      :description="pendingDeleteDescription"
+      confirm-text="删除自选"
       @close="pendingDelete = null"
       @confirm="confirmDelete"
     />

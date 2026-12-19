@@ -38,8 +38,6 @@ struct AccessClaims {
 #[derive(Debug, Clone)]
 pub struct AuthUser {
     pub user_id: i64,
-    #[allow(dead_code)]
-    pub username: String,
 }
 
 impl FromRequestParts<AppState> for AuthUser {
@@ -70,7 +68,6 @@ impl FromRequestParts<AppState> for AuthUser {
 
         Ok(AuthUser {
             user_id: data.claims.sub,
-            username: data.claims.username,
         })
     }
 }

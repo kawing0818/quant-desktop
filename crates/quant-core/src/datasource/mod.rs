@@ -229,41 +229,28 @@ pub trait DataSource: Send + Sync {
     /// Fetch 5-level depth (bid/ask order book)
     async fn fetch_depth(
         &self,
-        _code: &str,
-        _market: &str,
-    ) -> Result<crate::domain::Depth, AppError> {
-        Ok(crate::domain::Depth {
-            code: _code.to_string(),
-            bids: vec![],
-            asks: vec![],
-        })
-    }
+        code: &str,
+        market: &str,
+    ) -> Result<crate::domain::Depth, AppError>;
 
     /// Fetch intraday minute data for charting
     async fn fetch_minute_data(
         &self,
-        _code: &str,
-        _market: &str,
-    ) -> Result<Vec<crate::domain::MinuteData>, AppError> {
-        Ok(vec![])
-    }
+        code: &str,
+        market: &str,
+    ) -> Result<Vec<crate::domain::MinuteData>, AppError>;
 
     /// Fetch K-line data for charting (daily/weekly/monthly)
     /// - `end_date`: None → latest data; Some("YYYY-MM-DD") → data up to and including this date
     /// - `count`: None → default 200; Some(n) → return at most n bars
     async fn fetch_kline(
         &self,
-        _code: &str,
-        _market: &str,
-        _period: &str,
-        _end_date: Option<&str>,
-        _count: Option<u32>,
-    ) -> Result<Vec<crate::domain::KLineData>, AppError> {
-        Ok(vec![])
-    }
-
-    /// Health check
-    async fn health_check(&self) -> Result<bool, AppError>;
+        code: &str,
+        market: &str,
+        period: &str,
+        end_date: Option<&str>,
+        count: Option<u32>,
+    ) -> Result<Vec<crate::domain::KLineData>, AppError>;
 }
 
 /// Data source manager — registration, switching, unified dispatch
@@ -449,8 +436,35 @@ mod tests {
                 Ok(vec![])
             }
 
-            async fn health_check(&self) -> Result<bool, AppError> {
-                Ok(true)
+            async fn fetch_depth(
+                &self,
+                code: &str,
+                _market: &str,
+            ) -> Result<crate::domain::Depth, AppError> {
+                Ok(crate::domain::Depth {
+                    code: code.to_string(),
+                    bids: vec![],
+                    asks: vec![],
+                })
+            }
+
+            async fn fetch_minute_data(
+                &self,
+                _code: &str,
+                _market: &str,
+            ) -> Result<Vec<crate::domain::MinuteData>, AppError> {
+                Ok(vec![])
+            }
+
+            async fn fetch_kline(
+                &self,
+                _code: &str,
+                _market: &str,
+                _period: &str,
+                _end_date: Option<&str>,
+                _count: Option<u32>,
+            ) -> Result<Vec<crate::domain::KLineData>, AppError> {
+                Ok(vec![])
             }
         }
 

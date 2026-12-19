@@ -8,14 +8,9 @@ use crate::datasource::market_clock::MarketSession;
 
 /// Quote cache (in-memory + SQLite dual-write)
 pub struct QuoteCache {
-    quotes: Mutex<HashMap<String, CachedQuote>>,
+    quotes: Mutex<HashMap<String, Quote>>,
     indices: Mutex<Vec<IndexQuote>>,
     db: Arc<crate::db::Database>,
-}
-
-struct CachedQuote {
-    data: Quote,
-    _cached_at: std::time::Instant,
 }
 
 impl QuoteCache {
@@ -41,16 +36,9 @@ impl QuoteCache {
         let count = cached.len();
         {
             let mut quotes = self.quotes.lock().unwrap_or_else(|e| e.into_inner());
-            let now = std::time::Instant::now();
             for q in cached {
                 let key = format!("{}:{}", q.market, q.code);
-                quotes.insert(
-                    key,
-                    CachedQuote {
-                        data: q,
-                        _cached_at: now,
-                    },
-                );
+                quotes.insert(key, q);
             }
         }
         // 放出锁再写日志：日志后端可能因为轮转而做文件 IO，不该占着缓存锁。
@@ -62,16 +50,9 @@ impl QuoteCache {
     /// Update in-memory cache only (fast, no I/O)
     pub fn update_quotes_memory(&self, quotes: &[Quote]) {
         let mut cache = self.quotes.lock().unwrap_or_else(|e| e.into_inner());
-        let now = std::time::Instant::now();
         for q in quotes {
             let key = format!("{}:{}", q.market, q.code);
-            cache.insert(
-                key,
-                CachedQuote {
-                    data: q.clone(),
-                    _cached_at: now,
-                },
-            );
+            cache.insert(key, q.clone());
         }
     }
 
@@ -82,19 +63,10 @@ impl QuoteCache {
         }
     }
 
-    /// Update cache with fresh quotes (combines memory update + best-effort DB write)
-    /// Prefer update_quotes_memory + spawn_blocking persist_quotes in async contexts.
-    pub fn update_quotes(&self, quotes: &[Quote]) {
-        self.update_quotes_memory(quotes);
-        // Best-effort sync write — use update_quotes_memory + spawn_blocking persist_quotes
-        // in async contexts to avoid blocking tokio worker threads.
-        self.persist_quotes(quotes);
-    }
-
     /// Get all cached quotes
     pub fn get_all_quotes(&self) -> Vec<Quote> {
         let cache = self.quotes.lock().unwrap_or_else(|e| e.into_inner());
-        cache.values().map(|c| c.data.clone()).collect()
+        cache.values().cloned().collect()
     }
 
     /// Update indices
@@ -110,10 +82,7 @@ impl QuoteCache {
     /// Snapshot current prices (code→price) for change detection
     pub fn get_price_snapshot(&self) -> HashMap<String, f64> {
         let cache = self.quotes.lock().unwrap_or_else(|e| e.into_inner());
-        cache
-            .iter()
-            .map(|(k, v)| (k.clone(), v.data.price))
-            .collect()
+        cache.iter().map(|(k, v)| (k.clone(), v.price)).collect()
     }
 }
 

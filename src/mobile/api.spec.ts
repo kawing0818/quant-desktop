@@ -82,7 +82,6 @@ describe('MobileApiClient auth & 401 refresh retry', () => {
             ticker_show_turnover_delta: false,
             ticker_nearby_ma_mode: 'off',
             ticker_items_per_page: 2,
-            ticker_rotate_seconds: 3,
           },
           items: [],
         });

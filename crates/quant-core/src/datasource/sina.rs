@@ -54,15 +54,7 @@ impl SinaAdapter {
         let eq_pos = line.find('=')?;
         let var_part = &line[..eq_pos];
         let code_raw = var_part.strip_prefix("var hq_str_")?;
-        let market = if code_raw.len() >= 2 {
-            match &code_raw[..2] {
-                "sh" => "CN",
-                "sz" => "CN",
-                _ => "CN",
-            }
-        } else {
-            "CN"
-        };
+        let market = "CN";
         // Preserve the full symbol (sh/sz + code) so ambiguous codes that map to
         // both an index and a stock (e.g. 000852) remain distinguishable.
         let code = code_raw.to_string();
@@ -654,12 +646,6 @@ impl DataSource for SinaAdapter {
         Ok(crate::domain::Depth { code: code.to_string(), bids, asks })
     }
 
-    async fn health_check(&self) -> Result<bool, AppError> {
-        let codes = vec!["000001".to_string()];
-        self.fetch_realtime(&codes, "CN")
-            .await
-            .map(|q| !q.is_empty())
-    }
 }
 
 #[cfg(test)]

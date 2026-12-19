@@ -23,7 +23,6 @@ export const SYNCABLE_SETTING_KEYS: ReadonlySet<string> = new Set([
   'ticker_plate_opacity',
   'ticker_click_wakes',
   'ticker_items_per_page',
-  'ticker_rotate_seconds',
   'ticker_chart_mode',
   'ticker_chart_style',
   'ticker_keep_in_screen',

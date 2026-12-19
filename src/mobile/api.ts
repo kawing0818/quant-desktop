@@ -107,7 +107,6 @@ export class MobileApiClient {
   private serverUrl: string;
   private accessToken: string | null;
   private refreshToken: string | null;
-  private user: AuthUser | null;
   private refreshInFlight: Promise<boolean> | null = null;
   private authLostListeners = new Set<() => void>();
 
@@ -120,21 +119,6 @@ export class MobileApiClient {
     this.serverUrl = storedServer ?? options.defaultServerUrl ?? defaultOrigin();
     this.accessToken = safeStorageGet(this.storage, STORAGE_KEYS.accessToken);
     this.refreshToken = safeStorageGet(this.storage, STORAGE_KEYS.refreshToken);
-    this.user = this.loadStoredUser();
-  }
-
-  private loadStoredUser(): AuthUser | null {
-    const raw = safeStorageGet(this.storage, STORAGE_KEYS.user);
-    if (!raw) return null;
-    try {
-      const parsed = JSON.parse(raw) as Partial<AuthUser> | null;
-      if (parsed && typeof parsed.username === 'string' && parsed.id !== undefined) {
-        return { id: parsed.id, username: parsed.username };
-      }
-    } catch {
-      // Ignore malformed stored user
-    }
-    return null;
   }
 
   getServerUrl(): string {
@@ -169,10 +153,6 @@ export class MobileApiClient {
     return this.refreshToken;
   }
 
-  getUser(): AuthUser | null {
-    return this.user;
-  }
-
   onAuthLost(listener: () => void): () => void {
     this.authLostListeners.add(listener);
     return () => {
@@ -192,7 +172,6 @@ export class MobileApiClient {
     safeStorageSet(this.storage, STORAGE_KEYS.accessToken, accessToken);
     safeStorageSet(this.storage, STORAGE_KEYS.refreshToken, refreshToken);
     if (user) {
-      this.user = user;
       safeStorageSet(this.storage, STORAGE_KEYS.user, JSON.stringify(user));
     }
   }
@@ -200,7 +179,6 @@ export class MobileApiClient {
   clearAuth(): void {
     this.accessToken = null;
     this.refreshToken = null;
-    this.user = null;
     safeStorageRemove(this.storage, STORAGE_KEYS.accessToken);
     safeStorageRemove(this.storage, STORAGE_KEYS.refreshToken);
     safeStorageRemove(this.storage, STORAGE_KEYS.user);

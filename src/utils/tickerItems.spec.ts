@@ -9,8 +9,8 @@ const sampleIndices: IndexQuote[] = [
 ];
 
 const sampleWatchlist: WatchItem[] = [
-  { id: 1, code: 'sh600519', market: 'CN', name: '贵州茅台', added_at: '', ticker_enabled: false, ticker_order: 5 },
-  { id: 2, code: 'sz300750', market: 'CN', name: '宁德时代', added_at: '', ticker_enabled: true, ticker_order: 1 },
+  { id: 1, code: 'sh600519', market: 'CN', name: '贵州茅台', added_at: '' },
+  { id: 2, code: 'sz300750', market: 'CN', name: '宁德时代', added_at: '' },
 ];
 
 const quoteMap = new Map<string, Quote>([
@@ -62,7 +62,7 @@ describe('buildTickerIndexEntries', () => {
 });
 
 describe('buildTickerStockEntries', () => {
-  it('严格保留分组内传入顺序，不受历史 ticker_enabled / ticker_order 影响', () => {
+  it('严格保留分组内传入顺序', () => {
     const entries = buildTickerStockEntries({
       watchlistItems: sampleWatchlist,
       getQuote: (code, market = 'CN') => quoteMap.get(`${market}:${code}`),
@@ -77,7 +77,7 @@ describe('buildTickerStockEntries', () => {
 
   it('自选股里同时加了顶部已固定的指数时按规范代码去重', () => {
     const watchlistWithIndex: WatchItem[] = [
-      { id: 1, code: 'sh000001', market: 'CN', name: '上证指数', added_at: '', ticker_enabled: true, ticker_order: 0 },
+      { id: 1, code: 'sh000001', market: 'CN', name: '上证指数', added_at: '' },
       ...sampleWatchlist,
     ];
     const entries = buildTickerStockEntries({

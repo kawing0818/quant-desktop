@@ -9,7 +9,6 @@ import { invoke } from '@tauri-apps/api/core';
 import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   LiveSignal,
-  MarketRegime,
   SignalAlertEvent,
   StockPosition,
   StockStrategyProfile,
@@ -57,9 +56,6 @@ export const useStrategyStore = defineStore('strategy', () => {
   let listening = false;
 
   const profileList = computed<StockStrategyProfile[]>(() => overview.value?.profiles ?? []);
-  const benchmarkRegimes = computed<Record<string, MarketRegime>>(
-    () => overview.value?.benchmark_regimes ?? {},
-  );
 
   /** 当前活跃（买点/卖点/止损）的强信号数量，供顶栏角标提示。 */
   const strongSignalCount = computed(() => {
@@ -156,20 +152,6 @@ export const useStrategyStore = defineStore('strategy', () => {
   function clearRecentAlerts() {
     if (recentAlerts.value.size > 0) {
       recentAlerts.value = new Map();
-    }
-  }
-
-  function markStockAlertRead(code: string, market = 'CN') {
-    const key = symKey(market, code);
-    if (activeAlerts.value.has(key)) {
-      const next = new Map(activeAlerts.value);
-      next.delete(key);
-      activeAlerts.value = next;
-    }
-    if (unreadAlerts.value.has(key)) {
-      const next = new Map(unreadAlerts.value);
-      next.delete(key);
-      unreadAlerts.value = next;
     }
   }
 
@@ -402,7 +384,6 @@ export const useStrategyStore = defineStore('strategy', () => {
     overview,
     profiles,
     profileList,
-    benchmarkRegimes,
     liveSignals,
     positions,
     activeAlerts,
@@ -426,7 +407,6 @@ export const useStrategyStore = defineStore('strategy', () => {
     dismissAlerts,
     markAlertsRead,
     clearRecentAlerts,
-    markStockAlertRead,
     fetchSignals,
     fetchOverview,
     fetchPositions,

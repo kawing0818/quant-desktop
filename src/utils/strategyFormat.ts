@@ -154,19 +154,6 @@ export function regimeLabel(regime: MarketRegime): string {
   }
 }
 
-export function strategyShortName(id: StrategyId): string {
-  switch (id) {
-    case 'ma_trend_swing':
-      return '均线波段';
-    case 'trend_pullback':
-      return '顺势回踩';
-    case 'volume_breakout':
-      return '放量突破';
-    case 'oversold_rebound':
-      return '超跌反弹';
-  }
-}
-
 /** 将当前趋势段与有效验证均线格式化为紧凑单行摘要，供桌面端与手机端共用。 */
 export function formatTrendSummaryBadge(
   summary: TrendContextSummary | null | undefined,
@@ -471,10 +458,6 @@ export const STRATEGY_LOGIC_DOCS: readonly StrategyLogicDoc[] = [
     takeProfit: '反抽至 MA10 或布林中轨附近（且浮盈 ≥ 1.5%）即止盈落袋；满 7 交易日快进快出不恋战。',
   },
 ] as const;
-
-export function getStrategyLogicDoc(id: StrategyId): StrategyLogicDoc {
-  return STRATEGY_LOGIC_DOCS.find((d) => d.id === id) ?? STRATEGY_LOGIC_DOCS[0];
-}
 
 // ── 跨分组买卖点汇总、分组圆点与盘中提醒格式化（桌面行情条 / 主界面 / 手机端共用） ──
 

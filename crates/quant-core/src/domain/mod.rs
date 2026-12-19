@@ -1,4 +1,4 @@
-// src-tauri/src/domain/mod.rs
+// crates/quant-core/src/domain/mod.rs
 use serde::{Deserialize, Serialize};
 
 // Note: market is stored as a String (e.g. "CN", "HK", "US") in Quote/IndexQuote
@@ -193,23 +193,14 @@ pub struct SymbolTurnoverDelta {
 /// user-facing messages suitable for the Tauri IPC boundary.
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
-    #[error("数据库错误: {0}")]
-    Database(#[from] rusqlite::Error),
-
     #[error("网络请求失败 ({origin}): {message}")]
     Network {
         origin: String,
         message: String,
     },
 
-    #[error("数据源不可用: {0}")]
-    DataSourceUnavailable(String),
-
     #[error("不支持的操作: {0}")]
     Unsupported(String),
-
-    #[error("未找到: {0}")]
-    NotFound(String),
 
     #[error("数据解析失败 ({origin}): {message}")]
     Parse {
@@ -268,10 +259,6 @@ pub struct WatchItem {
     pub market: String,
     pub name: String,
     pub added_at: String,
-    /// 是否参与行情条（ticker 窗口）滚动播报。新行默认 true。
-    pub ticker_enabled: bool,
-    /// 行情条轮播位次。与分组无关 —— 播报范围是跨分组的扁平列表。
-    pub ticker_order: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

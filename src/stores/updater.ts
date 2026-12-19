@@ -1,6 +1,6 @@
 // src/stores/updater.ts
 import { defineStore } from 'pinia';
-import { ref, computed } from 'vue';
+import { ref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { UpdateInfo } from '@/types';
@@ -13,19 +13,13 @@ export const useUpdaterStore = defineStore('updater', () => {
   const downloadProgress = ref(0);
   const downloadedBytes = ref(0);
   const totalBytes = ref(0);
-  const lastCheckTime = ref('');
-  const nextReminderTime = ref('');
   const errorMessage = ref('');
   const dialogVisible = ref(false);
 
-  const hasUpdate = computed(() => updateStatus.value === 'available');
-  const isDownloading = computed(() => updateStatus.value === 'downloading');
   // Whether the last check found no update (for UI feedback)
   const isUpToDate = ref(false);
 
-  // Store unlisten function for cleanup (prevents listener leak on HMR)
-  let unlistenUpdateAvailable: (() => void) | null = null;
-  let unlistenCheckComplete: (() => void) | null = null;
+  let nextReminderTime = '';
   let listenersInitialized = false;
 
   function initListeners() {
@@ -40,8 +34,6 @@ export const useUpdaterStore = defineStore('updater', () => {
       updateInfo.value = event.payload;
       // Manual triggers always show dialog (user explicitly asked)
       dialogVisible.value = true;
-    }).then((fn) => {
-      unlistenUpdateAvailable = fn;
     }).catch((e) => console.error('[updater] Failed to listen update-available:', e));
 
     // Listen for tray menu "no update" results
@@ -50,8 +42,6 @@ export const useUpdaterStore = defineStore('updater', () => {
         isUpToDate.value = true;
         setTimeout(() => { isUpToDate.value = false; }, 5000);
       }
-    }).then((fn) => {
-      unlistenCheckComplete = fn;
     }).catch((e) => console.error('[updater] Failed to listen update-check-complete:', e));
   }
 
@@ -73,12 +63,10 @@ export const useUpdaterStore = defineStore('updater', () => {
       if (result) {
         updateStatus.value = 'available';
         updateInfo.value = result;
-        lastCheckTime.value = new Date().toISOString();
         return result;
       } else {
         updateStatus.value = 'idle';
         isUpToDate.value = true;
-        lastCheckTime.value = new Date().toISOString();
         // Auto-clear "up to date" after 5 seconds
         setTimeout(() => { isUpToDate.value = false; }, 5000);
         return null;
@@ -128,13 +116,13 @@ export const useUpdaterStore = defineStore('updater', () => {
     // Set 24-hour cooldown
     const next = new Date();
     next.setHours(next.getHours() + 24);
-    nextReminderTime.value = next.toISOString();
+    nextReminderTime = next.toISOString();
     dialogVisible.value = false;
   }
 
   function canRemind(): boolean {
-    if (!nextReminderTime.value) return true;
-    return new Date() >= new Date(nextReminderTime.value);
+    if (!nextReminderTime) return true;
+    return new Date() >= new Date(nextReminderTime);
   }
 
   async function openReleasePage() {
@@ -146,18 +134,6 @@ export const useUpdaterStore = defineStore('updater', () => {
     if (updateStatus.value === 'available' && canRemind()) {
       dialogVisible.value = true;
     }
-  }
-
-  function cleanup() {
-    if (unlistenUpdateAvailable) {
-      unlistenUpdateAvailable();
-      unlistenUpdateAvailable = null;
-    }
-    if (unlistenCheckComplete) {
-      unlistenCheckComplete();
-      unlistenCheckComplete = null;
-    }
-    listenersInitialized = false;
   }
 
   function reset() {
@@ -173,21 +149,15 @@ export const useUpdaterStore = defineStore('updater', () => {
     downloadProgress,
     downloadedBytes,
     totalBytes,
-    lastCheckTime,
-    nextReminderTime,
     errorMessage,
     dialogVisible,
-    hasUpdate,
-    isDownloading,
     isUpToDate,
     checkForUpdate,
     downloadAndInstall,
     dismissUpdate,
-    canRemind,
     openReleasePage,
     showDialog,
     reset,
-    cleanup,
     initListeners,
   };
 });

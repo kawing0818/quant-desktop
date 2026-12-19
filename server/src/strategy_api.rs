@@ -346,17 +346,6 @@ impl ServerStrategyEngine {
         st.benchmark_latest.clone()
     }
 
-    pub fn is_analyzing_any(&self, keys: &[String]) -> (bool, usize) {
-        let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let mut in_prog = 0usize;
-        for k in keys {
-            if st.in_flight.contains(k) {
-                in_prog += 1;
-            }
-        }
-        (in_prog > 0, in_prog)
-    }
-
     /// Evaluate real-time signals for a user's eligible A-shares strictly in memory.
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_live_signals_for_user(

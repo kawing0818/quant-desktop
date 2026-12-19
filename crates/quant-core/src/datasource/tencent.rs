@@ -33,13 +33,11 @@ fn parse_kline_bar(
         return None;
     }
     let t = arr[0].as_str()?;
-    let date = if let Some(_span) = span_minutes {
+    let date = if span_minutes.is_some() {
         if t.len() >= 12 {
-            // 腾讯 mkline 返回的是周期结束时间，需减去 span 得到周期开始时间
+            // 腾讯 mkline 分钟 K 时间戳直接透传
             let naive = chrono::NaiveDateTime::parse_from_str(t, "%Y%m%d%H%M").ok()?;
-            // 腾讯 mkline 分钟 K 时间戳直接透传（见上方注释）
-            let corrected = naive;
-            corrected.format("%Y-%m-%d %H:%M").to_string()
+            naive.format("%Y-%m-%d %H:%M").to_string()
         } else {
             // 时间戳格式异常时降级为原始字符串（防御性处理）
             t.to_string()
@@ -141,7 +139,7 @@ impl TencentAdapter {
         let eq_pos = line.find('=')?;
         let var_part = &line[..eq_pos];
         let code_raw = var_part.strip_prefix("v_")?;
-        let market = if code_raw.starts_with("sh") { "CN" } else if code_raw.starts_with("sz") { "CN" } else { "CN" };
+        let market = "CN";
         // Preserve the full symbol (sh/sz + code) so ambiguous codes that map to
         // both an index and a stock (e.g. 000852) remain distinguishable.
         let code = code_raw.to_string();
@@ -659,12 +657,6 @@ impl DataSource for TencentAdapter {
         Ok(crate::domain::Depth { code: code.to_string(), bids, asks })
     }
 
-    async fn health_check(&self) -> Result<bool, AppError> {
-        let codes = vec!["000001".to_string()];
-        self.fetch_realtime(&codes, "CN")
-            .await
-            .map(|q| !q.is_empty())
-    }
 }
 
 #[cfg(test)]

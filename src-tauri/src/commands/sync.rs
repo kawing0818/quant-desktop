@@ -40,6 +40,55 @@ fn read_local_version(db: &Database) -> i64 {
         .unwrap_or(0)
 }
 
+fn save_auth_creds(
+    db: &Database,
+    server_url: &str,
+    auth: &sync::AuthTokensResp,
+    force_auto_enabled: bool,
+) -> Result<(), String> {
+    db.set_setting(keys::SYNC_SERVER_URL, server_url)
+        .map_err(|e| e.to_string())?;
+    db.set_setting(keys::SYNC_USERNAME, &auth.user.username)
+        .map_err(|e| e.to_string())?;
+    db.set_setting(keys::SYNC_ACCESS_TOKEN, &auth.access_token)
+        .map_err(|e| e.to_string())?;
+    db.set_setting(keys::SYNC_REFRESH_TOKEN, &auth.refresh_token)
+        .map_err(|e| e.to_string())?;
+    if force_auto_enabled || db.get_setting(keys::SYNC_AUTO_ENABLED).ok().flatten().is_none() {
+        let _ = db.set_setting(keys::SYNC_AUTO_ENABLED, "1");
+    }
+    Ok(())
+}
+
+fn finish_push(
+    db: &Database,
+    outcome: PushOutcome,
+    conflict_version: i64,
+    conflict_last_sync_at: Option<String>,
+) -> SyncResult {
+    match outcome {
+        PushOutcome::Ok(ok) => {
+            let last_at = now_iso();
+            let _ = db.set_setting(keys::SYNC_VERSION, &ok.version.to_string());
+            let _ = db.set_setting(keys::SYNC_LAST_AT, &last_at);
+            SyncResult {
+                status: "pushed".to_string(),
+                version: ok.version,
+                remote_version: Some(ok.version),
+                remote_updated_at: Some(ok.updated_at),
+                last_sync_at: Some(last_at),
+            }
+        }
+        PushOutcome::Conflict(conflict) => SyncResult {
+            status: "conflict".to_string(),
+            version: conflict_version,
+            remote_version: Some(conflict.version),
+            remote_updated_at: Some(conflict.updated_at),
+            last_sync_at: conflict_last_sync_at,
+        },
+    }
+}
+
 fn apply_and_notify(
     app: &AppHandle,
     db: &Database,
@@ -140,18 +189,7 @@ pub async fn sync_login(
 ) -> Result<SyncResult, String> {
     let normalized = sync::normalize_server_url(&server_url)?;
     let auth = sync::login(&normalized, &username, &password).await?;
-
-    db.set_setting(keys::SYNC_SERVER_URL, &normalized)
-        .map_err(|e| e.to_string())?;
-    db.set_setting(keys::SYNC_USERNAME, &auth.user.username)
-        .map_err(|e| e.to_string())?;
-    db.set_setting(keys::SYNC_ACCESS_TOKEN, &auth.access_token)
-        .map_err(|e| e.to_string())?;
-    db.set_setting(keys::SYNC_REFRESH_TOKEN, &auth.refresh_token)
-        .map_err(|e| e.to_string())?;
-    if db.get_setting(keys::SYNC_AUTO_ENABLED).ok().flatten().is_none() {
-        let _ = db.set_setting(keys::SYNC_AUTO_ENABLED, "1");
-    }
+    save_auth_creds(&db, &normalized, &auth, false)?;
 
     log::info!("[sync] Logged in as '{}' on {}", auth.user.username, normalized);
 
@@ -171,27 +209,13 @@ pub async fn sync_login(
 
     // Remote has no snapshot yet — push local state as version 1
     let local_payload = sync::export_sync_payload(&db)?;
-    match sync::push_remote_snapshot(&db, remote.version, &local_payload).await? {
-        PushOutcome::Ok(ok) => {
-            let last_at = now_iso();
-            let _ = db.set_setting(keys::SYNC_VERSION, &ok.version.to_string());
-            let _ = db.set_setting(keys::SYNC_LAST_AT, &last_at);
-            Ok(SyncResult {
-                status: "pushed".to_string(),
-                version: ok.version,
-                remote_version: Some(ok.version),
-                remote_updated_at: Some(ok.updated_at),
-                last_sync_at: Some(last_at),
-            })
-        }
-        PushOutcome::Conflict(conflict) => Ok(SyncResult {
-            status: "conflict".to_string(),
-            version: read_local_version(&db),
-            remote_version: Some(conflict.version),
-            remote_updated_at: Some(conflict.updated_at),
-            last_sync_at: db.get_setting(keys::SYNC_LAST_AT).ok().flatten(),
-        }),
-    }
+    let outcome = sync::push_remote_snapshot(&db, remote.version, &local_payload).await?;
+    Ok(finish_push(
+        &db,
+        outcome,
+        read_local_version(&db),
+        db.get_setting(keys::SYNC_LAST_AT).ok().flatten(),
+    ))
 }
 
 #[tauri::command]
@@ -203,41 +227,13 @@ pub async fn sync_register(
 ) -> Result<SyncResult, String> {
     let normalized = sync::normalize_server_url(&server_url)?;
     let auth = sync::register(&normalized, &username, &password).await?;
-
-    db.set_setting(keys::SYNC_SERVER_URL, &normalized)
-        .map_err(|e| e.to_string())?;
-    db.set_setting(keys::SYNC_USERNAME, &auth.user.username)
-        .map_err(|e| e.to_string())?;
-    db.set_setting(keys::SYNC_ACCESS_TOKEN, &auth.access_token)
-        .map_err(|e| e.to_string())?;
-    db.set_setting(keys::SYNC_REFRESH_TOKEN, &auth.refresh_token)
-        .map_err(|e| e.to_string())?;
-    let _ = db.set_setting(keys::SYNC_AUTO_ENABLED, "1");
+    save_auth_creds(&db, &normalized, &auth, true)?;
 
     log::info!("[sync] Registered '{}' on {}", auth.user.username, normalized);
 
     let local_payload = sync::export_sync_payload(&db)?;
-    match sync::push_remote_snapshot(&db, 0, &local_payload).await? {
-        PushOutcome::Ok(ok) => {
-            let last_at = now_iso();
-            let _ = db.set_setting(keys::SYNC_VERSION, &ok.version.to_string());
-            let _ = db.set_setting(keys::SYNC_LAST_AT, &last_at);
-            Ok(SyncResult {
-                status: "pushed".to_string(),
-                version: ok.version,
-                remote_version: Some(ok.version),
-                remote_updated_at: Some(ok.updated_at),
-                last_sync_at: Some(last_at),
-            })
-        }
-        PushOutcome::Conflict(conflict) => Ok(SyncResult {
-            status: "conflict".to_string(),
-            version: 0,
-            remote_version: Some(conflict.version),
-            remote_updated_at: Some(conflict.updated_at),
-            last_sync_at: None,
-        }),
-    }
+    let outcome = sync::push_remote_snapshot(&db, 0, &local_payload).await?;
+    Ok(finish_push(&db, outcome, 0, None))
 }
 
 #[tauri::command]
@@ -293,29 +289,13 @@ pub async fn sync_now(
 
         if prefer_push.unwrap_or(false) && local_version > 0 {
             // Auto-push after local edit while remote also advanced -> let server return 409 conflict
-            match sync::push_remote_snapshot(&db, local_version, &local_payload).await? {
-                PushOutcome::Ok(ok) => {
-                    let last_at = now_iso();
-                    let _ = db.set_setting(keys::SYNC_VERSION, &ok.version.to_string());
-                    let _ = db.set_setting(keys::SYNC_LAST_AT, &last_at);
-                    return Ok(SyncResult {
-                        status: "pushed".to_string(),
-                        version: ok.version,
-                        remote_version: Some(ok.version),
-                        remote_updated_at: Some(ok.updated_at),
-                        last_sync_at: Some(last_at),
-                    });
-                }
-                PushOutcome::Conflict(conflict) => {
-                    return Ok(SyncResult {
-                        status: "conflict".to_string(),
-                        version: local_version,
-                        remote_version: Some(conflict.version),
-                        remote_updated_at: Some(conflict.updated_at),
-                        last_sync_at: db.get_setting(keys::SYNC_LAST_AT).ok().flatten(),
-                    });
-                }
-            }
+            let outcome = sync::push_remote_snapshot(&db, local_version, &local_payload).await?;
+            return Ok(finish_push(
+                &db,
+                outcome,
+                local_version,
+                db.get_setting(keys::SYNC_LAST_AT).ok().flatten(),
+            ));
         }
 
         if let Some(payload) = remote.payload {
@@ -351,27 +331,13 @@ pub async fn sync_now(
     } else {
         local_version
     };
-    match sync::push_remote_snapshot(&db, base_version, &local_payload).await? {
-        PushOutcome::Ok(ok) => {
-            let last_at = now_iso();
-            let _ = db.set_setting(keys::SYNC_VERSION, &ok.version.to_string());
-            let _ = db.set_setting(keys::SYNC_LAST_AT, &last_at);
-            Ok(SyncResult {
-                status: "pushed".to_string(),
-                version: ok.version,
-                remote_version: Some(ok.version),
-                remote_updated_at: Some(ok.updated_at),
-                last_sync_at: Some(last_at),
-            })
-        }
-        PushOutcome::Conflict(conflict) => Ok(SyncResult {
-            status: "conflict".to_string(),
-            version: local_version,
-            remote_version: Some(conflict.version),
-            remote_updated_at: Some(conflict.updated_at),
-            last_sync_at: db.get_setting(keys::SYNC_LAST_AT).ok().flatten(),
-        }),
-    }
+    let outcome = sync::push_remote_snapshot(&db, base_version, &local_payload).await?;
+    Ok(finish_push(
+        &db,
+        outcome,
+        local_version,
+        db.get_setting(keys::SYNC_LAST_AT).ok().flatten(),
+    ))
 }
 
 #[tauri::command]
@@ -398,25 +364,11 @@ pub async fn sync_pull_overwrite(
 pub async fn sync_push_overwrite(db: State<'_, Arc<Database>>) -> Result<SyncResult, String> {
     let remote = sync::fetch_remote_snapshot(&db).await?;
     let local_payload = sync::export_sync_payload(&db)?;
-    match sync::push_remote_snapshot(&db, remote.version, &local_payload).await? {
-        PushOutcome::Ok(ok) => {
-            let last_at = now_iso();
-            let _ = db.set_setting(keys::SYNC_VERSION, &ok.version.to_string());
-            let _ = db.set_setting(keys::SYNC_LAST_AT, &last_at);
-            Ok(SyncResult {
-                status: "pushed".to_string(),
-                version: ok.version,
-                remote_version: Some(ok.version),
-                remote_updated_at: Some(ok.updated_at),
-                last_sync_at: Some(last_at),
-            })
-        }
-        PushOutcome::Conflict(conflict) => Ok(SyncResult {
-            status: "conflict".to_string(),
-            version: read_local_version(&db),
-            remote_version: Some(conflict.version),
-            remote_updated_at: Some(conflict.updated_at),
-            last_sync_at: db.get_setting(keys::SYNC_LAST_AT).ok().flatten(),
-        }),
-    }
+    let outcome = sync::push_remote_snapshot(&db, remote.version, &local_payload).await?;
+    Ok(finish_push(
+        &db,
+        outcome,
+        read_local_version(&db),
+        db.get_setting(keys::SYNC_LAST_AT).ok().flatten(),
+    ))
 }

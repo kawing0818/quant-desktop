@@ -28,16 +28,6 @@ pub enum ConfidenceLevel {
     High,
 }
 
-impl ConfidenceLevel {
-    pub fn label(self) -> &'static str {
-        match self {
-            ConfidenceLevel::High => "高置信",
-            ConfidenceLevel::Medium => "中置信",
-            ConfidenceLevel::Low => "弱/不适用",
-        }
-    }
-}
-
 /// 单笔历史回测模拟交易记录（供主界面逐笔明细与 K 线 B/S 标注使用）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TradeRecord {
@@ -153,7 +143,7 @@ pub fn backtest_strategy(
     let oos_start = eval_start + (eval_len * 2) / 3;
 
     let mut trades: Vec<TradeRecord> = Vec::new();
-    let mut open_trade: Option<(OpenTradeState, String, bool)> = None;
+    let mut open_trade: Option<(OpenTradeState, String, String, bool)> = None;
 
     for i in eval_start..n {
         let day = day_key(&bars[i].date);
@@ -162,7 +152,7 @@ pub fn backtest_strategy(
             .copied()
             .unwrap_or(MarketRegime::Neutral);
 
-        if let Some((mut trade, entry_reason, is_oos)) = open_trade.take() {
+        if let Some((mut trade, entry_date, entry_reason, is_oos)) = open_trade.take() {
             // 更新持仓期最高价（含当日）
             if bars[i].high > trade.peak_high {
                 trade.peak_high = bars[i].high;
@@ -179,7 +169,7 @@ pub fn backtest_strategy(
                 let net_ret_pct = (raw_ret - ROUND_TRIP_COST_RATE) * 100.0;
                 trades.push(TradeRecord {
                     strategy,
-                    entry_date: trade.entry_date,
+                    entry_date,
                     entry_price: trade.entry_price,
                     exit_date: day.to_string(),
                     exit_price: bars[i].close,
@@ -191,7 +181,7 @@ pub fn backtest_strategy(
                     is_oos,
                 });
             } else {
-                open_trade = Some((trade, entry_reason, is_oos));
+                open_trade = Some((trade, entry_date, entry_reason, is_oos));
             }
             continue;
         }
@@ -207,7 +197,6 @@ pub fn backtest_strategy(
                 };
                 let state = OpenTradeState {
                     entry_index: i,
-                    entry_date: day.to_string(),
                     entry_price: bars[i].close,
                     stop_loss: eval.stop_loss,
                     target_price: eval.target_price,
@@ -215,13 +204,13 @@ pub fn backtest_strategy(
                     peak_high: bars[i].high,
                     entry_atr,
                 };
-                open_trade = Some((state, eval.reason, i >= oos_start));
+                open_trade = Some((state, day.to_string(), eval.reason, i >= oos_start));
             }
         }
     }
 
     let last_close = bars.last().map(|b| b.close).unwrap_or(0.0);
-    let active_open_trade = open_trade.map(|(t, _, is_oos)| {
+    let active_open_trade = open_trade.map(|(t, entry_date, _, is_oos)| {
         let unrealized_pnl_pct = if t.entry_price > 0.0 && last_close > 0.0 {
             round2((((last_close - t.entry_price) / t.entry_price) - ROUND_TRIP_COST_RATE) * 100.0)
         } else {
@@ -229,7 +218,7 @@ pub fn backtest_strategy(
         };
         ActiveOpenTradeSnapshot {
             strategy,
-            entry_date: t.entry_date,
+            entry_date,
             entry_price: round4(t.entry_price),
             stop_loss: round4(t.stop_loss),
             target_price: round4(t.target_price),
@@ -347,7 +336,6 @@ fn summarize_trades(
         profit_factor,
         expectancy_pct,
         oos_count,
-        oos_wins,
         oos_sum_ret,
         oos_win_rate,
         oos_expectancy_pct,
@@ -394,7 +382,6 @@ fn classify_confidence(
     profit_factor: f64,
     expectancy_pct: f64,
     oos_count: usize,
-    _oos_wins: usize,
     oos_sum_ret: f64,
     oos_win_rate: f64,
     oos_expectancy_pct: f64,
@@ -831,7 +818,6 @@ mod tests {
             2.0,
             3.0,
             3,
-            1,
             -4.5,
             33.3,
             -1.5,
@@ -853,7 +839,6 @@ mod tests {
             1.8,
             2.2,
             3,
-            2,
             5.4,
             66.7,
             1.8,
@@ -876,7 +861,6 @@ mod tests {
             6.0,
             4.0,
             9.0,
-            1,
             1,
             20.0,
             100.0,
@@ -910,7 +894,6 @@ mod tests {
             6.0,
             3.0,
             6.0,
-            0,
             0,
             0.0,
             0.0,

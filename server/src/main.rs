@@ -506,7 +506,7 @@ mod tests {
                             "payload": {
                                 "schema_version": 1,
                                 "watchlist": {
-                                    "items": [{"code": "sh600519", "market": "CN", "name": "贵州茅台", "ticker_enabled": true, "ticker_order": 0}],
+                                    "items": [{"code": "sh600519", "market": "CN", "name": "贵州茅台"}],
                                     "groups": []
                                 },
                                 "settings": {"theme": "dark", "ticker_signal_mode": "active"}

@@ -72,10 +72,6 @@ export interface WatchItem {
   market: string;
   name: string;
   added_at: string;
-  /** 是否参与行情条滚动播报。新增自选默认 true。 */
-  ticker_enabled: boolean;
-  /** 行情条轮播位次。与分组无关 —— 播报范围是跨分组的扁平列表。 */
-  ticker_order: number;
 }
 
 export interface WatchGroup {

@@ -439,15 +439,8 @@ pub fn parse_security_bars_payload(body: &[u8], sym: &TdxSymbol) -> Vec<ParsedTd
         let low = low_raw as f64 / divisor;
         let vol_f = decode_tdx_volume(ivol);
         let volume = if vol_f.is_finite() && vol_f >= 0.0 {
-            if sym.is_index {
-                vol_f.round() as u64
-            } else {
-                // TDX bar volume is in shares for 1m/5m bars on some servers or hands on others;
-                // standard pytdx GetSecurityBars returns volume in shares (vol * 100 for hands? No,
-                // pytdx vol is in shares for stocks on 0x052d, or 100-share lots depending on server).
-                // Keep raw rounded value to avoid 100x overflow when already in shares.
-                vol_f.round() as u64
-            }
+            // Keep raw rounded value to avoid 100x overflow when already in shares.
+            vol_f.round() as u64
         } else {
             0
         };

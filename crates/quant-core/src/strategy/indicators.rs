@@ -23,15 +23,12 @@ pub struct IndicatorSeries {
     pub boll_mid: Vec<Option<f64>>,
     pub boll_upper: Vec<Option<f64>>,
     pub boll_lower: Vec<Option<f64>>,
-    pub boll_bw: Vec<Option<f64>>,
     /// 当前布林带宽在过去 60 日（含当日）中的百分位 `[0.0, 1.0]`，越小代表越收敛。
     pub boll_bw_pct60: Vec<Option<f64>>,
     pub vol_ma5_prev: Vec<Option<f64>>,
     pub vol_ma20_prev: Vec<Option<f64>>,
     /// 过去 20 日（严格不含当日：`i-20..i`）最高收盘价，用于突破判定。
     pub prev_high20_close: Vec<Option<f64>>,
-    /// 过去 5 日（严格不含当日：`i-5..i`）最高价，用于回调确认。
-    pub prev_high5: Vec<Option<f64>>,
     /// 相对 MA20 的乖离率（百分比，如 `+5.2` 表示高于 MA20 5.2%）。
     pub bias20: Vec<Option<f64>>,
 }
@@ -58,8 +55,6 @@ impl IndicatorSeries {
         let vol_ma5_prev = prev_sma(&volumes, 5);
         let vol_ma20_prev = prev_sma(&volumes, 20);
         let prev_high20_close = prev_max(&closes, 20);
-        let highs: Vec<f64> = bars.iter().map(|b| b.high).collect();
-        let prev_high5 = prev_max(&highs, 5);
 
         let mut bias20 = vec![None; n];
         for i in 0..n {
@@ -87,12 +82,10 @@ impl IndicatorSeries {
             boll_mid,
             boll_upper,
             boll_lower,
-            boll_bw,
             boll_bw_pct60,
             vol_ma5_prev,
             vol_ma20_prev,
             prev_high20_close,
-            prev_high5,
             bias20,
         }
     }

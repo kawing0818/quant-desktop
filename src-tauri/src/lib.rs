@@ -306,9 +306,6 @@ pub struct TickerDetailTarget {
     pub code: String,
     pub market: String,
     pub name: String,
-    /// 打开浮窗后立即弹出「持仓成本」设置框（供行情条右键菜单与持仓行快捷编辑使用）。
-    #[serde(default)]
-    pub open_position: bool,
 }
 
 /// 行情条原生右键菜单的上下文目标，弹出时暂存在 App State 供菜单事件回调取用。
@@ -352,9 +349,6 @@ pub struct TickerDetailState {
     pub last_size: std::sync::Mutex<(u32, u32)>,
     /// 串行化窗口懒创建与显示，避免首次建窗期间连续悬停触发重复建窗。
     pub op_lock: tokio::sync::Mutex<()>,
-    /// 持仓成本编辑期间为 true。悬停离开不得隐藏浮窗，进行中的打开也不会被
-    /// 悬停隐藏作废。显式 `hide_ticker_detail_now`（拖拽、关闭、弹出右键菜单前）会清掉。
-    pub position_hold: std::sync::atomic::AtomicBool,
 }
 
 impl TickerDetailState {
@@ -365,34 +359,8 @@ impl TickerDetailState {
             hide_generation: AtomicU64::new(0),
             last_size: std::sync::Mutex::new((0, 0)),
             op_lock: tokio::sync::Mutex::new(()),
-            position_hold: std::sync::atomic::AtomicBool::new(false),
         }
     }
-}
-
-/// 持仓编辑钉住浮窗时，悬停展示直接丢弃。
-/// 后到的悬停会递增代次号，把正在打开的编辑请求作废，或把编辑中的标的换成另一只。
-fn ticker_detail_ignore_hover(open_position: bool, position_hold: bool) -> bool {
-    !open_position && position_hold
-}
-
-/// 代次号对不上时，普通悬停展示要放弃（指针已离开或被拖走）。
-/// 持仓编辑请求除外：悬停离开也会改代次，只要钉住还在就继续打开。
-/// 显式隐藏会先清掉钉住，拖拽、右键菜单和关闭按钮仍能作废这次打开。
-fn ticker_detail_show_aborted(
-    open_position: bool,
-    position_hold: bool,
-    generation_matches: bool,
-) -> bool {
-    if generation_matches {
-        return false;
-    }
-    !(open_position && position_hold)
-}
-
-/// 编辑框还开着时，悬停离开安排的隐藏不生效。
-fn ticker_detail_hide_suppressed(position_hold: bool) -> bool {
-    position_hold
 }
 
 /// 悬浮详情窗逻辑尺寸（宽 × 高）：双图模式（左日K + 右分时）、单图模式与市场概览详情模式。
@@ -516,21 +484,8 @@ pub async fn show_ticker_detail(
     target: TickerDetailTarget,
 ) -> Result<(), String> {
     let state = app.state::<Arc<TickerDetailState>>().inner().clone();
-    // 编辑框钉住期间，悬停切换不得抢代次，也不得把标的换成另一只。
-    if ticker_detail_ignore_hover(
-        target.open_position,
-        state.position_hold.load(Ordering::SeqCst),
-    ) {
-        return Ok(());
-    }
-    // 必须在递增代次之前钉住：聚焦浮窗会让行情条收到 mouseleave，
-    // 那次 schedule_hide 若抢在钉住之前，280ms 后会把刚打开的编辑框收掉。
-    if target.open_position {
-        state.position_hold.store(true, Ordering::SeqCst);
-    }
     // 取消任何在途的延时隐藏，并记下本次展示代次；若建窗期间指针已移出或开始拖拽，
     // hide/schedule_hide 会递增代次号，建完后直接放弃弹出。
-    // 持仓编辑请求除外：悬停离开改代次时只要钉住还在就继续打开。
     let my_gen = state.hide_generation.fetch_add(1, Ordering::SeqCst) + 1;
     {
         let mut guard = state.target.lock().unwrap_or_else(|e| e.into_inner());
@@ -538,11 +493,7 @@ pub async fn show_ticker_detail(
     }
 
     let _op_guard = state.op_lock.lock().await;
-    if ticker_detail_show_aborted(
-        target.open_position,
-        state.position_hold.load(Ordering::SeqCst),
-        state.hide_generation.load(Ordering::SeqCst) == my_gen,
-    ) {
+    if state.hide_generation.load(Ordering::SeqCst) != my_gen {
         return Ok(());
     }
 
@@ -589,11 +540,7 @@ pub async fn show_ticker_detail(
         (win, true)
     };
 
-    if ticker_detail_show_aborted(
-        target.open_position,
-        state.position_hold.load(Ordering::SeqCst),
-        state.hide_generation.load(Ordering::SeqCst) == my_gen,
-    ) {
+    if state.hide_generation.load(Ordering::SeqCst) != my_gen {
         return Ok(());
     }
 
@@ -609,34 +556,20 @@ pub async fn show_ticker_detail(
     if !was_visible {
         // 必须走 `popup.show()` 而非裸调 Win32 `ShowWindow`：tao 内部用
         // `WindowFlags::VISIBLE` 跟踪显隐，绕过它后下一次改窗口标志（如置顶）
-        // 会按旧标志把窗口重新藏掉。普通悬停先临时 `set_focusable(false)`（Windows 下
-        // 加 `WS_EX_NOACTIVATE`）不抢占其他软件焦点；显式请求打开持仓编辑框时聚焦浮窗，
-        // 让用户能直接键入成本价。最后在主线程队列尾部补 `WS_EX_TOOLWINDOW`。
-        if !target.open_position {
-            let _ = popup.set_focusable(false);
-        }
-        popup.show().map_err(|e| {
-            if target.open_position {
-                state.position_hold.store(false, Ordering::SeqCst);
-            }
-            e.to_string()
-        })?;
+        // 会按旧标志把窗口重新藏掉。先临时 `set_focusable(false)`（Windows 下
+        // 加 `WS_EX_NOACTIVATE`）不抢占其他软件焦点，show 后再恢复可聚焦并在主线程队列
+        // 尾部补 `WS_EX_TOOLWINDOW`。
+        let _ = popup.set_focusable(false);
+        popup.show().map_err(|e| e.to_string())?;
         let _ = popup.set_always_on_top(true);
         let _ = popup.set_skip_taskbar(true);
         let _ = popup.set_focusable(true);
-        if target.open_position {
-            let _ = popup.set_focus();
-        }
         let popup_for_style = popup.clone();
         let _ = app.run_on_main_thread(move || {
             apply_tool_window_style(&popup_for_style);
         });
         events::emit_or_warn(app, "ticker-detail-visibility", true);
-    } else if target.open_position {
-        let _ = popup.set_focus();
     }
-    // 目标放在可见性之后。前端若先收到目标、当时仍认为浮窗不可见，
-    // 会把刚请求的持仓编辑框清掉，点击持仓行和右键「编辑持仓成本」都像没反应。
     events::emit_or_warn(app, "ticker-detail-target", &target);
     Ok(())
 }
@@ -650,20 +583,12 @@ pub fn cancel_hide_ticker_detail(app: &tauri::AppHandle) {
 /// 延时隐藏悬浮详情窗：若 `delay_ms` 内没有新的 show / cancel，则真正隐藏。
 pub fn schedule_hide_ticker_detail(app: &tauri::AppHandle, delay_ms: u64) {
     let state = app.state::<Arc<TickerDetailState>>().inner().clone();
-    // 入口就看一眼：编辑框还开着时连代次都不要动，免得把进行中的打开作废。
-    if ticker_detail_hide_suppressed(state.position_hold.load(Ordering::SeqCst)) {
-        return;
-    }
     let gen = state.hide_generation.fetch_add(1, Ordering::SeqCst) + 1;
     let handle = app.clone();
     let delay = delay_ms.clamp(50, 2000);
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
         if state.hide_generation.load(Ordering::SeqCst) != gen {
-            return;
-        }
-        // 安排时还没钉住、到点时编辑框已经打开：这次隐藏作废。
-        if ticker_detail_hide_suppressed(state.position_hold.load(Ordering::SeqCst)) {
             return;
         }
         hide_ticker_detail_now(&handle);
@@ -673,8 +598,6 @@ pub fn schedule_hide_ticker_detail(app: &tauri::AppHandle, delay_ms: u64) {
 /// 立即隐藏悬浮详情窗（拖拽开始、行情条隐藏、按 Esc 或点击关闭时调用）。
 pub fn hide_ticker_detail_now(app: &tauri::AppHandle) {
     let state = app.state::<Arc<TickerDetailState>>();
-    // 先松开钉住再改代次：进行中的「打开并编辑」看到钉住已清，就会放弃弹出。
-    state.position_hold.store(false, Ordering::SeqCst);
     state.hide_generation.fetch_add(1, Ordering::SeqCst);
     let was_visible = state.visible.swap(false, Ordering::SeqCst);
     if let Some(popup) = app.get_webview_window("ticker-detail") {
@@ -682,15 +605,6 @@ pub fn hide_ticker_detail_now(app: &tauri::AppHandle) {
     }
     if was_visible {
         events::emit_or_warn(app, "ticker-detail-visibility", false);
-    }
-}
-
-/// 编辑框开关钉住。松开时按悬停延迟收起；指针还在浮窗里时，前端会马上 cancel。
-pub fn set_ticker_detail_position_hold(app: &tauri::AppHandle, hold: bool) {
-    let state = app.state::<Arc<TickerDetailState>>();
-    state.position_hold.store(hold, Ordering::SeqCst);
-    if !hold {
-        schedule_hide_ticker_detail(app, 280);
     }
 }
 
@@ -740,7 +654,6 @@ fn handle_ticker_context_menu_event(app: &tauri::AppHandle, menu_id: &str) {
                 code: t.code,
                 market: t.market,
                 name: t.name,
-                open_position: false,
             };
             tauri::async_runtime::spawn(async move {
                 if let Err(e) = show_ticker_detail(&handle, detail_target).await {
@@ -1596,9 +1509,6 @@ pub fn run() {
             commands::watchlist::rename_watch_group,
             commands::watchlist::delete_watch_group,
             commands::watchlist::reorder_watch_groups,
-            commands::watchlist::set_watch_ticker_enabled,
-            commands::watchlist::set_ticker_enabled_bulk,
-            commands::watchlist::reorder_ticker,
             commands::watchlist::search_stocks,
             commands::import::import_watchlist,
             commands::import::save_import_template,
@@ -1626,7 +1536,6 @@ pub fn run() {
             commands::window::schedule_hide_ticker_detail,
             commands::window::cancel_hide_ticker_detail,
             commands::window::hide_ticker_detail_now,
-            commands::window::set_ticker_detail_position_hold,
             commands::window::get_ticker_detail_target,
             commands::window::open_strategy_in_main,
             commands::window::open_position_in_main,
@@ -1823,37 +1732,6 @@ mod tests {
 
         drop(db);
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn ticker_detail_position_hold_blocks_hover_hide() {
-        assert!(
-            ticker_detail_ignore_hover(false, true),
-            "编辑钉住期间，悬停展示直接丢弃"
-        );
-        assert!(
-            !ticker_detail_ignore_hover(true, true),
-            "再点另一只的持仓行仍要打开编辑"
-        );
-        assert!(!ticker_detail_ignore_hover(false, false));
-
-        assert!(
-            !ticker_detail_show_aborted(true, true, false),
-            "悬停离开改了代次，钉住还在就继续打开编辑框"
-        );
-        assert!(
-            ticker_detail_show_aborted(true, false, false),
-            "显式隐藏已清掉钉住，打开编辑要放弃"
-        );
-        assert!(
-            ticker_detail_show_aborted(false, false, false),
-            "普通悬停在代次对不上时放弃"
-        );
-        assert!(!ticker_detail_show_aborted(false, false, true));
-        assert!(!ticker_detail_show_aborted(true, true, true));
-
-        assert!(ticker_detail_hide_suppressed(true));
-        assert!(!ticker_detail_hide_suppressed(false));
     }
 
     #[test]

@@ -24,8 +24,6 @@ function item(id: number, code: string, over: Partial<WatchItem> = {}): WatchIte
     market: 'CN',
     name: `名${code}`,
     added_at: '2026-01-01T00:00:00',
-    ticker_enabled: true,
-    ticker_order: 0,
     ...over,
   };
 }
@@ -90,33 +88,6 @@ describe('派生状态', () => {
     const store = await load(snapshot([], []));
     expect(store.activeGroup).toBeNull();
     expect(store.visibleItems).toEqual([]);
-  });
-
-  it('tickerItems 只取开启播报的，按 ticker_order 排，同序时按 id 兜底', async () => {
-    const store = await load(
-      snapshot(
-        [
-          item(1, 'a', { ticker_enabled: true, ticker_order: 2 }),
-          item(2, 'b', { ticker_enabled: false, ticker_order: 0 }),
-          item(3, 'c', { ticker_enabled: true, ticker_order: 0 }),
-          item(4, 'd', { ticker_enabled: true, ticker_order: 0 }),
-          item(5, 'e', { ticker_enabled: true, ticker_order: 1 }),
-        ],
-        [group(1, '自选股', [1, 2, 3, 4, 5])],
-      ),
-    );
-    // b 关播报被排除；c/d 同为 0 时按 id 升序 → c 在 d 前
-    expect(store.tickerItems.map((i) => i.code)).toEqual(['c', 'd', 'e', 'a']);
-  });
-
-  it('tickerItems 跨分组，播报范围与分组正交', async () => {
-    const store = await load(
-      snapshot(
-        [item(1, 'a'), item(2, 'b')],
-        [group(1, '自选股', [1]), group(2, '科技', [2])],
-      ),
-    );
-    expect(store.tickerItems.map((i) => i.code)).toEqual(['a', 'b']);
   });
 
   it('groupsOf 返回一只股票所属的全部分组', async () => {
@@ -207,15 +178,6 @@ describe('IPC 参数拼写', () => {
     });
   });
 
-  it('reorderTicker 传 ids', async () => {
-    const store = await load(snapshot([item(1, 'a')], [group(1, '自选股', [1])]));
-    invokeMock.mockResolvedValueOnce(undefined);
-    invokeMock.mockResolvedValueOnce(snapshot([item(1, 'a')], [group(1, '自选股', [1])]));
-
-    await store.reorderTicker([3, 1, 2]);
-    expect(invokeMock).toHaveBeenCalledWith('reorder_ticker', { ids: [3, 1, 2] });
-  });
-
   it('reorderGroupMembers 支持显式指定 groupId（设置页跨分组排序）', async () => {
     const store = await load(
       snapshot([item(1, 'a'), item(2, 'b')], [group(1, '自选股', [1]), group(2, '科技', [1, 2])]),
@@ -241,27 +203,5 @@ describe('IPC 参数拼写', () => {
     invokeMock.mockResolvedValueOnce(snapshot([item(1, 'a')], [group(1, '自选股', [1])]));
 
     await expect(store.deleteGroup(2)).resolves.toBe(3);
-  });
-});
-
-describe('setTickerEnabled 的乐观更新', () => {
-  it('发 IPC 之前本地已改，失败时从库里重新同步且不置全局错误', async () => {
-    const store = await load(snapshot([item(1, 'a')], [group(1, '自选股', [1])]));
-
-    invokeMock.mockRejectedValueOnce(new Error('boom')); // set_watch_ticker_enabled
-    invokeMock.mockResolvedValueOnce(
-      snapshot([item(1, 'a', { ticker_enabled: false })], [group(1, '自选股', [1])]),
-    );
-
-    const pending = store.setTickerEnabled(1, false);
-    // async 函数在首个 await 前同步执行 —— 此刻本地已经翻过来了
-    expect(store.items[0].ticker_enabled).toBe(false);
-
-    await pending;
-    // 失败后以库里的值为准（而不是回滚到 await 前捕获的旧值：
-    // 快速连点时会用旧值覆盖后发的意图）
-    expect(store.items[0].ticker_enabled).toBe(false);
-    // 单次开关失败不该让整张表被错误态替换
-    expect(store.error).toBeNull();
   });
 });

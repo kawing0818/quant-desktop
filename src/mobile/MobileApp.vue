@@ -71,7 +71,6 @@ const DEFAULT_SETTINGS: MobileTickerSettings = {
   ticker_signal_mode: 'active',
   ticker_signal_alert_mode: 'strong',
   ticker_items_per_page: 2,
-  ticker_rotate_seconds: 3,
   minute_show_nearby_ma: true,
   minute_show_compare_avg5: true,
 };

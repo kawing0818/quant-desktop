@@ -23,7 +23,6 @@ pub const SYNCABLE_SETTING_KEYS: &[&str] = &[
     keys::TICKER_PLATE_OPACITY,
     keys::TICKER_CLICK_WAKES,
     keys::TICKER_ITEMS_PER_PAGE,
-    keys::TICKER_ROTATE_SECONDS,
     keys::TICKER_CHART_MODE,
     keys::TICKER_CHART_STYLE,
     keys::TICKER_KEEP_IN_SCREEN,
@@ -53,8 +52,6 @@ pub struct SyncWatchItem {
     pub code: String,
     pub market: String,
     pub name: String,
-    pub ticker_enabled: bool,
-    pub ticker_order: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -124,26 +121,15 @@ pub fn export_sync_payload(db: &Database) -> Result<SyncPayload, String> {
         let mut items_by_id: HashMap<i64, (String, String)> = HashMap::new();
         let items: Vec<SyncWatchItem> = {
             let mut stmt = conn.prepare(
-                "SELECT id, code, market, name, ticker_enabled, ticker_order
-                 FROM watchlist ORDER BY ticker_order ASC, id ASC",
+                "SELECT id, code, market, name
+                 FROM watchlist ORDER BY id ASC",
             )?;
             let rows = stmt.query_map([], |row| {
                 let id: i64 = row.get(0)?;
                 let code: String = row.get(1)?;
                 let market: String = row.get(2)?;
                 let name: String = row.get(3)?;
-                let ticker_enabled: bool = row.get(4)?;
-                let ticker_order: i32 = row.get(5)?;
-                Ok((
-                    id,
-                    SyncWatchItem {
-                        code,
-                        market,
-                        name,
-                        ticker_enabled,
-                        ticker_order,
-                    },
-                ))
+                Ok((id, SyncWatchItem { code, market, name }))
             })?;
             let mut out = Vec::new();
             for row in rows {
@@ -279,16 +265,9 @@ pub fn apply_sync_payload(
                 continue;
             }
             tx.execute(
-                "INSERT INTO watchlist (code, market, name, added_at, ticker_enabled, ticker_order)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    code,
-                    market,
-                    item.name,
-                    &now,
-                    item.ticker_enabled,
-                    item.ticker_order,
-                ],
+                "INSERT INTO watchlist (code, market, name, added_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![code, market, item.name, &now],
             )?;
             let wid = tx.last_insert_rowid();
             id_by_key.insert(key, wid);
@@ -495,13 +474,15 @@ pub enum PushOutcome {
     Conflict(PushConflictResp),
 }
 
-pub async fn register(
+async fn auth_post(
     server_url: &str,
+    endpoint: &str,
     username: &str,
     password: &str,
+    parse_err_label: &str,
 ) -> Result<AuthTokensResp, String> {
     let base = normalize_server_url(server_url)?;
-    let url = format!("{}/api/auth/register", base);
+    let url = format!("{}{}", base, endpoint);
     let resp = sync_client()
         .post(&url)
         .json(&serde_json::json!({
@@ -518,7 +499,22 @@ pub async fn register(
     }
     resp.json::<AuthTokensResp>()
         .await
-        .map_err(|e| format!("解析注册响应失败: {}", e))
+        .map_err(|e| format!("{}: {}", parse_err_label, e))
+}
+
+pub async fn register(
+    server_url: &str,
+    username: &str,
+    password: &str,
+) -> Result<AuthTokensResp, String> {
+    auth_post(
+        server_url,
+        "/api/auth/register",
+        username,
+        password,
+        "解析注册响应失败",
+    )
+    .await
 }
 
 pub async fn login(
@@ -526,25 +522,14 @@ pub async fn login(
     username: &str,
     password: &str,
 ) -> Result<AuthTokensResp, String> {
-    let base = normalize_server_url(server_url)?;
-    let url = format!("{}/api/auth/login", base);
-    let resp = sync_client()
-        .post(&url)
-        .json(&serde_json::json!({
-            "username": username.trim(),
-            "password": password,
-            "device_name": device_name(),
-        }))
-        .send()
-        .await
-        .map_err(|e| format!("无法连接服务器: {}", e))?;
-
-    if !resp.status().is_success() {
-        return Err(parse_error_response(resp).await);
-    }
-    resp.json::<AuthTokensResp>()
-        .await
-        .map_err(|e| format!("解析登录响应失败: {}", e))
+    auth_post(
+        server_url,
+        "/api/auth/login",
+        username,
+        password,
+        "解析登录响应失败",
+    )
+    .await
 }
 
 pub async fn refresh(server_url: &str, refresh_token: &str) -> Result<RefreshTokensResp, String> {
@@ -614,10 +599,15 @@ async fn refresh_and_persist(
     Ok(refreshed.access_token)
 }
 
-/// `GET /api/sync/snapshot`, automatically refreshing access token once on 401.
-pub async fn fetch_remote_snapshot(db: &Database) -> Result<RemoteSnapshot, String> {
+async fn authed_request_with_refresh(
+    db: &Database,
+    method: reqwest::Method,
+    path: &str,
+    json_body: Option<&serde_json::Value>,
+    net_err_label: &str,
+) -> Result<reqwest::Response, String> {
     let (server_url, mut access_token, refresh_token) = read_auth_creds(db)?;
-    let url = format!("{}/api/sync/snapshot", server_url);
+    let url = format!("{}{}", server_url, path);
 
     if access_token.trim().is_empty() {
         if let Some(ref rt) = refresh_token {
@@ -625,24 +615,40 @@ pub async fn fetch_remote_snapshot(db: &Database) -> Result<RemoteSnapshot, Stri
         }
     }
 
-    let mut resp = sync_client()
-        .get(&url)
-        .bearer_auth(&access_token)
-        .send()
+    let send_once = |token: &str| {
+        let mut req = sync_client().request(method.clone(), &url).bearer_auth(token);
+        if let Some(body) = json_body {
+            req = req.json(body);
+        }
+        req.send()
+    };
+
+    let mut resp = send_once(&access_token)
         .await
-        .map_err(|e| format!("获取云端快照失败: {}", e))?;
+        .map_err(|e| format!("{}: {}", net_err_label, e))?;
 
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
         if let Some(ref rt) = refresh_token {
             let new_token = refresh_and_persist(db, &server_url, rt).await?;
-            resp = sync_client()
-                .get(&url)
-                .bearer_auth(&new_token)
-                .send()
+            resp = send_once(&new_token)
                 .await
-                .map_err(|e| format!("获取云端快照失败: {}", e))?;
+                .map_err(|e| format!("{}: {}", net_err_label, e))?;
         }
     }
+
+    Ok(resp)
+}
+
+/// `GET /api/sync/snapshot`, automatically refreshing access token once on 401.
+pub async fn fetch_remote_snapshot(db: &Database) -> Result<RemoteSnapshot, String> {
+    let resp = authed_request_with_refresh(
+        db,
+        reqwest::Method::GET,
+        "/api/sync/snapshot",
+        None,
+        "获取云端快照失败",
+    )
+    .await?;
 
     if !resp.status().is_success() {
         return Err(parse_error_response(resp).await);
@@ -660,39 +666,18 @@ pub async fn push_remote_snapshot(
     base_version: i64,
     payload: &SyncPayload,
 ) -> Result<PushOutcome, String> {
-    let (server_url, mut access_token, refresh_token) = read_auth_creds(db)?;
-    let url = format!("{}/api/sync/snapshot", server_url);
     let body = serde_json::json!({
         "base_version": base_version,
         "payload": payload,
     });
-
-    if access_token.trim().is_empty() {
-        if let Some(ref rt) = refresh_token {
-            access_token = refresh_and_persist(db, &server_url, rt).await?;
-        }
-    }
-
-    let mut resp = sync_client()
-        .put(&url)
-        .bearer_auth(&access_token)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("上传同步数据失败: {}", e))?;
-
-    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-        if let Some(ref rt) = refresh_token {
-            let new_token = refresh_and_persist(db, &server_url, rt).await?;
-            resp = sync_client()
-                .put(&url)
-                .bearer_auth(&new_token)
-                .json(&body)
-                .send()
-                .await
-                .map_err(|e| format!("上传同步数据失败: {}", e))?;
-        }
-    }
+    let resp = authed_request_with_refresh(
+        db,
+        reqwest::Method::PUT,
+        "/api/sync/snapshot",
+        Some(&body),
+        "上传同步数据失败",
+    )
+    .await?;
 
     if resp.status() == reqwest::StatusCode::CONFLICT {
         let conflict = resp
@@ -797,15 +782,8 @@ mod tests {
 
         let snap1 = src_db.get_watchlist_snapshot().unwrap();
         let id_of = |code: &str| snap1.items.iter().find(|i| i.code == code).unwrap().id;
-        let id_maotai = id_of("sh600519");
         let id_pingan = id_of("sz000001");
         let id_catl = id_of("sz300750");
-
-        // Custom ticker_enabled & ticker_order
-        src_db.set_watch_ticker_enabled(id_pingan, false).unwrap();
-        src_db
-            .reorder_ticker(&[id_catl, id_maotai, id_pingan])
-            .unwrap();
 
         // Custom member order in tech_group: catl before pingan
         src_db
@@ -891,14 +869,6 @@ mod tests {
             .collect();
         assert_eq!(default_codes, vec!["sh600519", "sz000001"]);
 
-        // Verify ticker_enabled & ticker_order preserved
-        let dst_pingan = dst_snap.items.iter().find(|i| i.code == "sz000001").unwrap();
-        let dst_catl = dst_snap.items.iter().find(|i| i.code == "sz300750").unwrap();
-        let dst_maotai = dst_snap.items.iter().find(|i| i.code == "sh600519").unwrap();
-        assert!(!dst_pingan.ticker_enabled);
-        assert!(dst_catl.ticker_enabled);
-        assert!(dst_catl.ticker_order < dst_maotai.ticker_order);
-
         // Verify synced positions transferred intact
         let dst_positions = dst_db.get_all_positions().unwrap();
         assert_eq!(dst_positions.len(), 1);
@@ -928,6 +898,47 @@ mod tests {
         drop(src_db);
         drop(dst_db);
         std::fs::remove_dir_all(&src_dir).ok();
+        std::fs::remove_dir_all(&dst_dir).ok();
+    }
+
+    #[test]
+    fn legacy_snapshot_with_removed_ticker_fields_deserializes_and_applies() {
+        let (dst_db, dst_dir) = temp_db("legacy-json");
+        let raw = serde_json::json!({
+            "schema_version": 1,
+            "watchlist": {
+                "items": [
+                    {
+                        "code": "sh600519",
+                        "market": "CN",
+                        "name": "贵州茅台",
+                        "ticker_enabled": false,
+                        "ticker_order": 9
+                    }
+                ],
+                "groups": [
+                    {
+                        "name": "自选股",
+                        "sort_order": 0,
+                        "members": [["sh600519", "CN"]]
+                    }
+                ]
+            },
+            "settings": {
+                "theme": "dark",
+                "ticker_rotate_seconds": "5"
+            }
+        });
+
+        let payload: SyncPayload = serde_json::from_value(raw).unwrap();
+        let applied = apply_sync_payload(&dst_db, &payload).unwrap();
+        assert!(applied.iter().any(|(k, v)| k == keys::THEME && v == "dark"));
+        assert!(!applied.iter().any(|(k, _)| k == "ticker_rotate_seconds"));
+        let snap = dst_db.get_watchlist_snapshot().unwrap();
+        assert_eq!(snap.items.len(), 1);
+        assert_eq!(snap.items[0].code, "sh600519");
+
+        drop(dst_db);
         std::fs::remove_dir_all(&dst_dir).ok();
     }
 }
