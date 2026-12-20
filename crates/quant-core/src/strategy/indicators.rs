@@ -1,6 +1,5 @@
-use chrono::{Datelike, NaiveDate};
+use std::collections::VecDeque;
 use crate::domain::KLineData;
-use super::regime::day_key;
 
 /// 严格无未来函数的日线技术指标序列：所有索引 `i` 仅依赖 `bars[0..=i]`。
 #[derive(Debug, Clone)]
@@ -109,6 +108,88 @@ impl IndicatorSeries {
     }
 }
 
+#[inline]
+fn is_leap_year(y: i32) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+}
+
+#[inline]
+fn days_in_month(y: i32, m: u32) -> u32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(y) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Howard Hinnant `days_from_civil`: days since Unix epoch `1970-01-01` (proleptic Gregorian).
+#[inline]
+fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+    let y = y as i64 - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as u64;
+    let m = m as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + (d as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + (doe as i64) - 719_468
+}
+
+#[inline]
+fn parse_digits_2(b0: u8, b1: u8) -> Option<u32> {
+    if b0.is_ascii_digit() && b1.is_ascii_digit() {
+        Some(((b0 - b'0') as u32) * 10 + (b1 - b'0') as u32)
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn parse_digits_4(b0: u8, b1: u8, b2: u8, b3: u8) -> Option<i32> {
+    let hi = parse_digits_2(b0, b1)? as i32;
+    let lo = parse_digits_2(b2, b3)? as i32;
+    Some(hi * 100 + lo)
+}
+
+/// Fast ASCII parser for ISO-8601 `(iso_year, iso_week)` from the first 10 bytes (`YYYY-MM-DD`).
+#[inline]
+pub(crate) fn parse_iso_week(date: &str) -> Option<(i32, u32)> {
+    let b = date.as_bytes();
+    if b.len() < 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let y = parse_digits_4(b[0], b[1], b[2], b[3])?;
+    let m = parse_digits_2(b[5], b[6])?;
+    let d = parse_digits_2(b[8], b[9])?;
+    if !(1..=12).contains(&m) || d == 0 || d > days_in_month(y, m) {
+        return None;
+    }
+
+    let days = days_from_civil(y, m, d);
+    // 1970-01-01 was Thursday (ISO weekday index 3 when Mon=0..Sun=6).
+    let dow = (days + 3).rem_euclid(7);
+    let thu = days - dow + 3;
+
+    let jan1_cur = days_from_civil(y, 1, 1);
+    let jan1_next = jan1_cur + 365 + i64::from(is_leap_year(y));
+    let (iso_year, jan1_iso) = if thu < jan1_cur {
+        let prev_y = y - 1;
+        (prev_y, jan1_cur - (365 + i64::from(is_leap_year(prev_y))))
+    } else if thu >= jan1_next {
+        (y + 1, jan1_next)
+    } else {
+        (y, jan1_cur)
+    };
+    let iso_week = ((thu - jan1_iso) / 7 + 1) as u32;
+    Some((iso_year, iso_week))
+}
+
 pub fn sma(values: &[f64], period: usize) -> Vec<Option<f64>> {
     let n = values.len();
     let mut out = vec![None; n];
@@ -146,6 +227,22 @@ pub fn prev_sma(values: &[f64], period: usize) -> Vec<Option<f64>> {
     out
 }
 
+/// Computes `prev_sma(values, period)[values.len()]` matching `prev_sma()`'s running-sum order.
+pub(crate) fn prev_sma_next(values: &[f64], period: usize) -> Option<f64> {
+    let m = values.len();
+    if period == 0 || m < period {
+        return None;
+    }
+    let mut sum = 0.0;
+    for i in 0..m {
+        if i >= period {
+            sum -= values[i - period];
+        }
+        sum += values[i];
+    }
+    Some(sum / period as f64)
+}
+
 /// 严格早于索引 `i` 的前 `period` 根最大值（`i-period..i`）。
 pub fn prev_max(values: &[f64], period: usize) -> Vec<Option<f64>> {
     let n = values.len();
@@ -153,15 +250,56 @@ pub fn prev_max(values: &[f64], period: usize) -> Vec<Option<f64>> {
     if period == 0 || n <= period {
         return out;
     }
-    for i in period..n {
-        let mut max_v = f64::NEG_INFINITY;
-        for &v in &values[i - period..i] {
-            if v > max_v {
-                max_v = v;
+    if period <= 64 {
+        let mut buf = [0usize; 64];
+        let mut head = 0usize;
+        let mut len = 0usize;
+        for i in 0..n {
+            if i >= period && len > 0 {
+                let max_v = values[buf[head]];
+                if max_v.is_finite() {
+                    out[i] = Some(max_v);
+                }
+                if buf[head] <= i - period {
+                    head = (head + 1) & 63;
+                    len -= 1;
+                }
+            }
+            let v = values[i];
+            if v > f64::NEG_INFINITY {
+                while len > 0 && values[buf[(head + len - 1) & 63]] <= v {
+                    len -= 1;
+                }
+                buf[(head + len) & 63] = i;
+                len += 1;
             }
         }
-        if max_v.is_finite() {
-            out[i] = Some(max_v);
+        return out;
+    }
+
+    let mut deque: VecDeque<usize> = VecDeque::with_capacity(period.min(n));
+    for i in 0..n {
+        if i >= period {
+            if let Some(&front) = deque.front() {
+                let max_v = values[front];
+                if max_v.is_finite() {
+                    out[i] = Some(max_v);
+                }
+                if front <= i - period {
+                    deque.pop_front();
+                }
+            }
+        }
+        let v = values[i];
+        if v > f64::NEG_INFINITY {
+            while let Some(&back) = deque.back() {
+                if values[back] <= v {
+                    deque.pop_back();
+                } else {
+                    break;
+                }
+            }
+            deque.push_back(i);
         }
     }
     out
@@ -184,32 +322,59 @@ pub fn ema(values: &[f64], period: usize) -> Vec<Option<f64>> {
     out
 }
 
+#[inline]
+pub(crate) fn true_range(high: f64, low: f64, prev_close: f64) -> f64 {
+    let hl = (high - low).abs();
+    let hc = (high - prev_close).abs();
+    let lc = (low - prev_close).abs();
+    hl.max(hc).max(lc)
+}
+
 pub fn atr(bars: &[KLineData], period: usize) -> Vec<Option<f64>> {
     let n = bars.len();
     let mut out = vec![None; n];
     if period == 0 || n <= period {
         return out;
     }
-    let mut tr = vec![0.0; n];
-    for i in 0..n {
-        let hl = (bars[i].high - bars[i].low).abs();
-        if i == 0 {
-            tr[i] = hl;
-        } else {
-            let pc = bars[i - 1].close;
-            let hc = (bars[i].high - pc).abs();
-            let lc = (bars[i].low - pc).abs();
-            tr[i] = hl.max(hc).max(lc);
-        }
+    let mut first_sum = 0.0;
+    for i in 1..=period {
+        first_sum += true_range(bars[i].high, bars[i].low, bars[i - 1].close);
     }
-    let first: f64 = tr[1..=period].iter().sum::<f64>() / period as f64;
-    let mut cur = first;
+    let mut cur = first_sum / period as f64;
     out[period] = Some(cur);
     for i in (period + 1)..n {
-        cur = (cur * (period as f64 - 1.0) + tr[i]) / period as f64;
+        let tr = true_range(bars[i].high, bars[i].low, bars[i - 1].close);
+        cur = (cur * (period as f64 - 1.0) + tr) / period as f64;
         out[i] = Some(cur);
     }
     out
+}
+
+/// Returns `(prev_atr, partial_tr_sum)` for advancing Wilder ATR by one live bar.
+/// When `bars.len() > period`, `prev_atr` is `Some(atr[bars.len() - 1])`.
+/// When `bars.len() == period`, `partial_tr_sum` holds `sum(tr[1..period])`.
+pub(crate) fn atr_tail_state(bars: &[KLineData], period: usize) -> (Option<f64>, Option<f64>) {
+    let m = bars.len();
+    if period == 0 || m < period {
+        return (None, None);
+    }
+    if m == period {
+        let mut s = 0.0;
+        for i in 1..period {
+            s += true_range(bars[i].high, bars[i].low, bars[i - 1].close);
+        }
+        return (None, Some(s));
+    }
+    let mut first_sum = 0.0;
+    for i in 1..=period {
+        first_sum += true_range(bars[i].high, bars[i].low, bars[i - 1].close);
+    }
+    let mut cur = first_sum / period as f64;
+    for i in (period + 1)..m {
+        let tr = true_range(bars[i].high, bars[i].low, bars[i - 1].close);
+        cur = (cur * (period as f64 - 1.0) + tr) / period as f64;
+    }
+    (Some(cur), None)
 }
 
 pub fn rsi(closes: &[f64], period: usize) -> Vec<Option<f64>> {
@@ -243,8 +408,37 @@ pub fn rsi(closes: &[f64], period: usize) -> Vec<Option<f64>> {
     out
 }
 
+/// Returns Wilder `(avg_gain, avg_loss)` after processing all bars in `closes`,
+/// or `None` if `closes.len() <= period`.
+pub(crate) fn rsi_tail_avgs(closes: &[f64], period: usize) -> Option<(f64, f64)> {
+    let m = closes.len();
+    if period == 0 || m <= period {
+        return None;
+    }
+    let mut avg_gain = 0.0;
+    let mut avg_loss = 0.0;
+    for i in 1..=period {
+        let delta = closes[i] - closes[i - 1];
+        if delta > 0.0 {
+            avg_gain += delta;
+        } else {
+            avg_loss += -delta;
+        }
+    }
+    avg_gain /= period as f64;
+    avg_loss /= period as f64;
+    for i in (period + 1)..m {
+        let delta = closes[i] - closes[i - 1];
+        let gain = delta.max(0.0);
+        let loss = (-delta).max(0.0);
+        avg_gain = (avg_gain * (period as f64 - 1.0) + gain) / period as f64;
+        avg_loss = (avg_loss * (period as f64 - 1.0) + loss) / period as f64;
+    }
+    Some((avg_gain, avg_loss))
+}
+
 #[inline]
-fn rsi_from_avgs(avg_gain: f64, avg_loss: f64) -> f64 {
+pub(crate) fn rsi_from_avgs(avg_gain: f64, avg_loss: f64) -> f64 {
     if avg_loss <= 1e-12 {
         if avg_gain <= 1e-12 {
             50.0
@@ -257,6 +451,96 @@ fn rsi_from_avgs(avg_gain: f64, avg_loss: f64) -> f64 {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct MacdTailState {
+    pub ema_fast: Option<f64>,
+    pub ema_slow: Option<f64>,
+    pub dea: Option<f64>,
+    pub prev_hist: Option<f64>,
+    pub fast_sum: f64,
+    pub slow_sum: f64,
+    pub sig_sum: f64,
+    pub valid_dif_count: usize,
+}
+
+impl MacdTailState {
+    #[inline]
+    pub fn next_hist(&self, close: f64, fast: usize, slow: usize, signal: usize, prior_len: usize) -> Option<f64> {
+        if fast == 0 || slow == 0 || signal == 0 {
+            return None;
+        }
+        let k_fast = 2.0 / (fast as f64 + 1.0);
+        let k_slow = 2.0 / (slow as f64 + 1.0);
+        let ef = match self.ema_fast {
+            Some(prev) => close * k_fast + prev * (1.0 - k_fast),
+            None if prior_len + 1 == fast => (self.fast_sum + close) / fast as f64,
+            None => return None,
+        };
+        let es = match self.ema_slow {
+            Some(prev) => close * k_slow + prev * (1.0 - k_slow),
+            None if prior_len + 1 == slow => (self.slow_sum + close) / slow as f64,
+            None => return None,
+        };
+        let d = ef - es;
+        let k_sig = 2.0 / (signal as f64 + 1.0);
+        let dea = match self.dea {
+            Some(prev) => d * k_sig + prev * (1.0 - k_sig),
+            None if self.valid_dif_count + 1 == signal => (self.sig_sum + d) / signal as f64,
+            None => return None,
+        };
+        Some((d - dea) * 2.0)
+    }
+}
+
+pub(crate) fn macd_tail_state(closes: &[f64], fast: usize, slow: usize, signal: usize) -> MacdTailState {
+    let mut st = MacdTailState::default();
+    if fast == 0 || slow == 0 {
+        return st;
+    }
+    let k_fast = 2.0 / (fast as f64 + 1.0);
+    let k_slow = 2.0 / (slow as f64 + 1.0);
+    let k_sig = 2.0 / (signal as f64 + 1.0);
+    for (i, &c) in closes.iter().enumerate() {
+        if i + 1 < fast {
+            st.fast_sum += c;
+        } else if i + 1 == fast {
+            st.fast_sum += c;
+            st.ema_fast = Some(st.fast_sum / fast as f64);
+        } else if let Some(prev) = st.ema_fast {
+            st.ema_fast = Some(c * k_fast + prev * (1.0 - k_fast));
+        }
+
+        if i + 1 < slow {
+            st.slow_sum += c;
+        } else if i + 1 == slow {
+            st.slow_sum += c;
+            st.ema_slow = Some(st.slow_sum / slow as f64);
+        } else if let Some(prev) = st.ema_slow {
+            st.ema_slow = Some(c * k_slow + prev * (1.0 - k_slow));
+        }
+
+        if let (Some(f), Some(s)) = (st.ema_fast, st.ema_slow) {
+            let d = f - s;
+            if signal > 0 {
+                st.valid_dif_count += 1;
+                if st.valid_dif_count < signal {
+                    st.sig_sum += d;
+                } else if st.valid_dif_count == signal {
+                    st.sig_sum += d;
+                    let p = st.sig_sum / signal as f64;
+                    st.dea = Some(p);
+                    st.prev_hist = Some((d - p) * 2.0);
+                } else if let Some(prev) = st.dea {
+                    let p = d * k_sig + prev * (1.0 - k_sig);
+                    st.dea = Some(p);
+                    st.prev_hist = Some((d - p) * 2.0);
+                }
+            }
+        }
+    }
+    st
+}
+
 pub fn macd(
     closes: &[f64],
     fast: usize,
@@ -264,32 +548,67 @@ pub fn macd(
     signal: usize,
 ) -> (Vec<Option<f64>>, Vec<Option<f64>>, Vec<Option<f64>>) {
     let n = closes.len();
-    let ema_fast = ema(closes, fast);
-    let ema_slow = ema(closes, slow);
     let mut dif = vec![None; n];
-    let mut valid_difs: Vec<(usize, f64)> = Vec::new();
-    for i in 0..n {
-        if let (Some(f), Some(s)) = (ema_fast[i], ema_slow[i]) {
-            let d = f - s;
-            dif[i] = Some(d);
-            valid_difs.push((i, d));
-        }
-    }
     let mut dea = vec![None; n];
     let mut hist = vec![None; n];
-    if valid_difs.len() >= signal && signal > 0 {
-        let k = 2.0 / (signal as f64 + 1.0);
-        let mut prev: f64 =
-            valid_difs[..signal].iter().map(|(_, v)| *v).sum::<f64>() / signal as f64;
-        let idx0 = valid_difs[signal - 1].0;
-        dea[idx0] = Some(prev);
-        hist[idx0] = Some((valid_difs[signal - 1].1 - prev) * 2.0);
-        for &(idx, d) in &valid_difs[signal..] {
-            prev = d * k + prev * (1.0 - k);
-            dea[idx] = Some(prev);
-            hist[idx] = Some((d - prev) * 2.0);
+    if fast == 0 || slow == 0 || n == 0 {
+        return (dif, dea, hist);
+    }
+
+    let k_fast = 2.0 / (fast as f64 + 1.0);
+    let k_slow = 2.0 / (slow as f64 + 1.0);
+    let k_sig = 2.0 / (signal as f64 + 1.0);
+
+    let mut fast_sum = 0.0;
+    let mut slow_sum = 0.0;
+    let mut ema_fast: Option<f64> = None;
+    let mut ema_slow: Option<f64> = None;
+    let mut sig_sum = 0.0;
+    let mut dea_val: Option<f64> = None;
+    let mut valid_dif_count = 0usize;
+
+    for (i, &c) in closes.iter().enumerate() {
+        if i + 1 < fast {
+            fast_sum += c;
+        } else if i + 1 == fast {
+            fast_sum += c;
+            ema_fast = Some(fast_sum / fast as f64);
+        } else if let Some(prev) = ema_fast {
+            ema_fast = Some(c * k_fast + prev * (1.0 - k_fast));
+        }
+
+        if i + 1 < slow {
+            slow_sum += c;
+        } else if i + 1 == slow {
+            slow_sum += c;
+            ema_slow = Some(slow_sum / slow as f64);
+        } else if let Some(prev) = ema_slow {
+            ema_slow = Some(c * k_slow + prev * (1.0 - k_slow));
+        }
+
+        if let (Some(f), Some(s)) = (ema_fast, ema_slow) {
+            let d = f - s;
+            dif[i] = Some(d);
+            if signal > 0 {
+                valid_dif_count += 1;
+                if valid_dif_count < signal {
+                    sig_sum += d;
+                } else if valid_dif_count == signal {
+                    sig_sum += d;
+                    let p = sig_sum / signal as f64;
+                    dea_val = Some(p);
+                    dea[i] = Some(p);
+                    hist[i] = Some((d - p) * 2.0);
+                } else if let Some(prev) = dea_val {
+                    let p = d * k_sig + prev * (1.0 - k_sig);
+                    dea_val = Some(p);
+                    dea[i] = Some(p);
+                    hist[i] = Some((d - p) * 2.0);
+                }
+            }
         }
     }
+
     (dif, dea, hist)
 }
 
@@ -335,27 +654,106 @@ pub fn bollinger(
     (mid, upper, lower, bw)
 }
 
-fn rolling_percentile(values: &[Option<f64>], window: usize) -> Vec<Option<f64>> {
+#[inline]
+fn rolling_percentile_linear(values: &[Option<f64>], start: usize, i: usize, cur: f64) -> (usize, usize) {
+    let mut total = 0usize;
+    let mut le = 0usize;
+    for &v in &values[start..=i] {
+        if let Some(x) = v {
+            total += 1;
+            if x <= cur {
+                le += 1;
+            }
+        }
+    }
+    (le, total)
+}
+
+pub(crate) fn rolling_percentile(values: &[Option<f64>], window: usize) -> Vec<Option<f64>> {
     let n = values.len();
     let mut out = vec![None; n];
     if window == 0 {
         return out;
     }
-    for i in 0..n {
-        let Some(cur) = values[i] else { continue };
-        let start = i.saturating_sub(window - 1);
-        let mut total = 0usize;
-        let mut le = 0usize;
-        for &v in &values[start..=i] {
-            if let Some(x) = v {
-                total += 1;
-                if x <= cur {
-                    le += 1;
+    let min_total = (window / 3).max(10);
+
+    if window <= 64 {
+        let mut buf = [0.0f64; 64];
+        let mut len = 0usize;
+        let mut non_finite = 0usize;
+
+        for i in 0..n {
+            if i >= window {
+                if let Some(old) = values[i - window] {
+                    if old.is_finite() {
+                        let pos = buf[..len].partition_point(|&x| x < old);
+                        buf.copy_within(pos + 1..len, pos);
+                        len -= 1;
+                    } else {
+                        non_finite -= 1;
+                    }
+                }
+            }
+            if let Some(cur) = values[i] {
+                if cur.is_finite() {
+                    let pos = buf[..len].partition_point(|&x| x <= cur);
+                    buf.copy_within(pos..len, pos + 1);
+                    buf[pos] = cur;
+                    len += 1;
+                    let (le, total) = if non_finite == 0 {
+                        (pos + 1, len)
+                    } else {
+                        rolling_percentile_linear(values, i.saturating_sub(window - 1), i, cur)
+                    };
+                    if total >= min_total {
+                        out[i] = Some(le as f64 / total as f64);
+                    }
+                } else {
+                    non_finite += 1;
+                    let (le, total) =
+                        rolling_percentile_linear(values, i.saturating_sub(window - 1), i, cur);
+                    if total >= min_total {
+                        out[i] = Some(le as f64 / total as f64);
+                    }
                 }
             }
         }
-        if total >= (window / 3).max(10) {
-            out[i] = Some(le as f64 / total as f64);
+        return out;
+    }
+
+    let mut buf: Vec<f64> = Vec::with_capacity(window);
+    let mut non_finite = 0usize;
+    for i in 0..n {
+        if i >= window {
+            if let Some(old) = values[i - window] {
+                if old.is_finite() {
+                    let pos = buf.partition_point(|&x| x < old);
+                    buf.remove(pos);
+                } else {
+                    non_finite -= 1;
+                }
+            }
+        }
+        if let Some(cur) = values[i] {
+            if cur.is_finite() {
+                let pos = buf.partition_point(|&x| x <= cur);
+                buf.insert(pos, cur);
+                let (le, total) = if non_finite == 0 {
+                    (pos + 1, buf.len())
+                } else {
+                    rolling_percentile_linear(values, i.saturating_sub(window - 1), i, cur)
+                };
+                if total >= min_total {
+                    out[i] = Some(le as f64 / total as f64);
+                }
+            } else {
+                non_finite += 1;
+                let (le, total) =
+                    rolling_percentile_linear(values, i.saturating_sub(window - 1), i, cur);
+                if total >= min_total {
+                    out[i] = Some(le as f64 / total as f64);
+                }
+            }
         }
     }
     out
@@ -374,12 +772,7 @@ pub fn causal_weekly_mas(bars: &[KLineData]) -> (Vec<Option<f64>>, Vec<Option<f6
     let mut cur_close: Option<f64> = None;
 
     for (i, bar) in bars.iter().enumerate() {
-        let wk = NaiveDate::parse_from_str(day_key(&bar.date), "%Y-%m-%d")
-            .map(|d| {
-                let iso = d.iso_week();
-                (iso.year(), iso.week())
-            })
-            .unwrap_or((0, (i / 5) as u32));
+        let wk = parse_iso_week(&bar.date).unwrap_or((0, (i / 5) as u32));
 
         if let Some(prev_wk) = cur_week {
             if prev_wk != wk {
@@ -407,6 +800,8 @@ pub fn causal_weekly_mas(bars: &[KLineData]) -> (Vec<Option<f64>>, Vec<Option<f6
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{Datelike, Duration, NaiveDate};
+    use super::super::regime::day_key;
 
     fn synthetic_bars(n: usize) -> Vec<KLineData> {
         (0..n)
@@ -423,6 +818,224 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    fn naive_rolling_percentile(values: &[Option<f64>], window: usize) -> Vec<Option<f64>> {
+        let n = values.len();
+        let mut out = vec![None; n];
+        if window == 0 {
+            return out;
+        }
+        for i in 0..n {
+            let Some(cur) = values[i] else { continue };
+            let start = i.saturating_sub(window - 1);
+            let mut total = 0usize;
+            let mut le = 0usize;
+            for &v in &values[start..=i] {
+                if let Some(x) = v {
+                    total += 1;
+                    if x <= cur {
+                        le += 1;
+                    }
+                }
+            }
+            if total >= (window / 3).max(10) {
+                out[i] = Some(le as f64 / total as f64);
+            }
+        }
+        out
+    }
+
+    fn naive_prev_max(values: &[f64], period: usize) -> Vec<Option<f64>> {
+        let n = values.len();
+        let mut out = vec![None; n];
+        if period == 0 || n <= period {
+            return out;
+        }
+        for i in period..n {
+            let mut max_v = f64::NEG_INFINITY;
+            for &v in &values[i - period..i] {
+                if v > max_v {
+                    max_v = v;
+                }
+            }
+            if max_v.is_finite() {
+                out[i] = Some(max_v);
+            }
+        }
+        out
+    }
+
+    fn assert_opt_f64_bit_eq(a: &[Option<f64>], b: &[Option<f64>], label: &str) {
+        assert_eq!(a.len(), b.len(), "{} length mismatch", label);
+        for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+            match (x, y) {
+                (Some(vx), Some(vy)) => {
+                    assert_eq!(
+                        vx.to_bits(),
+                        vy.to_bits(),
+                        "{} mismatch at {}: {:?} vs {:?}",
+                        label,
+                        i,
+                        vx,
+                        vy
+                    );
+                }
+                (None, None) => {}
+                _ => panic!("{} None/Some mismatch at {}: {:?} vs {:?}", label, i, x, y),
+            }
+        }
+    }
+
+    #[test]
+    fn parse_iso_week_matches_chrono_2000_to_2035_and_edges() {
+        let mut d = NaiveDate::from_ymd_opt(2000, 1, 1).unwrap();
+        let end = NaiveDate::from_ymd_opt(2035, 12, 31).unwrap();
+        while d <= end {
+            let s = d.format("%Y-%m-%d").to_string();
+            let expected = NaiveDate::parse_from_str(day_key(&s), "%Y-%m-%d")
+                .ok()
+                .map(|nd| {
+                    let w = nd.iso_week();
+                    (w.year(), w.week())
+                });
+            assert_eq!(parse_iso_week(&s), expected, "mismatch for {}", s);
+            d += Duration::days(1);
+        }
+
+        for edge in [
+            "",
+            "2025-02-29",
+            "2024-02-29",
+            "2025-13-01",
+            "2025-01-01 09:30",
+            "abc",
+        ] {
+            let expected = NaiveDate::parse_from_str(day_key(edge), "%Y-%m-%d")
+                .ok()
+                .map(|nd| {
+                    let w = nd.iso_week();
+                    (w.year(), w.week())
+                });
+            assert_eq!(parse_iso_week(edge), expected, "edge mismatch for {:?}", edge);
+        }
+    }
+
+    #[test]
+    fn optimized_indicators_are_bit_exact() {
+        let values = vec![
+            None,
+            Some(0.1),
+            Some(0.2),
+            Some(0.2),
+            Some(-0.0),
+            Some(0.0),
+            Some(0.3),
+            None,
+            Some(0.15),
+            Some(0.25),
+            Some(0.25),
+            Some(0.05),
+            Some(0.1),
+            Some(0.4),
+            Some(0.35),
+            Some(0.2),
+            Some(f64::NAN),
+            Some(0.18),
+            Some(f64::INFINITY),
+            Some(0.22),
+            Some(0.12),
+            Some(0.19),
+            Some(0.31),
+            Some(0.08),
+            Some(0.17),
+            Some(0.29),
+            Some(0.11),
+            Some(0.14),
+            Some(0.23),
+            Some(0.27),
+        ];
+        for w in [0, 10, 15, 60, 64, 70] {
+            assert_opt_f64_bit_eq(
+                &rolling_percentile(&values, w),
+                &naive_rolling_percentile(&values, w),
+                &format!("rolling_percentile({})", w),
+            );
+        }
+
+        let max_vals = vec![
+            f64::NEG_INFINITY,
+            10.0,
+            f64::NAN,
+            12.0,
+            12.0,
+            9.0,
+            8.0,
+            15.0,
+            f64::INFINITY,
+            11.0,
+            10.0,
+            10.5,
+            14.0,
+            13.0,
+            12.0,
+        ];
+        for p in [0, 3, 5, 20, 64, 70] {
+            assert_opt_f64_bit_eq(
+                &prev_max(&max_vals, p),
+                &naive_prev_max(&max_vals, p),
+                &format!("prev_max({})", p),
+            );
+        }
+
+        let bars = synthetic_bars(150);
+        let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
+        let (dif, dea, hist) = macd(&closes, 12, 26, 9);
+        let ema_fast = ema(&closes, 12);
+        let ema_slow = ema(&closes, 26);
+        let mut ref_dif = vec![None; closes.len()];
+        let mut valid = Vec::new();
+        for i in 0..closes.len() {
+            if let (Some(f), Some(s)) = (ema_fast[i], ema_slow[i]) {
+                let d = f - s;
+                ref_dif[i] = Some(d);
+                valid.push((i, d));
+            }
+        }
+        let mut ref_dea = vec![None; closes.len()];
+        let mut ref_hist = vec![None; closes.len()];
+        let k = 2.0 / 10.0;
+        let mut prev = valid[..9].iter().map(|(_, v)| *v).sum::<f64>() / 9.0;
+        ref_dea[valid[8].0] = Some(prev);
+        ref_hist[valid[8].0] = Some((valid[8].1 - prev) * 2.0);
+        for &(idx, d) in &valid[9..] {
+            prev = d * k + prev * (1.0 - k);
+            ref_dea[idx] = Some(prev);
+            ref_hist[idx] = Some((d - prev) * 2.0);
+        }
+        assert_opt_f64_bit_eq(&dif, &ref_dif, "macd_dif");
+        assert_opt_f64_bit_eq(&dea, &ref_dea, "macd_dea");
+        assert_opt_f64_bit_eq(&hist, &ref_hist, "macd_hist");
+
+        let atr_fast = atr(&bars, 14);
+        let mut tr = vec![0.0; bars.len()];
+        for i in 0..bars.len() {
+            let hl = (bars[i].high - bars[i].low).abs();
+            tr[i] = if i == 0 {
+                hl
+            } else {
+                let pc = bars[i - 1].close;
+                hl.max((bars[i].high - pc).abs()).max((bars[i].low - pc).abs())
+            };
+        }
+        let mut atr_ref = vec![None; bars.len()];
+        let mut cur = tr[1..=14].iter().sum::<f64>() / 14.0;
+        atr_ref[14] = Some(cur);
+        for i in 15..bars.len() {
+            cur = (cur * 13.0 + tr[i]) / 14.0;
+            atr_ref[i] = Some(cur);
+        }
+        assert_opt_f64_bit_eq(&atr_fast, &atr_ref, "atr14");
     }
 
     /// 严格无未来函数校验：在任意切点 `t` 截断序列，索引 `t` 处的全部指标值必须与全序列完全一致。

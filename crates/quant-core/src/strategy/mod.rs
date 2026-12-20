@@ -16,9 +16,10 @@ pub use backtest::{
 };
 pub use indicators::IndicatorSeries;
 pub use realtime::{
-    compute_intraday_vwap, evaluate_live_signal_raw, evaluate_symbol_signal_debounced,
-    merge_live_daily_bars, trim_stale_last_close, IntradayContext, LiveSignal, SignalDebouncer,
-    SignalKind, StockPosition,
+    compute_intraday_vwap, evaluate_live_signal_from_base, evaluate_live_signal_raw,
+    evaluate_symbol_signal_debounced, evaluate_symbol_signal_from_base, merge_live_daily_bars,
+    trim_stale_last_close, IntradayContext, LiveSignal, PreparedLiveHistory, SignalDebouncer,
+    SignalKind, StockPosition, NEARBY_MA_PERIODS,
 };
 pub use regime::{
     adjust_regime_intraday, compute_benchmark_regimes, compute_benchmark_regimes_with_latest,
@@ -153,10 +154,11 @@ pub fn evaluate_stock_profile(
 ) -> StockStrategyProfile {
     let benchmark_code = benchmark_index_for(code).to_string();
     let ind = IndicatorSeries::compute(bars);
+    let regimes = backtest::compute_regime_slice(bars, bench_regimes);
 
     let all_strategies: Vec<StrategyEvalResult> = StrategyId::ALL
         .iter()
-        .map(|&s| backtest_strategy(code, bars, &ind, bench_regimes, s))
+        .map(|&s| backtest::backtest_strategy_with_regimes(code, bars, &ind, &regimes, s))
         .collect();
 
     let best_idx = select_best_strategy(&all_strategies);

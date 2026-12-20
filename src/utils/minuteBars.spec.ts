@@ -4,6 +4,7 @@ import {
   beijingNow,
   cumulativeAvgPrices,
   mapMinuteBars,
+  parseMinuteSession,
   sessionKeyOf,
   sessionPrevClose,
   sessionUpdate,
@@ -300,5 +301,47 @@ describe('visibleMinuteBars', () => {
 
   it('空输入返回空数组', () => {
     expect(visibleMinuteBars([], now)).toEqual([]);
+  });
+});
+
+describe('parseMinuteSession', () => {
+  it('与 mapMinuteBars + sessionPrevClose 在标准、T分隔、乱序重复、leadingPrice、旧格式与空输入上完全一致', () => {
+    const cases: MinuteData[][] = [
+      [
+        bar('2026-09-23 14:59', 10.1),
+        bar('2026-09-23 15:00', 10.5),
+        bar('2026-09-24 09:30', 10.8),
+        bar('2026-09-24 09:31', 11.2),
+        bar('2026-09-24T09:32:00', 11.0),
+      ],
+      [
+        bar('2026-09-23 15:00', 9.5),
+        bar('2026-09-24 09:32', 12),
+        bar('2026-09-24 09:30', 10),
+        bar('2026-09-24 09:31', 11),
+        bar('2026-09-24 09:30', 10.5),
+      ],
+      [
+        { time: '2026-12-11 15:00', price: 3629.1, open: 3629.1, high: 3629.1, low: 3629.1, volume: 1000, avg_price: 3629.1, leading_price: 3600.0 },
+        { time: '2026-12-14 09:30', price: 3630.0, open: 3630.0, high: 3630.0, low: 3630.0, volume: 1000, avg_price: 3630.0 },
+        { time: '2026-12-14 09:31', price: 3634.5, open: 3631.0, high: 3635.0, low: 3630.5, volume: 2000, avg_price: 3631.0, leading_price: 3660.68 },
+        { time: '2026-12-14 09:32', price: 3633.9, open: 3634.7, high: 3637.5, low: 3633.6, volume: 1500, avg_price: 3634.7 },
+      ],
+      [
+        { time: '2026-12-14 09:30', price: 3630.0, open: 3630.0, high: 3630.0, low: 3630.0, volume: 1000, avg_price: 3630.0, leading_price: 3600.0 },
+        { time: '2026-12-14 09:30', price: 3631.0, open: 3631.0, high: 3631.0, low: 3631.0, volume: 1000, avg_price: 3631.0 },
+        { time: '2026-12-14 09:31', price: 3634.5, open: 3631.0, high: 3635.0, low: 3630.5, volume: 2000, avg_price: 3631.0 },
+      ],
+      [bar('09:30', 10), bar('0931', 10.2)],
+      [],
+      [bar('bad'), bar('')],
+    ];
+    const base = new Date(2026, 8, 24, 10, 0);
+    for (const input of cases) {
+      expect(parseMinuteSession(input, base)).toEqual({
+        bars: mapMinuteBars(input, base),
+        prevClose: sessionPrevClose(input, base),
+      });
+    }
   });
 });

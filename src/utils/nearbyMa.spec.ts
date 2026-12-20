@@ -39,6 +39,34 @@ describe('extractPriorDailyCloses', () => {
     expect(extractPriorDailyCloses(bars, '2026-12-10')).toEqual([9.8]);
     expect(extractPriorDailyCloses(bars, '')).toEqual([]);
   });
+
+  it('严格升序快路径、末尾重复日期、乱序日期与无效价格结果一致', () => {
+    const ascending = [
+      { date: '2026-12-01', close: 10 },
+      { date: '2026-12-02', close: 11 },
+      { date: '2026-12-03', close: 12 },
+      { date: '2026-12-04', close: 13 },
+    ];
+    expect(extractPriorDailyCloses(ascending, '2026-12-04')).toEqual([10, 11, 12]);
+
+    const dupTail = [
+      { date: '2026-12-01', close: 10 },
+      { date: '2026-12-02', close: 11 },
+      { date: '2026-12-02', close: 11.8 },
+      { date: '2026-12-03', close: 12 },
+    ];
+    expect(extractPriorDailyCloses(dupTail, '2026-12-04')).toEqual([10, 11.8, 12]);
+
+    const shuffledWithInvalid = [
+      { date: '2026-12-01', close: 10 },
+      { date: '2026-12-03', close: 12 },
+      { date: '2026-12-02', close: -1 },
+      { date: '2026-12-02', close: 11 },
+      { date: '2026-12-03', close: 12.5 },
+      { date: '2026-12-01', close: 10.2 },
+    ];
+    expect(extractPriorDailyCloses(shuffledWithInvalid, '2026-12-04')).toEqual([10.2, 11, 12.5]);
+  });
 });
 
 describe('computeDailyMAs', () => {

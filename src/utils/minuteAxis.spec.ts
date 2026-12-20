@@ -74,6 +74,9 @@ describe('inferBarMinutes', () => {
     // 10:00 之后停了 60 分钟，均值会被拉到 ~20 分钟
     const halted = bars(['09:58', '09:59', '10:00', '11:00', '11:01', '11:02']);
     expect(inferBarMinutes(halted)).toBe(1);
+    // 连续 3 个 5 分钟后混入异常 1 分钟与 20 分钟，中位数仍为 5（验证 firstCount 回填）
+    const mostly5 = bars(['09:30', '09:35', '09:40', '09:45', '09:46', '10:06']);
+    expect(inferBarMinutes(mostly5)).toBe(5);
   });
 
   it('数据不足时退回 1 分钟', () => {

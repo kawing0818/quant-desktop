@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Query, State};
@@ -17,7 +18,7 @@ use quant_core::domain::{
     MinuteData, Quote, SyncPayload, VolumeCompareData,
 };
 use quant_core::strategy::{
-    is_eligible_a_share, trim_stale_last_close, LiveSignal, StockPosition,
+    is_eligible_a_share, trim_stale_last_close, LiveSignal, StockPosition, NEARBY_MA_PERIODS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -335,8 +336,6 @@ fn parse_user_feed_prefs(payload: &SyncPayload) -> ParsedUserFeedPrefs {
 
 // ── Nearby MA Computation (mirrors src/utils/nearbyMa.ts) ──
 
-const DAILY_MA_PERIODS: &[u32] = &[5, 10, 20, 30, 60, 120];
-
 fn is_index_ticker_item(code: &str, is_index: bool) -> bool {
     if is_index {
         return true;
@@ -345,62 +344,27 @@ fn is_index_ticker_item(code: &str, is_index: bool) -> bool {
     cn_category(stripped) == "ZS"
 }
 
-fn compute_nearby_ma(
-    daily_bars: &[KLineData],
-    today_bj: &str,
+fn compute_nearby_ma_from_sums(
+    sums: [Option<f64>; 6],
     current_price: f64,
-    prev_close: Option<f64>,
-    code: &str,
-    is_index: bool,
     mode: &str,
     threshold_pct: f64,
 ) -> Option<MobileNearbyMa> {
-    if mode == "off"
-        || is_index_ticker_item(code, is_index)
-        || !current_price.is_finite()
-        || current_price <= 0.0
-        || daily_bars.is_empty()
-    {
+    if mode == "off" || !current_price.is_finite() || current_price <= 0.0 {
         return None;
     }
 
-    let mut by_day: HashMap<String, f64> = HashMap::new();
-    for bar in daily_bars {
-        if bar.date.len() < 10 {
-            continue;
-        }
-        let day = &bar.date[..10];
-        if day >= today_bj {
-            continue;
-        }
-        if bar.close.is_finite() && bar.close > 0.0 {
-            by_day.insert(day.to_string(), bar.close);
-        }
-    }
-    let mut entries: Vec<(String, f64)> = by_day.into_iter().collect();
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut prior: Vec<f64> = entries.into_iter().map(|(_, c)| c).collect();
-
-    if let Some(pc) = prev_close {
-        trim_stale_last_close(&mut prior, |c| *c, pc);
-    }
-
     let mut best: Option<(u32, usize, f64, f64)> = None; // (period, color_idx, value, abs_price_diff)
-    for &period in DAILY_MA_PERIODS {
-        let need = (period as usize).saturating_sub(1);
-        if prior.len() < need {
+    for (color_idx, (&period, prior_sum)) in NEARBY_MA_PERIODS.iter().zip(sums.iter()).enumerate()
+    {
+        let Some(ps) = prior_sum else {
             continue;
-        }
-        let sum: f64 = current_price + prior[prior.len() - need..].iter().sum::<f64>();
-        let value = sum / period as f64;
+        };
+        let value = (current_price + ps) / period as f64;
         if !value.is_finite() || value <= 0.0 {
             continue;
         }
         let diff = (value - current_price).abs();
-        let color_idx = DAILY_MA_PERIODS
-            .iter()
-            .position(|&p| p == period)
-            .unwrap_or(0);
         match best {
             Some((bp, _, _, bd)) if diff > bd || (diff == bd && period >= bp) => {}
             _ => best = Some((period, color_idx, value, diff)),
@@ -433,26 +397,130 @@ fn compute_nearby_ma(
     })
 }
 
+fn compute_nearby_ma(
+    daily_bars: &[KLineData],
+    today_bj: &str,
+    current_price: f64,
+    prev_close: Option<f64>,
+    code: &str,
+    is_index: bool,
+    mode: &str,
+    threshold_pct: f64,
+) -> Option<MobileNearbyMa> {
+    if mode == "off"
+        || is_index_ticker_item(code, is_index)
+        || !current_price.is_finite()
+        || current_price <= 0.0
+        || daily_bars.is_empty()
+    {
+        return None;
+    }
+
+    // Zero-allocation fast path when `daily_bars` is already strictly ascending,
+    // unique, strictly `< today_bj`, and all closes are finite positive values.
+    let mut is_clean = true;
+    let mut prev_day: Option<&str> = None;
+    for bar in daily_bars {
+        if bar.date.len() < 10 || !bar.close.is_finite() || bar.close <= 0.0 {
+            is_clean = false;
+            break;
+        }
+        let day = &bar.date[..10];
+        if day >= today_bj {
+            is_clean = false;
+            break;
+        }
+        if let Some(pd) = prev_day {
+            if pd >= day {
+                is_clean = false;
+                break;
+            }
+        }
+        prev_day = Some(day);
+    }
+
+    let sums: [Option<f64>; 6] = if is_clean {
+        let mut effective_len = daily_bars.len();
+        if let Some(pc) = prev_close {
+            if effective_len >= 2 && pc.is_finite() && pc > 0.0 {
+                let last_close = daily_bars[effective_len - 1].close;
+                let second_last = daily_bars[effective_len - 2].close;
+                let err_last = (last_close - pc).abs();
+                let err_second = (second_last - pc).abs();
+                if err_second <= pc * 0.001 && err_last > err_second {
+                    effective_len -= 1;
+                }
+            }
+        }
+        let mut s = [None; 6];
+        for (idx, &period) in NEARBY_MA_PERIODS.iter().enumerate() {
+            let need = (period as usize).saturating_sub(1);
+            if effective_len >= need {
+                s[idx] = Some(
+                    daily_bars[effective_len - need..effective_len]
+                        .iter()
+                        .map(|b| b.close)
+                        .sum(),
+                );
+            }
+        }
+        s
+    } else {
+        let mut by_day: HashMap<String, f64> = HashMap::new();
+        for bar in daily_bars {
+            if bar.date.len() < 10 {
+                continue;
+            }
+            let day = &bar.date[..10];
+            if day >= today_bj {
+                continue;
+            }
+            if bar.close.is_finite() && bar.close > 0.0 {
+                by_day.insert(day.to_string(), bar.close);
+            }
+        }
+        let mut entries: Vec<(String, f64)> = by_day.into_iter().collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut prior: Vec<f64> = entries.into_iter().map(|(_, c)| c).collect();
+
+        if let Some(pc) = prev_close {
+            trim_stale_last_close(&mut prior, |c| *c, pc);
+        }
+
+        let mut s = [None; 6];
+        for (idx, &period) in NEARBY_MA_PERIODS.iter().enumerate() {
+            let need = (period as usize).saturating_sub(1);
+            if prior.len() >= need {
+                s[idx] = Some(prior[prior.len() - need..].iter().sum());
+            }
+        }
+        s
+    };
+
+    compute_nearby_ma_from_sums(sums, current_price, mode, threshold_pct)
+}
+
 // ── Cached Upstream Fetch Helpers ──
 
-async fn fetch_indices_cached(state: &AppState, session: MarketSession) -> Vec<IndexQuote> {
+async fn fetch_indices_cached(state: &AppState, session: MarketSession) -> Arc<Vec<IndexQuote>> {
     let key = "indices:all";
-    if let Some(cached) = state.market_cache.get::<Vec<IndexQuote>>(key) {
+    if let Some(cached) = state.market_cache.get_arc::<Vec<IndexQuote>>(key) {
         return cached;
     }
     let Some(source) = state.ds_manager.active_source() else {
-        return Vec::new();
+        return Arc::new(Vec::new());
     };
     match source.fetch_indices().await {
         Ok(list) if !list.is_empty() => {
-            state.market_cache.set(
+            let arc = Arc::new(list);
+            state.market_cache.set_arc(
                 key.to_string(),
                 Duration::from_secs(session.recommended_interval()),
-                &list,
+                Arc::clone(&arc),
             );
-            list
+            arc
         }
-        _ => Vec::new(),
+        _ => Arc::new(Vec::new()),
     }
 }
 
@@ -461,30 +529,31 @@ pub(crate) async fn fetch_quotes_cached(
     market: &str,
     codes: &[String],
     session: MarketSession,
-) -> Vec<Quote> {
+) -> Arc<Vec<Quote>> {
     if codes.is_empty() {
-        return Vec::new();
+        return Arc::new(Vec::new());
     }
     let mut sorted = codes.to_vec();
     sorted.sort();
     sorted.dedup();
     let key = format!("quotes:{}:{}", market, sorted.join(","));
-    if let Some(cached) = state.market_cache.get::<Vec<Quote>>(&key) {
+    if let Some(cached) = state.market_cache.get_arc::<Vec<Quote>>(&key) {
         return cached;
     }
     let Some(source) = state.ds_manager.active_source() else {
-        return Vec::new();
+        return Arc::new(Vec::new());
     };
     match source.fetch_realtime(&sorted, market).await {
         Ok(list) if !list.is_empty() => {
-            state.market_cache.set(
+            let arc = Arc::new(list);
+            state.market_cache.set_arc(
                 key,
                 Duration::from_secs(session.recommended_interval()),
-                &list,
+                Arc::clone(&arc),
             );
-            list
+            arc
         }
-        _ => Vec::new(),
+        _ => Arc::new(Vec::new()),
     }
 }
 
@@ -494,14 +563,15 @@ async fn fetch_intraday_cached(
     market: &str,
     session: MarketSession,
     include_leading: bool,
-) -> Vec<MinuteData> {
-    let want_leading = include_leading && quant_core::datasource::leading::is_cn_index(code, market);
+) -> Arc<Vec<MinuteData>> {
+    let want_leading =
+        include_leading && quant_core::datasource::leading::is_cn_index(code, market);
     let key = if want_leading {
         format!("intraday_lead:{}:{}", market, code)
     } else {
         format!("intraday:{}:{}", market, code)
     };
-    if let Some(cached) = state.market_cache.get::<Vec<MinuteData>>(&key) {
+    if let Some(cached) = state.market_cache.get_arc::<Vec<MinuteData>>(&key) {
         return cached;
     }
 
@@ -513,18 +583,26 @@ async fn fetch_intraday_cached(
         if !want_leading {
             return None;
         }
-        state.leading_client.fetch_leading(code, market).await.ok().flatten()
+        state
+            .leading_client
+            .fetch_leading(code, market)
+            .await
+            .ok()
+            .flatten()
     };
 
     let (mut data, leading_curve) = tokio::join!(fetch_bars, fetch_leading);
     if data.is_empty() {
-        return data;
+        return Arc::new(data);
     }
     if let Some(curve) = leading_curve {
         quant_core::datasource::leading::attach_leading_prices(&mut data, &curve);
     }
-    state.market_cache.set(key, intraday_ttl(session), &data);
-    data
+    let arc = Arc::new(data);
+    state
+        .market_cache
+        .set_arc(key, intraday_ttl(session), Arc::clone(&arc));
+    arc
 }
 
 async fn fetch_kline_cached(
@@ -535,7 +613,7 @@ async fn fetch_kline_cached(
     end_date: Option<&str>,
     count: Option<u32>,
     session: MarketSession,
-) -> Vec<KLineData> {
+) -> Arc<Vec<KLineData>> {
     let key = format!(
         "kline:{}:{}:{}:{}:{}",
         market,
@@ -544,17 +622,20 @@ async fn fetch_kline_cached(
         end_date.unwrap_or(""),
         count.unwrap_or(120)
     );
-    if let Some(cached) = state.market_cache.get::<Vec<KLineData>>(&key) {
+    if let Some(cached) = state.market_cache.get_arc::<Vec<KLineData>>(&key) {
         return cached;
     }
     let data = state
         .ds_manager
         .fetch_kline_with_fallback(code, market, period, end_date, count, 2, |_, _, _| {})
         .await;
-    if !data.is_empty() {
-        state.market_cache.set(key, kline_ttl(session), &data);
+    let arc = Arc::new(data);
+    if !arc.is_empty() {
+        state
+            .market_cache
+            .set_arc(key, kline_ttl(session), Arc::clone(&arc));
     }
-    data
+    arc
 }
 
 async fn fetch_overview_summary_cached(
@@ -598,15 +679,15 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
         if prefs.ticker_show_indices {
             fetch_indices_cached(&state, session).await
         } else {
-            Vec::new()
+            Arc::new(Vec::new())
         }
     };
     let quotes_fut = async {
         let mut map: HashMap<String, Quote> = HashMap::new();
         for (mkt, codes) in &by_market {
             let fetched = fetch_quotes_cached(&state, mkt, codes, session).await;
-            for q in fetched {
-                map.insert(format!("{}:{}", q.market, q.code), q);
+            for q in fetched.iter() {
+                map.insert(format!("{}:{}", q.market, q.code), q.clone());
             }
         }
         map
@@ -614,9 +695,9 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
 
     let (overview, indices_list, quote_map) = tokio::join!(overview_fut, indices_fut, quotes_fut);
 
-    let index_map: HashMap<String, IndexQuote> = indices_list
-        .into_iter()
-        .map(|idx| (idx.code.clone(), idx))
+    let index_map: HashMap<&str, &IndexQuote> = indices_list
+        .iter()
+        .map(|idx| (idx.code.as_str(), idx))
         .collect();
     let index_name_map: HashMap<&str, &str> = INDEX_POOL_NAMES.iter().copied().collect();
 
@@ -625,7 +706,10 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
     if prefs.ticker_show_indices {
         for raw_code in &prefs.index_codes {
             let normalized = raw_code.strip_prefix("s_").unwrap_or(raw_code).to_string();
-            let q = index_map.get(&normalized).or_else(|| index_map.get(raw_code));
+            let q = index_map
+                .get(normalized.as_str())
+                .or_else(|| index_map.get(raw_code.as_str()))
+                .copied();
             let name = q
                 .map(|x| x.name.clone())
                 .or_else(|| index_name_map.get(raw_code.as_str()).map(|s| (*s).to_string()))
@@ -693,23 +777,33 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
     // Optional: nearby daily MA (指数不在行情条展示均线警示，跳过日 K 拉取)
     let today_bj = beijing_today_dash();
     if prefs.settings.ticker_nearby_ma_mode != "off" && !items.is_empty() {
-        let mut ma_futs = Vec::with_capacity(items.len());
-        for (idx, it) in items.iter().enumerate() {
-            if is_index_ticker_item(&it.code, it.kind == "index") {
+        let candidates: Vec<(usize, &str, &str, Option<f64>)> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| !is_index_ticker_item(&it.code, it.kind == "index") && it.price.is_some())
+            .map(|(idx, it)| (idx, it.code.as_str(), it.market.as_str(), it.prev_close))
+            .collect();
+
+        let precomputed = state
+            .strategy_engine
+            .get_nearby_ma_prior_sums(&candidates, &today_bj);
+
+        let mut ma_misses: Vec<(usize, String, String)> = Vec::new();
+        for (idx, sums_opt) in precomputed {
+            if let Some(sums) = sums_opt {
+                let it = &mut items[idx];
+                if let Some(price) = it.price {
+                    it.nearby_ma = compute_nearby_ma_from_sums(
+                        sums,
+                        price,
+                        &prefs.settings.ticker_nearby_ma_mode,
+                        prefs.ticker_nearby_ma_threshold,
+                    );
+                }
                 continue;
             }
-            let st = state.clone();
-            let code = it.code.clone();
-            let market = it.market.clone();
-            ma_futs.push((
-                idx,
-                tokio::spawn(async move {
-                    fetch_kline_cached(&st, &code, &market, "daily", None, Some(130), session).await
-                }),
-            ));
-        }
-        for (idx, handle) in ma_futs {
-            if let Ok(bars) = handle.await {
+            let kline_key = format!("kline:{}:{}:daily::130", items[idx].market, items[idx].code);
+            if let Some(bars) = state.market_cache.get_arc::<Vec<KLineData>>(&kline_key) {
                 let it = &mut items[idx];
                 if let Some(price) = it.price {
                     it.nearby_ma = compute_nearby_ma(
@@ -722,6 +816,39 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
                         &prefs.settings.ticker_nearby_ma_mode,
                         prefs.ticker_nearby_ma_threshold,
                     );
+                }
+            } else {
+                ma_misses.push((idx, items[idx].code.clone(), items[idx].market.clone()));
+            }
+        }
+
+        if !ma_misses.is_empty() {
+            let mut ma_futs = Vec::with_capacity(ma_misses.len());
+            for (idx, code, market) in ma_misses {
+                let st = state.clone();
+                ma_futs.push((
+                    idx,
+                    tokio::spawn(async move {
+                        fetch_kline_cached(&st, &code, &market, "daily", None, Some(130), session)
+                            .await
+                    }),
+                ));
+            }
+            for (idx, handle) in ma_futs {
+                if let Ok(bars) = handle.await {
+                    let it = &mut items[idx];
+                    if let Some(price) = it.price {
+                        it.nearby_ma = compute_nearby_ma(
+                            &bars,
+                            &today_bj,
+                            price,
+                            it.prev_close,
+                            &it.code,
+                            it.kind == "index",
+                            &prefs.settings.ticker_nearby_ma_mode,
+                            prefs.ticker_nearby_ma_threshold,
+                        );
+                    }
                 }
             }
         }
@@ -828,8 +955,8 @@ pub async fn market_overview(
     let session = MarketSession::current();
     let cache_key = format!("overview:{}:{}", direction, top_n);
 
-    if let Some(cached) = state.market_cache.get::<MarketOverview>(&cache_key) {
-        return (StatusCode::OK, Json(cached)).into_response();
+    if let Some(cached) = state.market_cache.get_arc::<MarketOverview>(&cache_key) {
+        return (StatusCode::OK, Json(&*cached)).into_response();
     }
 
     let overview = state
@@ -840,9 +967,10 @@ pub async fn market_overview(
         .await;
 
     let ttl = Duration::from_secs(session.overview_interval().min(60));
-    state.market_cache.set(cache_key, ttl, &overview);
+    let arc = Arc::new(overview);
+    state.market_cache.set_arc(cache_key, ttl, Arc::clone(&arc));
 
-    (StatusCode::OK, Json(overview)).into_response()
+    (StatusCode::OK, Json(&*arc)).into_response()
 }
 
 pub async fn market_sparkline(
@@ -852,7 +980,7 @@ pub async fn market_sparkline(
 ) -> Response {
     let session = MarketSession::current();
     let bars = fetch_intraday_cached(&state, &q.code, &q.market, session, false).await;
-    (StatusCode::OK, Json(bars)).into_response()
+    (StatusCode::OK, Json(&*bars)).into_response()
 }
 
 pub async fn market_intraday(
@@ -862,7 +990,7 @@ pub async fn market_intraday(
 ) -> Response {
     let session = MarketSession::current();
     let bars = fetch_intraday_cached(&state, &q.code, &q.market, session, true).await;
-    (StatusCode::OK, Json(bars)).into_response()
+    (StatusCode::OK, Json(&*bars)).into_response()
 }
 
 pub async fn market_kline(
@@ -881,7 +1009,7 @@ pub async fn market_kline(
         session,
     )
     .await;
-    (StatusCode::OK, Json(bars)).into_response()
+    (StatusCode::OK, Json(&*bars)).into_response()
 }
 
 pub async fn market_volume_compare(

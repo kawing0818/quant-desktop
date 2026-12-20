@@ -22,9 +22,16 @@ export const SESSION_MINUTES = 240;
  */
 const EDGE_INSET = 16;
 
-/** 交易时刻 → 当日已开盘分钟数（午休 11:30–13:00 不计），钳到 [0, 240]。 */
-export function tradingMinutesOfDay(date: Date): number {
-  const minutes = date.getHours() * 60 + date.getMinutes();
+interface LocalDayEntry {
+  startMs: number;
+  endMs: number;
+}
+
+const DAY_MS = 86_400_000;
+const LOCAL_DAY_CACHE_MAX = 64;
+const localDayCache: LocalDayEntry[] = [];
+
+function tradingMinutesFromMinuteOfDay(minutes: number): number {
   const open = 9 * 60 + 30;
   const morningMinutes = 120; // 09:30–11:30
   if (minutes <= open) return 0;
@@ -34,6 +41,44 @@ export function tradingMinutesOfDay(date: Date): number {
   return SESSION_MINUTES;
 }
 
+/** 交易时刻 → 当日已开盘分钟数（午休 11:30–13:00 不计），钳到 [0, 240]。 */
+export function tradingMinutesOfDay(date: Date): number {
+  return tradingMinutesFromMinuteOfDay(date.getHours() * 60 + date.getMinutes());
+}
+
+/** 快速将时间戳换算为当日已开盘分钟数：对无夏令时切换日走 64 项本地午夜缓存，免去逐根 `new Date(ts)`。 */
+function tradingMinutesOfTimestamp(ts: number): number {
+  if (!Number.isFinite(ts)) return 0;
+  for (let i = localDayCache.length - 1; i >= 0; i--) {
+    const entry = localDayCache[i];
+    if (ts >= entry.startMs && ts < entry.endMs) {
+      return tradingMinutesFromMinuteOfDay(Math.floor((ts - entry.startMs) / 60_000));
+    }
+  }
+  const date = new Date(ts);
+  const y = date.getFullYear();
+  const m = date.getMonth();
+  const d = date.getDate();
+  const start = new Date(y, m, d, 0, 0);
+  const end = new Date(y, m, d, 23, 59);
+  const startMs = start.getTime();
+  const nextStartMs = new Date(y, m, d + 1, 0, 0).getTime();
+  if (
+    start.getTimezoneOffset() === end.getTimezoneOffset() &&
+    nextStartMs - startMs === DAY_MS
+  ) {
+    const endMs = startMs + DAY_MS;
+    if (ts >= startMs && ts < endMs) {
+      if (localDayCache.length >= LOCAL_DAY_CACHE_MAX) {
+        localDayCache.shift();
+      }
+      localDayCache.push({ startMs, endMs });
+      return tradingMinutesFromMinuteOfDay(Math.floor((ts - startMs) / 60_000));
+    }
+  }
+  return tradingMinutesFromMinuteOfDay(date.getHours() * 60 + date.getMinutes());
+}
+
 /**
  * 单根 bar 的分钟跨度。
  * 取相邻 bar 交易日分钟差的中位数，而不是首尾均值：停牌、缺数据造成的空洞不该把整条横轴拉宽。
@@ -41,14 +86,32 @@ export function tradingMinutesOfDay(date: Date): number {
  */
 export function inferBarMinutes(bars: readonly { timestamp: number }[]): number {
   if (bars.length < 2) return 1;
-  const diffs: number[] = [];
+  let prevMin = tradingMinutesOfTimestamp(bars[0].timestamp);
+  let firstDiff = 0;
+  let firstCount = 0;
+  let diffs: number[] | null = null;
+
   for (let i = 1; i < bars.length; i++) {
-    const diff =
-      tradingMinutesOfDay(new Date(bars[i].timestamp)) -
-      tradingMinutesOfDay(new Date(bars[i - 1].timestamp));
-    if (diff > 0) diffs.push(diff);
+    const curMin = tradingMinutesOfTimestamp(bars[i].timestamp);
+    const diff = curMin - prevMin;
+    prevMin = curMin;
+    if (diff > 0) {
+      if (diffs !== null) {
+        diffs.push(diff);
+      } else if (firstCount === 0) {
+        firstDiff = diff;
+        firstCount = 1;
+      } else if (diff === firstDiff) {
+        firstCount++;
+      } else {
+        diffs = new Array<number>(firstCount + 1);
+        diffs.fill(firstDiff, 0, firstCount);
+        diffs[firstCount] = diff;
+      }
+    }
   }
-  if (diffs.length === 0) return 1;
+
+  if (diffs === null) return firstCount === 0 ? 1 : firstDiff;
   diffs.sort((a, b) => a - b);
   return diffs[diffs.length >> 1];
 }

@@ -21,7 +21,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { KLineData as KCLineData } from 'klinecharts';
 import type { MinuteData } from '@/types';
 import { useSettingsStore } from '@/stores/settings';
-import { beijingNow, mapMinuteBars, sessionPrevClose } from '@/utils/minuteBars';
+import { beijingNow, parseMinuteSession } from '@/utils/minuteBars';
 import type { TickerChartStyle } from '@/utils/prefs';
 import {
   completedSparklineBars,
@@ -253,10 +253,10 @@ export function useTickerSparkline(options: TickerSparklineOptions) {
         const data = await invoke<MinuteData[]>('get_intraday', { code, market, includeLeading: false });
         // 切源后旧请求才回来：不回写缓存，否则会把旧源口径的数据塞进新源。
         if (source !== settings.activeDatasource) return false;
-        const all = mapMinuteBars(data);
+        const { bars: all, prevClose } = parseMinuteSession(data);
         // 与手机端共用 completedSparklineBars，只留已走完分钟（避免与 withLiveTail 重叠）
         const valid = completedSparklineBars(all, beijingNow());
-        const prev = sessionPrevClose(data) ?? 0;
+        const prev = prevClose ?? 0;
         cache.set(key, { bars: valid, dataPrevClose: prev, fetchedAt: Date.now() });
         trimCache();
         return true;

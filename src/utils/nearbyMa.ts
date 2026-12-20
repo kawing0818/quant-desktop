@@ -64,14 +64,38 @@ export function extractPriorDailyCloses(
   sessionDate: string,
 ): number[] {
   if (!sessionDate || dailyBars.length === 0) return [];
-  const byDay = new Map<string, number>();
-  for (const bar of dailyBars) {
+  const closes: number[] = [];
+  let prevDay = '';
+  let byDay: Map<string, number> | null = null;
+
+  for (let i = 0; i < dailyBars.length; i++) {
+    const bar = dailyBars[i];
     if (typeof bar.date !== 'string' || bar.date.length < 10) continue;
-    const day = bar.date.slice(0, 10);
+    const day = bar.date.length === 10 ? bar.date : bar.date.slice(0, 10);
     if (day >= sessionDate) continue;
     if (!Number.isFinite(bar.close) || bar.close <= 0) continue;
-    byDay.set(day, bar.close);
+
+    if (byDay !== null) {
+      byDay.set(day, bar.close);
+    } else if (day > prevDay) {
+      closes.push(bar.close);
+      prevDay = day;
+    } else {
+      // 遇重复或乱序日期：退回 Map 去重保后者并按日期升序排列
+      byDay = new Map<string, number>();
+      for (let k = 0; k < i; k++) {
+        const b = dailyBars[k];
+        if (typeof b.date !== 'string' || b.date.length < 10) continue;
+        const d = b.date.length === 10 ? b.date : b.date.slice(0, 10);
+        if (d >= sessionDate) continue;
+        if (!Number.isFinite(b.close) || b.close <= 0) continue;
+        byDay.set(d, b.close);
+      }
+      byDay.set(day, bar.close);
+    }
   }
+
+  if (byDay === null) return closes;
   return [...byDay.entries()]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([, close]) => close);
@@ -502,14 +526,20 @@ export interface MaProximityInfo {
  *    的接近度：当倒数第二根明显更接近 `prevClose`（说明实时报价停留在最后一根日 K 那天，
  *    如周末/节假日/盘前展示上一交易日），则同样剔除最后一根。
  */
-export function extractPriorClosesForQuote(
-  dailyBars: readonly { date: string; close: number }[],
-  todayBeijing: string,
+/**
+ * 对已按日期升序去重的历史收盘价序列执行周末/节假日尾bar去重检查：
+ * 若倒数第二根收盘价贴合 `prevClose`（≤0.1%）而最后一根偏离更大，剔除最后一根避免重复计入报价当日。
+ */
+export function trimPriorClosesForQuote(
+  prior: number[],
   prevClose?: number,
 ): number[] {
-  if (!todayBeijing || dailyBars.length === 0) return [];
-  const prior = extractPriorDailyCloses(dailyBars, todayBeijing);
-  if (prior.length >= 2 && typeof prevClose === 'number' && Number.isFinite(prevClose) && prevClose > 0) {
+  if (
+    prior.length >= 2 &&
+    typeof prevClose === 'number' &&
+    Number.isFinite(prevClose) &&
+    prevClose > 0
+  ) {
     const lastClose = prior[prior.length - 1];
     const secondLastClose = prior[prior.length - 2];
     const errLast = Math.abs(lastClose - prevClose);
@@ -521,6 +551,15 @@ export function extractPriorClosesForQuote(
     }
   }
   return prior;
+}
+
+export function extractPriorClosesForQuote(
+  dailyBars: readonly { date: string; close: number }[],
+  todayBeijing: string,
+  prevClose?: number,
+): number[] {
+  if (!todayBeijing || dailyBars.length === 0) return [];
+  return trimPriorClosesForQuote(extractPriorDailyCloses(dailyBars, todayBeijing), prevClose);
 }
 
 /**

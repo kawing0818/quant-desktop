@@ -14,9 +14,10 @@ import {
   computeDailyMAs,
   DAILY_MA_PERIODS,
   evaluateMaProximity,
-  extractPriorClosesForQuote,
+  extractPriorDailyCloses,
   isIndexSymbol,
   selectClosestMa,
+  trimPriorClosesForQuote,
   type MaProximityInfo,
 } from '@/utils/nearbyMa';
 
@@ -28,6 +29,8 @@ const MAX_CONCURRENCY = 4;
 interface CacheEntry {
   bars: KLineData[];
   fetchedAt: number;
+  priorDay?: string;
+  priorCloses?: number[];
 }
 
 const cache = ref<Map<string, CacheEntry>>(new Map());
@@ -159,7 +162,11 @@ export function useTickerNearbyMa(options: {
     if (!entry || entry.bars.length === 0) return null;
 
     const todayBeijing = sessionKeyOf(beijingNow());
-    const priorCloses = extractPriorClosesForQuote(entry.bars, todayBeijing, item.prevClose);
+    if (entry.priorDay !== todayBeijing || !entry.priorCloses) {
+      entry.priorDay = todayBeijing;
+      entry.priorCloses = extractPriorDailyCloses(entry.bars, todayBeijing);
+    }
+    const priorCloses = trimPriorClosesForQuote(entry.priorCloses, item.prevClose);
     const levels = computeDailyMAs(priorCloses, item.price, DAILY_MA_PERIODS);
     const closest = selectClosestMa(levels, item.price);
     if (!closest) return null;

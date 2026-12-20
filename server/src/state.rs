@@ -1,5 +1,6 @@
+use std::any::Any;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use quant_core::datasource::hist_minute::PaidHistConfig;
@@ -13,32 +14,32 @@ use quant_core::datasource::DataSourceManager;
 use crate::db::ServerDb;
 use crate::strategy_api::ServerStrategyEngine;
 
-/// Simple in-memory TTL cache for market proxy endpoints.
+/// Zero-copy in-memory TTL cache for market proxy endpoints.
+///
+/// Stores typed `Arc<dyn Any + Send + Sync>` payloads behind a `RwLock` so concurrent
+/// readers share references in O(1) without blocking or JSON serialization round-trips.
 pub struct MarketCache {
-    entries: Mutex<HashMap<String, (Instant, Duration, serde_json::Value)>>,
+    entries: RwLock<HashMap<String, (Instant, Duration, Arc<dyn Any + Send + Sync>)>>,
 }
 
 impl MarketCache {
     pub fn new() -> Self {
         Self {
-            entries: Mutex::new(HashMap::new()),
+            entries: RwLock::new(HashMap::new()),
         }
     }
 
-    pub fn get<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
-        let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+    pub fn get_arc<T: Send + Sync + 'static>(&self, key: &str) -> Option<Arc<T>> {
+        let guard = self.entries.read().unwrap_or_else(|e| e.into_inner());
         let (ts, ttl, val) = guard.get(key)?;
         if ts.elapsed() >= *ttl {
             return None;
         }
-        serde_json::from_value(val.clone()).ok()
+        Arc::clone(val).downcast::<T>().ok()
     }
 
-    pub fn set<T: serde::Serialize>(&self, key: String, ttl: Duration, val: &T) {
-        let Ok(json) = serde_json::to_value(val) else {
-            return;
-        };
-        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+    pub fn set_arc<T: Send + Sync + 'static>(&self, key: String, ttl: Duration, val: Arc<T>) {
+        let mut guard = self.entries.write().unwrap_or_else(|e| e.into_inner());
         if guard.len() >= 1024 && !guard.contains_key(&key) {
             guard.retain(|_, (ts, ttl, _)| ts.elapsed() < *ttl);
             if guard.len() >= 1024 {
@@ -51,7 +52,17 @@ impl MarketCache {
                 }
             }
         }
-        guard.insert(key, (Instant::now(), ttl, json));
+        guard.insert(key, (Instant::now(), ttl, val));
+    }
+
+    #[allow(dead_code)]
+    pub fn get<T: Clone + Send + Sync + 'static>(&self, key: &str) -> Option<T> {
+        self.get_arc::<T>(key).map(|a| (*a).clone())
+    }
+
+    #[allow(dead_code)]
+    pub fn set<T: Clone + Send + Sync + 'static>(&self, key: String, ttl: Duration, val: &T) {
+        self.set_arc(key, ttl, Arc::new(val.clone()));
     }
 }
 

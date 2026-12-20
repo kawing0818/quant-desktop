@@ -4,7 +4,8 @@ use crate::domain::KLineData;
 use super::indicators::IndicatorSeries;
 use super::regime::{day_key, MarketRegime};
 use super::templates::{
-    evaluate_entry, evaluate_exit, is_limit_down_locked, ExitReason, OpenTradeState, StrategyId,
+    evaluate_entry_point, evaluate_exit_point, is_limit_down_locked, EvalPoint, ExitReason,
+    OpenTradeState, StrategyId,
 };
 
 /// A 股双边综合交易成本（买入万2.5佣金 + 卖出万2.5佣金 + 卖出万5印花税 + 双边0.2%滑点 = 0.30%）。
@@ -119,12 +120,41 @@ pub struct TrendContextSummary {
     pub trend_regime_return_pct: f64,
 }
 
+/// Precompute a dense per-bar regime slice once per stock so all 4 strategies avoid repeated HashMap lookups.
+pub(crate) fn compute_regime_slice(
+    bars: &[KLineData],
+    regime_by_day: &HashMap<String, MarketRegime>,
+) -> Vec<MarketRegime> {
+    bars.iter()
+        .map(|b| {
+            regime_by_day
+                .get(day_key(&b.date))
+                .copied()
+                .unwrap_or(MarketRegime::Neutral)
+        })
+        .collect()
+}
+
 /// 针对单只股票 + 单套策略运行近 1 年严格 T+1 + Walk-Forward 回测。
 pub fn backtest_strategy(
     code: &str,
     bars: &[KLineData],
     ind: &IndicatorSeries,
     regime_by_day: &HashMap<String, MarketRegime>,
+    strategy: StrategyId,
+) -> StrategyEvalResult {
+    if bars.len() < MIN_BARS_FOR_BACKTEST {
+        return empty_eval(strategy);
+    }
+    let regimes = compute_regime_slice(bars, regime_by_day);
+    backtest_strategy_with_regimes(code, bars, ind, &regimes, strategy)
+}
+
+pub(crate) fn backtest_strategy_with_regimes(
+    code: &str,
+    bars: &[KLineData],
+    ind: &IndicatorSeries,
+    regimes: &[MarketRegime],
     strategy: StrategyId,
 ) -> StrategyEvalResult {
     let n = bars.len();
@@ -147,10 +177,8 @@ pub fn backtest_strategy(
 
     for i in eval_start..n {
         let day = day_key(&bars[i].date);
-        let regime = regime_by_day
-            .get(day)
-            .copied()
-            .unwrap_or(MarketRegime::Neutral);
+        let regime = regimes.get(i).copied().unwrap_or(MarketRegime::Neutral);
+        let pt = EvalPoint::from_series(bars, ind, i);
 
         if let Some((mut trade, entry_date, entry_reason, is_oos)) = open_trade.take() {
             // 更新持仓期最高价（含当日）
@@ -159,7 +187,7 @@ pub fn backtest_strategy(
             }
             // T+1：严格 i > entry_index 才允许卖出，且一字跌停顺延
             let exit = if i > trade.entry_index && !is_limit_down_locked(code, bars, i) {
-                evaluate_exit(strategy, bars, ind, i, &trade, None)
+                evaluate_exit_point(strategy, &pt, i - trade.entry_index, &trade, None)
             } else {
                 None
             };
@@ -187,7 +215,7 @@ pub fn backtest_strategy(
         }
 
         // 空仓状态检查买点
-        if let Some(eval) = evaluate_entry(strategy, code, bars, ind, i, regime, None) {
+        if let Some(eval) = evaluate_entry_point(strategy, code, &pt, i, regime, None, false) {
             if eval.triggered {
                 let entry_atr = ind.atr14[i].unwrap_or(bars[i].close * 0.02);
                 let breakout_level = if strategy == StrategyId::VolumeBreakout {

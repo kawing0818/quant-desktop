@@ -134,22 +134,44 @@ const DEFAULT_WATCHLIST_COLUMNS_JSON: &str =
 
 pub struct Database {
     conn: Mutex<Connection>,
+    read_conn: Mutex<Connection>,
 }
 
 impl Database {
-    /// Open or create database, auto-run migrations
+    /// Open or create database, enable WAL mode with dedicated read-only connection,
+    /// and auto-run migrations and defaults.
     pub fn open(app_dir: PathBuf) -> SqliteResult<Self> {
         if let Err(e) = std::fs::create_dir_all(&app_dir) {
             log::warn!("Failed to create app data dir {:?}: {}", app_dir, e);
         }
         let db_path = app_dir.join("quant-desktop.db");
-        let conn = Connection::open(db_path)?;
-        let db = Self { conn: Mutex::new(conn) };
-        db.migrate()?;
-        db.migrate_watchlist_codes()?;
-        db.migrate_watch_groups()?;
-        db.init_defaults()?;
-        Ok(db)
+        let conn = Connection::open(&db_path)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA cache_size = -8000;",
+        )?;
+        Self::migrate_conn(&conn)?;
+        Self::migrate_watchlist_codes_conn(&conn)?;
+        Self::migrate_watch_groups_conn(&conn)?;
+        Self::init_defaults_conn(&conn)?;
+
+        let read_conn = Connection::open_with_flags(
+            &db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        read_conn.execute_batch(
+            "PRAGMA query_only = ON;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA cache_size = -8000;",
+        )?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            read_conn: Mutex::new(read_conn),
+        })
     }
 
     // ── Lock-free helpers ──
@@ -159,7 +181,7 @@ impl Database {
     // 在持锁线程里再调 `self.get_setting()` 会直接死锁(不是报错，是挂住)。
 
     fn get_setting_conn(conn: &Connection, key: &str) -> SqliteResult<Option<String>> {
-        let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
+        let mut stmt = conn.prepare_cached("SELECT value FROM settings WHERE key = ?1")?;
         let mut rows = stmt.query_map(params![key], |row| row.get::<_, String>(0))?;
         match rows.next() {
             Some(Ok(v)) => Ok(Some(v)),
@@ -168,10 +190,10 @@ impl Database {
     }
 
     fn set_setting_conn(conn: &Connection, key: &str, value: &str) -> SqliteResult<()> {
-        conn.execute(
+        let mut stmt = conn.prepare_cached(
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
-            params![key, value],
         )?;
+        stmt.execute(params![key, value])?;
         Ok(())
     }
 
@@ -187,8 +209,7 @@ impl Database {
         Ok(found)
     }
 
-    fn migrate(&self) -> SqliteResult<()> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+    fn migrate_conn(conn: &Connection) -> SqliteResult<()> {
         conn.execute_batch(
             // watchlist 是**全局股票池**:一只股票只入池一次(UNIQUE(code, market)),
             // 分组归属走 watch_group_members 多对多表，因此池表本身不再带分组信息。
@@ -284,11 +305,9 @@ impl Database {
     ///   (此时池表仍有行)，按空表判断会导致下次启动被原样灌回。
     ///
     /// 老用户的观感:全部自选落进「自选股」且顺序不变。
-    fn migrate_watch_groups(&self) -> SqliteResult<()> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-
+    fn migrate_watch_groups_conn(conn: &Connection) -> SqliteResult<()> {
         // 老库(≤1.5.x)才有这一列;新装库没有，下面的排序要跳过。
-        let has_legacy_sort = Self::column_exists(&conn, "watchlist", "sort_order")?;
+        let has_legacy_sort = Self::column_exists(conn, "watchlist", "sort_order")?;
 
         let group_count: i64 =
             conn.query_row("SELECT COUNT(*) FROM watch_groups", [], |row| row.get(0))?;
@@ -301,7 +320,7 @@ impl Database {
             log::info!("Migration: created default watch group '{}'", DEFAULT_GROUP_NAME);
         }
 
-        if Self::get_setting_conn(&conn, keys::GROUPS_MIGRATED)?.is_some() {
+        if Self::get_setting_conn(conn, keys::GROUPS_MIGRATED)?.is_some() {
             return Ok(());
         }
 
@@ -334,7 +353,7 @@ impl Database {
                 params![default_gid, wid, seq as i32],
             )?;
         }
-        Self::set_setting_conn(&conn, keys::GROUPS_MIGRATED, "1")?;
+        Self::set_setting_conn(&tx, keys::GROUPS_MIGRATED, "1")?;
         tx.commit()?;
 
         if !watch_ids.is_empty() {
@@ -356,8 +375,7 @@ impl Database {
     /// Idempotent: a full symbol already carries the sh/sz prefix (length 8) and is
     /// left untouched. The quote_cache is cleared because it holds serialized quotes
     /// keyed by the old bare code; it repopulates on the next poll.
-    fn migrate_watchlist_codes(&self) -> SqliteResult<()> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+    fn migrate_watchlist_codes_conn(conn: &Connection) -> SqliteResult<()> {
         let mut stmt = conn.prepare("SELECT id, code FROM watchlist WHERE market = 'CN'")?;
         let rows: Vec<(i64, String)> = stmt
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -468,22 +486,30 @@ impl Database {
         (keys::BOSS_KEY, ""),
     ];
 
-    /// Insert default settings values (default data source is Tencent)
-    pub fn init_defaults(&self) -> SqliteResult<()> {
-        for (k, v) in Self::DEFAULT_SETTINGS {
-            if self.get_setting(k)?.is_none() {
-                self.set_setting(k, v)?;
+    fn init_defaults_conn(conn: &Connection) -> SqliteResult<()> {
+        let tx = conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, ?2)",
+            )?;
+            for (k, v) in Self::DEFAULT_SETTINGS {
+                stmt.execute(params![k, v])?;
             }
         }
+        tx.commit()?;
         Ok(())
+    }
+
+    /// Insert default settings values (default data source is Tencent)
+    pub fn init_defaults(&self) -> SqliteResult<()> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        Self::init_defaults_conn(&conn)
     }
 
     // ── Watchlist pool ──
 
-    /// 全局股票池。分组归属不在这个结构里 —— 见 `get_watchlist_snapshot`。
-    pub fn get_watchlist(&self) -> SqliteResult<Vec<WatchItem>> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare(
+    fn get_watchlist_conn(conn: &Connection) -> SqliteResult<Vec<WatchItem>> {
+        let mut stmt = conn.prepare_cached(
             "SELECT id, code, market, name, added_at
              FROM watchlist ORDER BY id ASC",
         )?;
@@ -499,19 +525,26 @@ impl Database {
         rows.collect()
     }
 
+    /// 全局股票池。分组归属不在这个结构里 —— 见 `get_watchlist_snapshot`。
+    pub fn get_watchlist(&self) -> SqliteResult<Vec<WatchItem>> {
+        let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
+        Self::get_watchlist_conn(&conn)
+    }
+
     /// 一次 IPC 返回自选表需要的全部状态:股票池 + 分组(含组内有序成员 id) + 默认分组。
     ///
     /// 合并成一个命令而不是两个:分组标签栏切换必须**瞬时**,如果分组与成员分开拉,
     /// 切分组时要么再往返一次、要么在本地拼接出中间态。一次拿全，前端切换分组就是
     /// 纯本地过滤。
     pub fn get_watchlist_snapshot(&self) -> SqliteResult<WatchlistSnapshot> {
-        let items = self.get_watchlist()?;
-        let mut groups = self.get_watch_groups()?;
+        let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.unchecked_transaction()?;
+        let items = Self::get_watchlist_conn(&tx)?;
+        let mut groups = Self::get_watch_groups_conn(&tx)?;
 
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut members: HashMap<i64, Vec<i64>> = HashMap::new();
         {
-            let mut stmt = conn.prepare(
+            let mut stmt = tx.prepare_cached(
                 "SELECT group_id, watch_id FROM watch_group_members
                  ORDER BY group_id ASC, sort_order ASC, watch_id ASC",
             )?;
@@ -523,6 +556,7 @@ impl Database {
                 members.entry(gid).or_default().push(wid);
             }
         }
+        tx.commit()?;
         for g in &mut groups {
             g.watch_ids = members.remove(&g.id).unwrap_or_default();
         }
@@ -790,8 +824,8 @@ impl Database {
 
     /// 调度器用:池中全部 (code, market)。顺序对批量请求没有影响。
     pub fn get_watch_codes(&self) -> SqliteResult<Vec<(String, String)>> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare("SELECT code, market FROM watchlist ORDER BY id ASC")?;
+        let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare_cached("SELECT code, market FROM watchlist ORDER BY id ASC")?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
@@ -800,9 +834,8 @@ impl Database {
 
     // ── Watch Groups ──
 
-    pub fn get_watch_groups(&self) -> SqliteResult<Vec<WatchGroup>> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare(
+    fn get_watch_groups_conn(conn: &Connection) -> SqliteResult<Vec<WatchGroup>> {
+        let mut stmt = conn.prepare_cached(
             "SELECT id, name, sort_order, created_at FROM watch_groups
              ORDER BY sort_order ASC, id ASC",
         )?;
@@ -816,6 +849,11 @@ impl Database {
             })
         })?;
         rows.collect()
+    }
+
+    pub fn get_watch_groups(&self) -> SqliteResult<Vec<WatchGroup>> {
+        let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
+        Self::get_watch_groups_conn(&conn)
     }
 
     fn validate_group_name(name: &str) -> SqliteResult<&str> {
@@ -953,7 +991,7 @@ impl Database {
     // ── Settings CRUD ──
 
     pub fn get_setting(&self, key: &str) -> SqliteResult<Option<String>> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
         Self::get_setting_conn(&conn, key)
     }
 
@@ -980,8 +1018,8 @@ impl Database {
     }
 
     pub fn get_all_settings(&self) -> SqliteResult<Vec<(String, String)>> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
+        let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare_cached("SELECT key, value FROM settings")?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
@@ -993,6 +1031,7 @@ impl Database {
     pub fn cache_quotes(&self, quotes: &[crate::domain::Quote]) -> SqliteResult<()> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let now = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+        let mut buf = Vec::with_capacity(256);
         // Wrap all INSERTs in a single transaction for better performance.
         // SAFETY: `unchecked_transaction` is safe here because:
         // - The connection is protected by a Mutex (no concurrent access).
@@ -1001,30 +1040,37 @@ impl Database {
         // - If this function is refactored to remove the Mutex, replace with
         //   a regular `transaction()` to avoid data races.
         let tx = conn.unchecked_transaction()?;
-        for q in quotes {
-            let data = serde_json::to_string(q).unwrap_or_else(|e| {
-                log::warn!(
-                    "Failed to serialize quote {}:{} for cache: {}",
-                    q.market, q.code, e
-                );
-                String::new()
-            });
-            if data.is_empty() {
-                continue;
-            }
-            tx.execute(
+        {
+            let mut stmt = tx.prepare_cached(
                 "INSERT OR REPLACE INTO quote_cache (code, market, data, cached_at)
                  VALUES (?1, ?2, ?3, ?4)",
-                params![q.code, q.market, data, now],
             )?;
+            for q in quotes {
+                buf.clear();
+                if let Err(e) = serde_json::to_writer(&mut buf, q) {
+                    log::warn!(
+                        "Failed to serialize quote {}:{} for cache: {}",
+                        q.market, q.code, e
+                    );
+                    continue;
+                }
+                if buf.is_empty() {
+                    continue;
+                }
+                let data = std::str::from_utf8(&buf).unwrap_or_default();
+                if data.is_empty() {
+                    continue;
+                }
+                stmt.execute(params![q.code, q.market, data, now])?;
+            }
         }
         tx.commit()?;
         Ok(())
     }
 
     pub fn get_cached_quotes(&self) -> SqliteResult<Vec<crate::domain::Quote>> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare("SELECT data FROM quote_cache")?;
+        let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare_cached("SELECT data FROM quote_cache")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut quotes = Vec::new();
         for row in rows {
@@ -1054,16 +1100,18 @@ impl Database {
         }
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.unchecked_transaction()?;
-        for b in bars {
-            let day = quant_core::strategy::day_key(&b.date);
-            if day.is_empty() || !b.close.is_finite() || b.close <= 0.0 {
-                continue;
-            }
-            tx.execute(
+        {
+            let mut stmt = tx.prepare_cached(
                 "INSERT OR REPLACE INTO daily_kline_cache
                  (code, market, date, open, high, low, close, volume, turnover)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
+            )?;
+            for b in bars {
+                let day = quant_core::strategy::day_key(&b.date);
+                if day.is_empty() || !b.close.is_finite() || b.close <= 0.0 {
+                    continue;
+                }
+                stmt.execute(params![
                     code,
                     market,
                     day,
@@ -1073,19 +1121,26 @@ impl Database {
                     b.close,
                     b.volume as i64,
                     b.turnover,
-                ],
-            )?;
+                ])?;
+            }
         }
         // 只保留最近 420 根已完成日 K（足够覆盖 1 年 242 交易日 + 120 根指标预热）
-        tx.execute(
-            "DELETE FROM daily_kline_cache
-             WHERE code = ?1 AND market = ?2 AND date NOT IN (
-                 SELECT date FROM daily_kline_cache
-                 WHERE code = ?1 AND market = ?2
-                 ORDER BY date DESC LIMIT 420
-             )",
+        let count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM daily_kline_cache WHERE code = ?1 AND market = ?2",
             params![code, market],
+            |r| r.get(0),
         )?;
+        if count > 420 {
+            tx.execute(
+                "DELETE FROM daily_kline_cache
+                 WHERE code = ?1 AND market = ?2 AND date < (
+                     SELECT date FROM daily_kline_cache
+                     WHERE code = ?1 AND market = ?2
+                     ORDER BY date DESC LIMIT 1 OFFSET 419
+                 )",
+                params![code, market],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1095,8 +1150,8 @@ impl Database {
         code: &str,
         market: &str,
     ) -> SqliteResult<Vec<crate::domain::KLineData>> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare(
+        let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare_cached(
             "SELECT date, open, high, low, close, volume, turnover
              FROM daily_kline_cache
              WHERE code = ?1 AND market = ?2
@@ -1115,6 +1170,97 @@ impl Database {
             })
         })?;
         rows.collect()
+    }
+
+    /// 批量读取全部本地日 K 缓存（启动恢复专用：单次顺序扫描主键 B-tree，按 sym_key 分组）。
+    pub fn get_all_daily_klines(
+        &self,
+    ) -> SqliteResult<HashMap<String, Vec<crate::domain::KLineData>>> {
+        let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare_cached(
+            "SELECT code, market, date, open, high, low, close, volume, turnover
+             FROM daily_kline_cache
+             ORDER BY code ASC, market ASC, date ASC",
+        )?;
+        let mut out: HashMap<String, Vec<crate::domain::KLineData>> = HashMap::new();
+        let mut cur_code = String::new();
+        let mut cur_market = String::new();
+        let mut cur_bars: Vec<crate::domain::KLineData> = Vec::new();
+        let mut has_current = false;
+
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let code_str = row.get_ref(0)?.as_str().unwrap_or_default();
+            let market_str = row.get_ref(1)?.as_str().unwrap_or_default();
+
+            if !has_current || code_str != cur_code || market_str != cur_market {
+                if has_current {
+                    let key = crate::domain::sym_key(&cur_market, &cur_code);
+                    out.insert(key, std::mem::take(&mut cur_bars));
+                }
+                cur_code.clear();
+                cur_code.push_str(code_str);
+                cur_market.clear();
+                cur_market.push_str(market_str);
+                cur_bars.reserve(360);
+                has_current = true;
+            }
+
+            let vol_i64: i64 = row.get(7)?;
+            cur_bars.push(crate::domain::KLineData {
+                date: row.get(2)?,
+                open: row.get(3)?,
+                high: row.get(4)?,
+                low: row.get(5)?,
+                close: row.get(6)?,
+                volume: vol_i64.max(0) as u64,
+                turnover: row.get(8)?,
+            });
+        }
+        if has_current {
+            let key = crate::domain::sym_key(&cur_market, &cur_code);
+            out.insert(key, cur_bars);
+        }
+        Ok(out)
+    }
+
+    /// 批量聚合所有标的的日 K 缓存条数与最新日期（仅走主键/覆盖索引，避免拉取全部 K 线行）。
+    pub fn get_daily_kline_freshness(&self) -> SqliteResult<HashMap<String, (usize, String)>> {
+        let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare_cached(
+            "SELECT code, market, COUNT(*), MAX(date)
+             FROM daily_kline_cache
+             GROUP BY code, market",
+        )?;
+        let mut out = HashMap::new();
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let code: String = row.get(0)?;
+            let market: String = row.get(1)?;
+            let count: i64 = row.get(2)?;
+            let max_date: Option<String> = row.get(3)?;
+            if let Some(d) = max_date {
+                out.insert(crate::domain::sym_key(&market, &code), (count.max(0) as usize, d));
+            }
+        }
+        Ok(out)
+    }
+
+    /// 单标的日 K 缓存条数与最新日期（仅走覆盖索引）。
+    pub fn get_daily_kline_freshness_one(
+        &self,
+        code: &str,
+        market: &str,
+    ) -> SqliteResult<(usize, Option<String>)> {
+        let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare_cached(
+            "SELECT COUNT(*), MAX(date)
+             FROM daily_kline_cache
+             WHERE code = ?1 AND market = ?2",
+        )?;
+        let (count, max_date): (i64, Option<String>) =
+            stmt.query_row(params![code, market], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok((count.max(0) as usize, max_date))
     }
 
     // ── Strategy Profiles (1 年回测画像持久化) ──
@@ -1159,8 +1305,8 @@ impl Database {
     pub fn get_all_strategy_profiles(
         &self,
     ) -> SqliteResult<Vec<quant_core::strategy::StockStrategyProfile>> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare("SELECT payload_json FROM strategy_profiles")?;
+        let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare_cached("SELECT payload_json FROM strategy_profiles")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut profiles = Vec::new();
         for row in rows {
@@ -1199,8 +1345,8 @@ impl Database {
     }
 
     pub fn get_all_positions(&self) -> SqliteResult<Vec<quant_core::strategy::StockPosition>> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare(
+        let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare_cached(
             "SELECT code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, updated_at
              FROM positions ORDER BY updated_at DESC",
         )?;
@@ -2198,6 +2344,153 @@ mod tests {
         let db2 = Database::open(dir.clone()).unwrap();
         assert_eq!(db2.get_daily_klines("sh600519", "CN").unwrap().len(), 2);
         drop(db2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn wal_read_after_write_batch_freshness_and_trim() {
+        let dir = temp_app_dir("wal-rw-batch");
+        let db = Database::open(dir.clone()).unwrap();
+
+        // 1. Verify WAL mode is active
+        let mode: String = db
+            .with_connection(|c| c.query_row("PRAGMA journal_mode", [], |r| r.get(0)))
+            .unwrap();
+        assert_eq!(mode.to_lowercase(), "wal");
+
+        // 2. Settings write -> immediate read on read_conn
+        db.set_setting(keys::THEME, "dark").unwrap();
+        assert_eq!(db.get_setting(keys::THEME).unwrap().as_deref(), Some("dark"));
+        // init_defaults must not overwrite existing user values
+        db.init_defaults().unwrap();
+        assert_eq!(db.get_setting(keys::THEME).unwrap().as_deref(), Some("dark"));
+
+        // 3. Watchlist write -> atomic snapshot on read_conn
+        let g1 = db.get_watchlist_snapshot().unwrap().default_group_id;
+        let g2 = db.add_watch_group("测试组").unwrap().id;
+        db.add_watch("sh600519", "CN", "贵州茅台", &[g1, g2]).unwrap();
+        let snap = db.get_watchlist_snapshot().unwrap();
+        assert_eq!(snap.items.len(), 1);
+        assert_eq!(snap.groups.len(), 2);
+        assert_eq!(snap.groups[0].watch_ids.len(), 1);
+        assert_eq!(snap.groups[1].watch_ids.len(), 1);
+
+        // 4. Daily klines > 420 bars trim + batch + freshness queries
+        let base_date = chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+        let bars_450: Vec<crate::domain::KLineData> = (0..450)
+            .map(|i| {
+                let d = base_date + chrono::Duration::days(i);
+                let p = 10.0 + i as f64 * 0.1;
+                crate::domain::KLineData {
+                    date: d.format("%Y-%m-%d").to_string(),
+                    open: p,
+                    high: p + 0.5,
+                    low: p - 0.5,
+                    close: p + 0.1,
+                    volume: 1000 + i as u64,
+                    turnover: p * 1000.0,
+                }
+            })
+            .collect();
+        db.upsert_daily_klines("sh600519", "CN", &bars_450).unwrap();
+        let expected_first = bars_450[30].date.clone();
+        let expected_last = bars_450[449].date.clone();
+
+        let small_bars = &bars_450[440..];
+        db.upsert_daily_klines("sz000001", "CN", small_bars).unwrap();
+
+        let loaded = db.get_daily_klines("sh600519", "CN").unwrap();
+        assert_eq!(loaded.len(), 420, "应仅保留最新 420 根日 K");
+        assert_eq!(loaded.first().unwrap().date, expected_first);
+        assert_eq!(loaded.last().unwrap().date, expected_last);
+
+        let all = db.get_all_daily_klines().unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all.get("CN:sh600519").unwrap().len(), 420);
+        assert_eq!(all.get("CN:sz000001").unwrap().len(), 10);
+        assert_eq!(
+            all.get("CN:sh600519").unwrap().first().unwrap().date,
+            expected_first
+        );
+
+        let freshness = db.get_daily_kline_freshness().unwrap();
+        assert_eq!(
+            freshness.get("CN:sh600519"),
+            Some(&(420usize, expected_last.clone()))
+        );
+        assert_eq!(
+            freshness.get("CN:sz000001"),
+            Some(&(10usize, expected_last.clone()))
+        );
+
+        assert_eq!(
+            db.get_daily_kline_freshness_one("sh600519", "CN").unwrap(),
+            (420usize, Some(expected_last))
+        );
+        assert_eq!(
+            db.get_daily_kline_freshness_one("sh699999", "CN").unwrap(),
+            (0usize, None)
+        );
+
+        drop(db);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn wal_concurrent_writer_and_reader_succeed_without_busy() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let dir = temp_app_dir("wal-concurrent");
+        let db = Arc::new(Database::open(dir.clone()).unwrap());
+        let gid = db.get_watchlist_snapshot().unwrap().default_group_id;
+        db.add_watch("sh600519", "CN", "贵州茅台", &[gid]).unwrap();
+
+        let quotes: Vec<crate::domain::Quote> = (0..50)
+            .map(|i| crate::domain::Quote {
+                code: format!("sh{:06}", 600000 + i),
+                market: "CN".to_string(),
+                name: format!("股{}", i),
+                price: 10.0 + i as f64 * 0.2,
+                change: 0.1,
+                change_pct: 1.0,
+                open: 10.0,
+                high: 10.5,
+                low: 9.9,
+                volume: 100_000,
+                turnover: 1_000_000.0,
+                turnover_rate: Some(1.5),
+                timestamp: 1_765_000_000,
+            })
+            .collect();
+
+        let db_w = Arc::clone(&db);
+        let q_w = quotes.clone();
+        let writer = thread::spawn(move || {
+            for i in 0..40 {
+                db_w.cache_quotes(&q_w).unwrap();
+                let val = if i % 2 == 0 { "dark" } else { "light" };
+                db_w.set_setting(keys::THEME, val).unwrap();
+            }
+        });
+
+        let db_r = Arc::clone(&db);
+        let reader = thread::spawn(move || {
+            for _ in 0..80 {
+                let snap = db_r.get_watchlist_snapshot().unwrap();
+                assert_eq!(snap.items.len(), 1);
+                let theme = db_r.get_setting(keys::THEME).unwrap();
+                assert!(theme.is_some());
+                let _ = db_r.get_cached_quotes().unwrap();
+            }
+        });
+
+        writer.join().expect("writer should finish without error");
+        reader.join().expect("reader should finish without error");
+
+        assert_eq!(db.get_cached_quotes().unwrap().len(), 50);
+
+        drop(db);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

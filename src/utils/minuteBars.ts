@@ -28,59 +28,154 @@ const TIME_ONLY = /^(\d{1,2}):(\d{2})$/;
 /** 只有时刻的旧格式：`0958`（后端旧版本） */
 const HHMM = /^(\d{2})(\d{2})$/;
 
-interface Stamped {
-  bar: KCLineData;
-  /** 所属交易日 `YYYY-MM-DD`，用于切分交易日 */
-  day: string;
-  /** 指数领先指标点位（仅 CN 指数实时分时在数据源可用时有值） */
-  leadingPrice?: number;
-}
+/** 64 项本地自然日零点缓存：无夏令时切换日直接用 `midnight + (h * 60 + mi) * 60_000` 算时间戳。 */
+const DAY_MIDNIGHT_CACHE_MAX = 64;
+const dayMidnightCache = new Map<number, number | null>();
 
 function pad(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-/**
- * 单根 bar 的映射。时间戳缺日期时（旧后端）退回 `base` 当天，此时全部 bar 归入同一天，
- * 交易日切分退化为「原样返回」，与旧行为一致。时刻认不出来则丢弃该根 —— 宁可少画一根，
- * 也不能把它放到错误的横坐标上。
- */
-function stamp(d: MinuteData, base: Date): Stamped | null {
-  let y: number, mo: number, day: number, h: number, mi: number;
-
-  const m = WITH_DATE.exec(d.time);
-  if (m) {
-    y = Number(m[1]); mo = Number(m[2]); day = Number(m[3]);
-    h = Number(m[4]); mi = Number(m[5]);
-  } else {
-    const t = TIME_ONLY.exec(d.time) ?? HHMM.exec(d.time);
-    if (!t) return null;
-    y = base.getFullYear(); mo = base.getMonth() + 1; day = base.getDate();
-    h = Number(t[1]); mi = Number(t[2]);
-  }
-
-  const price = d.price;
-  const leadingPrice =
-    typeof d.leading_price === 'number' && Number.isFinite(d.leading_price) && d.leading_price > 0
-      ? d.leading_price
-      : undefined;
-  return {
-    day: `${y}-${pad(mo)}-${pad(day)}`,
-    leadingPrice,
-    bar: {
-      timestamp: new Date(y, mo - 1, day, h, mi).getTime(),
-      open: d.open ?? price,
-      high: d.high ?? price,
-      low: d.low ?? price,
-      close: price,
-      volume: d.volume,
-    },
-  };
+function parse2(s: string, offset: number): number {
+  const a = s.charCodeAt(offset) - 48;
+  const b = s.charCodeAt(offset + 1) - 48;
+  return a >= 0 && a <= 9 && b >= 0 && b <= 9 ? a * 10 + b : -1;
 }
 
-/** 数据里最后一个交易日 —— 分时图要画的那一天 */
-function lastSessionDay(stamped: Stamped[]): string {
-  return stamped[stamped.length - 1].day;
+function parse4(s: string, offset: number): number {
+  const a = s.charCodeAt(offset) - 48;
+  const b = s.charCodeAt(offset + 1) - 48;
+  const c = s.charCodeAt(offset + 2) - 48;
+  const d = s.charCodeAt(offset + 3) - 48;
+  return a >= 0 && a <= 9 && b >= 0 && b <= 9 && c >= 0 && c <= 9 && d >= 0 && d <= 9
+    ? a * 1000 + b * 100 + c * 10 + d
+    : -1;
+}
+
+function dayMidnightMs(y: number, mo: number, d: number, dayNum: number): number | null {
+  const cached = dayMidnightCache.get(dayNum);
+  if (cached !== undefined) return cached;
+  const start = new Date(y, mo - 1, d, 0, 0);
+  const end = new Date(y, mo - 1, d, 23, 59);
+  const startMs = start.getTime();
+  const nextStartMs = new Date(y, mo - 1, d + 1, 0, 0).getTime();
+  const value =
+    start.getTimezoneOffset() === end.getTimezoneOffset() && nextStartMs - startMs === 86_400_000
+      ? startMs
+      : null;
+  if (dayMidnightCache.size >= DAY_MIDNIGHT_CACHE_MAX) {
+    const oldest = dayMidnightCache.keys().next().value;
+    if (oldest !== undefined) dayMidnightCache.delete(oldest);
+  }
+  dayMidnightCache.set(dayNum, value);
+  return value;
+}
+
+// 模块级解析暂存（JS 单线程），避免每根 bar 分配中间对象。
+let pY = 0;
+let pMo = 0;
+let pD = 0;
+let pH = 0;
+let pMi = 0;
+let pDay = 0;
+
+/**
+ * 解析分时时间戳并写入模块级暂存变量 `pY/pMo/pD/pH/pMi/pDay`。
+ * 标准 `YYYY-MM-DD HH:MM` / `YYYY-MM-DDTHH:MM` 走无正则 ASCII 解析；旧格式保留正则兜底。
+ */
+function parseMinuteTime(time: string, base: Date): boolean {
+  if (typeof time !== 'string') return false;
+  if (time.length >= 16) {
+    const sep = time.charCodeAt(10);
+    if (
+      time.charCodeAt(4) === 45 &&
+      time.charCodeAt(7) === 45 &&
+      (sep === 32 || sep === 84) &&
+      time.charCodeAt(13) === 58
+    ) {
+      const y = parse4(time, 0);
+      const mo = parse2(time, 5);
+      const d = parse2(time, 8);
+      const h = parse2(time, 11);
+      const mi = parse2(time, 14);
+      if (y >= 0 && mo >= 0 && d >= 0 && h >= 0 && mi >= 0) {
+        pY = y;
+        pMo = mo;
+        pD = d;
+        pH = h;
+        pMi = mi;
+        pDay = y * 10000 + mo * 100 + d;
+        return true;
+      }
+    }
+  }
+  const m = WITH_DATE.exec(time);
+  if (m) {
+    pY = Number(m[1]);
+    pMo = Number(m[2]);
+    pD = Number(m[3]);
+    pH = Number(m[4]);
+    pMi = Number(m[5]);
+    pDay = pY * 10000 + pMo * 100 + pD;
+    return true;
+  }
+  const t = TIME_ONLY.exec(time) ?? HHMM.exec(time);
+  if (!t) return false;
+  pY = base.getFullYear();
+  pMo = base.getMonth() + 1;
+  pD = base.getDate();
+  pH = Number(t[1]);
+  pMi = Number(t[2]);
+  pDay = pY * 10000 + pMo * 100 + pD;
+  return true;
+}
+
+function parsedTimestamp(): number {
+  if (pH >= 0 && pH < 24 && pMi >= 0 && pMi < 60 && pMo >= 1 && pMo <= 12 && pD >= 1 && pD <= 31) {
+    const midnight = dayMidnightMs(pY, pMo, pD, pDay);
+    if (midnight !== null) {
+      return midnight + (pH * 60 + pMi) * 60_000;
+    }
+  }
+  return new Date(pY, pMo - 1, pD, pH, pMi).getTime();
+}
+
+function applySessionAvgPricesInPlace(bars: KCLineData[], hasLeading: boolean): void {
+  if (hasLeading) {
+    let firstValidLeading: number | undefined;
+    for (let i = 0; i < bars.length; i++) {
+      const lp = (bars[i] as KCLineData & { leadingPrice?: number }).leadingPrice;
+      if (lp !== undefined) {
+        firstValidLeading = lp;
+        break;
+      }
+    }
+    if (firstValidLeading !== undefined) {
+      let lastLeading = firstValidLeading;
+      for (let i = 0; i < bars.length; i++) {
+        const bar = bars[i] as KCLineData & { leadingPrice?: number };
+        if (bar.leadingPrice !== undefined) {
+          lastLeading = bar.leadingPrice;
+        }
+        bar.avgPrice = lastLeading;
+        bar.leadingPrice = lastLeading;
+      }
+      return;
+    }
+  }
+
+  let amount = 0;
+  let volume = 0;
+  for (let i = 0; i < bars.length; i++) {
+    const bar = bars[i];
+    const high = Number.isFinite(bar.high) ? bar.high : bar.close;
+    const low = Number.isFinite(bar.low) ? bar.low : bar.close;
+    const typical = (high + low + bar.close) / 3;
+    const vol = Number.isFinite(bar.volume) ? (bar.volume as number) : 0;
+    amount += typical * vol;
+    volume += vol;
+    bar.avgPrice = volume > 0 ? amount / volume : bar.close;
+  }
 }
 
 /**
@@ -118,50 +213,123 @@ export function sessionKeyOf(timestamp: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+export interface ParsedMinuteSession {
+  bars: KCLineData[];
+  prevClose: number | null;
+}
+
+/**
+ * 单次扫描同时产出所画交易日的 `bars` 与昨收 `prevClose`：
+ * 1. 从尾部逆扫定位最后一根有效 bar 所属交易日与紧邻上一交易日末根收盘价（跳过更早日期的解析）；
+ * 2. 仅解析最后一个交易日的 bar，严格递增时间戳走零 Map、零排序快路径，原地累计均价或回填领先线；
+ * 3. 若遇重复或乱序时间戳，无缝退回 `Map` 去重 + 排序 + 原地重算均价/领先线。
+ */
+export function parseMinuteSession(
+  data: MinuteData[],
+  base: Date = new Date(),
+): ParsedMinuteSession {
+  const len = data.length;
+  if (len === 0) return { bars: [], prevClose: null };
+
+  // 1. 逆扫找最后一根有效 bar 及其交易日
+  let lastIdx = -1;
+  let lastDay = 0;
+  for (let i = len - 1; i >= 0; i--) {
+    if (parseMinuteTime(data[i].time, base)) {
+      lastIdx = i;
+      lastDay = pDay;
+      break;
+    }
+  }
+  if (lastIdx < 0) return { bars: [], prevClose: null };
+
+  // 2. 继续逆扫找紧邻上一交易日收盘价，同时定出当前交易日起点
+  let prevClose: number | null = null;
+  let sessionStart = 0;
+  for (let i = lastIdx - 1; i >= 0; i--) {
+    if (parseMinuteTime(data[i].time, base) && pDay !== lastDay) {
+      prevClose = data[i].price;
+      sessionStart = i + 1;
+      break;
+    }
+  }
+
+  // 3. 仅解析当前交易日 bar，严格递增快路径直接原地 push + 累计均价
+  const out: KCLineData[] = [];
+  let byTs: Map<number, KCLineData> | null = null;
+  let prevTs = Number.NEGATIVE_INFINITY;
+  let hasLeading = false;
+  let amount = 0;
+  let totalVol = 0;
+
+  for (let i = sessionStart; i <= lastIdx; i++) {
+    const d = data[i];
+    if (!parseMinuteTime(d.time, base)) continue;
+    const timestamp = parsedTimestamp();
+    const price = d.price;
+    const open = d.open ?? price;
+    const high = d.high ?? price;
+    const low = d.low ?? price;
+    const volume = d.volume;
+    const leadingPrice =
+      typeof d.leading_price === 'number' && Number.isFinite(d.leading_price) && d.leading_price > 0
+        ? d.leading_price
+        : undefined;
+    if (leadingPrice !== undefined) hasLeading = true;
+
+    const bar: KCLineData & { leadingPrice?: number } = {
+      timestamp,
+      open,
+      high,
+      low,
+      close: price,
+      volume,
+    };
+    if (leadingPrice !== undefined) {
+      bar.leadingPrice = leadingPrice;
+    }
+
+    if (byTs !== null) {
+      byTs.set(timestamp, bar);
+    } else if (timestamp > prevTs) {
+      const h = Number.isFinite(high) ? high : price;
+      const l = Number.isFinite(low) ? low : price;
+      const vol = Number.isFinite(volume) ? (volume as number) : 0;
+      amount += ((h + l + price) / 3) * vol;
+      totalVol += vol;
+      bar.avgPrice = totalVol > 0 ? amount / totalVol : price;
+      out.push(bar);
+      prevTs = timestamp;
+    } else {
+      // 遇重复或乱序时间戳：退回 Map 去重保后者
+      byTs = new Map<number, KCLineData>();
+      for (let k = 0; k < out.length; k++) {
+        byTs.set(out[k].timestamp, out[k]);
+      }
+      byTs.set(timestamp, bar);
+    }
+  }
+
+  if (byTs !== null) {
+    const ordered = [...byTs.values()].sort((a, b) => a.timestamp - b.timestamp);
+    applySessionAvgPricesInPlace(ordered, hasLeading);
+    return { bars: ordered, prevClose };
+  }
+
+  // 若存在有效指数领先指标，整条黄线统一使用领先指标并补齐偶发缺口，绝不与 VWAP 混拼
+  if (hasLeading) {
+    applySessionAvgPricesInPlace(out, true);
+  }
+  return { bars: out, prevClose };
+}
+
 /**
  * 分时图 bar：只保留数据里最后一个交易日，按时间升序、时间戳去重，并补上当日累计均价
  * （`avgPrice`，见 cumulativeAvgPrices）。
  * @param base 时间戳缺日期时的基准日（默认当前时间），仅为兼容旧后端存在。
  */
 export function mapMinuteBars(data: MinuteData[], base: Date = new Date()): KCLineData[] {
-  const stamped: Stamped[] = [];
-  for (const d of data) {
-    const s = stamp(d, base);
-    if (s) stamped.push(s);
-  }
-  if (stamped.length === 0) return [];
-
-  // 接口按时间升序返回，最后一根所属的交易日即当前交易日
-  const session = lastSessionDay(stamped);
-
-  // 同一分钟在两日窗口重叠时可能出现重复，按时间戳去重（保后者）
-  const byTimestamp = new Map<number, Stamped>();
-  for (const s of stamped) {
-    if (s.day === session) byTimestamp.set(s.bar.timestamp, s);
-  }
-
-  const ordered = [...byTimestamp.values()].sort((a, b) => a.bar.timestamp - b.bar.timestamp);
-  const bars = ordered.map((s) => s.bar);
-
-  // 若当日存在有效的指数领先指标（不含加权黄线），整条黄线统一使用领先指标并补齐偶发缺口，
-  // 绝不与 VWAP 混拼；否则沿用成交量加权累计均价。
-  const firstValidLeading = ordered.find((s) => s.leadingPrice !== undefined)?.leadingPrice;
-  if (firstValidLeading !== undefined) {
-    let lastLeading = firstValidLeading;
-    return ordered.map((s) => {
-      if (s.leadingPrice !== undefined) {
-        lastLeading = s.leadingPrice;
-      }
-      return {
-        ...s.bar,
-        avgPrice: lastLeading,
-        leadingPrice: lastLeading,
-      };
-    });
-  }
-
-  const avgPrices = cumulativeAvgPrices(bars);
-  return bars.map((bar, i) => ({ ...bar, avgPrice: avgPrices[i] }));
+  return parseMinuteSession(data, base).bars;
 }
 
 /**
@@ -175,20 +343,26 @@ export function mapMinuteBars(data: MinuteData[], base: Date = new Date()): KCLi
  * 窗口里没有上一交易日时（新股上市首日）返回 null，调用方再退回实时行情。
  */
 export function sessionPrevClose(data: MinuteData[], base: Date = new Date()): number | null {
-  const stamped: Stamped[] = [];
-  for (const d of data) {
-    const s = stamp(d, base);
-    if (s) stamped.push(s);
-  }
-  if (stamped.length === 0) return null;
+  const len = data.length;
+  if (len === 0) return null;
 
-  const session = lastSessionDay(stamped);
-  let prevClose: number | null = null;
-  for (const s of stamped) {
-    if (s.day === session) break;
-    prevClose = s.bar.close;
+  let lastIdx = -1;
+  let lastDay = 0;
+  for (let i = len - 1; i >= 0; i--) {
+    if (parseMinuteTime(data[i].time, base)) {
+      lastIdx = i;
+      lastDay = pDay;
+      break;
+    }
   }
-  return prevClose;
+  if (lastIdx < 0) return null;
+
+  for (let i = lastIdx - 1; i >= 0; i--) {
+    if (parseMinuteTime(data[i].time, base) && pDay !== lastDay) {
+      return data[i].price;
+    }
+  }
+  return null;
 }
 
 /** 增量刷新要怎么落到图表上 */
