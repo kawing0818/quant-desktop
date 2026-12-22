@@ -66,6 +66,10 @@ pub fn build_router(state: AppState, static_dir: &Path) -> Router {
             "/api/market/hist-minute",
             get(market_api::market_hist_minute),
         )
+        .route(
+            "/api/market/benchmark-intraday",
+            get(market_api::market_benchmark_intraday),
+        )
         // A-share Strategy Backtest, Live Signals & Positions
         .route("/api/strategy/overview", get(strategy_api::strategy_overview))
         .route("/api/strategy/refresh", post(strategy_api::strategy_refresh))

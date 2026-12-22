@@ -5,6 +5,7 @@
 // 并在数据损坏时抛出未捕获异常。
 
 import { isValidAccelerator } from './hotkey';
+import type { MarketCompareMode } from '@/types';
 
 /** 自选表可配置的列。顺序即设置页里的展示顺序，也是「全部显示」时的表格列序。 */
 export const ALL_COLUMNS = [
@@ -12,6 +13,7 @@ export const ALL_COLUMNS = [
   { key: 'name', label: '名称', required: true },
   { key: 'price', label: '最新价' },
   { key: 'change_pct', label: '涨跌幅' },
+  { key: 'strength_radar', label: '强弱状态' },
   { key: 'signal', label: '买卖信号' },
   { key: 'position', label: '持仓盈亏' },
   { key: 'change', label: '涨跌额' },
@@ -303,4 +305,9 @@ export function parseThemeMode(raw: string | undefined): ThemeMode {
  */
 export function parseAccelerator(raw: string | undefined): string {
   return raw && isValidAccelerator(raw) ? raw : '';
+}
+
+/** 强弱对比大盘口径：`'weighted'` 走上证加权白线，其余（含缺键/坏值）默认 `'leading'` 上证领先黄线。 */
+export function parseMarketCompareMode(raw: string | undefined): MarketCompareMode {
+  return raw === 'weighted' ? 'weighted' : 'leading';
 }

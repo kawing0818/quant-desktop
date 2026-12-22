@@ -410,3 +410,54 @@ export interface SignalAlertEvent {
   previous_kind: SignalKind | null;
   triggered_at: number;
 }
+
+// ── 波段强弱雷达 & 大盘分时节奏对照 ──
+
+export type MarketCompareMode = 'leading' | 'weighted';
+
+export type StrengthRadarKind =
+  | 'counter_strong'
+  | 'strong_pullback'
+  | 'sector_lag'
+  | 'sector_lead'
+  | 'sustained_weak';
+
+export type StrengthRadarTone = 'up' | 'opportunity' | 'down' | 'weak' | '';
+
+export interface StockStrengthRadar {
+  code: string;
+  market: string;
+  kind: StrengthRadarKind | null;
+  label: string;
+  tone: StrengthRadarTone;
+  short_tag: string;
+  metric_text: string;
+  reason: string;
+  priority: number;
+  industry_name: string | null;
+  used_leading: boolean;
+  market_d1: number | null;
+  market_d5: number | null;
+  market_d20: number | null;
+  industry_d1: number | null;
+  industry_d5: number | null;
+  industry_d20: number | null;
+  stock_d1: number | null;
+  stock_d5: number | null;
+  stock_d20: number | null;
+}
+
+export interface BenchmarkIntradayCurve {
+  id: string;
+  name: string;
+  date: string;
+  pre_close: number;
+  points: [string, number][];
+}
+
+export interface BenchmarkIntradayOverlay {
+  id: string;
+  label: string;
+  kind: 'market' | 'board';
+  curve: BenchmarkIntradayCurve;
+}

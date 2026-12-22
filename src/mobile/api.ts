@@ -1,4 +1,11 @@
-import type { HistoricalMinuteData, KLineData, MarketOverview, MinuteData, VolumeCompareData } from '@/types';
+import type {
+  BenchmarkIntradayCurve,
+  HistoricalMinuteData,
+  KLineData,
+  MarketOverview,
+  MinuteData,
+  VolumeCompareData,
+} from '@/types';
 import type {
   AuthLoginResponse,
   AuthRefreshResponse,
@@ -505,6 +512,17 @@ export class MobileApiClient {
     const qs = new URLSearchParams({ code, market }).toString();
     return this.requestAuth<MobilePositionMutateResponse>(`/api/strategy/position?${qs}`, {
       method: 'DELETE',
+    });
+  }
+
+  fetchBenchmarkIntraday(
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<BenchmarkIntradayCurve | null> {
+    const qs = new URLSearchParams({ id }).toString();
+    return this.requestAuth<BenchmarkIntradayCurve | null>(`/api/market/benchmark-intraday?${qs}`, {
+      method: 'GET',
+      signal,
     });
   }
 }

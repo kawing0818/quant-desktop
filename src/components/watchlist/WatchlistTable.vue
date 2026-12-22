@@ -1,5 +1,17 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, defineComponent, h, inject, onMounted, ref, watch, type Component } from 'vue';
+import {
+  computed,
+  defineAsyncComponent,
+  defineComponent,
+  h,
+  inject,
+  onMounted,
+  onUnmounted,
+  ref,
+  watch,
+  type Component,
+} from 'vue';
+import { invoke } from '@tauri-apps/api/core';
 import { NButton, NDataTable, NDropdown, useMessage } from 'naive-ui';
 import type { DataTableColumns, DataTableSortState, DropdownOption } from 'naive-ui';
 import { useWatchlistStore } from '@/stores/watchlist';
@@ -7,7 +19,7 @@ import { useQuoteStore } from '@/stores/quote';
 import { useMarketStore } from '@/stores/market';
 import { useSettingsStore } from '@/stores/settings';
 import { useStrategyStore } from '@/stores/strategy';
-import type { WatchItem } from '@/types';
+import type { StockStrengthRadar, WatchItem } from '@/types';
 import {
   ArrowDown,
   ArrowUp,
@@ -23,8 +35,12 @@ import {
   Wallet,
   Zap,
 } from '@lucide/vue';
-import { formatAmount, formatPrice, formatVolume, formatCode, cnCategory, getQuotePrecision } from '@/utils/format';
+import { formatAmount, formatPrice, formatVolume, formatCode, formatIndexCode, cnCategory, getQuotePrecision } from '@/utils/format';
 import { columnLabel, type ColumnKey } from '@/utils/prefs';
+import {
+  evaluateLiveStrengthRadar,
+  radarSortScore,
+} from '@/utils/boardStrength';
 import { reorderByDrop, useDragReorder } from '@/composables/useDragReorder';
 import {
   calcPositionPnlPct,
@@ -196,6 +212,7 @@ const COLUMN_WIDTHS: Record<ColumnKey, number> = {
   name: 190,
   price: 100,
   change_pct: 100,
+  strength_radar: 118,
   change: 90,
   volume: 90,
   turnover: 100,
@@ -203,6 +220,85 @@ const COLUMN_WIDTHS: Record<ColumnKey, number> = {
   signal: 136,
   position: 118,
 };
+
+// ── 波段强弱状态雷达按需轮询（仅在展示 strength_radar 列时激活） ──
+const radarMap = ref<Record<string, StockStrengthRadar>>({});
+const hasRadarColumn = computed(() => settings.watchlistColumns.includes('strength_radar'));
+const radarSymbols = computed(() =>
+  watchlist.items
+    .filter((w) => w.market.toUpperCase() === 'CN' && cnCategory(w.code) !== 'ZS')
+    .map((w) => ({ code: w.code, market: w.market })),
+);
+const liveMarketWeightedPct = computed<number | null>(() => {
+  const idx = quoteStore.indices.find((i) => formatIndexCode(i.code) === 'sh000001');
+  return idx && Number.isFinite(idx.change_pct) ? idx.change_pct : null;
+});
+
+let radarTimer: ReturnType<typeof setInterval> | null = null;
+let radarEpoch = 0;
+
+function stopRadarPoll() {
+  if (radarTimer !== null) {
+    clearInterval(radarTimer);
+    radarTimer = null;
+  }
+}
+
+async function fetchStrengthRadars() {
+  if (!hasRadarColumn.value || radarSymbols.value.length === 0) return;
+  const epoch = ++radarEpoch;
+  try {
+    const res = await invoke<Record<string, StockStrengthRadar>>('get_strength_radars', {
+      symbols: radarSymbols.value,
+    });
+    if (epoch !== radarEpoch) return;
+    radarMap.value = res ?? {};
+  } catch (e) {
+    if (epoch !== radarEpoch) return;
+    console.warn('[WatchlistTable] get_strength_radars failed:', e);
+  }
+}
+
+function syncRadarPolling() {
+  stopRadarPoll();
+  if (!hasRadarColumn.value || radarSymbols.value.length === 0) return;
+  void fetchStrengthRadars();
+  radarTimer = setInterval(() => {
+    void fetchStrengthRadars();
+  }, 30_000);
+}
+
+watch(
+  () => [
+    hasRadarColumn.value,
+    radarSymbols.value.map((s) => `${s.market}:${s.code}`).join(','),
+    settings.chartCompareMarketMode,
+  ] as const,
+  () => {
+    syncRadarPolling();
+  },
+  { immediate: true },
+);
+
+onUnmounted(() => {
+  radarEpoch += 1;
+  stopRadarPoll();
+});
+
+function liveRadarOf(row: WatchItem): StockStrengthRadar | null {
+  if (row.market.toUpperCase() !== 'CN' || cnCategory(row.code) === 'ZS') return null;
+  const q = quoteStore.getQuote(row.code, row.market);
+  const base =
+    radarMap.value[`${row.market.toUpperCase()}:${row.code}`] ??
+    radarMap.value[`${row.market}:${row.code}`] ??
+    radarMap.value[row.code];
+  return evaluateLiveStrengthRadar(
+    base,
+    q?.change_pct,
+    settings.chartCompareMarketMode,
+    liveMarketWeightedPct.value,
+  );
+}
 
 /** 涨跌色列。统一走 .pct-col 的 up/down 类，配色方案切换时无需改这里。 */
 function coloredPct(row: WatchItem, text: string) {
@@ -291,6 +387,30 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
           const q = quoteStore.getQuote(row.code, row.market);
           if (!q) return '--';
           return coloredPct(row, `${q.change_pct >= 0 ? '+' : ''}${q.change_pct.toFixed(2)}%`);
+        },
+      };
+    case 'strength_radar':
+      return {
+        title,
+        key,
+        width,
+        sorter: (a: WatchItem, b: WatchItem) =>
+          radarSortScore(liveRadarOf(a)) - radarSortScore(liveRadarOf(b)),
+        render: (row) => {
+          const live = liveRadarOf(row);
+          if (!live || !live.kind) {
+            return h('span', { class: 'sig-muted' }, '--');
+          }
+          return h(
+            'div',
+            { class: `radar-cell tone-${live.tone}`, title: live.reason },
+            [
+              h('span', { class: 'radar-pill' }, live.label),
+              live.metric_text
+                ? h('span', { class: 'radar-metric tabular-nums' }, live.metric_text)
+                : null,
+            ],
+          );
         },
       };
     case 'change':
@@ -1225,5 +1345,52 @@ defineExpose({
 :deep(.pos-cost) {
   font-size: 10.5px;
   color: var(--color-text-tertiary);
+}
+:deep(.radar-cell) {
+  --radar-color: var(--color-text-secondary);
+  --radar-bg: var(--color-surface-2);
+  --radar-border: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  white-space: nowrap;
+}
+:deep(.radar-cell.tone-up) {
+  --radar-color: var(--color-up);
+  --radar-bg: var(--color-up-bg);
+}
+:deep(.radar-cell.tone-opportunity) {
+  --radar-color: var(--color-warning);
+  --radar-bg: var(--color-warning-bg);
+}
+:deep(.radar-cell.tone-down) {
+  --radar-color: var(--color-down);
+  --radar-bg: var(--color-down-bg);
+}
+:deep(.radar-cell.tone-weak) {
+  --radar-color: var(--color-down);
+  --radar-bg: var(--color-surface-2);
+  --radar-border: var(--color-border-0);
+}
+:deep(.radar-pill) {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border: 1px solid var(--radar-border);
+  border-radius: var(--radius-sm);
+  background: var(--radar-bg);
+  color: var(--radar-color);
+  font-size: 11px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.35;
+  flex-shrink: 0;
+}
+:deep(.radar-metric) {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 </style>

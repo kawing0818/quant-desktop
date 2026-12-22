@@ -1,9 +1,16 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, State};
+use crate::cache::QuoteCache;
+use crate::datasource::board_strength::StockBoardClient;
+use crate::datasource::leading::IndexLeadingClient;
 use crate::datasource::market::MarketOverviewClient;
 use crate::datasource::market_clock::MarketSession;
-use crate::domain::{MarketOverview, MarketSummary};
+use crate::db::Database;
+use crate::domain::{
+    sym_key, BenchmarkIntradayCurve, MarketOverview, MarketSummary, StockStrengthRadar,
+};
 
 /// 轻量汇总缓存有效期：主窗口拉完完整概览后，行情条在这段时间内复用结果，
 /// 不重复打同一批 HTTP 接口。
@@ -71,4 +78,66 @@ pub async fn get_market_summary(
         .fetch_summary_cached(SUMMARY_CACHE_TTL, log_overview_err)
         .await;
     Ok(summary)
+}
+
+/// 批量获取自选列表的波段强弱雷达（逆势抗跌 / 强势回踩 / 强板掉队 / 主线共振 / 持续偏弱）。
+#[tauri::command]
+pub async fn get_strength_radars(
+    symbols: Vec<crate::commands::quote::SymbolReq>,
+    cache: State<'_, Arc<QuoteCache>>,
+    db: State<'_, Arc<Database>>,
+    board_client: State<'_, Arc<StockBoardClient>>,
+    leading_client: State<'_, Arc<IndexLeadingClient>>,
+) -> Result<HashMap<String, StockStrengthRadar>, String> {
+    let known_industries = db.get_stock_industry_map(86_400).unwrap_or_default();
+    let market_mode = db
+        .get_setting(crate::db::keys::CHART_COMPARE_MARKET_MODE)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "leading".to_string());
+
+    let quote_pcts: HashMap<String, f64> = cache
+        .get_all_quotes()
+        .into_iter()
+        .map(|q| (sym_key(&q.market, &q.code), q.change_pct))
+        .collect();
+
+    let items: Vec<(String, String, Option<f64>)> = symbols
+        .into_iter()
+        .map(|s| {
+            let live_pct = quote_pcts.get(&sym_key(&s.market, &s.code)).copied();
+            (s.code, s.market, live_pct)
+        })
+        .collect();
+
+    let (summaries, newly_discovered) = board_client
+        .fetch_strength_radars(&items, &known_industries, &leading_client, &market_mode)
+        .await;
+
+    if !newly_discovered.is_empty() {
+        if let Err(e) = db.upsert_stock_industry_batch(&newly_discovered) {
+            log::warn!("[market] 写入 stock_industry_cache 失败: {}", e);
+        }
+    }
+
+    Ok(summaries)
+}
+
+/// 获取大盘（上证领先 / 上证加权）的当日分时涨跌幅对照曲线。
+#[tauri::command]
+pub async fn get_benchmark_intraday(
+    id: String,
+    board_client: State<'_, Arc<StockBoardClient>>,
+    leading_client: State<'_, Arc<IndexLeadingClient>>,
+) -> Result<Option<BenchmarkIntradayCurve>, String> {
+    board_client
+        .fetch_market_intraday(&id, &leading_client)
+        .await
+        .map_err(|e| {
+            crate::logging::warn_throttled(
+                &format!("market.benchmark_intraday:{}", id),
+                || format!("[market] 基准分时曲线获取失败 ({}): {}", id, e),
+            );
+            e.to_string()
+        })
 }

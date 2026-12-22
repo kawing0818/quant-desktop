@@ -10,6 +10,7 @@ import {
   parseCount,
   parseDefaultSort,
   parseJsonArray,
+  parseMarketCompareMode,
   parseThemeMode,
   parseTickerChartEnabled,
   parseTickerChartStyle,
@@ -32,8 +33,13 @@ import {
   type TickerSignalMode,
   type TickerSignalAlertMode,
 } from '@/utils/prefs';
+import type { MarketCompareMode } from '@/types';
 import { resolveTheme, systemPrefersDark, watchSystemTheme, type ResolvedTheme } from '@/utils/theme';
 import { parseTickerSortMode, type TickerSortMode } from '@/utils/tickerSort';
+import {
+  isTickerActiveGroupIdWritable,
+  parseTickerActiveGroupId,
+} from '@/utils/tickerActiveGroup';
 import { isSyncableSettingKey, useSyncStore } from './sync';
 
 /** 设置项默认值（前端侧兜底）。后端 `init_defaults()` 会在首启时写入同名的键，
@@ -154,13 +160,10 @@ export const useSettingsStore = defineStore('settings', () => {
   /** 行情条是否在顶部固定显示主界面勾选的指数。默认关。 */
   const tickerShowIndices = boolPref('ticker_show_indices', false);
 
-  /** 行情条上次选中的自选分组 id（设备本地记忆；缺失或非法返回 null，回落到默认分组）。 */
-  const tickerActiveGroupId = computed<number | null>(() => {
-    const raw = settings.value['ticker_active_group_id'];
-    if (!raw) return null;
-    const n = Number.parseInt(raw, 10);
-    return Number.isInteger(n) && n > 0 ? n : null;
-  });
+  /** 行情条上次选中的分组：实体分组 id，或 -1 买卖点 / -2 持仓（设备本地记忆）。 */
+  const tickerActiveGroupId = computed<number | null>(() =>
+    parseTickerActiveGroupId(settings.value['ticker_active_group_id']),
+  );
 
   /** 行情条顶部是否固定展示市场概览条。默认关。 */
   const tickerShowOverview = boolPref('ticker_show_overview', false);
@@ -216,6 +219,16 @@ export const useSettingsStore = defineStore('settings', () => {
 
   /** 分时图「今昨成交比」副图是否显示近 5 日均量曲线。默认开。 */
   const minuteShowCompareAvg5 = boolPref('minute_show_compare_avg5', true);
+
+  /** 强弱对比大盘基准口径：上证领先（黄线，默认）/ 上证加权（白线）。 */
+  const chartCompareMarketMode = computed<MarketCompareMode>(() =>
+    parseMarketCompareMode(settings.value['chart_compare_market_mode']));
+
+  /** 主图是否叠加市场大盘对照曲线。默认关。 */
+  const chartOverlayMarket = boolPref('chart_overlay_market', false);
+
+  /** 行情条波段强弱状态雷达副行。默认开（无异动时保持隐身）。 */
+  const tickerStrengthRadar = boolPref('ticker_strength_radar', true);
 
   /** 老板键；空串表示未设置（见 utils/prefs 的 parseAccelerator）。 */
   const bossKey = computed(() => parseAccelerator(settings.value['boss_key']));
@@ -316,7 +329,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const setTickerShowIndices = boolSetter('ticker_show_indices');
 
   async function setTickerActiveGroupId(groupId: number) {
-    if (!Number.isInteger(groupId) || groupId <= 0) return;
+    if (!isTickerActiveGroupIdWritable(groupId)) return;
     await setSetting('ticker_active_group_id', String(groupId));
   }
 
@@ -365,6 +378,9 @@ export const useSettingsStore = defineStore('settings', () => {
 
   const setMinuteShowNearbyMa = boolSetter('minute_show_nearby_ma');
   const setMinuteShowCompareAvg5 = boolSetter('minute_show_compare_avg5');
+  const setChartCompareMarketMode = strSetter<MarketCompareMode>('chart_compare_market_mode');
+  const setChartOverlayMarket = boolSetter('chart_overlay_market');
+  const setTickerStrengthRadar = boolSetter('ticker_strength_radar');
 
   /**
    * 老板键。走 IPC 命令而不是 `setSetting` —— 改热键要真的去操作系统注册，
@@ -506,6 +522,7 @@ export const useSettingsStore = defineStore('settings', () => {
     tickerNearbyMaMode, tickerNearbyMaThreshold, tickerSignalMode, tickerSignalAlertMode,
     tickerSortMode,
     colorScheme, minuteShowNearbyMa, minuteShowCompareAvg5, bossKey,
+    chartCompareMarketMode, chartOverlayMarket, tickerStrengthRadar,
     // 动作
     fetchSettings, setSetting, switchDatasource, setThemeMode, toggleAutoLaunch,
     applyColorScheme, applyRemoteSetting,
@@ -517,5 +534,6 @@ export const useSettingsStore = defineStore('settings', () => {
     setTickerSortMode,
     setWatchlistColumns,
     setWatchlistDefaultSort, setColorScheme, setMinuteShowNearbyMa, setMinuteShowCompareAvg5, setBossKey,
+    setChartCompareMarketMode, setChartOverlayMarket, setTickerStrengthRadar,
   };
 });

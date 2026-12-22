@@ -194,6 +194,59 @@ pub struct SymbolTurnoverDelta {
     pub has_turnover: bool,
 }
 
+// ── Swing Strength Radar & Market Benchmark Curve ──
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrengthRadarKind {
+    CounterStrong,  // 逆势抗跌
+    StrongPullback, // 强势回踩
+    SectorLag,      // 强板掉队
+    SectorLead,     // 主线共振
+    SustainedWeak,  // 持续偏弱
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StockStrengthRadar {
+    pub code: String,
+    pub market: String,
+    /// `None` 表示当前随大流/无明显异动，界面保持安静不打扰
+    pub kind: Option<StrengthRadarKind>,
+    /// 状态文案：逆势抗跌 / 强势回踩 / 强板掉队 / 主线共振 / 持续偏弱 / ""
+    pub label: String,
+    /// 视觉语义色：up / opportunity / down / weak / ""
+    pub tone: String,
+    /// 副行左侧简短上下文标签（如 "领先" / "加权" / "电池"）
+    pub short_tag: String,
+    /// 副行右侧单一核心支撑指标（如 "超额+1.8%" / "20日+9.2%" / "板+3.1%" / "20日-6.8%"）
+    pub metric_text: String,
+    /// 一句话交易依据（供悬浮或轻点查看）
+    pub reason: String,
+    /// 排序优先级：5=逆势抗跌, 4=强势回踩, 3=强板掉队, 2=主线共振, 1=持续偏弱, 0=无
+    pub priority: u8,
+    /// 原始多周期与基准数值，供前端结合 2s 实时报价在本地重算今日状态与 tooltip
+    pub industry_name: Option<String>,
+    pub used_leading: bool,
+    pub market_d1: Option<f64>,
+    pub market_d5: Option<f64>,
+    pub market_d20: Option<f64>,
+    pub industry_d1: Option<f64>,
+    pub industry_d5: Option<f64>,
+    pub industry_d20: Option<f64>,
+    pub stock_d1: Option<f64>,
+    pub stock_d5: Option<f64>,
+    pub stock_d20: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BenchmarkIntradayCurve {
+    pub id: String,
+    pub name: String,
+    pub date: String,
+    pub pre_close: f64,
+    pub points: Vec<(String, f64)>,
+}
+
 // ── Structured Error Type ──
 
 /// Unified application error type replacing ad-hoc String errors.

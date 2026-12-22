@@ -1,7 +1,9 @@
 import type {
   LiveSignal,
+  MarketCompareMode,
   StockPosition,
   StockStrategyProfile,
+  StockStrengthRadar,
   StrategyOverviewResponse,
 } from '@/types';
 import type { TickerSignalAlertMode, TickerSignalMode } from '@/utils/prefs';
@@ -38,6 +40,7 @@ export interface MobileTickerItem {
   nearby_ma?: MobileNearbyMa | null;
   signal?: LiveSignal | null;
   position?: StockPosition | null;
+  radar?: StockStrengthRadar | null;
 }
 
 export interface MobileTickerSettings {
@@ -54,6 +57,9 @@ export interface MobileTickerSettings {
   sector_top_n?: number;
   minute_show_nearby_ma?: boolean;
   minute_show_compare_avg5?: boolean;
+  chart_compare_market_mode?: MarketCompareMode;
+  chart_overlay_market?: boolean;
+  ticker_strength_radar?: boolean;
 }
 
 export interface MobileOverview {

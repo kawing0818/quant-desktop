@@ -891,7 +891,7 @@ fn parse_sina_boards(body: &str) -> Vec<SectorItem> {
 
 /// 板块名称末尾的申万层级罗马数字 —— 返回 (层级, 去掉后缀的本名)。
 /// 无后缀记 0(申万一级,或该板块只出现过一层)。
-fn split_board_level(name: &str) -> (u8, &str) {
+pub(crate) fn split_board_level(name: &str) -> (u8, &str) {
     for (suffix, level) in [("Ⅳ", 4u8), ("Ⅲ", 3), ("Ⅱ", 2), ("Ⅰ", 1)] {
         if let Some(base) = name.strip_suffix(suffix) {
             return (level, base);

@@ -1157,6 +1157,9 @@ pub fn run() {
             app.manage(Arc::new(
                 crate::datasource::leading::IndexLeadingClient::new(),
             ));
+            app.manage(Arc::new(
+                quant_core::datasource::board_strength::StockBoardClient::new(),
+            ));
             app.manage(Arc::new(TickerDetailState::new()));
             app.manage(Arc::new(TickerContextState::new()));
             app.manage(MainWindowState::new());
@@ -1527,6 +1530,8 @@ pub fn run() {
             commands::market::get_market_overview,
             commands::market::get_market_summary,
             commands::market::get_overview_interval,
+            commands::market::get_strength_radars,
+            commands::market::get_benchmark_intraday,
             commands::window::show_main_window,
             commands::window::set_ticker_visible,
             commands::window::set_ticker_size,

@@ -563,6 +563,51 @@ describe('派生配置的解析与兜底', () => {
     const store = await load({});
     expect(store.indexPool).toEqual([['s_sh000001', '上证指数'], ['s_sz399001', '深证成指']]);
   });
+
+  it('chart_compare_market_mode / chart_overlay_market / ticker_strength_radar 解析、写入与远端同步', async () => {
+    const def = await load({});
+    expect(def.chartCompareMarketMode).toBe('leading');
+    expect(def.chartOverlayMarket).toBe(false);
+    expect(def.tickerStrengthRadar).toBe(true);
+
+    const populated = await load({
+      chart_compare_market_mode: 'weighted',
+      chart_overlay_market: '1',
+      ticker_strength_radar: '0',
+    });
+    expect(populated.chartCompareMarketMode).toBe('weighted');
+    expect(populated.chartOverlayMarket).toBe(true);
+    expect(populated.tickerStrengthRadar).toBe(false);
+
+    invokeMock.mockResolvedValue(undefined);
+    emitMock.mockClear();
+
+    await def.setChartCompareMarketMode('weighted');
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', {
+      key: 'chart_compare_market_mode',
+      value: 'weighted',
+    });
+    expect(def.chartCompareMarketMode).toBe('weighted');
+
+    await def.setChartOverlayMarket(true);
+    expect(def.chartOverlayMarket).toBe(true);
+
+    await def.setTickerStrengthRadar(false);
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', {
+      key: 'ticker_strength_radar',
+      value: '0',
+    });
+    expect(def.tickerStrengthRadar).toBe(false);
+
+    invokeMock.mockClear();
+    emitMock.mockClear();
+    def.applyRemoteSetting('chart_compare_market_mode', 'leading');
+    def.applyRemoteSetting('ticker_strength_radar', '1');
+    expect(def.chartCompareMarketMode).toBe('leading');
+    expect(def.tickerStrengthRadar).toBe(true);
+    expect(invokeMock).not.toHaveBeenCalled();
+    expect(emitMock).not.toHaveBeenCalled();
+  });
 });
 
 describe('写入与跨窗口同步', () => {
@@ -636,11 +681,13 @@ describe('写入与跨窗口同步', () => {
     });
   });
 
-  it('tickerActiveGroupId 解析正整数，缺失或非法回落 null，setTickerActiveGroupId 仅写入正整数', async () => {
+  it('tickerActiveGroupId 解析实体分组与买卖点 / 持仓虚拟视图，setTickerActiveGroupId 拒写非法值', async () => {
     expect((await load({})).tickerActiveGroupId).toBeNull();
     expect((await load({ ticker_active_group_id: '0' })).tickerActiveGroupId).toBeNull();
     expect((await load({ ticker_active_group_id: 'abc' })).tickerActiveGroupId).toBeNull();
     expect((await load({ ticker_active_group_id: '3' })).tickerActiveGroupId).toBe(3);
+    expect((await load({ ticker_active_group_id: '-1' })).tickerActiveGroupId).toBe(-1);
+    expect((await load({ ticker_active_group_id: '-2' })).tickerActiveGroupId).toBe(-2);
 
     const store = await load({});
     invokeMock.mockClear();
@@ -654,6 +701,14 @@ describe('写入与跨窗口同步', () => {
       value: '5',
     });
     expect(store.tickerActiveGroupId).toBe(5);
+
+    invokeMock.mockResolvedValueOnce(undefined);
+    await store.setTickerActiveGroupId(-1);
+    expect(store.tickerActiveGroupId).toBe(-1);
+
+    invokeMock.mockResolvedValueOnce(undefined);
+    await store.setTickerActiveGroupId(-2);
+    expect(store.tickerActiveGroupId).toBe(-2);
   });
 
   it('applyColorScheme 落到 <html data-color-scheme> 上', async () => {

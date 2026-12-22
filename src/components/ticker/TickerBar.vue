@@ -13,8 +13,12 @@ import { useTickerWindowHeight } from '@/composables/useTickerWindowHeight';
 import { useTickerOverview } from '@/composables/useTickerOverview';
 import { useTickerTurnoverDelta } from '@/composables/useTickerTurnoverDelta';
 import { useTickerNearbyMa } from '@/composables/useTickerNearbyMa';
-import { formatPrice, getQuotePrecision } from '@/utils/format';
-import type { WatchItem } from '@/types';
+import { cnCategory, formatIndexCode, formatPrice, getQuotePrecision } from '@/utils/format';
+import type { StockStrengthRadar, WatchItem } from '@/types';
+import {
+  evaluateLiveStrengthRadar,
+  formatTickerRadarRow,
+} from '@/utils/boardStrength';
 import {
   formatSignalAlertBanner,
   formatTickerPositionDisplay,
@@ -42,11 +46,17 @@ import {
   TICKER_SORT_LABELS,
 } from '@/utils/tickerSort';
 import { computeFixedStockListHeight } from '@/utils/tickerScroll';
+import {
+  TICKER_POSITIONS_GROUP_ID,
+  TICKER_SIGNALS_GROUP_ID,
+  resolveTickerFallbackGroupId,
+  resolveTickerInitialGroupId,
+} from '@/utils/tickerActiveGroup';
 import { SPARKLINE_CANVAS_HEIGHT, SPARKLINE_CANVAS_WIDTH } from '@/utils/tickerSparkline';
 import MarketOverviewStrip from '@/components/market/MarketOverviewStrip.vue';
 import TickerAlertBanner from './TickerAlertBanner.vue';
 import TickerItemRow from './TickerItemRow.vue';
-import type { TickerMaRowData } from './TickerSubRows.vue';
+import type { TickerMaRowData, TickerRadarRowData } from './TickerSubRows.vue';
 import TickerSparkline from './TickerSparkline.vue';
 
 const quoteStore = useQuoteStore();
@@ -144,24 +154,30 @@ watch(
   },
 );
 
-// ── 分组选择（独立于主界面，记住上次选中的实体分组；-1 为「买卖点」，-2 为自动聚合的「持仓」虚拟视图） ──
+// ── 分组选择（独立于主界面，记住上次选中的实体分组或买卖点 / 持仓虚拟视图） ──
 
-const SIGNALS_GROUP_ID = -1;
-const POSITIONS_GROUP_ID = -2;
+const SIGNALS_GROUP_ID = TICKER_SIGNALS_GROUP_ID;
+const POSITIONS_GROUP_ID = TICKER_POSITIONS_GROUP_ID;
 const activeGroupId = ref(0);
 const groupTabsEl = ref<HTMLElement | null>(null);
+const positionsReady = ref(false);
 const isSignalsView = computed(() => activeGroupId.value === SIGNALS_GROUP_ID);
 const isPositionsView = computed(() => activeGroupId.value === POSITIONS_GROUP_ID);
 
+function groupIds(): number[] {
+  return watchlist.groups.map((g) => g.id);
+}
+
+function resolveFallbackGroupId(): number {
+  return resolveTickerFallbackGroupId(groupIds(), watchlist.defaultGroupId);
+}
+
 function resolveInitialGroupId(): number {
-  const saved = settings.tickerActiveGroupId;
-  if (saved !== null && watchlist.groups.some((g) => g.id === saved)) {
-    return saved;
-  }
-  if (watchlist.groups.some((g) => g.id === watchlist.defaultGroupId)) {
-    return watchlist.defaultGroupId;
-  }
-  return watchlist.groups[0]?.id ?? 0;
+  return resolveTickerInitialGroupId(
+    settings.tickerActiveGroupId,
+    groupIds(),
+    watchlist.defaultGroupId,
+  );
 }
 
 const alertMode = computed(() => settings.tickerSignalAlertMode);
@@ -195,12 +211,25 @@ const positionSignalSummary = computed<GroupSignalSummary>(() =>
 );
 
 watch(
-  [() => watchlist.groups.map((g) => g.id).join(','), () => settings.tickerActiveGroupId, hasPositions],
+  [
+    () => watchlist.groups.map((g) => g.id).join(','),
+    () => settings.tickerActiveGroupId,
+    hasPositions,
+    positionsReady,
+  ],
   () => {
-    if (activeGroupId.value === SIGNALS_GROUP_ID && watchlist.groups.length > 0) {
+    if (watchlist.groups.length === 0) return;
+    if (activeGroupId.value === SIGNALS_GROUP_ID) {
+      void nextTick(scrollActiveGroupTabIntoView);
       return;
     }
-    if (activeGroupId.value === POSITIONS_GROUP_ID && hasPositions.value && watchlist.groups.length > 0) {
+    if (activeGroupId.value === POSITIONS_GROUP_ID) {
+      if (hasPositions.value || !positionsReady.value) {
+        void nextTick(scrollActiveGroupTabIntoView);
+        return;
+      }
+      activeGroupId.value = resolveFallbackGroupId();
+      void nextTick(scrollActiveGroupTabIntoView);
       return;
     }
     if (
@@ -246,14 +275,10 @@ function selectGroup(groupId: number) {
   }
   if (groupId === SIGNALS_GROUP_ID) {
     strategyStore.markAlertsRead();
-  } else {
-    if (wasSignals) {
-      strategyStore.clearRecentAlerts();
-    }
-    if (groupId > 0) {
-      void settings.setTickerActiveGroupId(groupId);
-    }
+  } else if (wasSignals) {
+    strategyStore.clearRecentAlerts();
   }
+  void settings.setTickerActiveGroupId(groupId);
   void nextTick(() => {
     scrollActiveGroupTabIntoView();
     updateStockOverflow();
@@ -628,6 +653,88 @@ function getTickerPosition(item: TickerEntry): TickerPositionDisplay | null {
   return formatTickerPositionDisplay(pos.cost_price, item.price, precision);
 }
 
+// ── 波段强弱状态雷达（仅开启时每 30s 批量拉取 CN 非指数标的） ──
+const radarEnabled = computed(
+  () =>
+    heightReady.value &&
+    !initFailed.value &&
+    !retryHintVisible.value &&
+    !openError.value &&
+    settings.tickerStrengthRadar,
+);
+const radarSymbols = computed(() =>
+  watchlist.items
+    .filter((w) => w.market.toUpperCase() === 'CN' && cnCategory(w.code) !== 'ZS')
+    .map((w) => ({ code: w.code, market: w.market })),
+);
+const radarMap = ref<Record<string, StockStrengthRadar>>({});
+const liveMarketWeightedPct = computed<number | null>(() => {
+  const idx = quoteStore.indices.find((i) => formatIndexCode(i.code) === 'sh000001');
+  return idx && Number.isFinite(idx.change_pct) ? idx.change_pct : null;
+});
+
+let radarTimer: ReturnType<typeof setInterval> | null = null;
+let radarEpoch = 0;
+
+function stopRadarPoll() {
+  if (radarTimer !== null) {
+    clearInterval(radarTimer);
+    radarTimer = null;
+  }
+}
+
+async function fetchStrengthRadars() {
+  if (!radarEnabled.value || radarSymbols.value.length === 0) return;
+  const epoch = ++radarEpoch;
+  try {
+    const res = await invoke<Record<string, StockStrengthRadar>>('get_strength_radars', {
+      symbols: radarSymbols.value,
+    });
+    if (epoch !== radarEpoch) return;
+    radarMap.value = res ?? {};
+  } catch (e) {
+    if (epoch !== radarEpoch) return;
+    console.warn('[TickerBar] get_strength_radars failed:', e);
+  }
+}
+
+watch(
+  () => [
+    radarEnabled.value,
+    radarSymbols.value.map((s) => `${s.market}:${s.code}`).join(','),
+    settings.chartCompareMarketMode,
+  ] as const,
+  ([enabled]) => {
+    stopRadarPoll();
+    if (!enabled || radarSymbols.value.length === 0) {
+      radarEpoch += 1;
+      radarMap.value = {};
+      return;
+    }
+    void fetchStrengthRadars();
+    radarTimer = setInterval(() => {
+      void fetchStrengthRadars();
+    }, 30_000);
+  },
+  { immediate: true },
+);
+
+function radarRowOf(item: TickerEntry): TickerRadarRowData | null {
+  if (!radarEnabled.value || item.kind !== 'stock') return null;
+  if (item.market.toUpperCase() !== 'CN' || cnCategory(item.code) === 'ZS') return null;
+  const base =
+    radarMap.value[`${item.market.toUpperCase()}:${item.code}`] ??
+    radarMap.value[`${item.market}:${item.code}`] ??
+    radarMap.value[item.code];
+  const evaluated = evaluateLiveStrengthRadar(
+    base,
+    item.changePct,
+    settings.chartCompareMarketMode,
+    liveMarketWeightedPct.value,
+  );
+  return formatTickerRadarRow(evaluated);
+}
+
 interface TickerRowViewModel {
   item: TickerEntry;
   priceText: string;
@@ -637,6 +744,7 @@ interface TickerRowViewModel {
   deltaTone: 'up' | 'down' | 'flat' | '';
   ma: TickerMaRowData | null;
   signal: TickerSignalDisplay | null;
+  radar: TickerRadarRowData | null;
   position: TickerPositionDisplay | null;
   isNew: boolean;
   groupsTitle?: string;
@@ -646,6 +754,7 @@ function buildRowViewModel(item: TickerEntry, isStockRow: boolean): TickerRowVie
   const delta = showTurnoverDelta.value ? getDelta(item) : null;
   const maInfo = isStockRow ? getNearbyMa(item) : null;
   const signal = isStockRow ? getTickerSignal(item) : null;
+  const radar = isStockRow ? radarRowOf(item) : null;
   const position = isStockRow ? getTickerPosition(item) : null;
   const pct = item.changePct;
   return {
@@ -666,6 +775,7 @@ function buildRowViewModel(item: TickerEntry, isStockRow: boolean): TickerRowVie
         }
       : null,
     signal,
+    radar,
     position,
     isNew: isStockRow && isRecentAlertItem(item),
     groupsTitle: isStockRow ? stockGroupsTitle(item) : undefined,
@@ -826,6 +936,7 @@ async function bootstrap(isRetry = false) {
     activeGroupId.value = resolveInitialGroupId();
     await quoteStore.startListening();
     await strategyStore.startListening({ full: false });
+    positionsReady.value = true;
     startEventListeners();
     retryHintVisible.value = false;
     await nextTick();
@@ -834,6 +945,7 @@ async function bootstrap(isRetry = false) {
     heightReady.value = true;
   } catch (e) {
     initFailed.value = true;
+    positionsReady.value = true;
     retryHintVisible.value = false;
     // 失败态（错误行）也是终态，按它设窗口高度没问题
     heightReady.value = true;
@@ -847,6 +959,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   disposed = true;
+  radarEpoch += 1;
+  stopRadarPoll();
   clearHoverTimer();
   clearAlertAutoHide();
   stopMouseTracking?.();
@@ -1251,6 +1365,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
               :transparent="settings.tickerTransparent"
               :ma="row.ma"
               :signal="row.signal"
+              :radar="row.radar"
               :position="row.position"
               :is-new="row.isNew"
               :position-title="row.position ? `持仓成本 ${row.position.costText} · 点击编辑成本，右键更多操作` : undefined"

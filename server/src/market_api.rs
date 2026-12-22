@@ -15,8 +15,8 @@ use quant_core::datasource::market::clamp_top_n;
 use quant_core::datasource::market_clock::{beijing_now, beijing_today_dash, MarketSession};
 use quant_core::datasource::{cn_category, DEFAULT_INDEX_CODES, INDEX_POOL_NAMES};
 use quant_core::domain::{
-    sym_key, HistoricalMinuteData, IndexQuote, KLineData, MarketOverview, MarketSummary,
-    MinuteData, Quote, SyncPayload, VolumeCompareData,
+    sym_key, BenchmarkIntradayCurve, HistoricalMinuteData, IndexQuote, KLineData, MarketOverview,
+    MarketSummary, MinuteData, Quote, StockStrengthRadar, SyncPayload, VolumeCompareData,
 };
 use quant_core::strategy::{
     is_eligible_a_share, trim_stale_last_close, LiveSignal, StockPosition, NEARBY_MA_PERIODS,
@@ -56,6 +56,7 @@ pub struct MobileTickerItem {
     pub nearby_ma: Option<MobileNearbyMa>,
     pub signal: Option<LiveSignal>,
     pub position: Option<StockPosition>,
+    pub radar: Option<StockStrengthRadar>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -73,6 +74,9 @@ pub struct MobileTickerSettings {
     pub sector_top_n: usize,
     pub minute_show_nearby_ma: bool,
     pub minute_show_compare_avg5: bool,
+    pub chart_compare_market_mode: String,
+    pub chart_overlay_market: bool,
+    pub ticker_strength_radar: bool,
 }
 
 pub type MobileOverview = MarketSummary;
@@ -135,6 +139,11 @@ pub struct OverviewQuery {
     pub direction: String,
     #[serde(default)]
     pub top_n: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BenchmarkIdQuery {
+    pub id: String,
 }
 
 fn default_direction() -> String {
@@ -231,6 +240,13 @@ fn parse_user_feed_prefs(payload: &SyncPayload) -> ParsedUserFeedPrefs {
     let ticker_show_indices = get_str("ticker_show_indices") == Some("1");
     let minute_show_nearby_ma = get_str("minute_show_nearby_ma") != Some("0");
     let minute_show_compare_avg5 = get_str("minute_show_compare_avg5") != Some("0");
+    let chart_compare_market_mode = match get_str("chart_compare_market_mode") {
+        Some("weighted") => "weighted",
+        _ => "leading",
+    }
+    .to_string();
+    let chart_overlay_market = get_str("chart_overlay_market") == Some("1");
+    let ticker_strength_radar = get_str("ticker_strength_radar") != Some("0");
 
     let ticker_nearby_ma_mode = match get_str("ticker_nearby_ma_mode") {
         Some("nearby") => "nearby",
@@ -327,6 +343,9 @@ fn parse_user_feed_prefs(payload: &SyncPayload) -> ParsedUserFeedPrefs {
             sector_top_n,
             minute_show_nearby_ma,
             minute_show_compare_avg5,
+            chart_compare_market_mode,
+            chart_overlay_market,
+            ticker_strength_radar,
         },
         ticker_show_indices,
         index_codes,
@@ -732,6 +751,7 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
                 nearby_ma: None,
                 signal: None,
                 position: None,
+                radar: None,
             });
         }
     }
@@ -756,6 +776,7 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
             nearby_ma: None,
             signal: None,
             position: None,
+            radar: None,
         });
     }
 
@@ -931,6 +952,32 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
         }
         let sk = sym_key(&it.market, &it.code);
         it.position = positions_map.get(&sk).cloned();
+    }
+
+    // Attach Swing Strength Radar for stock/ETF items (1 batched ulist.np + cached leading).
+    let radar_items: Vec<(String, String, Option<f64>)> = items
+        .iter()
+        .filter(|it| it.kind == "stock")
+        .map(|it| (it.code.clone(), it.market.clone(), it.change_pct))
+        .collect();
+    if !radar_items.is_empty() {
+        let empty_industries: HashMap<String, (String, String)> = HashMap::new();
+        let (mut radars, _) = state
+            .board_client
+            .fetch_strength_radars(
+                &radar_items,
+                &empty_industries,
+                &state.leading_client,
+                &prefs.settings.chart_compare_market_mode,
+            )
+            .await;
+        for it in &mut items {
+            if it.kind != "stock" {
+                continue;
+            }
+            let sk = sym_key(&it.market, &it.code);
+            it.radar = radars.remove(&sk);
+        }
     }
 
     let feed = MobileTickerFeed {
@@ -1183,4 +1230,22 @@ pub async fn market_hist_minute(
     }
 
     (StatusCode::OK, Json(Some(target))).into_response()
+}
+
+pub async fn market_benchmark_intraday(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    Query(q): Query<BenchmarkIdQuery>,
+) -> Response {
+    match state
+        .board_client
+        .fetch_market_intraday(&q.id, &state.leading_client)
+        .await
+    {
+        Ok(curve) => (StatusCode::OK, Json(curve)).into_response(),
+        Err(e) => {
+            tracing::warn!("benchmark_intraday failed ({}): {}", q.id, e);
+            (StatusCode::OK, Json(None::<BenchmarkIntradayCurve>)).into_response()
+        }
+    }
 }

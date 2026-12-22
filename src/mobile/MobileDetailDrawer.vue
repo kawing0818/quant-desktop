@@ -28,8 +28,10 @@ import {
 } from '@/utils/strategyFormat';
 import { formatVolumeCompareBadge } from '@/utils/volumeCompare';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
+import { useMarketRhythmOverlay } from '@/composables/useMarketRhythmOverlay';
 import DetailChartPane from '@/components/detail/DetailChartPane.vue';
 import DetailSignalStrip from '@/components/detail/DetailSignalStrip.vue';
+import StrengthRadarBadge from '@/components/detail/StrengthRadarBadge.vue';
 import PositionPillButton from '@/components/detail/PositionPillButton.vue';
 import HistoricalMinuteDialog from '@/components/detail/HistoricalMinuteDialog.vue';
 import { mobileApi } from './api';
@@ -60,6 +62,23 @@ const activeSubIndicator = ref<SubIndicatorType>('VOL');
 const historicalSelection = ref<DailyBarSelection | null>(null);
 const showStrategyMarkers = ref(true);
 const posTarget = ref<MobilePositionTarget | null>(null);
+const radarNoteExpanded = ref(false);
+
+const isMarketOverlayEligible = computed(() =>
+  Boolean(
+    props.item &&
+    props.item.kind === 'stock' &&
+    props.item.market.toUpperCase() === 'CN' &&
+    cnCategory(props.item.code) !== 'ZS',
+  ),
+);
+
+const { canOverlayMarket, intradayBenchmarks } = useMarketRhythmOverlay({
+  code: computed(() => props.item?.code ?? ''),
+  market: computed(() => props.item?.market ?? 'CN'),
+  enabled: isMarketOverlayEligible,
+  isMinute: computed(() => activePeriod.value === 'minute'),
+});
 
 // ── A 股波段策略详情拉取与轻缓存 ──
 const strategyDetailCache = new Map<string, MobileStockStrategyDetail>();
@@ -307,6 +326,7 @@ watch(
   (next, prev) => {
     if (next !== prev) {
       historicalSelection.value = null;
+      radarNoteExpanded.value = false;
       strategyPositionOverride.value = undefined;
       swipeTracker.cancel();
       resetSwipeVisual();
@@ -397,6 +417,12 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
               <span class="drawer-badge" :class="{ 'is-index': item.kind === 'index' }">{{ badgeText }}</span>
               <h2 class="drawer-name">{{ item.name }}</h2>
               <span class="drawer-code tabular-nums">{{ displayCode }}</span>
+              <StrengthRadarBadge
+                v-if="item.kind === 'stock'"
+                density="mobile"
+                :radar="item.radar ?? null"
+                @click="radarNoteExpanded = !radarNoteExpanded"
+              />
             </div>
             <div class="drawer-quote-row tabular-nums">
               <span class="drawer-price" :class="pctClass">{{ priceText }}</span>
@@ -428,6 +454,15 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
           </div>
         </header>
 
+        <div
+          v-if="radarNoteExpanded && item.kind === 'stock' && item.radar?.kind && item.radar.reason"
+          class="radar-expand-note"
+          :class="`tone-${item.radar.tone}`"
+          @click="radarNoteExpanded = false"
+        >
+          {{ item.radar.reason }}
+        </div>
+
         <DetailSignalStrip v-if="signalStrip" density="mobile" expandable :strip="signalStrip" />
 
         <DetailChartPane
@@ -444,6 +479,8 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
           :strategy-trades="bestStrategyTrades"
           :live-signal="effectiveSignal"
           :position-cost="effectivePosition?.cost_price ?? null"
+          :can-overlay-market="canOverlayMarket"
+          :intraday-benchmarks="intradayBenchmarks"
           compact
           :signal-button="isEligibleStock ? 'compact' : 'none'"
           signal-toggle-title="在日K上叠加历史模拟 B/S 买卖点及止损目标参考线"
@@ -542,11 +579,29 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
 }
 .drawer-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 0 2px; flex-shrink: 0; }
 .drawer-title-block { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
-.drawer-name-row { display: flex; align-items: center; gap: 6px; }
-.drawer-badge { font-size: 9.5px; font-weight: 600; padding: 2px 4px; border-radius: 3px; background: var(--color-surface-2); color: var(--color-text-secondary); border: 1px solid var(--color-border-0); }
+.drawer-name-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.drawer-badge { font-size: 9.5px; font-weight: 600; padding: 2px 4px; border-radius: 3px; background: var(--color-surface-2); color: var(--color-text-secondary); border: 1px solid var(--color-border-0); flex-shrink: 0; }
 .drawer-badge.is-index { background: var(--color-accent-dim); color: var(--color-accent); border-color: transparent; }
 .drawer-name { margin: 0; font-size: 16px; font-weight: 700; color: var(--color-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.drawer-code { font-size: 11.5px; color: var(--color-text-tertiary); font-family: var(--font-mono); }
+.drawer-code { font-size: 11.5px; color: var(--color-text-tertiary); font-family: var(--font-mono); flex-shrink: 0; }
+.radar-expand-note {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-0);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.radar-expand-note.tone-up { background: var(--color-up-bg); color: var(--color-up); border-color: transparent; }
+.radar-expand-note.tone-opportunity { background: var(--color-warning-bg); color: var(--color-warning); border-color: transparent; }
+.radar-expand-note.tone-down { background: var(--color-down-bg); color: var(--color-down); border-color: transparent; }
+.radar-expand-note.tone-weak { color: var(--color-down); }
 .drawer-quote-row { display: flex; align-items: baseline; flex-wrap: nowrap; gap: 6px; overflow: hidden; }
 .drawer-price { font-size: 18px; font-weight: 700; font-family: var(--font-mono); }
 .drawer-change { font-size: 12px; font-weight: 600; font-family: var(--font-mono); }

@@ -12,7 +12,11 @@ import type {
   IndicatorDrawParams,
   YAxisOverride,
 } from 'klinecharts';
-import type { KLineData, MinuteData, VolumeCompareData } from '@/types';
+import type { BenchmarkIntradayOverlay, KLineData, MinuteData, VolumeCompareData } from '@/types';
+import {
+  alignIndependentMarketCurve,
+  formatSignedExcess,
+} from '@/utils/boardStrength';
 import { useSettingsStore } from '@/stores/settings';
 import { hexToRgba } from '@/utils/color';
 import { formatCapitalDelta, formatPriceWithCommas, formatVolumeCompact, getQuotePrecision } from '@/utils/format';
@@ -78,6 +82,8 @@ const AVG_PRICE_INDICATOR = 'MINUTE_AVG_PRICE';
 const NEARBY_MA_INDICATOR = 'MINUTE_NEARBY_MA';
 /** 分时图持仓成本水平参考线叠加指标（有录入持仓成本时挂载） */
 const POSITION_COST_INDICATOR = 'MINUTE_POSITION_COST';
+/** 分时图大盘/板块对照曲线叠加指标（按需开启时挂载） */
+const BENCH_OVERLAY_INDICATOR = 'MINUTE_BENCH_OVERLAY';
 /** 成交量副图 pane — 与 K 线的 sub_indicator_pane 分开，互不干扰 */
 const VOLUME_PANE_ID = 'minute_volume_pane';
 /** 成交量副图上的 4 小时分区线与每小时成交量叠加指标 */
@@ -142,6 +148,15 @@ interface PositionCostExtendData {
   anchorX?: { value: number | null };
   /** 右侧最近均线短标（上一帧矩形）。与成本线几乎同高时，胶囊不能滑进去叠在一起 */
   avoidTagRects?: { upper: MiniTagRect | null; lower: MiniTagRect | null };
+}
+
+interface MinuteBenchOverlayExtendData {
+  overlays: BenchmarkIntradayOverlay[];
+  prevClose: number;
+  stockHalfSpan: number;
+  isDark: boolean;
+  tagBg: string;
+  crosshairIndex: number | null;
 }
 
 function drawRoundedRect(
@@ -599,6 +614,152 @@ registerIndicator<Record<string, never>, unknown, PositionCostExtendData>({
 });
 
 /**
+ * 分时图「大盘线」独立振幅比例节奏对照叠加指标（画在 candle_pane 上，按需开启）：
+ * - 严格以 `prevClose` 为 0% 中轴对齐；
+ * - 按大盘自身当日最大振幅缩放至个股半画布的 68%（最小跨度 0.5% 保底），永不拉伸个股 Y 轴；
+ * - 曲线裁剪在 `[bounding.top + 20, bounding.top + bounding.height - 4]` 内；
+ * - 在左上安全区（避开顶部主价格图例与左侧 % 刻度）绘制紧凑胶囊展示当前十字光标或最新基准涨幅。
+ */
+registerIndicator<Record<string, never>, unknown, MinuteBenchOverlayExtendData>({
+  name: BENCH_OVERLAY_INDICATOR,
+  shortName: '',
+  series: 'price',
+  figures: [],
+  calc: () => [],
+  createTooltipDataSource: () => ({
+    name: '',
+    calcParamsText: '',
+    features: [],
+    legends: [],
+  }),
+  draw: (params: IndicatorDrawParams<Record<string, never>, unknown, MinuteBenchOverlayExtendData>) => {
+    const { ctx, chart, bounding, xAxis, yAxis, indicator } = params;
+    const data = indicator.extendData;
+    if (!data || data.overlays.length === 0 || !(data.prevClose > 0)) return true;
+
+    const dataList = chart.getDataList?.() ?? [];
+    if (dataList.length === 0) return true;
+
+    const topLimit = bounding.top + 20;
+    const bottomLimit = bounding.top + bounding.height - 4;
+    if (bottomLimit <= topLimit) return true;
+
+    let effectiveHalfSpan = data.stockHalfSpan;
+    if (!(effectiveHalfSpan > 0) || !Number.isFinite(effectiveHalfSpan)) {
+      const topVal = yAxis.convertFromPixel?.(bounding.top);
+      const botVal = yAxis.convertFromPixel?.(bounding.top + bounding.height);
+      if (typeof topVal === 'number' && typeof botVal === 'number' && Number.isFinite(topVal) && Number.isFinite(botVal)) {
+        effectiveHalfSpan = Math.max(Math.abs(topVal - data.prevClose), Math.abs(botVal - data.prevClose));
+      }
+    }
+    if (!(effectiveHalfSpan > 0) || !Number.isFinite(effectiveHalfSpan)) return true;
+
+    const marketColor = data.isDark ? '#fb923c' : '#ea580c';
+    const legendItems: Array<{ color: string; text: string }> = [];
+
+    // 1. 裁剪后绘制独立比例叠加折线
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(bounding.left, topLimit, bounding.width, bottomLimit - topLimit);
+    ctx.clip();
+
+    for (const ov of data.overlays) {
+      const aligned = alignIndependentMarketCurve(
+        dataList,
+        data.prevClose,
+        effectiveHalfSpan,
+        ov.curve,
+        0.68,
+        0.5,
+      );
+
+      ctx.strokeStyle = hexToRgba(marketColor, 0.85);
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([4, 2]);
+      ctx.beginPath();
+
+      let started = false;
+      let lastValidIdx = -1;
+      for (let i = 0; i < aligned.length; i++) {
+        const pt = aligned[i];
+        if (!pt || !Number.isFinite(pt.mappedPrice)) {
+          started = false;
+          continue;
+        }
+        const x = xAxis.convertToPixel(i);
+        const y = yAxis.convertToPixel(pt.mappedPrice);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          started = false;
+          continue;
+        }
+        if (!started) {
+          ctx.moveTo(x, y);
+          started = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+        lastValidIdx = i;
+      }
+      ctx.stroke();
+
+      // 取悬停或最新有效点用于顶部图例胶囊
+      const sampleIdx =
+        data.crosshairIndex !== null &&
+        data.crosshairIndex >= 0 &&
+        data.crosshairIndex < aligned.length &&
+        aligned[data.crosshairIndex] !== null
+          ? data.crosshairIndex
+          : lastValidIdx;
+      if (sampleIdx >= 0) {
+        const pt = aligned[sampleIdx];
+        if (pt) {
+          legendItems.push({
+            color: marketColor,
+            text: `${ov.label} ${formatSignedExcess(pt.pct)} · 独立比例`,
+          });
+        }
+      }
+    }
+    ctx.restore();
+
+    // 2. 在顶部主图例下方、左侧 % 刻度右侧绘制紧凑非重叠胶囊
+    if (legendItems.length > 0) {
+      ctx.save();
+      ctx.font = '600 9.5px "JetBrains Mono", "Cascadia Code", Consolas, Menlo, monospace';
+      const leftInset = Math.max(50, Math.ceil(ctx.measureText('+10.00%').width) + 12);
+      const pillH = 14;
+      const padX = 5;
+      const gap = 5;
+      const pillY = Math.round(topLimit + 2);
+      let cursorX = Math.round(bounding.left + leftInset);
+      const maxX = Math.round(bounding.left + bounding.width - 48);
+
+      for (const item of legendItems) {
+        const w = Math.ceil(ctx.measureText(item.text).width) + padX * 2;
+        if (cursorX + w > maxX) break;
+        drawRefTagPill(ctx, {
+          x: cursorX,
+          y: pillY,
+          width: w,
+          height: pillH,
+          radius: 3,
+          padX,
+          text: item.text,
+          color: item.color,
+          bg: data.tagBg,
+          alpha: 0.94,
+          borderAlpha: 0.42,
+        });
+        cursorX += w + gap;
+      }
+      ctx.restore();
+    }
+
+    return true;
+  },
+});
+
+/**
  * 今昨累计成交量曲线（右轴）：今累计（蓝线）+ 昨累计（橙线）+ 近 5 日均量（紫虚线），并汇总展示单行联动图例。
  */
 registerIndicator<CompareCumResult, unknown, CompareThemePalette>({
@@ -885,6 +1046,8 @@ export function useMinuteChart(options: {
   historicalDailyBars?: MaybeRef<KLineData[] | null | undefined>;
   /** 持仓成本价（仅实时模式生效；> 0 时在主图绘制水平橙色成本虚线并在顶部条展示实时盈亏） */
   positionCost?: MaybeRef<number | null | undefined>;
+  /** 叠加的大盘/板块当日分时涨跌幅对照曲线（按需开启时传入） */
+  overlayBenchmarks?: MaybeRef<BenchmarkIntradayOverlay[] | undefined>;
 }) {
   const settings = useSettingsStore();
   const { chart, loading, error, periodToKlinecharts, syncPrecision, themeColors, volIndicatorConfig, initChartCore, disposeChart: coreDispose } = useChartCore({
@@ -1175,6 +1338,8 @@ export function useMinuteChart(options: {
   let costTagFaded = false;
   let emphasizedCost = false;
   let lastRenderedCostSig = '';
+  let benchCrosshairIndex: number | null = null;
+  let lastRenderedBenchSig = '';
   let crosshairSubscribed = false;
   let hoverBoundEl: HTMLElement | null = null;
 
@@ -1343,6 +1508,68 @@ export function useMinuteChart(options: {
     }
   }
 
+  function activeBenchOverlays(): BenchmarkIntradayOverlay[] {
+    if (isHistoricalMode()) return [];
+    const list = unref(options.overlayBenchmarks);
+    return Array.isArray(list) ? list.filter((ov) => ov.curve.points.length > 0) : [];
+  }
+
+  function benchOverlaySignature(overlays: BenchmarkIntradayOverlay[], stockHalfSpan: number): string {
+    if (overlays.length === 0) return '';
+    const parts = overlays.map((ov) => {
+      const last = ov.curve.points[ov.curve.points.length - 1];
+      return `${ov.id}:${ov.label}:${ov.kind}:${ov.curve.date}:${ov.curve.points.length}:${last?.[0] ?? ''}:${last?.[1] ?? ''}`;
+    });
+    return `${parts.join('|')}|${prevCloseValue().toFixed(4)}|${stockHalfSpan.toFixed(6)}|${settings.theme}|${settings.colorScheme}|${benchCrosshairIndex ?? -1}`;
+  }
+
+  function syncBenchOverlayIndicator(forceRefresh = false) {
+    const c = chart.value;
+    if (!c) return;
+    const overlays = activeBenchOverlays();
+    const prev = prevCloseValue();
+    const existing = c.getIndicators({ paneId: CANDLE_PANE, name: BENCH_OVERLAY_INDICATOR });
+
+    if (overlays.length === 0 || !(prev > 0)) {
+      lastRenderedBenchSig = '';
+      if (existing.length > 0) {
+        c.removeIndicator({ paneId: CANDLE_PANE, name: BENCH_OVERLAY_INDICATOR });
+      }
+      return;
+    }
+
+    const stockHalfSpan = klineData.value.length > 0 ? resolveMinutePriceRange(prev).halfSpan : 0;
+    const sig = benchOverlaySignature(overlays, stockHalfSpan);
+    if (!forceRefresh && existing.length > 0 && sig === lastRenderedBenchSig) {
+      return;
+    }
+    lastRenderedBenchSig = sig;
+
+    const isDark = settings.theme === 'dark';
+    const extendData: MinuteBenchOverlayExtendData = {
+      overlays,
+      prevClose: prev,
+      stockHalfSpan,
+      isDark,
+      tagBg: isDark ? 'rgba(22, 27, 34, 0.82)' : 'rgba(255, 255, 255, 0.90)',
+      crosshairIndex: benchCrosshairIndex,
+    };
+
+    if (existing.length === 0) {
+      c.createIndicator({
+        name: BENCH_OVERLAY_INDICATOR,
+        paneId: CANDLE_PANE,
+        extendData,
+      } as any, true);
+    } else {
+      c.overrideIndicator({
+        name: BENCH_OVERLAY_INDICATOR,
+        paneId: CANDLE_PANE,
+        extendData,
+      } as any);
+    }
+  }
+
   function updateNearbyMaDisplay() {
     if (!settings.minuteShowNearbyMa || (!currentNearbyMAs.upper && !currentNearbyMAs.lower)) {
       if (nearbyMaDisplay.value.upper !== null || nearbyMaDisplay.value.lower !== null) {
@@ -1396,13 +1623,34 @@ export function useMinuteChart(options: {
   }
 
   function handleCrosshairChange(payload: unknown) {
+    const cr = payload as { x?: number; y?: number; paneId?: string } | null | undefined;
+    const hasBench = activeBenchOverlays().length > 0;
+    if (hasBench) {
+      let nextBenchIdx: number | null = null;
+      if (cr && cr.paneId === CANDLE_PANE && typeof cr.x === 'number' && chart.value) {
+        const raw = (chart.value as unknown as {
+          convertFromPixel?: (
+            coord: { x: number; y?: number },
+            filter?: { paneId?: string },
+          ) => { dataIndex?: number } | Array<{ dataIndex?: number }>;
+        }).convertFromPixel?.({ x: cr.x }, { paneId: CANDLE_PANE });
+        const pt = Array.isArray(raw) ? raw[0] : raw;
+        if (pt && typeof pt.dataIndex === 'number' && Number.isFinite(pt.dataIndex) && pt.dataIndex >= 0) {
+          nextBenchIdx = pt.dataIndex;
+        }
+      }
+      if (nextBenchIdx !== benchCrosshairIndex) {
+        benchCrosshairIndex = nextBenchIdx;
+        syncBenchOverlayIndicator();
+      }
+    }
+
     const hasMa = settings.minuteShowNearbyMa && (currentNearbyMAs.upper || currentNearbyMAs.lower);
     const hasCost = positionCostValue() !== null;
     if (!hasMa && !hasCost) {
       updateTagFade(false, false, false);
       return;
     }
-    const cr = payload as { x?: number; y?: number; paneId?: string } | null | undefined;
     if (!cr || cr.paneId !== CANDLE_PANE || typeof cr.x !== 'number' || typeof cr.y !== 'number') {
       updateTagFade(false, false, false);
       return;
@@ -1417,6 +1665,12 @@ export function useMinuteChart(options: {
 
   function handleChartMouseLeave() {
     updateTagFade(false, false, false);
+    if (benchCrosshairIndex !== null) {
+      benchCrosshairIndex = null;
+      if (activeBenchOverlays().length > 0) {
+        syncBenchOverlayIndicator();
+      }
+    }
   }
 
   function setHoveredNearbyMa(side: 'upper' | 'lower' | null) {
@@ -1666,6 +1920,10 @@ export function useMinuteChart(options: {
       needDefaultYAxisFigure: false,
       styles: { line: { style: 'dashed', color: 'rgba(139,148,158,0.55)', size: 1 } },
     });
+
+    if (activeBenchOverlays().length > 0) {
+      syncBenchOverlayIndicator();
+    }
   }
 
   // ---- 主图：价格线配色 + 均价线 + 副图高度 ----
@@ -1843,6 +2101,7 @@ export function useMinuteChart(options: {
     syncHourlyVolumeIndicator(true);
     syncNearbyMaIndicator();
     syncPositionCostIndicator();
+    syncBenchOverlayIndicator();
   }
 
   watch(() => [settings.theme, settings.colorScheme], applyMinuteThemeStyles);
@@ -1887,6 +2146,23 @@ export function useMinuteChart(options: {
     watch(() => unref(options.positionCost), () => {
       syncPositionCostIndicator(true);
     });
+  }
+
+  if (options.overlayBenchmarks !== undefined) {
+    watch(
+      () => {
+        const list = activeBenchOverlays();
+        return list
+          .map((ov) => {
+            const last = ov.curve.points[ov.curve.points.length - 1];
+            return `${ov.id}:${ov.label}:${ov.kind}:${ov.curve.date}:${ov.curve.points.length}:${last?.[0] ?? ''}:${last?.[1] ?? ''}`;
+          })
+          .join('|');
+      },
+      () => {
+        syncBenchOverlayIndicator(true);
+      },
+    );
   }
 
   if (options.historicalBars !== undefined) {
@@ -1981,6 +2257,7 @@ export function useMinuteChart(options: {
         applyMinuteLineStyle();
         syncHourlyVolumeIndicator();
         syncPositionCostIndicator();
+        syncBenchOverlayIndicator();
         if (settings.minuteShowNearbyMa) {
           if (reset) {
             void ensureDailyBarsLoaded(epoch, true);
@@ -2016,6 +2293,8 @@ export function useMinuteChart(options: {
     lastRenderedMaSig = '';
     lastRenderedCostSig = '';
     lastRenderedHourlySig = '';
+    lastRenderedBenchSig = '';
+    benchCrosshairIndex = null;
   }
 
   function renderSessionBars(code: string, forceNearbyMaSync: boolean) {
@@ -2032,6 +2311,7 @@ export function useMinuteChart(options: {
     syncHourlyVolumeIndicator(true);
     syncNearbyMaIndicator(forceNearbyMaSync);
     syncPositionCostIndicator();
+    syncBenchOverlayIndicator(true);
   }
 
   /** 历史只读模式：直接将外部传入的该日分钟序列渲染到图表，不发 IPC、不截断、不启定时器 */
@@ -2159,6 +2439,7 @@ export function useMinuteChart(options: {
     applyMinuteLineStyle(true);
     applyPriceScale();
     syncPositionCostIndicator();
+    syncBenchOverlayIndicator();
     attachNearbyMaHoverListeners();
     observeResize();
   }
@@ -2169,6 +2450,8 @@ export function useMinuteChart(options: {
     lastRenderedMaSig = '';
     lastRenderedCostSig = '';
     lastRenderedHourlySig = '';
+    lastRenderedBenchSig = '';
+    benchCrosshairIndex = null;
     detachNearbyMaHoverListeners();
     nearbyMaDisplay.value = { upper: null, lower: null };
     costDisplay.value = null;

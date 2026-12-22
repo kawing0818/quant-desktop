@@ -82,6 +82,12 @@ pub mod keys {
     pub const MINUTE_SHOW_NEARBY_MA: &str = "minute_show_nearby_ma";
     /// 分时图「今昨成交比」副图是否显示近 5 日均量曲线（默认 "1"）。
     pub const MINUTE_SHOW_COMPARE_AVG5: &str = "minute_show_compare_avg5";
+    /// 分时/对比默认大盘基准模式：leading（上证领先黄线）/ weighted（上证指数加权）。
+    pub const CHART_COMPARE_MARKET_MODE: &str = "chart_compare_market_mode";
+    /// 分时图是否叠加指数对照曲线（默认 "0"）。
+    pub const CHART_OVERLAY_MARKET: &str = "chart_overlay_market";
+    /// 行情条是否显示波段强弱雷达提示（默认 "1"）。
+    pub const TICKER_STRENGTH_RADAR: &str = "ticker_strength_radar";
     /// 老板键(全局快捷键,按下即隐藏主窗口)。空串表示不设 —— 见 `crate::hotkey`。
     pub const BOSS_KEY: &str = "boss_key";
 
@@ -130,7 +136,7 @@ const DEFAULT_INDEX_CODES_JSON: &str =
 /// 自选表默认展示的列(JSON 数组,顺序即列顺序)。
 /// 不含 `ticker_enabled` —— 行情条播报开关已收归设置页,不再是表格列。
 const DEFAULT_WATCHLIST_COLUMNS_JSON: &str =
-    r#"["code","name","price","change_pct","signal","position","change","volume","turnover","turnover_rate"]"#;
+    r#"["code","name","price","change_pct","strength_radar","signal","position","change","volume","turnover","turnover_rate"]"#;
 
 pub struct Database {
     conn: Mutex<Connection>,
@@ -285,6 +291,14 @@ impl Database {
                 stop_loss_pct   REAL,
                 take_profit_pct REAL,
                 updated_at      TEXT NOT NULL,
+                PRIMARY KEY (code, market)
+            );
+            CREATE TABLE IF NOT EXISTS stock_industry_cache (
+                code          TEXT NOT NULL,
+                market        TEXT NOT NULL DEFAULT 'CN',
+                industry_code TEXT NOT NULL,
+                industry_name TEXT NOT NULL,
+                updated_at    INTEGER NOT NULL,
                 PRIMARY KEY (code, market)
             );"
         )?;
@@ -481,6 +495,10 @@ impl Database {
         (keys::MINUTE_SHOW_NEARBY_MA, "0"),
         // 分时图「今昨成交比」副图默认显示近 5 日均量曲线，保持既有行为；关闭后右轴仅按今/昨量缩放。
         (keys::MINUTE_SHOW_COMPARE_AVG5, "1"),
+        // 波段强弱雷达与大盘对照默认配置
+        (keys::CHART_COMPARE_MARKET_MODE, "leading"),
+        (keys::CHART_OVERLAY_MARKET, "0"),
+        (keys::TICKER_STRENGTH_RADAR, "1"),
         // 通用。默认不占用任何全局热键:注册一个用户没要的组合键会去抢别的软件
         // 已经在用的键,而失败的提示用户根本看不到(设置页没开)。空串 = 不注册。
         (keys::BOSS_KEY, ""),
@@ -1372,6 +1390,62 @@ impl Database {
         )?;
         Ok(())
     }
+
+    // ── Stock Primary Industry Cache ──
+
+    pub fn get_stock_industry_map(
+        &self,
+        max_age_secs: i64,
+    ) -> SqliteResult<HashMap<String, (String, String)>> {
+        let cutoff = chrono::Utc::now().timestamp() - max_age_secs.max(0);
+        let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare_cached(
+            "SELECT code, market, industry_code, industry_name
+             FROM stock_industry_cache
+             WHERE updated_at >= ?1",
+        )?;
+        let rows = stmt.query_map(params![cutoff], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (code, market, industry_code, industry_name) = row?;
+            out.insert(
+                crate::domain::sym_key(&market, &code),
+                (industry_code, industry_name),
+            );
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_stock_industry_batch(
+        &self,
+        entries: &[(String, String, String, String)],
+    ) -> SqliteResult<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let now = chrono::Utc::now().timestamp();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT OR REPLACE INTO stock_industry_cache
+                 (code, market, industry_code, industry_name, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for (code, market, industry_code, industry_name) in entries {
+                stmt.execute(params![code, market, industry_code, industry_name, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2098,6 +2172,9 @@ mod tests {
                 "color_scheme",
                 "minute_show_nearby_ma",
                 "minute_show_compare_avg5",
+                "chart_compare_market_mode",
+                "chart_overlay_market",
+                "ticker_strength_radar",
                 "boss_key",
             ]
         );
@@ -2169,6 +2246,8 @@ mod tests {
             keys::TICKER_SHOW_TURNOVER_DELTA,
             keys::MINUTE_SHOW_NEARBY_MA,
             keys::MINUTE_SHOW_COMPARE_AVG5,
+            keys::CHART_OVERLAY_MARKET,
+            keys::TICKER_STRENGTH_RADAR,
         ] {
             let v = Database::DEFAULT_SETTINGS
                 .iter()
@@ -2489,6 +2568,68 @@ mod tests {
         reader.join().expect("reader should finish without error");
 
         assert_eq!(db.get_cached_quotes().unwrap().len(), 50);
+
+        drop(db);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn stock_industry_cache_roundtrip_and_expiry() {
+        let dir = temp_app_dir("industry-cache");
+        let db = Database::open(dir.clone()).unwrap();
+
+        let entries = vec![
+            (
+                "sh600519".to_string(),
+                "CN".to_string(),
+                "BK1277".to_string(),
+                "白酒".to_string(),
+            ),
+            (
+                "sz300750".to_string(),
+                "CN".to_string(),
+                "BK1033".to_string(),
+                "电池".to_string(),
+            ),
+        ];
+        db.upsert_stock_industry_batch(&entries).unwrap();
+
+        let loaded = db.get_stock_industry_map(86_400).unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(
+            loaded.get("CN:sh600519"),
+            Some(&("BK1277".to_string(), "白酒".to_string()))
+        );
+        assert_eq!(
+            loaded.get("CN:sz300750"),
+            Some(&("BK1033".to_string(), "电池".to_string()))
+        );
+
+        // Mark sh600519 stale (2 days old) and verify max_age_secs=86400 filters it out
+        let two_days_ago = chrono::Utc::now().timestamp() - 2 * 86_400;
+        db.with_connection(|conn| {
+            conn.execute(
+                "UPDATE stock_industry_cache SET updated_at = ?1 WHERE code = 'sh600519' AND market = 'CN'",
+                params![two_days_ago],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let filtered = db.get_stock_industry_map(86_400).unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert!(!filtered.contains_key("CN:sh600519"));
+        assert!(filtered.contains_key("CN:sz300750"));
+
+        // Overwrite with fresh value restores visibility
+        db.upsert_stock_industry_batch(&[(
+            "sh600519".to_string(),
+            "CN".to_string(),
+            "BK1277".to_string(),
+            "白酒".to_string(),
+        )])
+        .unwrap();
+        assert_eq!(db.get_stock_industry_map(86_400).unwrap().len(), 2);
 
         drop(db);
         std::fs::remove_dir_all(&dir).ok();

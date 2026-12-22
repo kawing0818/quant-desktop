@@ -10,7 +10,7 @@ export interface MinuteRefState {
 
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, nextTick } from 'vue';
-import type { KLineData, MinuteData, VolumeCompareData } from '@/types';
+import type { BenchmarkIntradayOverlay, KLineData, MinuteData, VolumeCompareData } from '@/types';
 import { useMinuteChart } from '@/composables/useMinuteChart';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import { CircleAlert } from '@lucide/vue';
@@ -40,6 +40,8 @@ const props = defineProps<{
   hideRefBar?: boolean;
   /** 外层顶栏已常驻展示持仓成本与浮盈时，仅在成本超界时提示 ↑/↓，隐藏可视区间内重复成本芯片 */
   hideInRangeCost?: boolean;
+  /** 叠加的大盘/板块分时涨跌幅对照曲线 */
+  overlayBenchmarks?: BenchmarkIntradayOverlay[];
 }>();
 
 const emit = defineEmits<{
@@ -82,6 +84,7 @@ const {
   historicalBars: computed(() => props.historicalBars),
   historicalDailyBars: computed(() => props.historicalDailyBars),
   positionCost: computed(() => props.positionCost ?? null),
+  overlayBenchmarks: computed(() => props.overlayBenchmarks ?? []),
 });
 
 const nearbyMaItems = computed<NearbyMaDisplayItem[]>(() => {

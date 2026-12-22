@@ -41,6 +41,9 @@ export const SYNCABLE_SETTING_KEYS: ReadonlySet<string> = new Set([
   'color_scheme',
   'minute_show_nearby_ma',
   'minute_show_compare_avg5',
+  'chart_compare_market_mode',
+  'chart_overlay_market',
+  'ticker_strength_radar',
 ]);
 
 export function isSyncableSettingKey(key: string): boolean {

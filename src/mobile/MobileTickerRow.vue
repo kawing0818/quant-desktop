@@ -28,21 +28,28 @@ import {
   pctToneClass,
   supportsPosition,
 } from '@/utils/strategyFormat';
+import { formatTickerRadarRow } from '@/utils/boardStrength';
 import TickerSubRows, { type TickerMaRowData } from '@/components/ticker/TickerSubRows.vue';
 import { getCachedSparkline, loadSparkline } from './sparklineCache';
 import type { MarketSession, MobileTickerItem } from './types';
 
-const props = defineProps<{
-  item: MobileTickerItem;
-  session: MarketSession;
-  showSparkline: boolean;
-  sparklineStyle: TickerChartStyle;
-  showTurnoverDelta: boolean;
-  nearbyMaMode: 'off' | 'nearby' | 'always';
-  signalMode?: TickerSignalMode;
-  isNew?: boolean;
-  themeKey: string;
-}>();
+const props = withDefaults(
+  defineProps<{
+    item: MobileTickerItem;
+    session: MarketSession;
+    showSparkline: boolean;
+    sparklineStyle: TickerChartStyle;
+    showTurnoverDelta: boolean;
+    nearbyMaMode: 'off' | 'nearby' | 'always';
+    signalMode?: TickerSignalMode;
+    showStrengthRadar?: boolean;
+    isNew?: boolean;
+    themeKey: string;
+  }>(),
+  {
+    showStrengthRadar: true,
+  },
+);
 
 const emit = defineEmits<{
   select: [item: MobileTickerItem];
@@ -101,6 +108,12 @@ const signalDisplay = computed(() => {
   if (props.item.kind !== 'stock') return null;
   return formatTickerSignal(props.item.signal, props.signalMode ?? 'active');
 });
+
+const radarRow = computed(() =>
+  props.showStrengthRadar && props.item.kind === 'stock'
+    ? formatTickerRadarRow(props.item.radar)
+    : null,
+);
 
 const positionDisplay = computed(() => {
   if (props.item.kind !== 'stock' || !props.item.position) return null;
@@ -278,6 +291,7 @@ watch(
     :class="{
       'with-ma': Boolean(nearbyMa),
       'with-signal': Boolean(signalDisplay),
+      'with-radar': Boolean(radarRow),
       'with-pos': Boolean(positionDisplay),
       'with-chart': showSparkline,
       'with-delta': showTurnoverDelta,
@@ -355,6 +369,7 @@ watch(
       density="mobile"
       :ma="nearbyMa"
       :signal="signalDisplay"
+      :radar="radarRow"
       :position="positionDisplay"
       :is-new="isNew"
       :position-aria-label="positionDisplay ? `编辑 ${item.name} 持仓成本 ${positionDisplay.costText}` : undefined"

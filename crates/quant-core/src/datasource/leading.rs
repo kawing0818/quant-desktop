@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::domain::{AppError, MinuteData};
+use crate::domain::{AppError, BenchmarkIntradayCurve, MinuteData};
 use super::headers::{self, EASTMONEY_REFERER, THS_REFERER};
 use super::market_clock::{format_yyyymmdd_dash, MarketSession};
 use super::{cn_category, split_cn_code, TtlCache};
@@ -42,8 +42,54 @@ struct IndexTarget {
 pub struct LeadingCurve {
     /// Trading date `"YYYY-MM-DD"`.
     pub date: String,
+    /// Previous trading day close used to compute intraday percentage changes.
+    pub pre_close: Option<f64>,
     /// Sorted `(timestamp "YYYY-MM-DD HH:mm", leading_price)` pairs.
     pub points: Vec<(String, f64)>,
+    /// Sorted `(timestamp "YYYY-MM-DD HH:mm", weighted_close)` pairs from the same response.
+    pub weighted_points: Vec<(String, f64)>,
+}
+
+impl LeadingCurve {
+    pub fn latest_leading_pct(&self) -> Option<f64> {
+        let pc = self.pre_close.filter(|v| v.is_finite() && *v > 0.0)?;
+        let last = self.points.last()?.1;
+        last.is_finite().then(|| ((last - pc) / pc) * 100.0)
+    }
+
+    pub fn latest_weighted_pct(&self) -> Option<f64> {
+        let pc = self.pre_close.filter(|v| v.is_finite() && *v > 0.0)?;
+        let last = self.weighted_points.last()?.1;
+        last.is_finite().then(|| ((last - pc) / pc) * 100.0)
+    }
+
+    pub fn to_intraday_pct_curve(&self, weighted: bool) -> Option<BenchmarkIntradayCurve> {
+        let pc = self.pre_close.filter(|v| v.is_finite() && *v > 0.0)?;
+        let src = if weighted { &self.weighted_points } else { &self.points };
+        let points: Vec<(String, f64)> = src
+            .iter()
+            .filter(|(_, v)| v.is_finite())
+            .map(|(t, v)| (t.clone(), ((v - pc) / pc) * 100.0))
+            .collect();
+        if points.is_empty() {
+            return None;
+        }
+        Some(BenchmarkIntradayCurve {
+            id: if weighted {
+                "sh000001_weighted".to_string()
+            } else {
+                "sh000001_leading".to_string()
+            },
+            name: if weighted {
+                "上证指数".to_string()
+            } else {
+                "上证领先".to_string()
+            },
+            date: self.date.clone(),
+            pre_close: pc,
+            points,
+        })
+    }
 }
 
 /// Normalize `(code, market)` into an `IndexTarget` when it refers to a CN index (`ZS`).
@@ -105,7 +151,24 @@ fn is_flat_dummy(points: &[(String, f64)], closes: &[f64], pre_close: Option<f64
     max_c.is_finite() && min_c.is_finite() && (max_c - min_c) > 1e-4
 }
 
-fn finalize_curve(mut points: Vec<(String, f64)>, closes: &[f64], pre_close: Option<f64>) -> Option<LeadingCurve> {
+fn dedup_sort_for_date(mut points: Vec<(String, f64)>, date: &str) -> Vec<(String, f64)> {
+    let mut by_time: HashMap<String, f64> = HashMap::with_capacity(points.len());
+    for (t, v) in points.drain(..) {
+        if t.starts_with(date) {
+            by_time.insert(t, v);
+        }
+    }
+    let mut sorted: Vec<(String, f64)> = by_time.into_iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    sorted
+}
+
+fn finalize_curve(
+    mut points: Vec<(String, f64)>,
+    weighted_points: Vec<(String, f64)>,
+    closes: &[f64],
+    pre_close: Option<f64>,
+) -> Option<LeadingCurve> {
     if points.is_empty() {
         return None;
     }
@@ -128,9 +191,14 @@ fn finalize_curve(mut points: Vec<(String, f64)>, closes: &[f64], pre_close: Opt
         return None;
     }
 
+    let sorted_weighted = dedup_sort_for_date(weighted_points, &date);
+    let clean_pre_close = pre_close.filter(|v| v.is_finite() && *v > 0.0);
+
     Some(LeadingCurve {
         date,
+        pre_close: clean_pre_close,
         points: sorted,
+        weighted_points: sorted_weighted,
     })
 }
 
@@ -143,6 +211,7 @@ fn parse_eastmoney_trends(body: &serde_json::Value) -> Option<LeadingCurve> {
     }
 
     let mut points = Vec::with_capacity(trends.len());
+    let mut weighted_points = Vec::with_capacity(trends.len());
     let mut closes = Vec::with_capacity(trends.len());
 
     for item in trends {
@@ -160,6 +229,9 @@ fn parse_eastmoney_trends(body: &serde_json::Value) -> Option<LeadingCurve> {
         let time = time_raw[..16].to_string();
         if let Ok(c) = parts[2].trim().parse::<f64>() {
             closes.push(c);
+            if c.is_finite() && c > 0.0 {
+                weighted_points.push((time.clone(), c));
+            }
         }
         let Ok(leading) = parts[7].trim().parse::<f64>() else {
             continue;
@@ -169,7 +241,7 @@ fn parse_eastmoney_trends(body: &serde_json::Value) -> Option<LeadingCurve> {
         }
     }
 
-    finalize_curve(points, &closes, pre_close)
+    finalize_curve(points, weighted_points, &closes, pre_close)
 }
 
 /// Parse 10jqka JSONP `quotebridge_v6_time_{code}_last({...})` response into a `LeadingCurve`.
@@ -197,6 +269,7 @@ fn parse_ths_jsonp(raw: &str, ths_code: &str) -> Option<LeadingCurve> {
     let data_str = obj.get("data")?.as_str()?;
 
     let mut points = Vec::new();
+    let mut weighted_points = Vec::new();
     let mut closes = Vec::new();
 
     for entry in data_str.split(';') {
@@ -215,6 +288,9 @@ fn parse_ths_jsonp(raw: &str, ths_code: &str) -> Option<LeadingCurve> {
         let time = format!("{} {}:{}", formatted_date, &hhmm[0..2], &hhmm[2..4]);
         if let Ok(c) = parts[1].trim().parse::<f64>() {
             closes.push(c);
+            if c.is_finite() && c > 0.0 {
+                weighted_points.push((time.clone(), c));
+            }
         }
         let Ok(leading) = parts[3].trim().parse::<f64>() else {
             continue;
@@ -224,7 +300,7 @@ fn parse_ths_jsonp(raw: &str, ths_code: &str) -> Option<LeadingCurve> {
         }
     }
 
-    finalize_curve(points, &closes, pre_close)
+    finalize_curve(points, weighted_points, &closes, pre_close)
 }
 
 /// Attach leading prices from `curve` onto the active (last) trading day of `bars`.
@@ -425,11 +501,15 @@ mod tests {
         });
         let curve = parse_eastmoney_trends(&payload).unwrap();
         assert_eq!(curve.date, "2026-12-14");
+        assert_eq!(curve.pre_close, Some(3629.10));
         assert_eq!(curve.points.len(), 2);
         assert_eq!(curve.points[0].0, "2026-12-14 09:30");
         assert!((curve.points[0].1 - 3649.122).abs() < 1e-6);
         assert_eq!(curve.points[1].0, "2026-12-14 09:31");
         assert!((curve.points[1].1 - 3660.679).abs() < 1e-6);
+        assert_eq!(curve.weighted_points.len(), 3);
+        assert!((curve.weighted_points[0].1 - 3630.06).abs() < 1e-6);
+        assert!((curve.weighted_points[2].1 - 3633.92).abs() < 1e-6);
 
         // Flat dummy where f58 stays pinned at preClose while close moves
         let dummy = serde_json::json!({
@@ -449,11 +529,14 @@ mod tests {
         let raw = r#"quotebridge_v6_time_zs_1A0001_last({"zs_1A0001":{"name":"上证指数","pre":"3629.10","date":"20261214","data":"0930,3630.06,6626304700,3649.4230,501843700;0931,3634.56,28934790000,3661.7619,2088304300"}})"#;
         let curve = parse_ths_jsonp(raw, "zs_1A0001").unwrap();
         assert_eq!(curve.date, "2026-12-14");
+        assert_eq!(curve.pre_close, Some(3629.10));
         assert_eq!(curve.points.len(), 2);
         assert_eq!(curve.points[0].0, "2026-12-14 09:30");
         assert!((curve.points[0].1 - 3649.423).abs() < 1e-6);
         assert_eq!(curve.points[1].0, "2026-12-14 09:31");
         assert!((curve.points[1].1 - 3661.7619).abs() < 1e-6);
+        assert_eq!(curve.weighted_points.len(), 2);
+        assert!((curve.weighted_points[1].1 - 3634.56).abs() < 1e-6);
 
         let dummy = r#"quotebridge_v6_time_zs_399106_last({"zs_399106":{"pre":"2037.67","date":"20261214","data":"0930,2050.63,100,2037.6700,10;0931,2065.17,100,2037.6700,10"}})"#;
         assert!(parse_ths_jsonp(dummy, "zs_399106").is_none());
@@ -463,10 +546,12 @@ mod tests {
     fn attaches_leading_prices_with_exact_5m_lag_and_session_isolation() {
         let curve = LeadingCurve {
             date: "2026-12-14".to_string(),
+            pre_close: None,
             points: vec![
                 ("2026-12-14 09:30".to_string(), 3649.12),
                 ("2026-12-14 09:35".to_string(), 3664.54),
             ],
+            weighted_points: vec![],
         };
 
         // Rolling window containing previous day + current day + 1-min trailing lag
@@ -487,5 +572,58 @@ mod tests {
         let mut other_day = vec![bar("2026-12-15 09:30", 3650.0)];
         assert!(!attach_leading_prices(&mut other_day, &curve));
         assert_eq!(other_day[0].leading_price, None);
+    }
+
+    #[test]
+    fn computes_latest_pct_and_intraday_pct_curve() {
+        let curve = LeadingCurve {
+            date: "2026-12-14".to_string(),
+            pre_close: Some(3000.0),
+            points: vec![
+                ("2026-12-14 09:30".to_string(), 3030.0),
+                ("2026-12-14 09:31".to_string(), 3060.0),
+            ],
+            weighted_points: vec![
+                ("2026-12-14 09:30".to_string(), 2970.0),
+                ("2026-12-14 09:31".to_string(), 3015.0),
+            ],
+        };
+        assert!((curve.latest_leading_pct().unwrap() - 2.0).abs() < 1e-9);
+        assert!((curve.latest_weighted_pct().unwrap() - 0.5).abs() < 1e-9);
+
+        let lead_pct = curve.to_intraday_pct_curve(false).unwrap();
+        assert_eq!(lead_pct.id, "sh000001_leading");
+        assert_eq!(lead_pct.name, "上证领先");
+        assert_eq!(lead_pct.date, "2026-12-14");
+        assert_eq!(lead_pct.pre_close, 3000.0);
+        assert!((lead_pct.points[0].1 - 1.0).abs() < 1e-9);
+        assert!((lead_pct.points[1].1 - 2.0).abs() < 1e-9);
+
+        let wt_pct = curve.to_intraday_pct_curve(true).unwrap();
+        assert_eq!(wt_pct.id, "sh000001_weighted");
+        assert_eq!(wt_pct.name, "上证指数");
+        assert!((wt_pct.points[0].1 + 1.0).abs() < 1e-9);
+        assert!((wt_pct.points[1].1 - 0.5).abs() < 1e-9);
+
+        // Missing/zero pre_close and empty points return None
+        let no_pc = LeadingCurve { pre_close: None, ..curve.clone() };
+        assert_eq!(no_pc.latest_leading_pct(), None);
+        assert_eq!(no_pc.latest_weighted_pct(), None);
+        assert_eq!(no_pc.to_intraday_pct_curve(false), None);
+
+        let zero_pc = LeadingCurve { pre_close: Some(0.0), ..curve.clone() };
+        assert_eq!(zero_pc.latest_leading_pct(), None);
+        assert_eq!(zero_pc.to_intraday_pct_curve(true), None);
+
+        let empty = LeadingCurve {
+            date: "2026-12-14".to_string(),
+            pre_close: Some(3000.0),
+            points: vec![],
+            weighted_points: vec![],
+        };
+        assert_eq!(empty.latest_leading_pct(), None);
+        assert_eq!(empty.latest_weighted_pct(), None);
+        assert_eq!(empty.to_intraday_pct_curve(false), None);
+        assert_eq!(empty.to_intraday_pct_curve(true), None);
     }
 }

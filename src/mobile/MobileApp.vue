@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   Activity,
   ArrowUpDown,
@@ -36,6 +36,12 @@ import { syncMobileChartSettings } from './mobileSettingsStore';
 import { createVisibilityPoller, type VisibilityPoller } from './polling';
 import { clearSparklineCache } from './sparklineCache';
 import { resolveNavigableItems } from './detailSwipe';
+import {
+  MOBILE_POSITIONS_GROUP,
+  MOBILE_SIGNALS_GROUP,
+  normalizeSavedMobileGroupName,
+  resolveMobileActiveGroupName,
+} from './activeGroup';
 import {
   applyFrozenOrder,
   effectiveTickerSortMode,
@@ -76,6 +82,9 @@ const DEFAULT_SETTINGS: MobileTickerSettings = {
   ticker_items_per_page: 2,
   minute_show_nearby_ma: true,
   minute_show_compare_avg5: true,
+  chart_compare_market_mode: 'leading',
+  chart_overlay_market: false,
+  ticker_strength_radar: true,
 };
 
 // ── Auth & Login Form State ──
@@ -343,13 +352,19 @@ watch(
     colorScheme,
     () => settings.value.minute_show_nearby_ma,
     () => settings.value.minute_show_compare_avg5,
+    () => settings.value.chart_compare_market_mode,
+    () => settings.value.chart_overlay_market,
+    () => settings.value.ticker_strength_radar,
   ],
-  ([theme, scheme, nearbyMa, compareAvg5]) => {
+  ([theme, scheme, nearbyMa, compareAvg5, marketMode, overlayMarket, strengthRadar]) => {
     syncMobileChartSettings({
       theme,
       colorScheme: scheme,
       minuteShowNearbyMa: nearbyMa,
       minuteShowCompareAvg5: compareAvg5,
+      chartCompareMarketMode: marketMode,
+      chartOverlayMarket: overlayMarket,
+      tickerStrengthRadar: strengthRadar,
     });
     if (typeof document === 'undefined') return;
     document.documentElement.setAttribute('data-theme', theme);
@@ -420,41 +435,56 @@ const watchGroups = computed<MobileWatchGroup[]>(() => {
   return [{ name: '自选股', keys: stocks.map((s) => s.key) }];
 });
 
-const SIGNALS_GROUP_SENTINEL = '__signals__';
-const POSITIONS_GROUP_SENTINEL = '__positions__';
+const groupTabsEl = ref<HTMLElement | null>(null);
 
 function loadSavedGroupName(): string {
   try {
-    const saved = localStorage.getItem(STORAGE_KEYS.activeGroupName) ?? '';
-    return saved === SIGNALS_GROUP_SENTINEL || saved === POSITIONS_GROUP_SENTINEL ? '' : saved;
+    return normalizeSavedMobileGroupName(localStorage.getItem(STORAGE_KEYS.activeGroupName));
   } catch {
     return '';
   }
 }
 
 const activeGroupName = ref<string>(loadSavedGroupName());
-const isSignalsGroup = computed(() => activeGroupName.value === SIGNALS_GROUP_SENTINEL);
-const isPositionsGroup = computed(() => activeGroupName.value === POSITIONS_GROUP_SENTINEL);
+const isSignalsGroup = computed(() => activeGroupName.value === MOBILE_SIGNALS_GROUP);
+const isPositionsGroup = computed(() => activeGroupName.value === MOBILE_POSITIONS_GROUP);
 
-function selectGroup(name: string): void {
-  clearTouchFreeze();
-  const wasSignals = activeGroupName.value === SIGNALS_GROUP_SENTINEL;
-  activeGroupName.value = name;
-  if (name === SIGNALS_GROUP_SENTINEL) {
-    markMobileAlertsRead();
-    return;
+function scrollActiveGroupTabIntoView(): void {
+  const container = groupTabsEl.value;
+  if (!container) return;
+  const active = container.querySelector<HTMLElement>('.group-tab.active');
+  if (!active) return;
+  const cRect = container.getBoundingClientRect();
+  const tRect = active.getBoundingClientRect();
+  if (tRect.left < cRect.left) {
+    container.scrollLeft += tRect.left - cRect.left - 4;
+  } else if (tRect.right > cRect.right) {
+    container.scrollLeft += tRect.right - cRect.right + 4;
   }
-  if (wasSignals) {
-    mobileRecentKeys.value = new Set();
-  }
-  if (name === POSITIONS_GROUP_SENTINEL) {
-    return;
-  }
+}
+
+function persistActiveGroupName(name: string): void {
   try {
     localStorage.setItem(STORAGE_KEYS.activeGroupName, name);
   } catch {
     // Ignore storage errors
   }
+}
+
+function selectGroup(name: string): void {
+  clearTouchFreeze();
+  const wasSignals = activeGroupName.value === MOBILE_SIGNALS_GROUP;
+  activeGroupName.value = name;
+  persistActiveGroupName(name);
+  if (name === MOBILE_SIGNALS_GROUP) {
+    markMobileAlertsRead();
+    void nextTick(scrollActiveGroupTabIntoView);
+    return;
+  }
+  if (wasSignals) {
+    mobileRecentKeys.value = new Set();
+  }
+  void nextTick(scrollActiveGroupTabIntoView);
 }
 
 function resolveGroupStocks(group: MobileWatchGroup): MobileTickerItem[] {
@@ -546,17 +576,16 @@ watch(
   [watchGroups, hasPositions],
   ([groups, hasPos]) => {
     if (groups.length === 0) return;
-    if (activeGroupName.value === SIGNALS_GROUP_SENTINEL) return;
-    if (activeGroupName.value === POSITIONS_GROUP_SENTINEL) {
-      if (hasPos) return;
-      const saved = loadSavedGroupName();
-      activeGroupName.value =
-        saved && groups.some((g) => g.name === saved) ? saved : groups[0].name;
-      return;
+    const next = resolveMobileActiveGroupName({
+      groupNames: groups.map((g) => g.name),
+      current: activeGroupName.value,
+      saved: loadSavedGroupName(),
+      hasPositions: hasPos,
+    });
+    if (next !== activeGroupName.value) {
+      activeGroupName.value = next;
     }
-    if (!groups.some((g) => g.name === activeGroupName.value)) {
-      activeGroupName.value = groups[0].name;
-    }
+    void nextTick(scrollActiveGroupTabIntoView);
   },
   { immediate: true },
 );
@@ -675,7 +704,7 @@ const mobileAlertBanner = computed(() =>
 
 function handleAlertBannerClick(): void {
   const primary = mobileAlertBanner.value?.primary;
-  selectGroup(SIGNALS_GROUP_SENTINEL);
+  selectGroup(MOBILE_SIGNALS_GROUP);
   if (!primary) return;
   const itemKey = `stock:${primary.market}:${primary.code}`;
   if (stockByKey.value.has(itemKey)) {
@@ -1097,7 +1126,7 @@ onBeforeUnmount(() => {
 
           <!-- 自选分组切换栏（最左侧为跨分组「⚡ 买卖点」与有持仓时自动聚合的「持仓」视图，右侧固定排序按钮） -->
           <div v-if="watchGroups.length > 0" class="group-bar-wrap">
-            <div class="group-tabs-bar" role="tablist" aria-label="自选分组">
+            <div ref="groupTabsEl" class="group-tabs-bar" role="tablist" aria-label="自选分组">
               <button
                 type="button"
                 role="tab"
@@ -1111,7 +1140,7 @@ onBeforeUnmount(() => {
                   },
                 ]"
                 :aria-selected="isSignalsGroup"
-                @click="selectGroup(SIGNALS_GROUP_SENTINEL)"
+                @click="selectGroup(MOBILE_SIGNALS_GROUP)"
               >
                 <Zap :size="12" aria-hidden="true" />
                 <span>买卖点</span>
@@ -1126,7 +1155,7 @@ onBeforeUnmount(() => {
                 class="group-tab position-group-tab"
                 :class="{ active: isPositionsGroup }"
                 :aria-selected="isPositionsGroup"
-                @click="selectGroup(POSITIONS_GROUP_SENTINEL)"
+                @click="selectGroup(MOBILE_POSITIONS_GROUP)"
               >
                 <span>持仓</span>
                 <span
@@ -1191,6 +1220,7 @@ onBeforeUnmount(() => {
               :show-turnover-delta="settings.ticker_show_turnover_delta"
               :nearby-ma-mode="settings.ticker_nearby_ma_mode"
               :signal-mode="effectiveSignalMode"
+              :show-strength-radar="settings.ticker_strength_radar ?? true"
               :is-new="mobileRecentKeys.has(`${item.market}:${item.code}`)"
               :theme-key="themeKey"
               @select="openDetail($event.key, isSignalsGroup ? 'daily' : 'minute')"

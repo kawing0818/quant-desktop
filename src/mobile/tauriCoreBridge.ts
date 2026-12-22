@@ -43,6 +43,10 @@ export async function invoke<T = unknown>(
         : undefined;
       return (await mobileApi.fetchHistMinute(code, market, date, prevCloseHint, priorDates)) as T;
     }
+    case 'get_benchmark_intraday': {
+      const id = String(args.id ?? '');
+      return (await mobileApi.fetchBenchmarkIntraday(id)) as T;
+    }
     default:
       console.warn(`[mobile-bridge] unhandled invoke command: ${cmd}`);
       return null as T;

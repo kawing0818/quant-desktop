@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
+use quant_core::datasource::board_strength::StockBoardClient;
 use quant_core::datasource::hist_minute::PaidHistConfig;
 use quant_core::datasource::leading::IndexLeadingClient;
 use quant_core::datasource::market::MarketOverviewClient;
@@ -76,6 +77,7 @@ pub struct AppState {
     pub overview_client: Arc<MarketOverviewClient>,
     pub volume_compare_client: Arc<VolumeCompareClient>,
     pub leading_client: Arc<IndexLeadingClient>,
+    pub board_client: Arc<StockBoardClient>,
     pub market_cache: Arc<MarketCache>,
     pub strategy_engine: Arc<ServerStrategyEngine>,
 }
@@ -101,6 +103,7 @@ impl AppState {
             overview_client: Arc::new(MarketOverviewClient::new()),
             volume_compare_client: Arc::new(VolumeCompareClient::new()),
             leading_client: Arc::new(IndexLeadingClient::new()),
+            board_client: Arc::new(StockBoardClient::new()),
             market_cache: Arc::new(MarketCache::new()),
             strategy_engine,
         }

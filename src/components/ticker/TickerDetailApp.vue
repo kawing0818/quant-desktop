@@ -6,7 +6,13 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { NConfigProvider, NMessageProvider, darkTheme, lightTheme } from 'naive-ui';
 import { X } from '@lucide/vue';
 
-import type { PeriodType, SubIndicatorType, MainOverlayType, DailyBarSelection } from '@/types';
+import type {
+  PeriodType,
+  SubIndicatorType,
+  MainOverlayType,
+  DailyBarSelection,
+  StockStrengthRadar,
+} from '@/types';
 import { useSettingsStore } from '@/stores/settings';
 import { useQuoteStore } from '@/stores/quote';
 import { useMarketStore } from '@/stores/market';
@@ -21,6 +27,8 @@ import {
 } from '@/utils/strategyFormat';
 import { useEscapeKey } from '@/composables/useEscapeKey';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
+import { useMarketRhythmOverlay } from '@/composables/useMarketRhythmOverlay';
+import { evaluateLiveStrengthRadar } from '@/utils/boardStrength';
 import { buildNaiveThemeOverrides } from '@/utils/naiveTheme';
 import {
   cnCategory,
@@ -34,6 +42,7 @@ import MarketOverviewSummary from '@/components/market/MarketOverviewSummary.vue
 import MarketOverviewSectors from '@/components/market/MarketOverviewSectors.vue';
 import DetailChartPane from '@/components/detail/DetailChartPane.vue';
 import DetailSignalStrip from '@/components/detail/DetailSignalStrip.vue';
+import StrengthRadarBadge from '@/components/detail/StrengthRadarBadge.vue';
 import PositionPillButton from '@/components/detail/PositionPillButton.vue';
 import HistoricalMinuteDialog from '@/components/detail/HistoricalMinuteDialog.vue';
 
@@ -70,6 +79,71 @@ const activeSubIndicator = ref<SubIndicatorType>('VOL');
 const activeMainOverlay = ref<MainOverlayType>('MA');
 const showSignalMarkers = ref(true);
 const historicalSelection = ref<DailyBarSelection | null>(null);
+
+const isRadarStock = computed(() => {
+  const t = target.value;
+  return Boolean(
+    t && t.kind === 'stock' && t.market.toUpperCase() === 'CN' && cnCategory(t.code) !== 'ZS',
+  );
+});
+
+const { canOverlayMarket, intradayBenchmarks } = useMarketRhythmOverlay({
+  code: computed(() => target.value?.code ?? ''),
+  market: computed(() => target.value?.market ?? 'CN'),
+  enabled: computed(() => visible.value && isRadarStock.value),
+  isMinute: computed(() => isDualMode.value || singlePeriod.value === 'minute'),
+});
+
+const baseRadar = ref<StockStrengthRadar | null>(null);
+const liveMarketWeightedPct = computed<number | null>(() => {
+  const idx = quoteStore.indices.find((i) => formatIndexCode(i.code) === 'sh000001');
+  return idx && Number.isFinite(idx.change_pct) ? idx.change_pct : null;
+});
+
+let radarTimer: ReturnType<typeof setInterval> | null = null;
+let radarEpoch = 0;
+
+function stopRadarPoll() {
+  if (radarTimer !== null) {
+    clearInterval(radarTimer);
+    radarTimer = null;
+  }
+}
+
+async function fetchPopoverRadar(code: string, market: string, gen: number) {
+  try {
+    const res = await invoke<Record<string, StockStrengthRadar>>('get_strength_radars', {
+      symbols: [{ code, market }],
+    });
+    if (gen !== radarEpoch) return;
+    baseRadar.value =
+      res?.[`${market.toUpperCase()}:${code}`] ??
+      res?.[`${market}:${code}`] ??
+      res?.[code] ??
+      null;
+  } catch (e) {
+    if (gen !== radarEpoch) return;
+    console.warn('[TickerDetailApp] get_strength_radars failed:', e);
+  }
+}
+
+watch(
+  () => [target.value?.code, target.value?.market, visible.value, isRadarStock.value, settings.chartCompareMarketMode] as const,
+  ([code, market, isVis, eligible]) => {
+    stopRadarPoll();
+    radarEpoch += 1;
+    const gen = radarEpoch;
+    if (!isVis || !eligible || !code || !market) {
+      baseRadar.value = null;
+      return;
+    }
+    void fetchPopoverRadar(code, market, gen);
+    radarTimer = setInterval(() => {
+      void fetchPopoverRadar(code, market, gen);
+    }, 30_000);
+  },
+  { immediate: true },
+);
 
 watch(
   () => [target.value?.code, target.value?.market, visible.value] as const,
@@ -129,6 +203,17 @@ const displayCode = computed(() => {
 });
 
 const isUp = computed(() => (liveInfo.value?.changePct ?? 0) >= 0);
+
+const liveRadar = computed<StockStrengthRadar | null>(() =>
+  isRadarStock.value
+    ? evaluateLiveStrengthRadar(
+        baseRadar.value,
+        liveInfo.value?.changePct,
+        settings.chartCompareMarketMode,
+        liveMarketWeightedPct.value,
+      )
+    : null,
+);
 
 const hoverSignal = computed(() => {
   const t = target.value;
@@ -287,6 +372,8 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  radarEpoch += 1;
+  stopRadarPoll();
   unlistenTarget?.();
   unlistenVis?.();
   unlistenSettings?.();
@@ -343,6 +430,7 @@ onUnmounted(() => {
             <MarketTag v-else :code="target.code" :category="cnCategory(target.code)" />
             <span class="popover-name">{{ target.name }}</span>
             <span class="popover-code tabular-nums">{{ displayCode }}</span>
+            <StrengthRadarBadge density="compact" :radar="liveRadar" />
           </div>
 
           <div class="popover-right">
@@ -438,6 +526,8 @@ onUnmounted(() => {
             :prev-close="liveInfo?.prevClose"
             :volume-compare="volumeCompare"
             :position-cost="hoverPositionCost"
+            :can-overlay-market="canOverlayMarket"
+            :intraday-benchmarks="intradayBenchmarks"
             compact
             hide-in-range-cost
             :allow-minute-fallback="false"
@@ -460,6 +550,8 @@ onUnmounted(() => {
           :strategy-trades="bestStrategyTrades(hoverProfile)"
           :live-signal="hoverSignal"
           :position-cost="hoverPositionCost"
+          :can-overlay-market="canOverlayMarket"
+          :intraday-benchmarks="intradayBenchmarks"
           :signal-button="hoverSignal ? 'compact' : 'none'"
           signal-toggle-title="显示或隐藏日K买卖点及止损/目标参考线"
           hide-in-range-cost
@@ -484,6 +576,7 @@ onUnmounted(() => {
 
 <style scoped>
 .detail-popover {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;

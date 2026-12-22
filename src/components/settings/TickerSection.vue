@@ -24,7 +24,7 @@ import SparklinePreview from './SparklinePreview.vue';
 import MarketOverviewStrip from '@/components/market/MarketOverviewStrip.vue';
 import TickerAlertBanner from '@/components/ticker/TickerAlertBanner.vue';
 import TickerItemRow from '@/components/ticker/TickerItemRow.vue';
-import type { TickerMaRowData } from '@/components/ticker/TickerSubRows.vue';
+import type { TickerMaRowData, TickerRadarRowData } from '@/components/ticker/TickerSubRows.vue';
 import type { MarketSummary } from '@/types';
 import type { TickerSignalDisplay } from '@/utils/strategyFormat';
 import {
@@ -231,6 +231,7 @@ interface PreviewRow {
   delta: string;
   ma: DailyMaLevel;
   signal?: PreviewSignal;
+  radar?: TickerRadarRowData;
 }
 
 function previewMa(period: (typeof DAILY_MA_PERIODS)[number], value: number): DailyMaLevel {
@@ -251,6 +252,14 @@ const PREVIEW_ROWS: PreviewRow[] = [
     delta: '+3.2亿',
     ma: previewMa(20, 1482.50),
     signal: { badge: '买·回踩', meta: '68%', rightText: '止1435.00', tone: 'buy', strong: true, actionable: true, title: '' },
+    radar: {
+      kind: 'strong_pullback',
+      label: '强势回踩',
+      shortTag: '白酒',
+      metricText: '20日+8.4%',
+      tone: 'opportunity',
+      title: '近20日跑赢大盘 +8.4%，今日温和回踩',
+    },
   },
   {
     name: '宁德时代',
@@ -259,6 +268,14 @@ const PREVIEW_ROWS: PreviewRow[] = [
     delta: '-860万',
     ma: previewMa(5, 272.20),
     signal: { badge: '临买·突破', meta: '64%', rightText: '距-0.8%', tone: 'watch', strong: false, actionable: true, title: '' },
+    radar: {
+      kind: 'counter_strong',
+      label: '逆势抗跌',
+      shortTag: '领先',
+      metricText: '超额+1.9%',
+      tone: 'up',
+      title: '上证领先 -1.59%，个股 +0.31%（逆势跑赢 +1.90%）',
+    },
   },
   {
     name: '比亚迪',
@@ -333,6 +350,7 @@ const previewStockRows = computed(() =>
     row,
     maInfo: previewMaOf(row),
     signalInfo: previewSignalOf(row),
+    radarInfo: settings.tickerStrengthRadar ? (row.radar ?? null) : null,
   })),
 );
 
@@ -464,6 +482,18 @@ function rowTone(pct: string): 'up' | 'down' {
             :options="signalAlertModeOptions"
             label="盘中出信号提醒范围"
             @update:model-value="settings.setTickerSignalAlertMode($event)"
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          title="强弱状态雷达"
+          description="仅在触发逆势抗跌、强势回踩、强板掉队等波段异动时展开副行，平时隐身"
+        >
+          <NSwitch
+            size="small"
+            :value="settings.tickerStrengthRadar"
+            aria-label="强弱状态雷达"
+            @update:value="settings.setTickerStrengthRadar($event)"
           />
         </SettingsRow>
 
@@ -665,7 +695,7 @@ function rowTone(pct: string): 'up' | 'down' {
             <div class="preview-stock-wrap">
               <div class="preview-stock-list">
                 <TickerItemRow
-                  v-for="{ row, maInfo, signalInfo } in previewStockRows"
+                  v-for="{ row, maInfo, signalInfo, radarInfo } in previewStockRows"
                   :key="row.name"
                   :name="row.name"
                   :price-text="row.price"
@@ -678,6 +708,7 @@ function rowTone(pct: string): 'up' | 'down' {
                   :transparent="settings.tickerTransparent"
                   :ma="maInfo"
                   :signal="signalInfo"
+                  :radar="radarInfo"
                 >
                   <template #chart>
                     <SparklinePreview

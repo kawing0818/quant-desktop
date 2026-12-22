@@ -1,4 +1,6 @@
 <script lang="ts">
+export type { TickerRadarRowData } from '@/utils/boardStrength';
+
 export interface TickerMaRowData {
   label: string;
   priceText: string;
@@ -10,14 +12,16 @@ export interface TickerMaRowData {
 </script>
 
 <script setup lang="ts">
-// 三端共用行情副行（最近均线警示 + 波段买卖点信号 + 持仓成本与盈亏）：
+// 三端共用行情副行（最近均线警示 + 波段买卖点信号 + 波段强弱状态雷达 + 持仓成本与盈亏）：
 // 单一模板与样式来源，纯 props/emits，零 Pinia / naive-ui / Tauri 依赖。
+import type { TickerRadarRowData } from '@/utils/boardStrength';
 import type { TickerPositionDisplay, TickerSignalDisplay } from '@/utils/strategyFormat';
 
 const props = withDefaults(
   defineProps<{
     ma?: TickerMaRowData | null;
     signal?: TickerSignalDisplay | null;
+    radar?: TickerRadarRowData | null;
     position?: TickerPositionDisplay | null;
     isNew?: boolean;
     density?: 'ticker' | 'mobile';
@@ -28,6 +32,7 @@ const props = withDefaults(
   {
     ma: null,
     signal: null,
+    radar: null,
     position: null,
     isNew: false,
     density: 'ticker',
@@ -55,7 +60,7 @@ function onPositionClick() {
 
 <template>
   <div
-    v-if="ma || signal || position"
+    v-if="ma || signal || position || radar"
     class="ticker-sub-rows"
     :class="{ 'is-mobile': density === 'mobile' }"
   >
@@ -87,6 +92,20 @@ function onPositionClick() {
         <span v-if="signal.meta" class="sig-meta">{{ signal.meta }}</span>
       </span>
       <span v-if="signal.rightText" class="sig-right">{{ signal.rightText }}</span>
+    </div>
+
+    <div
+      v-if="radar"
+      class="ticker-radar-row tabular-nums"
+      :class="`radar-${radar.tone}`"
+      :title="radar.title"
+    >
+      <span class="radar-left">
+        <span class="radar-dot" aria-hidden="true" />
+        <span class="radar-label">{{ radar.label }}</span>
+        <span v-if="radar.shortTag" class="radar-tag">{{ radar.shortTag }}</span>
+      </span>
+      <span v-if="radar.metricText" class="radar-metric">{{ radar.metricText }}</span>
     </div>
 
     <button
@@ -324,6 +343,63 @@ function onPositionClick() {
 .ticker-signal-row.sig-strong .sig-right {
   color: var(--sig-color);
   font-weight: var(--font-weight-semibold);
+}
+
+/* ── 波段强弱状态雷达副行（仅异动时展开，平时 0 高度隐身） ── */
+.ticker-radar-row {
+  --radar-color: var(--color-text-tertiary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sub-gap);
+  margin-top: var(--sub-mt);
+  padding: 1px 0;
+  font-size: var(--sub-font);
+  font-family: var(--font-mono);
+  line-height: 1.3;
+  white-space: nowrap;
+  min-width: 0;
+}
+.ticker-radar-row.radar-up { --radar-color: var(--color-up); }
+.ticker-radar-row.radar-opportunity { --radar-color: var(--color-warning); }
+.ticker-radar-row.radar-down { --radar-color: var(--color-down); }
+.ticker-radar-row.radar-weak { --radar-color: var(--color-text-tertiary); }
+
+.radar-left {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sub-left-gap);
+  min-width: 0;
+  overflow: hidden;
+}
+.radar-dot {
+  width: var(--sub-dot);
+  height: var(--sub-dot);
+  border-radius: 9999px;
+  background: var(--radar-color);
+  flex-shrink: 0;
+}
+.ticker-radar-row.radar-weak .radar-dot {
+  opacity: 0.72;
+}
+.radar-label {
+  color: var(--radar-color);
+  font-family: var(--font-sans);
+  font-weight: var(--font-weight-semibold);
+  flex-shrink: 0;
+}
+.radar-tag {
+  color: var(--color-text-secondary);
+  font-size: var(--sub-meta-font);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.radar-metric {
+  flex-shrink: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--sub-right-font);
 }
 
 /* ── 持仓成本与实时盈亏副行 ── */

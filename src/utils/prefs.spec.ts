@@ -22,6 +22,7 @@ import {
   parseCount,
   parseDefaultSort,
   parseJsonArray,
+  parseMarketCompareMode,
   parseThemeMode,
   parseTickerChartEnabled,
   parseTickerChartStyle,
@@ -309,5 +310,22 @@ describe('parseAccelerator', () => {
     // 大写字母的输入路径，与录制端同一条规矩
     expect(parseAccelerator('Shift+KeyH')).toBe('');
     expect(parseAccelerator('Ctrl+Nonsense')).toBe('');
+  });
+});
+
+describe('parseMarketCompareMode / 强弱状态列', () => {
+  it('ALL_COLUMNS 在 change_pct 后包含单个 strength_radar 列', () => {
+    const keys = ALL_COLUMNS.map((c) => c.key);
+    const pctIdx = keys.indexOf('change_pct');
+    expect(keys[pctIdx + 1]).toBe('strength_radar');
+    expect(keys).not.toContain('vs_market');
+    expect(keys).not.toContain('vs_industry');
+  });
+
+  it('parseMarketCompareMode 默认 leading，仅 weighted 切换', () => {
+    expect(parseMarketCompareMode(undefined)).toBe('leading');
+    expect(parseMarketCompareMode('leading')).toBe('leading');
+    expect(parseMarketCompareMode('weighted')).toBe('weighted');
+    expect(parseMarketCompareMode('invalid')).toBe('leading');
   });
 });
