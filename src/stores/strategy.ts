@@ -295,6 +295,7 @@ export const useStrategyStore = defineStore('strategy', () => {
     quantity?: number | null;
     stopLossPct?: number | null;
     takeProfitPct?: number | null;
+    stopLossPrice?: number | null;
   }): Promise<StockPosition> {
     const saved = await invoke<StockPosition>('upsert_position', {
       code: payload.code,
@@ -303,6 +304,7 @@ export const useStrategyStore = defineStore('strategy', () => {
       quantity: payload.quantity ?? null,
       stopLossPct: payload.stopLossPct ?? null,
       takeProfitPct: payload.takeProfitPct ?? null,
+      stopLossPrice: payload.stopLossPrice ?? null,
     });
     const next = new Map(positions.value);
     next.set(symKey(saved.market, saved.code), saved);

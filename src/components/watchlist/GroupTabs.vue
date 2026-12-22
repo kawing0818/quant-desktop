@@ -8,7 +8,13 @@ import { NDropdown } from 'naive-ui';
 import { useWatchlistStore } from '@/stores/watchlist';
 import { useStrategyStore } from '@/stores/strategy';
 import { GROUP_NAME_MAX_LEN } from '@/utils/prefs';
-import { computeGroupRemovalImpact, type GroupRemovalImpact } from '@/utils/watchGroups';
+import {
+  computeGroupRemovalImpact,
+  parseWatchDragPayload,
+  resolveTabDropAction,
+  WATCH_DRAG_MIME,
+  type GroupRemovalImpact,
+} from '@/utils/watchGroups';
 import { moveByStep } from '@/utils/dragSort';
 import { reorderByDrop, useDragReorder } from '@/composables/useDragReorder';
 import { summarizeGroupSignals, type GroupSignalSummary } from '@/utils/strategyFormat';
@@ -16,12 +22,16 @@ import { ChevronLeft, ChevronRight, Plus } from '@lucide/vue';
 import DeleteGroupDialog from './DeleteGroupDialog.vue';
 import type { WatchGroup, WatchItem } from '@/types';
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   signalsFilterActive?: boolean;
-}>();
+  draggingWatchIds?: number[];
+}>(), {
+  draggingWatchIds: () => [],
+});
 
 const emit = defineEmits<{
   selectGroup: [id: number];
+  dropWatches: [payload: { targetGroupId: number; watchIds: number[]; mode: 'move' | 'add' }];
 }>();
 
 const watchlist = useWatchlistStore();
@@ -44,6 +54,91 @@ const groupSignalMap = computed<Map<number, GroupSignalSummary>>(() => {
 function handleSelectGroup(id: number) {
   watchlist.activeGroupId = id;
   emit('selectGroup', id);
+}
+
+const watchDropGroupId = ref<number | null>(null);
+const watchDropMode = ref<'move' | 'add' | null>(null);
+const isWatchDragging = computed(() => (props.draggingWatchIds?.length ?? 0) > 0);
+
+watch(
+  () => props.draggingWatchIds?.length ?? 0,
+  (len) => {
+    if (len === 0) {
+      watchDropGroupId.value = null;
+      watchDropMode.value = null;
+    }
+  },
+);
+
+function isWatchDragEvent(e: DragEvent): boolean {
+  const types = e.dataTransfer?.types;
+  const hasMime = Boolean(
+    types && Array.from(types as ArrayLike<string>).includes(WATCH_DRAG_MIME),
+  );
+  return (props.draggingWatchIds?.length ?? 0) > 0 || hasMime;
+}
+
+function tabDropAction(targetGroupId: number, copyModifier: boolean) {
+  return resolveTabDropAction({
+    isVirtualView: Boolean(props.signalsFilterActive),
+    activeGroupId: watchlist.activeGroupId,
+    targetGroupId,
+    copyModifier,
+  });
+}
+
+function onTabDragOver(index: number, g: WatchGroup, e: DragEvent) {
+  if (isWatchDragEvent(e)) {
+    const action = tabDropAction(g.id, e.ctrlKey || e.altKey);
+    if (action === 'noop') {
+      if (watchDropGroupId.value === g.id) {
+        watchDropGroupId.value = null;
+        watchDropMode.value = null;
+      }
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+      return;
+    }
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = action === 'add' ? 'copy' : 'move';
+    watchDropGroupId.value = g.id;
+    watchDropMode.value = action;
+    return;
+  }
+  onGroupDragOver(index, e);
+}
+
+function onTabDragLeave(g: WatchGroup, e: DragEvent) {
+  if (watchDropGroupId.value !== g.id) return;
+  const cur = e.currentTarget as HTMLElement | null;
+  if (cur && e.relatedTarget instanceof Node && cur.contains(e.relatedTarget)) return;
+  watchDropGroupId.value = null;
+  watchDropMode.value = null;
+}
+
+function onTabDrop(g: WatchGroup, e: DragEvent) {
+  if (isWatchDragEvent(e)) {
+    const ids = (props.draggingWatchIds?.length ?? 0) > 0
+      ? [...props.draggingWatchIds]
+      : parseWatchDragPayload(e.dataTransfer?.getData(WATCH_DRAG_MIME) ?? '');
+    const action = tabDropAction(g.id, e.ctrlKey || e.altKey);
+    watchDropGroupId.value = null;
+    watchDropMode.value = null;
+    if (action !== 'noop' && ids.length > 0) {
+      emit('dropWatches', { targetGroupId: g.id, watchIds: ids, mode: action });
+    }
+    return;
+  }
+  onGroupDrop(e);
+}
+
+let lastWatchScrollAt = 0;
+function onScrollBtnDragOver(direction: -1 | 1, e: DragEvent) {
+  if (!isWatchDragEvent(e)) return;
+  e.preventDefault();
+  const now = Date.now();
+  if (now - lastWatchScrollAt < 260) return;
+  lastWatchScrollAt = now;
+  scrollTabs(direction);
 }
 
 /** 正在编辑的标签：重命名某个已有分组，或新建一个。 */
@@ -446,13 +541,17 @@ watch(
                   dragging: dragIndex === i,
                   'drop-before': overIndex === i && !dropAfter,
                   'drop-after': overIndex === i && dropAfter,
+                  'is-watch-dragging': isWatchDragging,
+                  'watch-drop-ready': isWatchDragging && tabDropAction(g.id, false) !== 'noop',
+                  'watch-drop-over': watchDropGroupId === g.id,
                 }"
                 @click="handleSelectGroup(g.id)"
                 @dblclick="startRename(g)"
                 @contextmenu="handleContextMenu($event, g)"
                 @dragstart="onGroupDragStart(i, $event)"
-                @dragover="onGroupDragOver(i, $event)"
-                @drop.prevent="onGroupDrop"
+                @dragover="onTabDragOver(i, g, $event)"
+                @dragleave="onTabDragLeave(g, $event)"
+                @drop.prevent="onTabDrop(g, $event)"
                 @dragend="onGroupDragEnd"
               >
                 {{ g.name }}
@@ -463,6 +562,10 @@ watch(
                   aria-hidden="true"
                 />
                 <span class="cnt">{{ g.watch_ids.length }}</span>
+                <span
+                  v-if="watchDropGroupId === g.id && watchDropMode"
+                  class="watch-drop-badge"
+                >{{ watchDropMode === 'add' ? '+添入' : '移入' }}</span>
               </button>
             </template>
           </div>
@@ -475,6 +578,7 @@ watch(
           title="向左滚动"
           aria-label="向左滚动分组"
           @click="scrollTabs(-1)"
+          @dragover="onScrollBtnDragOver(-1, $event)"
         >
           <ChevronLeft :size="14" aria-hidden="true" />
         </button>
@@ -485,6 +589,7 @@ watch(
           title="向右滚动"
           aria-label="向右滚动分组"
           @click="scrollTabs(1)"
+          @dragover="onScrollBtnDragOver(1, $event)"
         >
           <ChevronRight :size="14" aria-hidden="true" />
         </button>
@@ -666,6 +771,33 @@ watch(
 }
 .group-tab.drop-after {
   box-shadow: inset -2px 0 0 var(--color-accent);
+}
+.group-tab.watch-drop-ready {
+  border-radius: var(--radius-sm);
+  outline: 1px dashed color-mix(in srgb, var(--color-accent) 48%, transparent);
+  outline-offset: -1px;
+  background: color-mix(in srgb, var(--color-accent) 6%, transparent);
+}
+.group-tab.watch-drop-over {
+  outline: none;
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  box-shadow: inset 0 0 0 1.5px var(--color-accent);
+  border-radius: var(--radius-sm);
+}
+.group-tab.is-watch-dragging .cnt,
+.group-tab.is-watch-dragging .group-sig-dot,
+.group-tab.is-watch-dragging .watch-drop-badge {
+  pointer-events: none;
+}
+.watch-drop-badge {
+  flex-shrink: 0;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--color-accent);
+  color: #fff;
+  font-size: 10px;
+  line-height: 15px;
 }
 .group-tab:focus-visible {
   outline: 2px solid var(--color-accent);

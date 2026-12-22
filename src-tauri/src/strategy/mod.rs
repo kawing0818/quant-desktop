@@ -20,12 +20,12 @@ use crate::domain::{sym_key, KLineData, Quote};
 use crate::events::emit_or_warn;
 
 use quant_core::strategy::{
-    benchmark_index_for, compute_intraday_vwap, day_key, evaluate_stock_profile_with_context,
+    analyze_intraday_patterns, benchmark_index_for, day_key, evaluate_stock_profile_with_context,
     evaluate_symbol_signal_from_base, is_cn_etf, is_eligible_a_share, is_strategy_eligible,
-    supports_position, BenchmarkRegimeStore, IntradayContext, LiveSignal, PreparedLiveHistory,
-    SignalDebouncer, SignalKind, StockEvalContext, StockPosition, StockStrategyProfile,
-    StrategyOverviewResponse, StrategyPreference, BENCHMARK_INDICES, MIN_BARS_FOR_BACKTEST,
-    STRATEGY_ENGINE_VERSION,
+    supports_position, BenchmarkRegimeStore, IntradayContext, IntradayPatternSnapshot, LiveSignal,
+    PreparedLiveHistory, SignalDebouncer, SignalKind, StockEvalContext, StockPosition, StockStage,
+    StockStrategyProfile, StrategyOverviewResponse, StrategyPreference, BENCHMARK_INDICES,
+    MIN_BARS_FOR_BACKTEST, STRATEGY_ENGINE_VERSION,
 };
 
 /// 每次同步前复权日 K 拉取根数：覆盖近 2.5 年（~625 交易日）+ 125 根指标预热期。
@@ -38,16 +38,9 @@ const INDUSTRY_MAP_MAX_AGE_SECS: i64 = 86_400 * 7;
 const SYNC_CONCURRENCY: usize = 3;
 /// 盘中辅助上下文（量比/市场宽度/候选股 VWAP/行业相对强弱）刷新周期。
 const INTRADAY_AUX_INTERVAL_SECS: u64 = 30;
-/// 每轮最多抽检当日分时 VWAP 的候选标的数量（仅针对买/临买/卖候选股，杜绝全自选分时风暴）。
-const MAX_VWAP_CANDIDATES_PER_TICK: usize = 6;
-
-pub(crate) fn parse_strategy_preference(raw: &str) -> StrategyPreference {
-    match raw.trim() {
-        "win_rate" => StrategyPreference::WinRate,
-        "payoff" => StrategyPreference::Payoff,
-        _ => StrategyPreference::Balanced,
-    }
-}
+/// 每轮最多抽检 1 分钟分时微观形态的候选标的数量（持仓 + 回调到位 + 可操作信号）。
+const MAX_INTRADAY_CANDIDATES_PER_TICK: usize = 12;
+const INTRADAY_FETCH_CONCURRENCY: usize = 3;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct StrategyProgressEvent {
@@ -142,9 +135,8 @@ struct EngineState {
     debouncer: SignalDebouncer,
     alert_tracker: IntradayAlertTracker,
     volume_ratios: HashMap<String, (f64, Instant)>,
-    vwap_cache: HashMap<String, (f64, Instant)>,
+    intraday_cache: HashMap<String, (IntradayPatternSnapshot, Instant)>,
     live_strength_quotes: HashMap<String, (LiveStrengthQuote, Instant)>,
-    preference: StrategyPreference,
     market_mode: String,
     market_breadth: (u32, u32),
     analyzing: bool,
@@ -169,9 +161,8 @@ impl EngineState {
             debouncer: SignalDebouncer::new(3, 30),
             alert_tracker: IntradayAlertTracker::default(),
             volume_ratios: HashMap::new(),
-            vwap_cache: HashMap::new(),
+            intraday_cache: HashMap::new(),
             live_strength_quotes: HashMap::new(),
-            preference: StrategyPreference::Balanced,
             market_mode: "leading".to_string(),
             market_breadth: (0, 0),
             analyzing: false,
@@ -236,14 +227,6 @@ impl StrategyEngine {
             .db
             .get_stock_industry_map(INDUSTRY_MAP_MAX_AGE_SECS)
             .unwrap_or_default();
-        let preference = self
-            .db
-            .get_setting(keys::STRATEGY_PREFERENCE)
-            .ok()
-            .flatten()
-            .as_deref()
-            .map(parse_strategy_preference)
-            .unwrap_or_default();
         let market_mode = self
             .db
             .get_setting(keys::CHART_COMPARE_MARKET_MODE)
@@ -255,13 +238,11 @@ impl StrategyEngine {
         let today = beijing_today_dash();
 
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.preference = preference;
         st.market_mode = market_mode;
         st.industry_map = industry_map;
 
-        for mut p in profiles {
+        for p in profiles {
             if is_strategy_eligible(&p.code, &p.market) {
-                p.apply_preference(preference);
                 st.profiles.insert(sym_key(&p.market, &p.code), p);
             }
         }
@@ -424,11 +405,12 @@ impl StrategyEngine {
         cutoff: &str,
         force_fetch: bool,
     ) {
-        // 1. 确保基准指数近 2.5 年（750 根）日 K 就绪
-        let needed_benchmarks: HashSet<&'static str> = eligible
+        // 1. 确保基准指数近 2.5 年（750 根）日 K 就绪（始终包含中证1000温度计 sh000852）
+        let mut needed_benchmarks: HashSet<&'static str> = eligible
             .iter()
             .map(|(code, _, _)| benchmark_index_for(code))
             .collect();
+        needed_benchmarks.insert("sh000852");
         for &bench_code in &needed_benchmarks {
             let bench_key = sym_key("CN", bench_code);
             let need_fetch = force_fetch
@@ -688,7 +670,7 @@ impl StrategyEngine {
 
         let is_etf = is_cn_etf(code, market);
         let bench_code = benchmark_index_for(code);
-        let (bench_regimes, bench_bars, industry_name, industry_bars, preference) = {
+        let (bench_regimes, bench_bars, industry_name, industry_bars) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let regimes = st.benchmarks.regimes_for(code).cloned().unwrap_or_default();
             let b_bars = st.benchmark_bars.get(bench_code).cloned();
@@ -700,7 +682,7 @@ impl StrategyEngine {
                     None => (None, None),
                 }
             };
-            (regimes, b_bars, i_name, i_bars, st.preference)
+            (regimes, b_bars, i_name, i_bars)
         };
 
         let ctx = StockEvalContext {
@@ -708,7 +690,7 @@ impl StrategyEngine {
             bench_regimes: &bench_regimes,
             industry_bars: industry_bars.as_deref(),
             industry_name,
-            preference,
+            preference: StrategyPreference::Balanced,
         };
         let updated_at = beijing_now_iso();
         let profile =
@@ -806,24 +788,111 @@ impl StrategyEngine {
             }
         }
 
-        // 4. 挑出当前处于 Buy/WatchBuy/Sell/StopLoss 候选态或持仓态的极少数标的抽检当日分时 VWAP
-        let vwap_candidates: Vec<(String, String)> = {
+        // 4. 挑出全部持仓 + 全部回调到位 + 可操作信号标的，并发 3 抓取 1 分钟分时并计算微观形态雷达
+        let today = beijing_today_dash();
+        let now_for_vr = Instant::now();
+        let quote_prev_map: HashMap<String, f64> = self
+            .quote_cache
+            .get_all_quotes()
+            .into_iter()
+            .filter_map(|q| {
+                let pc = q.price - q.change;
+                (pc.is_finite() && pc > 0.0).then_some((sym_key(&q.market, &q.code), pc))
+            })
+            .collect();
+        let intraday_candidates: Vec<(String, String, f64, Option<f64>, Vec<f64>, Vec<f64>, Option<f64>)> = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let mut list: Vec<(String, String)> = st
+            let mut ordered: Vec<(u8, String, String)> = st
                 .live_signals
                 .values()
-                .filter(|s| s.kind.is_actionable() || s.has_position)
-                .map(|s| (s.code.clone(), s.market.clone()))
+                .filter(|s| {
+                    s.has_position
+                        || s.stage == StockStage::PullbackReady
+                        || s.kind.is_actionable()
+                })
+                .map(|s| {
+                    let prio = if s.has_position {
+                        3
+                    } else if s.kind.is_actionable() {
+                        2
+                    } else {
+                        1
+                    };
+                    (prio, s.code.clone(), s.market.clone())
+                })
                 .collect();
-            list.truncate(MAX_VWAP_CANDIDATES_PER_TICK);
-            list
+            ordered.sort_by(|a, b| b.0.cmp(&a.0));
+            ordered.truncate(MAX_INTRADAY_CANDIDATES_PER_TICK);
+
+            ordered
+                .into_iter()
+                .filter_map(|(_, code, market)| {
+                    let key = sym_key(&market, &code);
+                    let hist = st.daily_bars.get(&key)?;
+                    if hist.is_empty() {
+                        return None;
+                    }
+                    let q_prev = quote_prev_map.get(&key).copied();
+                    let lh = st.live_histories.get(&key);
+                    let prev_close = lh
+                        .and_then(|h| h.prev_bar_close(q_prev))
+                        .or(q_prev)
+                        .unwrap_or_else(|| hist.last().map(|b| b.close).unwrap_or(0.0));
+                    let prev_ma5 = lh
+                        .map(|h| h.prev_closes_for_ma5(q_prev).to_vec())
+                        .unwrap_or_default();
+                    let prev_ma10 = lh
+                        .map(|h| h.prev_closes_for_ma10(q_prev).to_vec())
+                        .unwrap_or_default();
+                    let support_ma = st
+                        .profiles
+                        .get(&key)
+                        .and_then(|p| p.trend_summary.as_ref())
+                        .and_then(|t| t.support_ma_price);
+                    let vr = deltas
+                        .get(&key)
+                        .and_then(|d| d.volume_ratio)
+                        .or_else(|| {
+                            st.volume_ratios
+                                .get(&key)
+                                .filter(|(_, ts)| now_for_vr.duration_since(*ts) < Duration::from_secs(120))
+                                .map(|(v, _)| *v)
+                        });
+                    Some((code, market, prev_close, support_ma, prev_ma5, prev_ma10, vr))
+                })
+                .collect()
         };
 
-        let today = beijing_today_dash();
-        let mut fresh_vwaps: HashMap<String, f64> = HashMap::new();
-        for (code, market) in vwap_candidates {
-            if let Some(vwap) = self.fetch_intraday_vwap(&code, &market, &today).await {
-                fresh_vwaps.insert(sym_key(&market, &code), vwap);
+        let mut fresh_intraday: HashMap<String, IntradayPatternSnapshot> = HashMap::new();
+        let sem = Arc::new(tokio::sync::Semaphore::new(INTRADAY_FETCH_CONCURRENCY));
+        let mut join_set = tokio::task::JoinSet::new();
+        for (code, market, prev_close, support_ma, prev_ma5, prev_ma10, vr) in intraday_candidates {
+            let ds = Arc::clone(&self.ds_manager);
+            let sem = Arc::clone(&sem);
+            let today_c = today.clone();
+            join_set.spawn(async move {
+                let _permit = sem.acquire().await.ok();
+                let bars = ds
+                    .fetch_minute_with_fallback(&code, &market, |_, _, _| {})
+                    .await;
+                if bars.is_empty() {
+                    return None;
+                }
+                let snap = analyze_intraday_patterns(
+                    &bars,
+                    &today_c,
+                    prev_close,
+                    support_ma,
+                    &prev_ma5,
+                    &prev_ma10,
+                    vr,
+                );
+                Some((sym_key(&market, &code), snap))
+            });
+        }
+        while let Some(res) = join_set.join_next().await {
+            if let Ok(Some((k, snap))) = res {
+                fresh_intraday.insert(k, snap);
             }
         }
 
@@ -850,8 +919,8 @@ impl StrategyEngine {
                 }
                 st.live_strength_quotes.insert(k, (lsq, now));
             }
-            for (k, v) in fresh_vwaps {
-                st.vwap_cache.insert(k, (v, now));
+            for (k, snap) in fresh_intraday {
+                st.intraday_cache.insert(k, (snap, now));
             }
         }
 
@@ -862,14 +931,6 @@ impl StrategyEngine {
         if !alerts.is_empty() {
             emit_or_warn(app_handle, "signal-triggered", &alerts);
         }
-    }
-
-    async fn fetch_intraday_vwap(&self, code: &str, market: &str, today: &str) -> Option<f64> {
-        let bars = self
-            .ds_manager
-            .fetch_minute_with_fallback(code, market, |_, _, _| {})
-            .await;
-        compute_intraday_vwap(&bars, today)
     }
 
     fn needs_daily_refresh_from_freshness(
@@ -1056,11 +1117,12 @@ impl StrategyEngine {
                 .get(&key)
                 .filter(|(_, ts)| now_inst.duration_since(*ts) < Duration::from_secs(120))
                 .map(|(v, _)| *v);
-            let vwap = st
-                .vwap_cache
+            let intraday = st
+                .intraday_cache
                 .get(&key)
                 .filter(|(_, ts)| now_inst.duration_since(*ts) < Duration::from_secs(120))
-                .map(|(v, _)| *v);
+                .map(|(s, _)| s.clone());
+            let vwap = intraday.as_ref().and_then(|s| s.vwap);
 
             let lsq = st
                 .live_strength_quotes
@@ -1098,6 +1160,7 @@ impl StrategyEngine {
                 market_down: m_down,
                 volume_ratio: vol_ratio,
                 vwap,
+                intraday,
                 phase,
                 allow_sector_lag,
                 vol_progress,
@@ -1144,7 +1207,10 @@ impl StrategyEngine {
                         || prev.has_position != confirmed.has_position
                         || (prev.current_price - confirmed.current_price).abs() > 0.0005
                         || prev.position_pnl_pct != confirmed.position_pnl_pct
-                        || prev.strength_context.as_ref().and_then(|c| c.tag)
+                        || prev.stage != confirmed.stage
+                    || prev.intraday_tag != confirmed.intraday_tag
+                    || prev.n_stop_price != confirmed.n_stop_price
+                    || prev.strength_context.as_ref().and_then(|c| c.tag)
                             != confirmed.strength_context.as_ref().and_then(|c| c.tag)
                         || prev.strength_context.as_ref().map(|c| &c.metric_text)
                             != confirmed.strength_context.as_ref().map(|c| &c.metric_text)
@@ -1190,7 +1256,7 @@ impl StrategyEngine {
             .filter_map(|(key, _, _)| st.profiles.get(key).cloned())
             .collect();
 
-        StrategyOverviewResponse::build_with_preference(
+        StrategyOverviewResponse::build(
             profiles,
             eligible_keys.len(),
             skipped_non_a_count,
@@ -1198,7 +1264,6 @@ impl StrategyEngine {
             st.analyzing,
             st.progress_done,
             st.progress_total,
-            st.preference,
         )
     }
 
@@ -1219,22 +1284,6 @@ impl StrategyEngine {
     pub fn get_positions(&self) -> Vec<StockPosition> {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.positions.values().cloned().collect()
-    }
-
-    /// 0ms 本地切换策略偏好口径并立即刷新缓存画像与实时信号（无需网络重拉）。
-    pub fn apply_preference(&self, app_handle: &AppHandle, raw_pref: &str) {
-        let pref = parse_strategy_preference(raw_pref);
-        {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.preference = pref;
-            for profile in st.profiles.values_mut() {
-                profile.apply_preference(pref);
-            }
-        }
-        emit_or_warn(app_handle, "strategy-profiles-updated", ());
-        if let (Some(signals), _) = self.evaluate_all_in_memory(true, false) {
-            emit_or_warn(app_handle, "signals-updated", &signals);
-        }
     }
 
     /// 更新缓存的大盘对照模式（`leading` / `weighted`）并立即重算实时信号。
@@ -1263,6 +1312,7 @@ impl StrategyEngine {
         quantity: Option<f64>,
         stop_loss_pct: Option<f64>,
         take_profit_pct: Option<f64>,
+        stop_loss_price: Option<f64>,
     ) -> Result<StockPosition, String> {
         if !supports_position(&code, &market) {
             return Err("指数不支持设置持仓成本".to_string());
@@ -1274,6 +1324,7 @@ impl StrategyEngine {
             quantity,
             stop_loss_pct,
             take_profit_pct,
+            stop_loss_price,
             beijing_now_iso(),
         )?;
         self.db
@@ -1378,13 +1429,6 @@ pub fn notify_positions_reloaded(app_handle: &AppHandle) {
     }
 }
 
-/// 供设置变更或云同步拉取后 0ms 切换策略偏好口径的安全通知入口。
-pub fn notify_preference_changed(app_handle: &AppHandle, raw_pref: &str) {
-    if let Some(engine) = app_handle.try_state::<Arc<StrategyEngine>>() {
-        engine.inner().apply_preference(app_handle, raw_pref);
-    }
-}
-
 /// 供设置变更或云同步拉取后即时更新大盘对照基准模式的安全通知入口。
 pub fn notify_market_mode_changed(app_handle: &AppHandle, raw_mode: &str) {
     if let Some(engine) = app_handle.try_state::<Arc<StrategyEngine>>() {
@@ -1421,9 +1465,14 @@ mod tests {
             position_pnl_pct: None,
             has_position: false,
             reason: "测试触发".to_string(),
-            badge_text: "买·回踩".to_string(),
+            badge_text: "买·1h均".to_string(),
             strength_context: None,
             factors: Vec::new(),
+            stage: StockStage::PullbackReady,
+            intraday_tag: None,
+            pullback_days: 7,
+            pullback_depth_pct: 8.0,
+            n_stop_price: Some(95.0),
             updated_at: 1_700_000_000,
         }
     }

@@ -17,6 +17,7 @@ export interface PositionSavePayload {
   quantity: number | null;
   stopLossPct: number | null;
   takeProfitPct: number | null;
+  stopLossPrice: number | null;
 }
 
 export function usePositionForm(options: {
@@ -31,6 +32,7 @@ export function usePositionForm(options: {
 }) {
   const costPrice = ref<number | null>(null);
   const quantity = ref<number | null>(null);
+  const stopLossPrice = ref<number | null>(null);
   const stopLossPct = ref<number | null>(null);
   const takeProfitPct = ref<number | null>(null);
   const saving = ref(false);
@@ -49,6 +51,11 @@ export function usePositionForm(options: {
   const signal = computed(() => {
     const t = options.target();
     return t && options.getSignal ? (options.getSignal(t) ?? null) : null;
+  });
+
+  const autoNStopPrice = computed<number | null>(() => {
+    const raw = signal.value?.n_stop_price ?? null;
+    return raw != null && Number.isFinite(raw) && raw > 0 ? raw : null;
   });
 
   const precision = computed(() => {
@@ -78,6 +85,8 @@ export function usePositionForm(options: {
       if (pos) {
         costPrice.value = pos.cost_price;
         quantity.value = pos.quantity != null && pos.quantity > 0 ? pos.quantity : null;
+        stopLossPrice.value =
+          pos.stop_loss_price != null && pos.stop_loss_price > 0 ? pos.stop_loss_price : null;
         stopLossPct.value = pos.stop_loss_pct != null && pos.stop_loss_pct > 0 ? pos.stop_loss_pct : null;
         takeProfitPct.value = pos.take_profit_pct != null && pos.take_profit_pct > 0 ? pos.take_profit_pct : null;
       } else {
@@ -85,12 +94,19 @@ export function usePositionForm(options: {
         costPrice.value =
           p != null && Number.isFinite(p) && p > 0 ? Number(p.toFixed(precision.value)) : null;
         quantity.value = null;
+        stopLossPrice.value = null;
         stopLossPct.value = null;
         takeProfitPct.value = null;
       }
     },
     { immediate: true },
   );
+
+  function fillAutoNStop() {
+    if (autoNStopPrice.value != null) {
+      stopLossPrice.value = Number(autoNStopPrice.value.toFixed(precision.value));
+    }
+  }
 
   const previewPnlPct = computed<number | null>(() =>
     calcPositionPnlPct(currentPrice.value, costPrice.value),
@@ -134,6 +150,7 @@ export function usePositionForm(options: {
         quantity: qty != null ? Math.round(qty) : null,
         stopLossPct: positiveOrNull(stopLossPct.value),
         takeProfitPct: positiveOrNull(takeProfitPct.value),
+        stopLossPrice: positiveOrNull(stopLossPrice.value),
       });
       return true;
     } catch (e) {
@@ -163,6 +180,7 @@ export function usePositionForm(options: {
   return {
     costPrice,
     quantity,
+    stopLossPrice,
     stopLossPct,
     takeProfitPct,
     saving,
@@ -170,12 +188,14 @@ export function usePositionForm(options: {
     existing,
     currentPrice,
     signal,
+    autoNStopPrice,
     precision,
     priceStep,
     isStrategyEligible,
     previewPnlPct,
     previewStopPrice,
     previewTargetPrice,
+    fillAutoNStop,
     handleSave,
     handleClear,
   };

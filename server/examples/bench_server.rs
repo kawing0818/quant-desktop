@@ -501,6 +501,7 @@ async fn main() {
                 quantity: Some(1000.0),
                 stop_loss_pct: Some(6.0),
                 take_profit_pct: Some(12.0),
+                stop_loss_price: None,
                 updated_at: updated_iso.clone(),
             });
         }
@@ -711,12 +712,13 @@ async fn main() {
         .iter()
         .map(|p| (sym_key(&p.market, &p.code), p.clone()))
         .collect();
-    let vwap_map = strategy_api::collect_cached_vwaps(
+    let empty_vr: HashMap<String, f64> = HashMap::new();
+    let vwap_map = strategy_api::collect_intraday_snapshots(
         &app_state,
         codes_100.iter().map(|c| (c.clone(), "CN".to_string())),
+        &empty_vr,
         &today,
     );
-    let empty_vr: HashMap<String, f64> = HashMap::new();
     let kline_keys_100: Vec<String> = codes_100
         .iter()
         .map(|c| format!("kline:CN:{}:daily::130", c))
@@ -769,9 +771,10 @@ async fn main() {
     let bl_d = reset_alloc_stats();
     let t_d = Instant::now();
     for _ in 0..RUNS {
-        black_box(strategy_api::collect_cached_vwaps(
+        black_box(strategy_api::collect_intraday_snapshots(
             &app_state,
             codes_100.iter().map(|c| (c.clone(), "CN".to_string())),
+            &empty_vr,
             &today,
         ));
     }

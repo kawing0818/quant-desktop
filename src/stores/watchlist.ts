@@ -2,7 +2,7 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
-import type { WatchItem, WatchGroup, WatchlistSnapshot } from '@/types';
+import type { BatchGroupAction, BatchGroupResult, WatchItem, WatchGroup, WatchlistSnapshot } from '@/types';
 import { useSyncStore } from './sync';
 
 export const useWatchlistStore = defineStore('watchlist', () => {
@@ -159,18 +159,91 @@ export const useWatchlistStore = defineStore('watchlist', () => {
 
   // ── 分组 CRUD ──
 
-  /** 新建分组并切过去。返回新分组 id；失败返回 null。 */
-  async function addGroup(name: string): Promise<number | null> {
+  /**
+   * 新建分组。默认切到新分组；批量「新建并移入」时传 `{ switchTo: false }`，
+   * 免得表格视图被带走。返回新分组 id；失败返回 null。
+   */
+  async function addGroup(name: string, options?: { switchTo?: boolean }): Promise<number | null> {
     error.value = null;
     try {
       const g = await invoke<WatchGroup>('add_watch_group', { name });
       await fetchWatchlist();
-      activeGroupId.value = g.id;
+      if (options?.switchTo !== false) {
+        activeGroupId.value = g.id;
+      }
       useSyncStore().scheduleAutoPush();
       return g.id;
     } catch (e) {
       error.value = `新建分组失败: ${e}`;
       console.error('[watchlist] addGroup failed:', e);
+      return null;
+    }
+  }
+
+  /**
+   * 批量调整分组归属。一次 IPC + 重拉快照；只有真正改到数据时才触发云同步。
+   */
+  async function batchUpdateGroups(
+    watchIds: number[],
+    action: BatchGroupAction,
+    options?: { fromGroupId?: number | null; targetGroupIds?: number[] },
+  ): Promise<BatchGroupResult | null> {
+    error.value = null;
+    try {
+      const res = await invoke<BatchGroupResult>('batch_update_watch_groups', {
+        watchIds,
+        action,
+        fromGroupId: options?.fromGroupId ?? null,
+        targetGroupIds: options?.targetGroupIds ?? [],
+      });
+      await fetchWatchlist();
+      if (res.affected > 0) {
+        useSyncStore().scheduleAutoPush();
+      }
+      return res;
+    } catch (e) {
+      error.value = `调整分组失败: ${e}`;
+      console.error('[watchlist] batchUpdateGroups failed:', e);
+      return null;
+    }
+  }
+
+  function batchMoveToGroups(
+    watchIds: number[],
+    targetGroupIds: number[],
+    fromGroupId: number = activeGroupId.value,
+  ) {
+    return batchUpdateGroups(watchIds, 'move', { fromGroupId, targetGroupIds });
+  }
+
+  function batchAddToGroups(watchIds: number[], targetGroupIds: number[]) {
+    return batchUpdateGroups(watchIds, 'add', { targetGroupIds });
+  }
+
+  function batchSetGroups(watchIds: number[], targetGroupIds: number[]) {
+    return batchUpdateGroups(watchIds, 'set', { targetGroupIds });
+  }
+
+  function batchRemoveFromGroup(
+    watchIds: number[],
+    fromGroupId: number = activeGroupId.value,
+  ) {
+    return batchUpdateGroups(watchIds, 'remove_from_group', { fromGroupId });
+  }
+
+  /** 批量彻底删除自选。返回实际删除条数；失败返回 null。 */
+  async function batchRemoveStocks(watchIds: number[]): Promise<number | null> {
+    error.value = null;
+    try {
+      const deleted = await invoke<number>('batch_remove_watches', { watchIds });
+      await fetchWatchlist();
+      if (deleted > 0) {
+        useSyncStore().scheduleAutoPush();
+      }
+      return deleted;
+    } catch (e) {
+      error.value = `删除失败: ${e}`;
+      console.error('[watchlist] batchRemoveStocks failed:', e);
       return null;
     }
   }
@@ -206,5 +279,7 @@ export const useWatchlistStore = defineStore('watchlist', () => {
     addStock, removeStock, removeFromActiveGroup, setWatchGroups,
     moveTop, moveUp, moveDown, reorderGroupMembers,
     addGroup, renameGroup, deleteGroup, reorderGroups,
+    batchUpdateGroups, batchMoveToGroups, batchAddToGroups, batchSetGroups,
+    batchRemoveFromGroup, batchRemoveStocks,
   };
 });

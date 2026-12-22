@@ -118,8 +118,6 @@ fn apply_and_notify(
                     serde_json::json!({ "datasource": value }),
                 );
             }
-        } else if key == keys::STRATEGY_PREFERENCE {
-            crate::strategy::notify_preference_changed(app, value);
         } else if key == keys::CHART_COMPARE_MARKET_MODE {
             crate::strategy::notify_market_mode_changed(app, value);
         }

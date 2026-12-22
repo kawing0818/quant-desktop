@@ -71,7 +71,7 @@ function toggleExpand() {
           持仓 {{ strip.positionPnlText }}
         </span>
         <span v-if="strip.stopLossText" class="ds-level">
-          {{ density === 'mobile' ? '止' : '止损' }} {{ strip.stopLossText }}
+          {{ density === 'mobile' ? 'N止' : 'N止损' }} {{ strip.stopLossText }}
         </span>
         <span v-if="strip.targetText" class="ds-level">
           {{ density === 'mobile' ? '目' : '目标' }} {{ strip.targetText }}
@@ -92,7 +92,7 @@ function toggleExpand() {
 
     <div v-if="expandable && expanded" class="ds-expand-note tabular-nums">
       <div>{{ strip.fullTitle }}</div>
-      <div v-if="strip.factorsText" class="ds-expand-factors">评分因子：{{ strip.factorsText }}</div>
+      <div v-if="strip.intradayTag" class="ds-expand-factors">分时状态：{{ strip.intradayTag }}</div>
       <div v-if="strip.strengthChip?.note" class="ds-expand-strength">强弱状态：{{ strip.strengthChip.note }}</div>
     </div>
   </div>

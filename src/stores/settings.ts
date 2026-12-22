@@ -11,10 +11,10 @@ import {
   parseDefaultSort,
   parseJsonArray,
   parseMarketCompareMode,
-  parseStrategyPreference,
   parseThemeMode,
   parseTickerChartEnabled,
   parseTickerChartStyle,
+  parseTickerGroupMode,
   parseTickerNearbyMaMode,
   parseTickerNearbyMaThreshold,
   parseTickerPlateMode,
@@ -29,12 +29,13 @@ import {
   type DefaultSort,
   type ThemeMode,
   type TickerChartStyle,
+  type TickerGroupMode,
   type TickerNearbyMaMode,
   type TickerPlateMode,
   type TickerSignalMode,
   type TickerSignalAlertMode,
 } from '@/utils/prefs';
-import type { MarketCompareMode, StrategyPreference } from '@/types';
+import type { MarketCompareMode } from '@/types';
 import { resolveTheme, systemPrefersDark, watchSystemTheme, type ResolvedTheme } from '@/utils/theme';
 import { parseTickerSortMode, type TickerSortMode } from '@/utils/tickerSort';
 import {
@@ -206,6 +207,10 @@ export const useSettingsStore = defineStore('settings', () => {
   const tickerSortMode = computed<TickerSortMode>(() =>
     parseTickerSortMode(settings.value['ticker_sort_mode']));
 
+  /** 行情条分组视图模式：策略自动分队（stage，默认）/ 手动自选分组（group）。 */
+  const tickerGroupMode = computed<TickerGroupMode>(() =>
+    parseTickerGroupMode(settings.value['ticker_group_mode']));
+
   const watchlistColumns = computed<ColumnKey[]>(() =>
     parseColumns(settings.value['watchlist_columns']));
 
@@ -230,10 +235,6 @@ export const useSettingsStore = defineStore('settings', () => {
 
   /** 行情条无买卖点时在同一信号槽位提示客观强弱异动。默认开。 */
   const tickerStrengthRadar = boolPref('ticker_strength_radar', true);
-
-  /** 策略偏好风格：balanced / win_rate / payoff。默认 balanced。 */
-  const strategyPreference = computed<StrategyPreference>(() =>
-    parseStrategyPreference(settings.value['strategy_preference']));
 
   /** 老板键；空串表示未设置（见 utils/prefs 的 parseAccelerator）。 */
   const bossKey = computed(() => parseAccelerator(settings.value['boss_key']));
@@ -367,6 +368,7 @@ export const useSettingsStore = defineStore('settings', () => {
 
   const setTickerChartStyle = strSetter<TickerChartStyle>('ticker_chart_style');
   const setTickerSortMode = strSetter<TickerSortMode>('ticker_sort_mode');
+  const setTickerGroupMode = strSetter<TickerGroupMode>('ticker_group_mode');
 
   async function setWatchlistColumns(cols: ColumnKey[]) {
     await setSetting('watchlist_columns', JSON.stringify(cols));
@@ -386,7 +388,6 @@ export const useSettingsStore = defineStore('settings', () => {
   const setChartCompareMarketMode = strSetter<MarketCompareMode>('chart_compare_market_mode');
   const setChartOverlayMarket = boolSetter('chart_overlay_market');
   const setTickerStrengthRadar = boolSetter('ticker_strength_radar');
-  const setStrategyPreference = strSetter<StrategyPreference>('strategy_preference');
 
   /**
    * 老板键。走 IPC 命令而不是 `setSetting` —— 改热键要真的去操作系统注册，
@@ -526,9 +527,9 @@ export const useSettingsStore = defineStore('settings', () => {
     tickerKeepInScreen, tickerHotkey,
     tickerShowIndices, tickerActiveGroupId, tickerShowOverview, tickerHoverDetail, tickerHoverDetailDual, tickerShowTurnoverDelta,
     tickerNearbyMaMode, tickerNearbyMaThreshold, tickerSignalMode, tickerSignalAlertMode,
-    tickerSortMode,
+    tickerSortMode, tickerGroupMode,
     colorScheme, minuteShowNearbyMa, minuteShowCompareAvg5, bossKey,
-    chartCompareMarketMode, chartOverlayMarket, tickerStrengthRadar, strategyPreference,
+    chartCompareMarketMode, chartOverlayMarket, tickerStrengthRadar,
     // 动作
     fetchSettings, setSetting, switchDatasource, setThemeMode, toggleAutoLaunch,
     applyColorScheme, applyRemoteSetting,
@@ -537,9 +538,9 @@ export const useSettingsStore = defineStore('settings', () => {
     setTickerChartStyle, setTickerKeepInScreen, setTickerHotkey,
     setTickerShowIndices, setTickerActiveGroupId, setTickerShowOverview, setTickerHoverDetail, setTickerHoverDetailDual, setTickerShowTurnoverDelta,
     setTickerNearbyMaMode, setTickerNearbyMaThreshold, setTickerSignalMode, setTickerSignalAlertMode,
-    setTickerSortMode,
+    setTickerSortMode, setTickerGroupMode,
     setWatchlistColumns,
     setWatchlistDefaultSort, setColorScheme, setMinuteShowNearbyMa, setMinuteShowCompareAvg5, setBossKey,
-    setChartCompareMarketMode, setChartOverlayMarket, setTickerStrengthRadar, setStrategyPreference,
+    setChartCompareMarketMode, setChartOverlayMarket, setTickerStrengthRadar,
   };
 });

@@ -5,7 +5,7 @@
 // 并在数据损坏时抛出未捕获异常。
 
 import { isValidAccelerator } from './hotkey';
-import type { MarketCompareMode, StrategyPreference } from '@/types';
+import type { MarketCompareMode } from '@/types';
 
 /** 自选表可配置的列。顺序即设置页里的展示顺序，也是「全部显示」时的表格列序。 */
 export const ALL_COLUMNS = [
@@ -218,6 +218,14 @@ export function parseTickerSignalAlertMode(raw: string | undefined): TickerSigna
     : 'strong';
 }
 
+/** 行情条分组视图模式：策略自动分队（默认）/ 手动自选分组。 */
+export const TICKER_GROUP_MODES = ['stage', 'group'] as const;
+export type TickerGroupMode = (typeof TICKER_GROUP_MODES)[number];
+
+export function parseTickerGroupMode(raw: string | undefined): TickerGroupMode {
+  return raw === 'group' ? 'group' : 'stage';
+}
+
 /**
  * 解析设置里的 JSON 数组。任何异常（缺键、非法 JSON、类型不符）都退回 `fallback`
  * 而不是抛出 —— 设置值可能被手工改坏或来自旧版本，一个坏键不该让整个界面白屏。
@@ -310,13 +318,4 @@ export function parseAccelerator(raw: string | undefined): string {
 /** 强弱对比大盘口径：`'weighted'` 走上证加权白线，其余（含缺键/坏值）默认 `'leading'` 上证领先黄线。 */
 export function parseMarketCompareMode(raw: string | undefined): MarketCompareMode {
   return raw === 'weighted' ? 'weighted' : 'leading';
-}
-
-/** 策略风格偏好取值域。 */
-export const STRATEGY_PREFERENCES = ['balanced', 'win_rate', 'payoff'] as const;
-
-export function parseStrategyPreference(raw: string | undefined): StrategyPreference {
-  return (STRATEGY_PREFERENCES as readonly string[]).includes(raw ?? '')
-    ? (raw as StrategyPreference)
-    : 'balanced';
 }

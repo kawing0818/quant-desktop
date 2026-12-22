@@ -16,9 +16,15 @@ const props = withDefaults(defineProps<{
   label?: string;
   /** 常驻说明。空串表示不显示 */
   hint?: string;
+  /**
+   * 允许全部取消勾选。添加/导入必须至少落一个分组，所以默认 false；
+   * 批量「设为分组 / 添加到」由确认按钮自己拦空集合，这里放开。
+   */
+  allowEmpty?: boolean;
 }>(), {
   label: '目标分组',
   hint: '',
+  allowEmpty: false,
 });
 
 const emit = defineEmits<{ (e: 'update:modelValue', ids: number[]): void }>();
@@ -32,7 +38,7 @@ const selected = computed(() => props.groups.filter((g) => props.modelValue.incl
  */
 function toggle(id: number) {
   if (props.modelValue.includes(id)) {
-    if (selected.value.length <= 1) {
+    if (!props.allowEmpty && selected.value.length <= 1) {
       message.warning('至少要保留一个分组');
       return;
     }

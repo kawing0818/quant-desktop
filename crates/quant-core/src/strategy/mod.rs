@@ -1,5 +1,6 @@
 pub mod universe;
 pub mod indicators;
+pub mod intraday;
 pub mod regime;
 pub mod strength;
 pub mod templates;
@@ -17,8 +18,9 @@ pub use backtest::{
     PRIOR_STRENGTH, PRIOR_WIN_RATE, ROUND_TRIP_COST_RATE,
 };
 pub use indicators::IndicatorSeries;
+pub use intraday::{analyze_intraday_patterns, compute_intraday_vwap, IntradayPatternSnapshot};
 pub use realtime::{
-    compute_intraday_vwap, evaluate_live_signal_from_base, evaluate_live_signal_raw,
+    evaluate_live_signal_from_base, evaluate_live_signal_raw,
     evaluate_live_signal_raw_with_context, evaluate_symbol_signal_debounced,
     evaluate_symbol_signal_from_base, merge_live_daily_bars, trim_stale_last_close,
     IntradayContext, LiveSignal, PreparedLiveHistory, SignalDebouncer, SignalKind, StockPosition,
@@ -32,7 +34,7 @@ pub use strength::{
     classify_strength_context, compute_strength_event_stats, StrengthContext, StrengthEventStat,
     StrengthLiveTail, StrengthSeries, StrengthTag,
 };
-pub use templates::{ExitReason, FactorScore, StrategyId};
+pub use templates::{ExitReason, FactorScore, StageDiagnosis, StockStage, StrategyId};
 pub use universe::{
     benchmark_index_for, is_cn_etf, is_eligible_a_share, is_strategy_eligible, limit_rate_for,
     round_trip_cost_rate_for, supports_position, BENCHMARK_INDICES, ETF_ROUND_TRIP_COST_RATE,
@@ -40,9 +42,9 @@ pub use universe::{
 };
 
 /// 策略回测引擎版本号：升级策略模板、评级口径或字段结构时递增，用于自动失效桌面端/服务端旧缓存。
-pub const STRATEGY_ENGINE_VERSION: u32 = 3;
+pub const STRATEGY_ENGINE_VERSION: u32 = 5;
 
-/// 单只 A 股或场内 ETF 的 2.5 年综合策略画像（落盘 `strategy_profiles` 并返回给前端策略工作台）。
+/// 单只 A 股或场内 ETF 的 2.5 年统一策略画像（落盘 `strategy_profiles` 并返回给前端策略工作台）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StockStrategyProfile {
     pub code: String,
@@ -81,10 +83,10 @@ pub struct StockStrategyProfile {
     /// 各客观强弱状态发生后 5 日统计表现
     #[serde(default)]
     pub strength_stats: Vec<StrengthEventStat>,
-    /// 当前趋势段与近 45 日有效验证均线诊断（严格无未来函数）
+    /// 当前趋势段、回调分期与 N 字止损诊断（严格无未来函数）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trend_summary: Option<TrendContextSummary>,
-    /// 全部 4 套策略横向评估结果（含逐笔交易明细与当前模拟持仓快照）
+    /// 统一策略评估结果（长度为 1，含逐笔交易明细与当前模拟持仓快照）
     pub all_strategies: Vec<StrategyEvalResult>,
 }
 
@@ -96,31 +98,18 @@ impl StockStrategyProfile {
             .or_else(|| self.all_strategies.first())
     }
 
-    /// Re-pick `best_strategy` and refresh top-level summary fields from `all_strategies` in O(1).
-    pub fn apply_preference(&mut self, pref: StrategyPreference) {
-        if self.all_strategies.is_empty() {
-            return;
-        }
-        let idx = select_best_strategy_for(&self.all_strategies, pref);
-        let best = &self.all_strategies[idx];
-        self.best_strategy = best.strategy;
-        self.best_strategy_name = best.strategy_name.clone();
-        self.confidence = best.confidence;
-        self.win_rate = best.win_rate;
-        self.shrunk_win_rate = best.shrunk_win_rate;
-        self.oos_win_rate = best.oos_win_rate;
-        self.profit_factor = best.profit_factor;
-        self.expectancy_pct = best.expectancy_pct;
-        self.total_return_pct = best.total_return_pct;
-        self.max_drawdown_pct = best.max_drawdown_pct;
-        self.trade_count = best.trade_count;
-        self.oos_trade_count = best.oos_trade_count;
-        self.avg_holding_days = best.avg_holding_days;
-        self.eval_days = best.eval_days;
+    pub fn stage(&self) -> StockStage {
+        self.trend_summary
+            .as_ref()
+            .map(|t| t.stage)
+            .unwrap_or(StockStage::TrendBroken)
     }
+
+    /// No-op compatibility hook (unified strategy has no preference switching).
+    pub fn apply_preference(&mut self, _pref: StrategyPreference) {}
 }
 
-/// Strategy evaluation context carrying optional benchmark/industry histories and preference.
+/// Strategy evaluation context carrying optional benchmark/industry histories.
 #[derive(Debug, Clone)]
 pub struct StockEvalContext<'a> {
     pub bench_bars: Option<&'a [KLineData]>,
@@ -159,26 +148,34 @@ pub struct StrategyOverviewResponse {
 }
 
 /// Sort strategy profiles consistently across desktop & server:
-/// `confidence DESC, win_rate DESC, expectancy_pct DESC`.
+/// `stage priority (PullbackReady > WaitBWave > WaitPullback > TrendBroken), confidence DESC, profit_factor DESC, win_rate DESC`.
 pub fn sort_profiles_by_rank(profiles: &mut [StockStrategyProfile]) {
+    let stage_rank = |p: &StockStrategyProfile| -> u8 {
+        match p.stage() {
+            StockStage::PullbackReady => 4,
+            StockStage::WaitBWave => 3,
+            StockStage::WaitPullback => 2,
+            StockStage::TrendBroken => 1,
+        }
+    };
     profiles.sort_by(|a, b| {
-        b.confidence
-            .cmp(&a.confidence)
+        stage_rank(b)
+            .cmp(&stage_rank(a))
+            .then_with(|| b.confidence.cmp(&a.confidence))
             .then_with(|| {
-                b.win_rate
-                    .partial_cmp(&a.win_rate)
+                b.profit_factor
+                    .partial_cmp(&a.profit_factor)
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
             .then_with(|| {
-                b.expectancy_pct
-                    .partial_cmp(&a.expectancy_pct)
+                b.win_rate
+                    .partial_cmp(&a.win_rate)
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
     });
 }
 
 impl StrategyOverviewResponse {
-    /// Build a sorted strategy overview response with an explicit preference.
     #[allow(clippy::too_many_arguments)]
     pub fn build_with_preference(
         mut profiles: Vec<StockStrategyProfile>,
@@ -188,7 +185,7 @@ impl StrategyOverviewResponse {
         analyzing: bool,
         progress_done: usize,
         progress_total: usize,
-        preference: StrategyPreference,
+        _preference: StrategyPreference,
     ) -> Self {
         let mut high_confidence_count = 0usize;
         let mut medium_confidence_count = 0usize;
@@ -210,11 +207,10 @@ impl StrategyOverviewResponse {
             analyzing,
             progress_done,
             progress_total,
-            preference,
+            preference: StrategyPreference::Balanced,
         }
     }
 
-    /// Build a sorted strategy overview response using `StrategyPreference::Balanced`.
     pub fn build(
         profiles: Vec<StockStrategyProfile>,
         eligible_count: usize,
@@ -237,7 +233,7 @@ impl StrategyOverviewResponse {
     }
 }
 
-/// 对单只 A 股或场内 ETF 基于历史前复权日 K 与完整上下文（基准/行业/偏好）运行全部 4 套波段策略回测。
+/// 对单只 A 股或场内 ETF 运行统一策略「趋势分时回调」2.5 年回测。
 pub fn evaluate_stock_profile_with_context(
     code: &str,
     market: &str,
@@ -259,16 +255,16 @@ pub fn evaluate_stock_profile_with_context(
     let eval_start = bars.len().saturating_sub(EVAL_WINDOW_DAYS).max(65);
     let strength_stats = compute_strength_event_stats(bars, &strength, eval_start);
 
-    let all_strategies: Vec<StrategyEvalResult> = StrategyId::ALL
-        .iter()
-        .map(|&s| {
-            backtest::backtest_strategy_with_context(code, market, bars, &ind, &regimes, &strength, s)
-        })
-        .collect();
-
-    let best_idx = select_best_strategy_for(&all_strategies, ctx.preference);
-    let best = &all_strategies[best_idx];
-    let trend_summary = compute_trend_summary(bars, &ind, best);
+    let eval = backtest::backtest_strategy_with_context(
+        code,
+        market,
+        bars,
+        &ind,
+        &regimes,
+        &strength,
+        StrategyId::TrendPullback,
+    );
+    let trend_summary = compute_trend_summary(bars, &ind, &eval);
 
     let last_bar_date = bars
         .last()
@@ -280,20 +276,20 @@ pub fn evaluate_stock_profile_with_context(
         market: market.to_string(),
         name: name.to_string(),
         benchmark_code,
-        best_strategy: best.strategy,
-        best_strategy_name: best.strategy_name.clone(),
-        confidence: best.confidence,
-        win_rate: best.win_rate,
-        shrunk_win_rate: best.shrunk_win_rate,
-        oos_win_rate: best.oos_win_rate,
-        profit_factor: best.profit_factor,
-        expectancy_pct: best.expectancy_pct,
-        total_return_pct: best.total_return_pct,
-        max_drawdown_pct: best.max_drawdown_pct,
-        trade_count: best.trade_count,
-        oos_trade_count: best.oos_trade_count,
-        avg_holding_days: best.avg_holding_days,
-        eval_days: best.eval_days,
+        best_strategy: eval.strategy,
+        best_strategy_name: eval.strategy_name.clone(),
+        confidence: eval.confidence,
+        win_rate: eval.win_rate,
+        shrunk_win_rate: eval.shrunk_win_rate,
+        oos_win_rate: eval.oos_win_rate,
+        profit_factor: eval.profit_factor,
+        expectancy_pct: eval.expectancy_pct,
+        total_return_pct: eval.total_return_pct,
+        max_drawdown_pct: eval.max_drawdown_pct,
+        trade_count: eval.trade_count,
+        oos_trade_count: eval.oos_trade_count,
+        avg_holding_days: eval.avg_holding_days,
+        eval_days: eval.eval_days,
         bar_count: bars.len(),
         last_bar_date,
         updated_at,
@@ -306,11 +302,10 @@ pub fn evaluate_stock_profile_with_context(
         },
         strength_stats,
         trend_summary,
-        all_strategies,
+        all_strategies: vec![eval],
     }
 }
 
-/// 对单只 A 股或场内 ETF 基于历史前复权日 K 与对应基准大盘日 K 运行全部 4 套波段策略回测（默认上下文）。
 pub fn evaluate_stock_profile(
     code: &str,
     market: &str,
@@ -329,9 +324,10 @@ mod tests {
 
     fn dummy_profile(
         code: &str,
+        stage: StockStage,
         confidence: ConfidenceLevel,
+        profit_factor: f64,
         win_rate: f64,
-        expectancy_pct: f64,
     ) -> StockStrategyProfile {
         StockStrategyProfile {
             code: code.to_string(),
@@ -339,13 +335,13 @@ mod tests {
             name: code.to_string(),
             benchmark_code: "sh000001".to_string(),
             best_strategy: StrategyId::TrendPullback,
-            best_strategy_name: "顺势回踩".to_string(),
+            best_strategy_name: StrategyId::TrendPullback.display_name().to_string(),
             confidence,
             win_rate,
             shrunk_win_rate: win_rate,
             oos_win_rate: 50.0,
-            profit_factor: 1.5,
-            expectancy_pct,
+            profit_factor,
+            expectancy_pct: 1.5,
             total_return_pct: 10.0,
             max_drawdown_pct: 5.0,
             trade_count: 6,
@@ -359,20 +355,40 @@ mod tests {
             is_etf: false,
             industry_name: None,
             strength_stats: vec![],
-            trend_summary: None,
+            trend_summary: Some(TrendContextSummary {
+                in_uptrend: stage != StockStage::TrendBroken,
+                trend_start_date: None,
+                trend_days: 10,
+                trend_return_pct: 5.0,
+                weekly_bullish: stage != StockStage::TrendBroken,
+                validated_ma: Some("MA20".to_string()),
+                ma_above_pct: 80,
+                ma_bounce_count: 2,
+                trend_regime_trade_count: 1,
+                trend_regime_return_pct: 3.0,
+                stage,
+                daily_bullish: stage != StockStage::TrendBroken,
+                pullback_days: 7,
+                pullback_depth_pct: 8.0,
+                support_ma_period: Some(20),
+                support_ma_price: Some(10.0),
+                n_stop_price: Some(9.6),
+                b_wave_ready: false,
+                stage_note: "test".to_string(),
+            }),
             all_strategies: vec![],
         }
     }
 
     #[test]
-    fn overview_build_counts_and_sorts_by_rank() {
+    fn overview_build_counts_and_sorts_by_stage_then_rank() {
         let resp = StrategyOverviewResponse::build(
             vec![
-                dummy_profile("low", ConfidenceLevel::Low, 80.0, 5.0),
-                dummy_profile("med", ConfidenceLevel::Medium, 65.0, 2.0),
-                dummy_profile("hi_lo_exp", ConfidenceLevel::High, 62.0, 1.5),
-                dummy_profile("hi_hi_exp", ConfidenceLevel::High, 62.0, 3.0),
-                dummy_profile("hi_best_wr", ConfidenceLevel::High, 70.0, 1.0),
+                dummy_profile("broken", StockStage::TrendBroken, ConfidenceLevel::High, 3.0, 70.0),
+                dummy_profile("wait_pb", StockStage::WaitPullback, ConfidenceLevel::Medium, 2.0, 65.0),
+                dummy_profile("wait_b", StockStage::WaitBWave, ConfidenceLevel::Low, 1.0, 40.0),
+                dummy_profile("ready_lo", StockStage::PullbackReady, ConfidenceLevel::High, 1.5, 62.0),
+                dummy_profile("ready_hi", StockStage::PullbackReady, ConfidenceLevel::High, 2.5, 60.0),
             ],
             5,
             2,
@@ -385,8 +401,7 @@ mod tests {
         assert_eq!(resp.medium_confidence_count, 1);
         assert_eq!(resp.eligible_count, 5);
         assert_eq!(resp.skipped_non_a_count, 2);
-        assert_eq!(resp.preference, StrategyPreference::Balanced);
         let codes: Vec<&str> = resp.profiles.iter().map(|p| p.code.as_str()).collect();
-        assert_eq!(codes, vec!["hi_best_wr", "hi_hi_exp", "hi_lo_exp", "med", "low"]);
+        assert_eq!(codes, vec!["ready_hi", "ready_lo", "wait_b", "wait_pb", "broken"]);
     }
 }

@@ -41,6 +41,7 @@ const props = withDefaults(
     subIndicator?: SubIndicatorType;
     mainOverlay?: MainOverlayType;
     showSignals?: boolean;
+    dailyCount?: number;
     signalButton?: 'full' | 'compact' | 'none';
     signalToggleTitle?: string;
     showDailyHint?: boolean;
@@ -70,6 +71,7 @@ const props = withDefaults(
     subIndicator: 'VOL',
     mainOverlay: 'MA',
     showSignals: true,
+    dailyCount: undefined,
     signalButton: 'none',
     signalToggleTitle: '在日 K 主图叠加近 1 年回测 B/S 买卖点及参考止损/目标线',
     showDailyHint: false,
@@ -155,12 +157,12 @@ function handleHoverDay(day: DailyBarItem | null) {
   emit('hoverDay', day);
 }
 
-function selectDailyBar(date?: string) {
-  klineChartRef.value?.selectDailyBar(date);
+function selectDailyBar(date?: string): Promise<boolean> {
+  return klineChartRef.value?.selectDailyBar(date) ?? Promise.resolve(false);
 }
 
-function scrollToDate(entryDate: string, exitDate?: string) {
-  klineChartRef.value?.scrollToDate(entryDate, exitDate);
+function scrollToDate(entryDate: string, exitDate?: string): Promise<boolean> {
+  return klineChartRef.value?.scrollToDate(entryDate, exitDate) ?? Promise.resolve(false);
 }
 
 function scrollToLatest() {
@@ -307,6 +309,7 @@ defineExpose({ selectDailyBar, scrollToDate, scrollToLatest });
         :live-signal="liveSignal"
         :position-cost="positionCost"
         :show-signals="showSignals"
+        :daily-count="dailyCount"
         @select-day="emit('selectDay', $event)"
         @hover-day="handleHoverDay"
       />

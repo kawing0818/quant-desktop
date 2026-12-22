@@ -124,6 +124,16 @@ export interface WatchlistSnapshot {
   default_group_id: number;
 }
 
+/** 批量调整分组归属。取值与后端 `BatchGroupAction` 的 snake_case 一致。 */
+export type BatchGroupAction = 'move' | 'add' | 'set' | 'remove_from_group';
+
+/** 批量分组调整的影响面。字段名与后端序列化结果一致。 */
+export interface BatchGroupResult {
+  affected: number;
+  unchanged: number;
+  skipped_only_group: number;
+}
+
 export interface Level {
   price: number;
   volume: number;
@@ -242,17 +252,13 @@ export interface UpdateInfo {
   download_size: number | null;
 }
 
-// ── 短线波段策略分析与实时买卖点 ──
+// ── 统一趋势分时回调策略与实时买卖点 ──
 
-export type StrategyId =
-  | 'ma_trend_swing'
-  | 'trend_pullback'
-  | 'volume_breakout'
-  | 'oversold_rebound';
+export type StrategyId = 'trend_pullback';
+
+export type StockStage = 'pullback_ready' | 'wait_pullback' | 'wait_b_wave' | 'trend_broken';
 
 export type ConfidenceLevel = 'high' | 'medium' | 'low';
-
-export type StrategyPreference = 'balanced' | 'win_rate' | 'payoff';
 
 export type MarketRegime = 'bullish' | 'neutral' | 'bearish';
 
@@ -322,6 +328,10 @@ export interface ActiveOpenTradeSnapshot {
   holding_days: number;
   unrealized_pnl_pct?: number;
   is_oos?: boolean;
+  armed_ma10?: boolean;
+  ma10_warn?: boolean;
+  partial_tp_done?: boolean;
+  partial_tp_price?: number | null;
 }
 
 export interface TrendContextSummary {
@@ -335,6 +345,15 @@ export interface TrendContextSummary {
   ma_bounce_count: number;
   trend_regime_trade_count: number;
   trend_regime_return_pct: number;
+  stage?: StockStage;
+  daily_bullish?: boolean;
+  pullback_days?: number;
+  pullback_depth_pct?: number;
+  support_ma_period?: number | null;
+  support_ma_price?: number | null;
+  n_stop_price?: number | null;
+  b_wave_ready?: boolean;
+  stage_note?: string;
 }
 
 export interface StrategyEvalResult {
@@ -402,7 +421,7 @@ export interface StrategyOverviewResponse {
   analyzing: boolean;
   progress_done: number;
   progress_total: number;
-  preference?: StrategyPreference;
+  preference?: string;
 }
 
 export interface StockPosition {
@@ -412,6 +431,7 @@ export interface StockPosition {
   quantity?: number | null;
   stop_loss_pct?: number | null;
   take_profit_pct?: number | null;
+  stop_loss_price?: number | null;
   updated_at: string;
 }
 
@@ -441,6 +461,11 @@ export interface LiveSignal {
   badge_text: string;
   strength_context?: StrengthContext | null;
   factors?: FactorScore[];
+  stage?: StockStage;
+  intraday_tag?: string | null;
+  pullback_days?: number;
+  pullback_depth_pct?: number;
+  n_stop_price?: number | null;
   updated_at: number;
 }
 

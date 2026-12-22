@@ -24,14 +24,14 @@ export interface TickerSortAvailability {
   volume: boolean;
 }
 
-export const TICKER_SORT_LABELS: Record<TickerSortMode, { menu: string; short: string }> = {
-  default: { menu: '默认顺序', short: '' },
-  change_desc: { menu: '涨幅从高到低', short: '涨↓' },
-  change_asc: { menu: '跌幅从高到低', short: '跌↓' },
-  volume_desc: { menu: '放量优先', short: '放量' },
-  volume_asc: { menu: '缩量优先', short: '缩量' },
-  ma_desc: { menu: '均线从高到低', short: 'MA↓' },
-  ma_asc: { menu: '均线从低到高', short: 'MA↑' },
+export const TICKER_SORT_LABELS: Record<TickerSortMode, { menu: string; short: string; compact: string }> = {
+  default: { menu: '默认顺序', short: '', compact: '' },
+  change_desc: { menu: '涨幅从高到低', short: '涨↓', compact: '涨↓' },
+  change_asc: { menu: '跌幅从高到低', short: '跌↓', compact: '跌↓' },
+  volume_desc: { menu: '放量优先', short: '放量', compact: '量↓' },
+  volume_asc: { menu: '缩量优先', short: '缩量', compact: '量↑' },
+  ma_desc: { menu: '均线从高到低', short: 'MA↓', compact: 'MA↓' },
+  ma_asc: { menu: '均线从低到高', short: 'MA↑', compact: 'MA↑' },
 };
 
 /** 非法或缺失值回退为 `default`。旧值 `ma` 按「均线从高到低」读。 */

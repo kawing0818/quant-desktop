@@ -38,6 +38,7 @@ pub const SYNCABLE_SETTING_KEYS: &[&str] = &[
     keys::TICKER_SIGNAL_MODE,
     keys::TICKER_SIGNAL_ALERT_MODE,
     keys::TICKER_SORT_MODE,
+    keys::TICKER_GROUP_MODE,
     keys::WATCHLIST_COLUMNS,
     keys::WATCHLIST_DEFAULT_SORT,
     keys::COLOR_SCHEME,
@@ -46,7 +47,6 @@ pub const SYNCABLE_SETTING_KEYS: &[&str] = &[
     keys::CHART_COMPARE_MARKET_MODE,
     keys::CHART_OVERLAY_MARKET,
     keys::TICKER_STRENGTH_RADAR,
-    keys::STRATEGY_PREFERENCE,
 ];
 
 /// Normalize and validate a sync server base URL (must be `http://` or `https://`).
@@ -146,7 +146,7 @@ pub fn export_sync_payload(db: &Database) -> Result<SyncPayload, String> {
 
         let positions: Vec<StockPosition> = {
             let mut stmt = conn.prepare(
-                "SELECT code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, updated_at
+                "SELECT code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, stop_loss_price, updated_at
                  FROM positions ORDER BY market ASC, code ASC",
             )?;
             let rows = stmt.query_map([], |row| {
@@ -157,7 +157,8 @@ pub fn export_sync_payload(db: &Database) -> Result<SyncPayload, String> {
                     quantity: row.get(3)?,
                     stop_loss_pct: row.get(4)?,
                     take_profit_pct: row.get(5)?,
-                    updated_at: row.get(6)?,
+                    stop_loss_price: row.get(6)?,
+                    updated_at: row.get(7)?,
                 })
             })?;
             let mut out = Vec::new();
@@ -313,8 +314,8 @@ pub fn apply_sync_payload(
                 };
                 tx.execute(
                     "INSERT OR REPLACE INTO positions
-                     (code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                     (code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, stop_loss_price, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     params![
                         code,
                         market,
@@ -322,6 +323,7 @@ pub fn apply_sync_payload(
                         pos.quantity,
                         pos.stop_loss_pct,
                         pos.take_profit_pct,
+                        pos.stop_loss_price,
                         updated,
                     ],
                 )?;
@@ -750,6 +752,7 @@ mod tests {
                 quantity: Some(200.0),
                 stop_loss_pct: Some(5.0),
                 take_profit_pct: Some(12.0),
+                stop_loss_price: Some(1410.0),
                 updated_at: "2026-12-14T15:00:00".to_string(),
             })
             .unwrap();

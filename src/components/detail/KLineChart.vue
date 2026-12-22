@@ -16,6 +16,7 @@ const props = defineProps<{
   liveSignal?: LiveSignal | null;
   positionCost?: number | null;
   showSignals?: boolean;
+  dailyCount?: number;
 }>();
 
 const emit = defineEmits<{
@@ -37,6 +38,7 @@ const { loading, error, hoveredDay, selectDailyBar, scrollToDate, scrollToLatest
   liveSignal: computed(() => props.liveSignal ?? null),
   positionCost: computed(() => props.positionCost ?? null),
   showSignals: computed(() => Boolean(props.showSignals)),
+  dailyCount: computed(() => props.dailyCount),
   onSelectDailyBar: (sel) => {
     if (props.period === 'daily') {
       emit('selectDay', sel);
@@ -48,18 +50,38 @@ watch(hoveredDay, (day) => {
   emit('hoverDay', props.period === 'daily' ? day : null);
 }, { immediate: true });
 
-defineExpose({ selectDailyBar, scrollToDate, scrollToLatest });
+let readyPromise: Promise<void> = Promise.resolve();
 
-onMounted(async () => {
-  await nextTick();
-  await initChart(props.period);
-  await loadData(props.period);
+function scheduleInitAndLoad() {
+  readyPromise = (async () => {
+    await nextTick();
+    initChart(props.period);
+    await loadData(props.period);
+  })();
+}
+
+async function selectDailyBarReady(date?: string): Promise<boolean> {
+  await readyPromise;
+  return selectDailyBar(date);
+}
+
+async function scrollToDateReady(date: string, endDate?: string): Promise<boolean> {
+  await readyPromise;
+  return scrollToDate(date, endDate);
+}
+
+defineExpose({
+  selectDailyBar: selectDailyBarReady,
+  scrollToDate: scrollToDateReady,
+  scrollToLatest,
 });
 
-watch(() => [props.code, props.market, props.period], async () => {
-  await nextTick();
-  await initChart(props.period);
-  await loadData(props.period);
+onMounted(() => {
+  scheduleInitAndLoad();
+});
+
+watch(() => [props.code, props.market, props.period], () => {
+  scheduleInitAndLoad();
 });
 </script>
 

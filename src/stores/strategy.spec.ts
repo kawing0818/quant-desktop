@@ -55,6 +55,7 @@ describe('useStrategyStore', () => {
             quantity: 100,
             stopLossPct: 5,
             takeProfitPct: 12,
+            stopLossPrice: 1420,
           });
           return {
             code: 'sh600519',
@@ -63,6 +64,7 @@ describe('useStrategyStore', () => {
             quantity: 100,
             stop_loss_pct: 5,
             take_profit_pct: 12,
+            stop_loss_price: 1420,
             updated_at: '2026-12-14T10:00:00',
           };
         case 'delete_position':
@@ -134,8 +136,8 @@ describe('useStrategyStore', () => {
             market: 'CN',
             name: '宁德时代',
             kind: 'watch_buy',
-            strategy: 'volume_breakout',
-            strategy_name: '放量突破',
+            strategy: 'trend_pullback',
+            strategy_name: '趋势分时回调',
             confidence: 'medium',
             win_rate: 64,
             oos_win_rate: 58,
@@ -143,8 +145,8 @@ describe('useStrategyStore', () => {
             current_price: 268,
             market_regime: 'bullish',
             has_position: false,
-            reason: '逼近20日突破位',
-            badge_text: '临买',
+            reason: '回踩支撑均线分时稳住2次，可轻仓试错',
+            badge_text: '试·稳2次',
             updated_at: 1700000001,
           },
           previous_kind: 'neutral',
@@ -201,8 +203,10 @@ describe('useStrategyStore', () => {
       quantity: 100,
       stopLossPct: 5,
       takeProfitPct: 12,
+      stopLossPrice: 1420,
     });
     expect(store.getPosition('sh600519', 'CN')?.cost_price).toBe(1480.5);
+    expect(store.getPosition('sh600519', 'CN')?.stop_loss_price).toBe(1420);
 
     await store.removePosition('sh600519', 'CN');
     expect(store.getPosition('sh600519', 'CN')).toBeUndefined();

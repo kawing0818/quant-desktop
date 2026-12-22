@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { NSelect, useMessage } from 'naive-ui';
-import { ArrowLeft, BookOpen, ChevronDown, ChevronUp, RefreshCw, ShieldAlert, TrendingUp, Wallet } from '@lucide/vue';
-import type { DailyBarSelection, MainOverlayType, PeriodType, StrategyId, StrategyPreference, StrategyTradeRecord, SubIndicatorType } from '@/types';
+import { ArrowLeft, BookOpen, ChevronDown, ChevronUp, RefreshCw, TrendingUp, Wallet } from '@lucide/vue';
+import type { DailyBarSelection, MainOverlayType, PeriodType, StrategyTradeRecord, SubIndicatorType } from '@/types';
 import { useStrategyStore } from '@/stores/strategy';
 import { useQuoteStore } from '@/stores/quote';
 import { useWatchlistStore } from '@/stores/watchlist';
@@ -13,18 +13,19 @@ import { cnCategory, formatCode, formatPrice, getQuotePrecision } from '@/utils/
 import {
   STRATEGY_BENCHMARKS,
   STRATEGY_FILTER_OPTIONS,
-  STRATEGY_PREFERENCE_OPTIONS,
   compareStrategyTableRows,
-  confidenceLabel,
   defaultStrategyTableSortDir,
   exitReasonLabel,
   filterStrategyRows,
+  formatMarketThermometer,
   formatProfitFactor,
+  formatPullbackShort,
   formatSignedPct,
   isActionableSignal,
-  pctToneClass,
   regimeLabel,
+  resolveRowStage,
   signalTone,
+  stageLabel,
   type StrategyFilterMode,
   type StrategyTableSortDir,
   type StrategyTableSortInput,
@@ -33,7 +34,6 @@ import {
 import MarketTag from '@/components/watchlist/MarketTag.vue';
 import PositionDialog, { type PositionDialogTarget } from '@/components/watchlist/PositionDialog.vue';
 import StrategyGuideDialog from './StrategyGuideDialog.vue';
-import StrategyComparisonTable from './StrategyComparisonTable.vue';
 import DetailChartPane from '@/components/detail/DetailChartPane.vue';
 import HistoricalMinuteDialog from '@/components/detail/HistoricalMinuteDialog.vue';
 
@@ -58,7 +58,7 @@ interface SortHeader {
   parts: { key: StrategyTableSortKey; label: string }[];
 }
 
-/** 表头即排序入口。最新价和涨跌共用一列，但各自都能点。 */
+/** 今日待办分队看板表头：清晰呈现分时信号、阶段趋势、支撑均线/N字止损与2.5年参考。 */
 const TABLE_HEADERS: SortHeader[] = [
   { align: 'left', parts: [{ key: 'name', label: '标的' }] },
   {
@@ -68,15 +68,23 @@ const TABLE_HEADERS: SortHeader[] = [
       { key: 'change_pct', label: '涨跌' },
     ],
   },
-  { align: 'left', parts: [{ key: 'signal', label: '实时信号' }] },
-  { align: 'left', parts: [{ key: 'strategy', label: '适配策略' }] },
-  { align: 'left', parts: [{ key: 'confidence', label: '置信度' }] },
-  { align: 'right', parts: [{ key: 'win_rate', label: '2.5年胜率' }] },
-  { align: 'right', parts: [{ key: 'oos_win_rate', label: '样本外胜率' }] },
-  { align: 'right', parts: [{ key: 'profit_factor', label: '盈亏比' }] },
-  { align: 'right', parts: [{ key: 'expectancy', label: '期望收益' }] },
-  { align: 'right', parts: [{ key: 'max_drawdown', label: '最大回撤' }] },
-  { align: 'right', parts: [{ key: 'trade_count', label: '交易数' }] },
+  { align: 'left', parts: [{ key: 'signal', label: '分时信号' }] },
+  {
+    align: 'left',
+    parts: [
+      { key: 'stage', label: '阶段与趋势' },
+      { key: 'pullback_depth', label: '回调幅度' },
+    ],
+  },
+  { align: 'right', parts: [{ key: 'n_stop', label: '支撑均线 / N字止损' }] },
+  {
+    align: 'right',
+    parts: [
+      { key: 'profit_factor', label: '盈亏比' },
+      { key: 'win_rate', label: '胜率' },
+      { key: 'trade_count', label: '笔数' },
+    ],
+  },
   { align: 'right', parts: [{ key: 'position_pnl', label: '持仓盈亏' }] },
 ];
 
@@ -84,13 +92,12 @@ const groupFilterId = ref<number>(0);
 const sortKey = ref<StrategyTableSortKey>('signal');
 const sortDir = ref<StrategyTableSortDir>('desc');
 const selectedKey = ref<string>('');
-const selectedStrategyId = ref<StrategyId | null>(null);
 const detailOpen = ref(true);
 const showPositionDialog = ref(false);
 const showGuideDialog = ref(false);
 const positionTarget = ref<PositionDialogTarget | null>(null);
 
-// 下半区右侧宽屏图表状态：默认展示日 K + 买卖点标注，一键切分时 / 周月 / 分钟 K
+// 下半区右侧宽屏图表状态：默认日 K + 买卖点标注
 const activePeriod = ref<PeriodType>('daily');
 const activeMainOverlay = ref<MainOverlayType>('MA');
 const activeSubIndicator = ref<SubIndicatorType>('VOL');
@@ -117,8 +124,9 @@ onMounted(async () => {
     detailOpen.value = true;
     void strategyStore.fetchStockDetail(props.initialTarget.code, props.initialTarget.market);
   } else if (stats.value.actionable > 0) {
-    // 非定向跳转且存在买卖点信号时，默认切到「买卖信号」视图直达机会
     filterMode.value = 'actionable';
+  } else if (stats.value.pullbackReady > 0) {
+    filterMode.value = 'pullback_ready';
   }
 });
 
@@ -133,9 +141,13 @@ watch(
   },
 );
 
-const benchmarkList = computed(() => {
+const zz1000Thermometer = computed(() =>
+  formatMarketThermometer(strategyStore.overview?.benchmark_regimes?.['sh000852']),
+);
+
+const secondaryBenchmarks = computed(() => {
   const map = strategyStore.overview?.benchmark_regimes ?? {};
-  return STRATEGY_BENCHMARKS.map((bm) => ({
+  return STRATEGY_BENCHMARKS.filter((bm) => bm.code !== 'sh000852').map((bm) => ({
     code: bm.code,
     name: bm.label,
     regime: map[bm.code] ?? 'neutral',
@@ -178,12 +190,25 @@ const allRows = computed(() => {
     const signal = strategyStore.getSignal(profile.code, profile.market) ?? null;
     const position = strategyStore.getPosition(profile.code, profile.market) ?? null;
     const quote = quoteStore.getQuote(profile.code, profile.market) ?? null;
+    const stage = resolveRowStage(profile, signal);
+    const ts = profile.trend_summary ?? null;
+    const pullbackDays = signal?.pullback_days ?? ts?.pullback_days ?? 0;
+    const pullbackDepthPct = signal?.pullback_depth_pct ?? ts?.pullback_depth_pct ?? 0;
+    const nStopPrice = position?.stop_loss_price ?? signal?.stop_loss_price ?? signal?.n_stop_price ?? ts?.n_stop_price ?? null;
+    const supportMaPeriod = ts?.support_ma_period ?? null;
+    const supportMaPrice = ts?.support_ma_price ?? null;
     return {
       key,
       profile,
       signal,
       position,
       quote,
+      stage,
+      pullbackDays,
+      pullbackDepthPct,
+      nStopPrice,
+      supportMaPeriod,
+      supportMaPrice,
       name: displayName(profile.code, profile.market, profile.name),
     };
   });
@@ -198,37 +223,32 @@ const rows = computed(() => {
 });
 
 const stats = computed(() => {
-  let high = 0;
-  let medium = 0;
-  let buy = 0;
-  let watchBuy = 0;
-  let sell = 0;
-  let stopLoss = 0;
   let actionable = 0;
+  let pullbackReady = 0;
+  let waitBWave = 0;
+  let waitPullback = 0;
+  let trendBroken = 0;
   let positions = 0;
 
   for (const r of rows.value) {
-    if (r.profile.confidence === 'high') high += 1;
-    else if (r.profile.confidence === 'medium') medium += 1;
+    if (r.signal && isActionableSignal(r.signal.kind)) actionable += 1;
     if (r.position) positions += 1;
-    const kind = r.signal?.kind;
-    if (kind === 'buy') buy += 1;
-    else if (kind === 'watch_buy') watchBuy += 1;
-    else if (kind === 'sell') sell += 1;
-    else if (kind === 'stop_loss') stopLoss += 1;
-    if (kind && isActionableSignal(kind)) actionable += 1;
+    switch (r.stage) {
+      case 'pullback_ready': pullbackReady += 1; break;
+      case 'wait_b_wave': waitBWave += 1; break;
+      case 'wait_pullback': waitPullback += 1; break;
+      default: trendBroken += 1; break;
+    }
   }
 
   return {
     analyzed: strategyStore.overview?.eligible_count ?? rows.value.length,
     skippedNonA: strategyStore.overview?.skipped_non_a_count ?? 0,
-    high,
-    medium,
-    buy,
-    watchBuy,
-    sell,
-    stopLoss,
     actionable,
+    pullbackReady,
+    waitBWave,
+    waitPullback,
+    trendBroken,
     positions,
   };
 });
@@ -245,8 +265,10 @@ const filteredRows = computed(() => {
 function filterCount(mode: StrategyFilterMode): number {
   switch (mode) {
     case 'actionable': return stats.value.actionable;
-    case 'buy': return stats.value.buy + stats.value.watchBuy;
-    case 'high': return stats.value.high;
+    case 'pullback_ready': return stats.value.pullbackReady;
+    case 'wait_b_wave': return stats.value.waitBWave;
+    case 'wait_pullback': return stats.value.waitPullback;
+    case 'trend_broken': return stats.value.trendBroken;
     case 'position': return stats.value.positions;
     default: return rows.value.length;
   }
@@ -263,15 +285,12 @@ function toSortInput(
     changePct: row.quote?.change_pct ?? null,
     signalKind: row.signal?.kind ?? null,
     recentAlert: recent.has(row.key),
-    strategyName: row.profile.best_strategy_name,
-    confidence: row.profile.confidence,
+    stage: row.stage,
+    pullbackDepthPct: row.pullbackDepthPct,
+    nStopPrice: row.nStopPrice,
+    profitFactor: row.profile.profit_factor,
     winRate: row.profile.win_rate,
     tradeCount: row.profile.trade_count,
-    oosWinRate: row.profile.oos_win_rate,
-    oosTradeCount: row.profile.oos_trade_count,
-    profitFactor: row.profile.profit_factor,
-    expectancyPct: row.profile.expectancy_pct,
-    maxDrawdownPct: row.profile.max_drawdown_pct,
     positionPnlPct: pnl,
   };
 }
@@ -317,23 +336,10 @@ const selectedRow = computed(() => {
   return allRows.value.find((r) => r.key === selectedKey.value) ?? null;
 });
 
-/** 当前在下方查看的策略（默认首选策略，点击「4 套策略对比」任意行可切换查看非首选策略的历史模拟与日 K 标注）。 */
 const activeStrategyEval = computed(() => {
   const profile = selectedRow.value?.profile;
   if (!profile) return null;
-  const targetId = selectedStrategyId.value ?? profile.best_strategy;
-  return (
-    profile.all_strategies.find((s) => s.strategy === targetId)
-    ?? profile.all_strategies.find((s) => s.strategy === profile.best_strategy)
-    ?? profile.all_strategies[0]
-    ?? null
-  );
-});
-
-const isViewingBestStrategy = computed(() => {
-  const profile = selectedRow.value?.profile;
-  if (!profile || !activeStrategyEval.value) return true;
-  return activeStrategyEval.value.strategy === profile.best_strategy;
+  return profile.all_strategies[0] ?? null;
 });
 
 const selectedTradesDesc = computed(() => {
@@ -342,39 +348,42 @@ const selectedTradesDesc = computed(() => {
 });
 
 watch(selectedKey, () => {
-  selectedStrategyId.value = null;
   historicalSelection.value = null;
   focusedTradeDate.value = null;
 });
-
-function selectStrategyToInspect(id: StrategyId) {
-  selectedStrategyId.value = id;
-  focusedTradeDate.value = null;
-}
 
 function selectStockRow(key: string) {
   selectedKey.value = key;
   detailOpen.value = true;
 }
 
-async function runAfterDailyReady(entryDate: string, action: () => void) {
+async function runAfterDailyReady(
+  entryDate: string,
+  action: () => Promise<boolean> | undefined,
+) {
+  const targetKey = selectedKey.value;
   focusedTradeDate.value = entryDate;
   if (activePeriod.value !== 'daily') {
     activePeriod.value = 'daily';
     await nextTick();
-    setTimeout(action, 280);
-  } else {
-    action();
+  }
+  const ok = (await action()) ?? false;
+  if (!ok && focusedTradeDate.value === entryDate && selectedKey.value === targetKey) {
+    message.info('当前数据源历史日 K 暂未覆盖该交易日');
   }
 }
 
-function focusTradeOnChart(t: StrategyTradeRecord) {
+async function focusTradeOnChart(t: StrategyTradeRecord) {
   showSignalMarkers.value = true;
-  void runAfterDailyReady(t.entry_date, () => chartPaneRef.value?.scrollToDate(t.entry_date, t.exit_date));
+  await runAfterDailyReady(t.entry_date, () =>
+    chartPaneRef.value?.scrollToDate(t.entry_date, t.exit_date),
+  );
 }
 
-function openTradeEntryMinute(t: StrategyTradeRecord) {
-  void runAfterDailyReady(t.entry_date, () => chartPaneRef.value?.selectDailyBar(t.entry_date));
+async function openTradeEntryMinute(t: StrategyTradeRecord) {
+  await runAfterDailyReady(t.entry_date, () =>
+    chartPaneRef.value?.selectDailyBar(t.entry_date),
+  );
 }
 
 function resetChartToLatest() {
@@ -385,15 +394,10 @@ function resetChartToLatest() {
 async function handleRefreshAll() {
   try {
     await strategyStore.refreshAnalysis();
-    message.success('已触发 2.5 年前复权日 K 同步与 Walk-Forward 重算');
+    message.success('已触发 2.5 年前复权日 K 同步与趋势分时回调重算');
   } catch (e) {
     message.error(`刷新失败: ${String(e).slice(0, 80)}`);
   }
-}
-
-async function handleSelectPreference(pref: StrategyPreference) {
-  if (settingsStore.strategyPreference === pref) return;
-  await settingsStore.setStrategyPreference(pref);
 }
 
 async function handleRefreshSingle() {
@@ -401,7 +405,7 @@ async function handleRefreshSingle() {
   if (!row) return;
   try {
     await strategyStore.refreshAnalysis(row.profile.code, row.profile.market);
-    message.success(`已刷新 ${row.name} 策略回测`);
+    message.success(`已刷新 ${row.name} 策略分析`);
   } catch (e) {
     message.error(`刷新失败: ${String(e).slice(0, 80)}`);
   }
@@ -417,6 +421,11 @@ function regimeClass(r: string): string {
   if (r === 'bearish') return 'regime-bear';
   return 'regime-neutral';
 }
+
+function fmtPrice(code: string, value: number | null | undefined, refPrice?: number | null): string {
+  if (value == null || !Number.isFinite(value) || value <= 0) return '--';
+  return formatPrice(value, '--', getQuotePrecision(code, refPrice ?? value));
+}
 </script>
 
 <template>
@@ -429,8 +438,8 @@ function regimeClass(r: string): string {
           返回看盘
         </button>
         <div class="sp-title-group">
-          <h1 class="sp-title">波段策略工作台</h1>
-          <span class="sp-subtitle">2.5 年跨周期前复权日 K · A 股 + ETF · 贝叶斯收缩胜率 · 强弱与行业共振融合</span>
+          <h1 class="sp-title">趋势分时回调工作台</h1>
+          <span class="sp-subtitle">日周双多头 · 时间×幅度分期 · 1分钟分时微观雷达 · N字止损 · 动态1h破均线退出</span>
         </div>
       </div>
 
@@ -441,7 +450,7 @@ function regimeClass(r: string): string {
         <button
           type="button"
           class="sp-guide-btn"
-          title="查看 4 套波段策略入场/止损/止盈规则、样本外置信度与盘中风控逻辑"
+          title="查看趋势分时回调入场、等B浪、N字止损、MA5/MA10退出与反T规则"
           @click="showGuideDialog = true"
         >
           <BookOpen :size="13" aria-hidden="true" />
@@ -459,43 +468,50 @@ function regimeClass(r: string): string {
       </div>
     </header>
 
-    <!-- 紧凑单行统计 + 大盘基准状态条（释放纵向高度给排行表与宽屏图表） -->
+    <!-- 中证1000 温度计 + 阶段计数摘要条 -->
     <section class="sp-summary-bar tabular-nums">
-      <div class="summary-metrics">
+      <div class="summary-left">
+        <span class="thermo-pill" :class="`thermo-${zz1000Thermometer.tone}`">
+          <span class="thermo-dot" aria-hidden="true" />
+          <strong>中证1000</strong>
+          <span>{{ zz1000Thermometer.compact }}</span>
+        </span>
+
+        <span class="metric-div" aria-hidden="true" />
+
         <span class="metric-item" :title="`已自动排除 ${stats.skippedNonA} 只指数/LOF/非CN标的`">
           <span class="metric-label">已分析</span>
           <strong>{{ stats.analyzed }}</strong>
-          <span class="metric-sub">A股+ETF (排除 {{ stats.skippedNonA }} 不适用)</span>
         </span>
-        <span class="metric-div" aria-hidden="true" />
-        <span class="metric-item" title="基于 2.5 年 65%/35% Walk-Forward 样本外验证与经验贝叶斯胜率收缩">
-          <span class="metric-label">模型</span>
-          <strong>{{ stats.high }}</strong> 高置信 / <strong>{{ stats.medium }}</strong> 中置信
-        </span>
-        <span class="metric-div" aria-hidden="true" />
         <span class="metric-item">
-          <span class="metric-label">买点</span>
-          <strong class="up">{{ stats.buy }}</strong> 推荐 · <strong class="warn">{{ stats.watchBuy }}</strong> 临近
+          <span class="metric-label">有信号</span>
+          <strong class="up">{{ stats.actionable }}</strong>
         </span>
-        <span class="metric-div" aria-hidden="true" />
         <span class="metric-item">
-          <span class="metric-label">卖/持仓</span>
-          <strong class="down">{{ stats.sell + stats.stopLoss }}</strong> 卖/止损 · <strong>{{ stats.positions }}</strong> 持仓
+          <span class="metric-label">今日盯买</span>
+          <strong class="accent">{{ stats.pullbackReady }}</strong>
+        </span>
+        <span class="metric-item">
+          <span class="metric-label">等B浪</span>
+          <strong class="warn">{{ stats.waitBWave }}</strong>
+        </span>
+        <span class="metric-item">
+          <span class="metric-label">持仓</span>
+          <strong>{{ stats.positions }}</strong>
         </span>
       </div>
 
       <div class="summary-regimes">
-        <span class="metric-label">大盘</span>
-        <span v-for="b in benchmarkList" :key="b.code" class="regime-chip">
+        <span v-for="b in secondaryBenchmarks" :key="b.code" class="regime-chip">
           <span class="regime-name">{{ b.name }}</span>
           <span class="regime-pill" :class="regimeClass(b.regime)">{{ regimeLabel(b.regime) }}</span>
         </span>
       </div>
     </section>
 
-    <!-- 筛选条；排序在表头上 -->
+    <!-- 今日待办分队筛选条 -->
     <div class="sp-toolbar">
-      <div class="sp-filters" role="tablist" aria-label="策略标的筛选">
+      <div class="sp-filters" role="tablist" aria-label="阶段分队筛选">
         <NSelect
           v-if="watchlistStore.groups.length > 1"
           v-model:value="groupFilterId"
@@ -517,27 +533,11 @@ function regimeClass(r: string): string {
       </div>
 
       <div class="sp-toolbar-right">
-        <div class="pref-segmented" role="radiogroup" aria-label="策略风格偏好">
-          <span class="pref-label">偏好：</span>
-          <button
-            v-for="opt in STRATEGY_PREFERENCE_OPTIONS"
-            :key="opt.value"
-            type="button"
-            role="radio"
-            class="pref-btn"
-            :class="{ active: settingsStore.strategyPreference === opt.value }"
-            :aria-checked="settingsStore.strategyPreference === opt.value"
-            @click="handleSelectPreference(opt.value)"
-          >
-            {{ opt.label }}
-          </button>
-        </div>
-
         <button
           v-if="selectedRow"
           type="button"
           class="drawer-toggle-btn"
-          :title="detailOpen ? '收起下方详情，全屏查看排行表' : '展开下方单股图表与回测明细'"
+          :title="detailOpen ? '收起下方详情，全屏查看看板' : '展开下方单股图表与规则明细'"
           @click="detailOpen = !detailOpen"
         >
           <ChevronDown v-if="detailOpen" :size="13" aria-hidden="true" />
@@ -547,12 +547,12 @@ function regimeClass(r: string): string {
       </div>
     </div>
 
-    <!-- 上半区：100% 全宽自选策略排行表（所有列完整展示，绝不裁切） -->
+    <!-- 上半区：全宽今日待办分队看板表 -->
     <section class="sp-table-pane">
       <div v-if="rows.length === 0" class="sp-empty">
         <TrendingUp :size="28" class="empty-icon" aria-hidden="true" />
         <p class="empty-title">
-          {{ strategyStore.analyzing ? '正在同步近 2.5 年前复权日 K 并运行 Walk-Forward 回测…' : '暂无符合条件的 A 股 / ETF 自选分析结果' }}
+          {{ strategyStore.analyzing ? '正在同步近 2.5 年前复权日 K 并评估双多头与回调阶段…' : '暂无符合条件的 A 股 / ETF 自选分析结果' }}
         </p>
         <p class="empty-desc">
           覆盖 CN A 股个股（主板 / 创业板 / 科创板 / 北交所）与场内 ETF，指数、LOF 与 B 股已自动排除。
@@ -560,7 +560,7 @@ function regimeClass(r: string): string {
       </div>
 
       <div v-else-if="filteredRows.length === 0" class="sp-empty">
-        <p class="empty-title">当前筛选条件下暂无标的</p>
+        <p class="empty-title">当前分队下暂无标的</p>
         <button type="button" class="filter-reset" @click="filterMode = 'all'; groupFilterId = 0">查看全部标的</button>
       </div>
 
@@ -612,67 +612,70 @@ function regimeClass(r: string): string {
               </div>
             </td>
             <td class="num">
-              <span
-                v-if="r.quote"
-                :class="r.quote.change_pct >= 0 ? 'up' : 'down'"
-              >
-                {{ formatPrice(r.quote.price, '--', getQuotePrecision(r.profile.code, r.quote.price)) }}
+              <span v-if="r.quote" :class="r.quote.change_pct >= 0 ? 'up' : 'down'">
+                {{ fmtPrice(r.profile.code, r.quote.price, r.quote.price) }}
                 <span class="quote-pct">{{ formatSignedPct(r.quote.change_pct, 2) }}</span>
               </span>
               <span v-else class="muted">--</span>
             </td>
             <td>
-              <span v-if="r.signal" class="sig-badge-wrap">
-                <span
-                  v-if="recentAlertKeys.has(r.key)"
-                  class="sig-new-tag"
-                  :class="`sig-${signalTone(r.signal.kind)}`"
-                >新</span>
-                <span
-                  class="sig-badge"
-                  :class="`sig-${signalTone(r.signal.kind)}`"
-                >
-                  {{ r.signal.badge_text }}
+              <div class="sig-cell">
+                <span v-if="r.signal" class="sig-badge-wrap">
+                  <span
+                    v-if="recentAlertKeys.has(r.key)"
+                    class="sig-new-tag"
+                    :class="`sig-${signalTone(r.signal.kind)}`"
+                  >新</span>
+                  <span class="sig-badge" :class="`sig-${signalTone(r.signal.kind)}`">
+                    {{ r.signal.badge_text }}
+                  </span>
                 </span>
-              </span>
-              <span v-else class="muted">--</span>
+                <span v-else class="muted">--</span>
+                <span v-if="r.signal?.intraday_tag" class="intraday-hint">{{ r.signal.intraday_tag }}</span>
+              </div>
             </td>
-            <td class="strategy-col">{{ r.profile.best_strategy_name }}</td>
             <td>
-              <span class="conf-pill" :class="`conf-${r.profile.confidence}`">
-                {{ confidenceLabel(r.profile.confidence) }}
-              </span>
-            </td>
-            <td
-              class="num"
-              :class="r.profile.win_rate >= 60 ? 'up' : ''"
-              :title="
-                r.profile.trade_count > 0
-                  ? `原始胜率 ${r.profile.win_rate.toFixed(1)}%${r.profile.shrunk_win_rate ? ` · 收缩胜率 ${r.profile.shrunk_win_rate.toFixed(1)}%` : ''}${r.profile.eval_days ? ` · 评估 ${r.profile.eval_days} 日` : ''}`
-                  : undefined
-              "
-            >
-              {{ r.profile.trade_count > 0 ? `${r.profile.win_rate.toFixed(1)}%` : '--' }}
-            </td>
-            <td class="num" :class="r.profile.oos_trade_count > 0 && r.profile.oos_win_rate >= 50 ? 'up' : 'muted'">
-              {{ r.profile.oos_trade_count > 0 ? `${r.profile.oos_win_rate.toFixed(1)}%` : '--' }}
+              <div class="stage-cell">
+                <span class="stage-pill" :class="`stage-${r.stage}`">{{ stageLabel(r.stage) }}</span>
+                <span class="dw-dots" :title="`日K${r.profile.trend_summary?.daily_bullish ? '多头' : '未共振'} · 周K${r.profile.trend_summary?.weekly_bullish ? '多头' : '未共振'}`">
+                  <span class="dw-tag" :class="r.profile.trend_summary?.daily_bullish ? 'is-ok' : ''">日</span>
+                  <span class="dw-tag" :class="r.profile.trend_summary?.weekly_bullish ? 'is-ok' : ''">周</span>
+                </span>
+                <span v-if="formatPullbackShort(r.pullbackDays, r.pullbackDepthPct)" class="pb-text">
+                  {{ formatPullbackShort(r.pullbackDays, r.pullbackDepthPct) }}
+                </span>
+              </div>
             </td>
             <td class="num">
-              {{ r.profile.trade_count > 0 ? formatProfitFactor(r.profile.profit_factor) : '--' }}
+              <div class="levels-cell">
+                <span v-if="r.supportMaPeriod && r.supportMaPrice" class="lvl-ma">
+                  MA{{ r.supportMaPeriod }} {{ fmtPrice(r.profile.code, r.supportMaPrice, r.quote?.price) }}
+                </span>
+                <span v-else class="muted">--</span>
+                <span v-if="r.nStopPrice" class="lvl-stop" :class="{ 'is-custom': Boolean(r.position?.stop_loss_price) }">
+                  止 {{ fmtPrice(r.profile.code, r.nStopPrice, r.quote?.price) }}
+                </span>
+              </div>
             </td>
-            <td class="num" :class="r.profile.trade_count > 0 ? pctToneClass(r.profile.expectancy_pct) : ''">
-              {{ r.profile.trade_count > 0 ? formatSignedPct(r.profile.expectancy_pct, 2) : '--' }}
+            <td class="num">
+              <template v-if="r.profile.trade_count > 0">
+                <span class="ref-cell">
+                  <strong>{{ formatProfitFactor(r.profile.profit_factor) }}</strong>
+                  <span class="ref-sep">·</span>
+                  <span :class="r.profile.win_rate >= 55 ? 'up' : ''">{{ r.profile.win_rate.toFixed(0) }}%</span>
+                  <span class="ref-sep">·</span>
+                  <span class="muted">{{ r.profile.trade_count }}笔</span>
+                </span>
+              </template>
+              <span v-else class="muted">暂无样本</span>
             </td>
-            <td class="num down">
-              {{ r.profile.max_drawdown_pct > 0 ? `-${r.profile.max_drawdown_pct.toFixed(1)}%` : '0.0%' }}
-            </td>
-            <td class="num">{{ r.profile.trade_count }}</td>
             <td class="num">
               <template v-if="r.position && r.signal?.position_pnl_pct != null">
                 <span :class="r.signal.position_pnl_pct >= 0 ? 'up' : 'down'">
                   {{ formatSignedPct(r.signal.position_pnl_pct, 1) }}
                 </span>
               </template>
+              <span v-else-if="r.position" class="muted">已持仓</span>
               <span v-else class="muted">--</span>
             </td>
           </tr>
@@ -680,7 +683,7 @@ function regimeClass(r: string): string {
       </table>
     </section>
 
-    <!-- 下半区：全宽单股透视面板（左：信号与策略/逐笔明细 | 右：宽屏日 K / 分时大图表） -->
+    <!-- 下半区：全宽单股透视面板（左：信号与规则拆解 + 历史逐笔 | 右：宽屏日 K / 分时大图表） -->
     <section v-if="selectedRow && detailOpen" class="sp-detail-drawer">
       <div class="drawer-header">
         <div class="drawer-stock-head tabular-nums">
@@ -692,16 +695,13 @@ function regimeClass(r: string): string {
             class="detail-price"
             :class="selectedRow.quote.change_pct >= 0 ? 'up' : 'down'"
           >
-            {{ formatPrice(selectedRow.quote.price, '--', getQuotePrecision(selectedRow.profile.code, selectedRow.quote.price)) }}
+            {{ fmtPrice(selectedRow.profile.code, selectedRow.quote.price, selectedRow.quote.price) }}
             ({{ formatSignedPct(selectedRow.quote.change_pct, 2) }})
           </span>
+          <span class="stage-pill" :class="`stage-${selectedRow.stage}`">{{ stageLabel(selectedRow.stage) }}</span>
           <template v-if="selectedRow.signal">
             <span class="sig-badge" :class="`sig-${signalTone(selectedRow.signal.kind)}`">
               {{ selectedRow.signal.badge_text }}
-            </span>
-            <span class="head-meta">
-              {{ selectedRow.signal.strategy_name }} · {{ confidenceLabel(selectedRow.signal.confidence) }}
-              · 大盘{{ regimeLabel(selectedRow.signal.market_regime) }}
             </span>
             <span v-if="selectedRow.signal.volume_ratio != null" class="live-chip">
               量比 {{ selectedRow.signal.volume_ratio.toFixed(2) }}x
@@ -719,7 +719,7 @@ function regimeClass(r: string): string {
             @click="openPositionEditor(selectedRow.profile.code, selectedRow.profile.market, selectedRow.name)"
           >
             <Wallet :size="12" aria-hidden="true" />
-            {{ selectedRow.position ? '编辑持仓' : '设置持仓' }}
+            {{ selectedRow.position ? '编辑持仓 / N止损' : '设置持仓 / N止损' }}
           </button>
           <button type="button" class="mini-btn" @click="handleRefreshSingle">
             <RefreshCw :size="12" aria-hidden="true" />
@@ -738,7 +738,7 @@ function regimeClass(r: string): string {
       </div>
 
       <div class="drawer-body">
-        <!-- 左列：实时信号依据 + 4 套策略对比 + 历史逐笔交易明细 -->
+        <!-- 左列：实时信号依据 + 统一规则拆解 + 历史逐笔交易明细 -->
         <div class="drawer-left">
           <div v-if="selectedRow.signal" class="live-card tabular-nums">
             <div class="live-reason-row">
@@ -756,118 +756,89 @@ function regimeClass(r: string): string {
                 <span v-if="selectedRow.signal.strength_context.metric_text">{{ selectedRow.signal.strength_context.metric_text }}</span>
               </span>
             </div>
-            <p v-if="selectedRow.signal.strength_context?.tag && selectedRow.signal.strength_context.note" class="live-strength-note">
-              {{ selectedRow.signal.strength_context.note }}
-            </p>
-            <div v-if="selectedRow.signal.factors?.length" class="live-factors">
-              <span
-                v-for="f in selectedRow.signal.factors"
-                :key="f.label"
-                class="factor-pill"
-              >
-                {{ f.label }} {{ f.score }}/{{ f.max_score }}
-              </span>
-            </div>
             <div class="live-levels">
-              <span v-if="selectedRow.signal.stop_loss_price != null">
-                参考止损 <strong>{{ selectedRow.signal.stop_loss_price.toFixed(2) }}</strong>
+              <span v-if="selectedRow.nStopPrice != null">
+                N字止损 <strong>{{ fmtPrice(selectedRow.profile.code, selectedRow.nStopPrice, selectedRow.quote?.price) }}</strong>
+                <em v-if="selectedRow.position?.stop_loss_price" class="custom-tag">手动</em>
               </span>
               <span v-if="selectedRow.signal.target_price != null">
-                参考目标 <strong>{{ selectedRow.signal.target_price.toFixed(2) }}</strong>
+                参考目标 <strong>{{ fmtPrice(selectedRow.profile.code, selectedRow.signal.target_price, selectedRow.quote?.price) }}</strong>
               </span>
               <span v-if="selectedRow.position">
-                持仓成本 <strong>{{ selectedRow.position.cost_price.toFixed(2) }}</strong>
+                持仓成本 <strong>{{ fmtPrice(selectedRow.profile.code, selectedRow.position.cost_price, selectedRow.quote?.price) }}</strong>
                 <template v-if="selectedRow.signal.position_pnl_pct != null">
                   （<span :class="selectedRow.signal.position_pnl_pct >= 0 ? 'up' : 'down'">{{ formatSignedPct(selectedRow.signal.position_pnl_pct, 2) }}</span>）
                 </template>
               </span>
             </div>
-            <div
-              v-if="selectedRow.profile.strength_stats?.length"
-              class="strength-stats-strip"
-            >
-              <span class="ss-title">历史5日验证：</span>
-              <span
-                v-for="st in selectedRow.profile.strength_stats"
-                :key="st.tag"
-                class="ss-item"
-              >
-                {{ st.label }} {{ st.win_rate_5d.toFixed(0) }}%({{ st.count }}次)
-              </span>
-            </div>
-            <div v-if="selectedRow.profile.confidence === 'low'" class="low-conf-note">
-              <ShieldAlert :size="12" aria-hidden="true" />
-              <span>样本外验证未达置信度门槛，不主动推送买点，仅保留持仓止损提醒。</span>
-            </div>
           </div>
 
-          <div
-            v-if="selectedRow.profile.trend_summary || activeStrategyEval?.active_open_trade"
-            class="trend-banner tabular-nums"
-          >
-            <template v-if="selectedRow.profile.trend_summary">
-              <span
-                class="trend-pill"
-                :class="selectedRow.profile.trend_summary.weekly_bullish ? 'is-bull' : ''"
-              >
-                {{ selectedRow.profile.trend_summary.weekly_bullish ? '周线多头' : '周线未共振' }}
-              </span>
-              <span v-if="selectedRow.profile.trend_summary.in_uptrend && selectedRow.profile.trend_summary.trend_start_date">
-                趋势段 {{ selectedRow.profile.trend_summary.trend_start_date }} 起（{{ selectedRow.profile.trend_summary.trend_days }}日
-                <strong :class="selectedRow.profile.trend_summary.trend_return_pct >= 0 ? 'up' : 'down'">
-                  {{ formatSignedPct(selectedRow.profile.trend_summary.trend_return_pct, 1) }}
-                </strong>）
-              </span>
-              <span v-else>非连续多头段</span>
-              <span v-if="selectedRow.profile.trend_summary.validated_ma" class="trend-ma">
-                验证均线 <strong>{{ selectedRow.profile.trend_summary.validated_ma }}</strong>（45日线上{{ selectedRow.profile.trend_summary.ma_above_pct }}% · 回踩{{ selectedRow.profile.trend_summary.ma_bounce_count }}次）
-              </span>
-              <span v-if="selectedRow.profile.trend_summary.trend_regime_trade_count > 0">
-                趋势段模拟 {{ selectedRow.profile.trend_summary.trend_regime_trade_count }} 笔
-                <strong :class="selectedRow.profile.trend_summary.trend_regime_return_pct >= 0 ? 'up' : 'down'">
-                  {{ formatSignedPct(selectedRow.profile.trend_summary.trend_regime_return_pct, 1) }}
-                </strong>
-              </span>
-            </template>
-            <span v-if="activeStrategyEval?.active_open_trade" class="open-wave-tag">
-              在途模拟（{{ activeStrategyEval.active_open_trade.entry_date }} 买入 · {{ activeStrategyEval.active_open_trade.holding_days }}日
-              <strong
-                :class="(activeStrategyEval.active_open_trade.unrealized_pnl_pct ?? 0) >= 0 ? 'up' : 'down'"
-              >
+          <!-- 规则拆解卡片（取代原 4 策略对比表） -->
+          <div class="rule-card tabular-nums">
+            <div class="rule-card-head">
+              <span class="sub-title">趋势分时回调 · 规则拆解</span>
+              <span v-if="selectedRow.profile.trend_summary?.b_wave_ready" class="bwave-badge">B浪已到位</span>
+            </div>
+            <p v-if="selectedRow.profile.trend_summary?.stage_note" class="stage-note">
+              {{ selectedRow.profile.trend_summary.stage_note }}
+            </p>
+            <div class="rule-grid">
+              <div class="rule-item">
+                <span class="r-lbl">日K趋势</span>
+                <span class="r-val" :class="selectedRow.profile.trend_summary?.daily_bullish ? 'up' : 'muted'">
+                  {{ selectedRow.profile.trend_summary?.daily_bullish ? '✓ 多头' : '✗ 未共振' }}
+                </span>
+              </div>
+              <div class="rule-item">
+                <span class="r-lbl">周K趋势</span>
+                <span class="r-val" :class="selectedRow.profile.trend_summary?.weekly_bullish ? 'up' : 'muted'">
+                  {{ selectedRow.profile.trend_summary?.weekly_bullish ? '✓ 多头' : '✗ 未共振' }}
+                </span>
+              </div>
+              <div class="rule-item">
+                <span class="r-lbl">回调进度</span>
+                <span class="r-val">
+                  {{ selectedRow.pullbackDays > 0 ? `${selectedRow.pullbackDays}天 (-${selectedRow.pullbackDepthPct.toFixed(1)}%)` : '未回调' }}
+                </span>
+              </div>
+              <div class="rule-item">
+                <span class="r-lbl">支撑均线</span>
+                <span class="r-val">
+                  {{ selectedRow.supportMaPeriod && selectedRow.supportMaPrice ? `MA${selectedRow.supportMaPeriod} ${fmtPrice(selectedRow.profile.code, selectedRow.supportMaPrice, selectedRow.quote?.price)}` : '--' }}
+                </span>
+              </div>
+              <div class="rule-item">
+                <span class="r-lbl">N字低点</span>
+                <span class="r-val">
+                  {{ selectedRow.profile.trend_summary?.n_stop_price ? fmtPrice(selectedRow.profile.code, selectedRow.profile.trend_summary.n_stop_price, selectedRow.quote?.price) : '--' }}
+                </span>
+              </div>
+              <div class="rule-item">
+                <span class="r-lbl">2.5年参考</span>
+                <span class="r-val">
+                  {{ selectedRow.profile.trade_count > 0 ? `盈亏比${formatProfitFactor(selectedRow.profile.profit_factor)} · 胜${selectedRow.profile.win_rate.toFixed(0)}%` : '暂无样本' }}
+                </span>
+              </div>
+            </div>
+            <div v-if="activeStrategyEval?.active_open_trade" class="open-wave-line">
+              在途模拟：{{ activeStrategyEval.active_open_trade.entry_date }} 买入 · {{ activeStrategyEval.active_open_trade.holding_days }}日
+              <strong :class="(activeStrategyEval.active_open_trade.unrealized_pnl_pct ?? 0) >= 0 ? 'up' : 'down'">
                 {{ formatSignedPct(activeStrategyEval.active_open_trade.unrealized_pnl_pct ?? 0, 1) }}
-              </strong>）
-            </span>
-          </div>
-
-          <div class="sub-section">
-            <h2 class="sub-title">
-              {{ selectedRow.profile.all_strategies.length }} 套策略对比（点击切换查看模拟 · 近 {{ selectedRow.profile.bar_count }} 根日 K）
-            </h2>
-            <StrategyComparisonTable
-              :strategies="selectedRow.profile.all_strategies"
-              :best-strategy="selectedRow.profile.best_strategy"
-              :active-strategy="activeStrategyEval?.strategy ?? null"
-              density="desktop"
-              @select="selectStrategyToInspect"
-            />
+              </strong>
+              <span v-if="activeStrategyEval.active_open_trade.stop_loss > 0">
+                （N止损 {{ fmtPrice(selectedRow.profile.code, activeStrategyEval.active_open_trade.stop_loss, selectedRow.quote?.price) }}）
+              </span>
+            </div>
           </div>
 
           <div class="sub-section trades-section">
             <div class="sub-title-row">
               <h2 class="sub-title">
-                {{ activeStrategyEval?.strategy_name ?? '策略' }} · 历史模拟逐笔（{{ selectedTradesDesc.length }} 笔，单击居中定位日 K · 双击看分时）
+                历史模拟逐笔（{{ selectedTradesDesc.length }} 笔，单击居中定位日 K · 双击看分时）
               </h2>
-              <button
-                v-if="!isViewingBestStrategy"
-                type="button"
-                class="back-best-link"
-                @click="selectedStrategyId = null"
-              >
-                切回首选
-              </button>
             </div>
             <div v-if="selectedTradesDesc.length === 0" class="no-trades">
-              近 2.5 年在严格风控过滤下暂无已平仓交易记录。
+              近 2.5 年在双多头与时间×幅度过滤下暂无已平仓交易记录。
             </div>
             <div v-else class="trades-scroll">
               <table class="mini-table tabular-nums">
@@ -923,10 +894,11 @@ function regimeClass(r: string): string {
           :prev-close="selectedRow.quote ? selectedRow.quote.price - selectedRow.quote.change : undefined"
           :live-quote="selectedRow.quote ? { price: selectedRow.quote.price, open: selectedRow.quote.open, high: selectedRow.quote.high, low: selectedRow.quote.low, volume: selectedRow.quote.volume } : null"
           :strategy-trades="activeStrategyEval?.trades ?? []"
-          :live-signal="isViewingBestStrategy ? selectedRow.signal : null"
+          :live-signal="selectedRow.signal"
           :position-cost="selectedRow.position?.cost_price ?? null"
+          :daily-count="750"
           signal-button="full"
-          signal-toggle-title="在日 K 主图叠加近 2.5 年历史 B/S 买卖点及参考止损/目标线（持仓成本线在各周期常驻）"
+          signal-toggle-title="在日 K 主图叠加近 2.5 年历史 B/S 买卖点及 N字止损线（持仓成本线在各周期常驻）"
           show-daily-hint
           show-reset-latest
           :reset-latest-active="focusedTradeDate !== null"
@@ -939,10 +911,7 @@ function regimeClass(r: string): string {
     </section>
 
     <PositionDialog v-model:show="showPositionDialog" :target="positionTarget" />
-    <StrategyGuideDialog
-      v-model:show="showGuideDialog"
-      :focus-strategy="activeStrategyEval?.strategy ?? null"
-    />
+    <StrategyGuideDialog v-model:show="showGuideDialog" focus-strategy="trend_pullback" />
     <HistoricalMinuteDialog
       v-if="selectedRow"
       :visible="historicalSelection !== null"
@@ -966,7 +935,6 @@ function regimeClass(r: string): string {
   overflow: hidden;
 }
 
-/* ── 顶栏 ── */
 .sp-header {
   display: flex;
   align-items: center;
@@ -1071,7 +1039,7 @@ function regimeClass(r: string): string {
   cursor: not-allowed;
 }
 
-/* ── 单行摘要 + 大盘状态条 ── */
+/* ── 中证1000 温度计摘要条 ── */
 .sp-summary-bar {
   display: flex;
   align-items: center;
@@ -1084,13 +1052,33 @@ function regimeClass(r: string): string {
   flex-shrink: 0;
   overflow-x: auto;
 }
-.summary-metrics,
+.summary-left,
 .summary-regimes {
   display: inline-flex;
   align-items: center;
   gap: 10px;
   white-space: nowrap;
 }
+.thermo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+}
+.thermo-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-text-tertiary);
+}
+.thermo-pill.thermo-bull { background: var(--color-up-bg); color: var(--color-up); }
+.thermo-pill.thermo-bull .thermo-dot { background: var(--color-up); }
+.thermo-pill.thermo-bear { background: var(--color-down-bg); color: var(--color-down); }
+.thermo-pill.thermo-bear .thermo-dot { background: var(--color-down); }
 .metric-item {
   display: inline-flex;
   align-items: baseline;
@@ -1103,13 +1091,9 @@ function regimeClass(r: string): string {
   font-weight: var(--font-weight-semibold);
 }
 .metric-item strong.up { color: var(--color-up); }
-.metric-item strong.down { color: var(--color-down); }
+.metric-item strong.accent { color: var(--color-accent); }
 .metric-item strong.warn { color: var(--color-warning); }
 .metric-label {
-  font-size: 11px;
-  color: var(--color-text-tertiary);
-}
-.metric-sub {
   font-size: 11px;
   color: var(--color-text-tertiary);
 }
@@ -1137,7 +1121,7 @@ function regimeClass(r: string): string {
 .regime-bear { background: var(--color-down-bg); color: var(--color-down); }
 .regime-neutral { background: var(--color-surface-2); color: var(--color-text-secondary); }
 
-/* ── 筛选条 ── */
+/* ── 分队筛选条 ── */
 .sp-toolbar {
   display: flex;
   align-items: center;
@@ -1151,6 +1135,7 @@ function regimeClass(r: string): string {
 .sp-filters {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 .group-filter-select {
@@ -1186,39 +1171,8 @@ function regimeClass(r: string): string {
   align-items: center;
   gap: 8px;
 }
-.pref-segmented {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--color-border-1);
-  background: var(--color-surface-1);
-}
-.pref-label {
-  padding: 0 4px 0 6px;
-  font-size: 11px;
-  color: var(--color-text-tertiary);
-}
-.pref-btn {
-  height: 20px;
-  padding: 0 8px;
-  border: none;
-  border-radius: 3px;
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-size: 11px;
-  font-family: var(--font-sans);
-  cursor: pointer;
-  white-space: nowrap;
-}
-.pref-btn.active {
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
-  font-weight: var(--font-weight-semibold);
-}
 
-/* ── 上半区：全宽排行表 ── */
+/* ── 上半区：看板表格 ── */
 .sp-table-pane {
   flex: 1;
   min-height: 120px;
@@ -1280,9 +1234,11 @@ function regimeClass(r: string): string {
   width: 100%;
 }
 .th-sort-group.is-split {
-  justify-content: flex-end;
   padding: 0 8px 0 10px;
   box-sizing: border-box;
+}
+.th-sort-group.is-num.is-split {
+  justify-content: flex-end;
 }
 .th-sort {
   display: inline-flex;
@@ -1295,7 +1251,6 @@ function regimeClass(r: string): string {
   background: transparent;
   color: inherit;
   font: inherit;
-  letter-spacing: inherit;
   cursor: pointer;
   white-space: nowrap;
   user-select: none;
@@ -1307,26 +1262,10 @@ function regimeClass(r: string): string {
   width: auto;
   padding: 7px 2px;
 }
-.th-sort:hover {
-  color: var(--color-text-primary);
-}
-.th-sort.active {
-  color: var(--color-accent);
-}
-.th-sort:focus-visible {
-  outline: 1px solid var(--color-accent);
-  outline-offset: -1px;
-}
-.th-arrow {
-  display: inline-flex;
-  width: 11px;
-  height: 11px;
-  flex-shrink: 0;
-}
-.th-sep {
-  margin: 0 1px;
-  color: var(--color-text-tertiary);
-}
+.th-sort:hover { color: var(--color-text-primary); }
+.th-sort.active { color: var(--color-accent); }
+.th-arrow { display: inline-flex; width: 11px; height: 11px; flex-shrink: 0; }
+.th-sep { margin: 0 1px; color: var(--color-text-tertiary); }
 .sp-table thead th.num,
 .sp-table td.num {
   text-align: right;
@@ -1337,43 +1276,13 @@ function regimeClass(r: string): string {
   border-bottom: 1px solid var(--color-border-0);
   transition: background var(--transition-fast);
 }
-.sp-table tbody tr:hover {
-  background: var(--color-surface-1);
-}
-.sp-table tbody tr.selected {
-  background: var(--color-accent-dim);
-}
+.sp-table tbody tr:hover { background: var(--color-surface-1); }
+.sp-table tbody tr.selected { background: var(--color-accent-dim); }
 .sp-table tbody td {
   padding: 6px 10px;
   white-space: nowrap;
 }
-.trend-banner {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 10px;
-  padding: 6px 10px;
-  margin-bottom: 8px;
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-1);
-  border: 1px solid var(--color-border-0);
-  font-size: 11px;
-  color: var(--color-text-secondary);
-}
-.trend-pill {
-  padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-2);
-  color: var(--color-text-secondary);
-  font-weight: var(--font-weight-semibold);
-}
-.trend-pill.is-bull {
-  background: var(--color-up-bg);
-  color: var(--color-up);
-}
-.open-wave-tag {
-  color: var(--color-text-primary);
-}
+
 .stock-cell {
   display: inline-flex;
   align-items: center;
@@ -1393,10 +1302,11 @@ function regimeClass(r: string): string {
   font-size: 11px;
   opacity: 0.9;
 }
-.strategy-col {
-  color: var(--color-text-secondary);
+.sig-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
-
 .sig-badge-wrap {
   display: inline-flex;
   align-items: center;
@@ -1430,17 +1340,71 @@ function regimeClass(r: string): string {
 .sig-badge.sig-sell,
 .sig-badge.sig-stop { background: var(--color-down-bg); color: var(--color-down); }
 .sig-badge.sig-hold { background: var(--color-accent-dim); color: var(--color-accent); }
+.intraday-hint {
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
 
-.conf-pill {
-  padding: 1px 5px;
+.stage-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.stage-pill {
+  padding: 1px 6px;
   border-radius: var(--radius-sm);
   font-size: 10.5px;
+  font-weight: var(--font-weight-semibold);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
 }
-.conf-high { background: var(--color-up-bg); color: var(--color-up); font-weight: var(--font-weight-semibold); }
-.conf-medium { background: var(--color-accent-dim); color: var(--color-accent); }
-.conf-low { background: var(--color-surface-2); color: var(--color-text-tertiary); }
+.stage-pill.stage-pullback_ready { background: var(--color-accent-dim); color: var(--color-accent); }
+.stage-pill.stage-wait_b_wave { background: var(--color-warning-bg); color: var(--color-warning); }
+.stage-pill.stage-wait_pullback { background: var(--color-up-bg); color: var(--color-up); }
+.stage-pill.stage-trend_broken { background: var(--color-surface-2); color: var(--color-text-tertiary); }
+.dw-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.dw-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  background: var(--color-surface-2);
+  color: var(--color-text-tertiary);
+}
+.dw-tag.is-ok {
+  background: var(--color-up-bg);
+  color: var(--color-up);
+  font-weight: var(--font-weight-semibold);
+}
+.pb-text {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--color-text-secondary);
+}
+.levels-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.lvl-ma { color: var(--color-text-secondary); }
+.lvl-stop { color: var(--color-text-primary); font-weight: var(--font-weight-medium); }
+.lvl-stop.is-custom { color: var(--color-warning); }
+.ref-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ref-sep { color: var(--color-text-tertiary); }
 
-/* ── 下半区：全宽单股透视面板（同 StockDetail 确定高度策略） ── */
+/* ── 下半区：单股透视面板 ── */
 .sp-detail-drawer {
   flex: 0 0 auto;
   height: clamp(320px, 51vh, 490px);
@@ -1469,24 +1433,9 @@ function regimeClass(r: string): string {
   overflow: hidden;
   white-space: nowrap;
 }
-.detail-name {
-  font-size: 15px;
-  font-weight: var(--font-weight-semibold);
-}
-.detail-code {
-  font-size: 12px;
-  font-family: var(--font-mono);
-  color: var(--color-text-tertiary);
-}
-.detail-price {
-  font-size: 12.5px;
-  font-family: var(--font-mono);
-  font-weight: var(--font-weight-semibold);
-}
-.head-meta {
-  font-size: 11.5px;
-  color: var(--color-text-secondary);
-}
+.detail-name { font-size: 15px; font-weight: var(--font-weight-semibold); }
+.detail-code { font-size: 12px; font-family: var(--font-mono); color: var(--color-text-tertiary); }
+.detail-price { font-size: 12.5px; font-family: var(--font-mono); font-weight: var(--font-weight-semibold); }
 .live-chip {
   padding: 1px 6px;
   border-radius: var(--radius-sm);
@@ -1529,9 +1478,7 @@ function regimeClass(r: string): string {
   padding: 0 4px;
   line-height: 1;
 }
-.drawer-close:hover {
-  color: var(--color-text-primary);
-}
+.drawer-close:hover { color: var(--color-text-primary); }
 
 .drawer-body {
   flex: 1;
@@ -1540,10 +1487,8 @@ function regimeClass(r: string): string {
   gap: 16px;
   overflow: hidden;
 }
-
-/* 左列：策略依据 + 对比表 + 逐笔明细 */
 .drawer-left {
-  flex: 0 0 clamp(420px, 36vw, 500px);
+  flex: 0 0 clamp(400px, 34vw, 480px);
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -1552,11 +1497,12 @@ function regimeClass(r: string): string {
   overflow-y: auto;
   padding-right: 2px;
 }
-.live-card {
+.live-card,
+.rule-card {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 7px 10px;
+  gap: 6px;
+  padding: 8px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--color-border-0);
   background: var(--color-surface-0);
@@ -1589,45 +1535,7 @@ function regimeClass(r: string): string {
 }
 .live-strength-chip.sc-up { background: var(--color-up-bg); color: var(--color-up); }
 .live-strength-chip.sc-down { background: var(--color-down-bg); color: var(--color-down); }
-.live-strength-chip.is-tentative {
-  border: 1px dashed currentColor;
-  opacity: 0.82;
-}
-.live-strength-note {
-  margin: 0;
-  font-size: 11px;
-  color: var(--color-text-secondary);
-  line-height: 1.4;
-}
-.live-factors {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.factor-pill {
-  padding: 1px 6px;
-  border-radius: 3px;
-  background: var(--color-surface-2);
-  color: var(--color-text-secondary);
-  font-size: 10.5px;
-  font-family: var(--font-mono);
-}
-.strength-stats-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding-top: 4px;
-  border-top: 1px dashed var(--color-border-0);
-  font-size: 10.5px;
-  color: var(--color-text-secondary);
-}
-.ss-title {
-  color: var(--color-text-tertiary);
-}
-.ss-item {
-  font-family: var(--font-mono);
-}
+.live-strength-chip.is-tentative { border: 1px dashed currentColor; opacity: 0.82; }
 .live-levels {
   display: flex;
   flex-wrap: wrap;
@@ -1636,18 +1544,58 @@ function regimeClass(r: string): string {
   color: var(--color-text-secondary);
   font-family: var(--font-mono);
 }
-.live-levels strong {
-  color: var(--color-text-primary);
-}
-.low-conf-note {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 7px;
-  border-radius: var(--radius-sm);
+.live-levels strong { color: var(--color-text-primary); }
+.custom-tag {
+  margin-left: 3px;
+  padding: 0 3px;
+  border-radius: 2px;
+  font-style: normal;
+  font-size: 9.5px;
   background: var(--color-warning-bg);
   color: var(--color-warning);
+}
+
+.rule-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bwave-badge {
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  font-weight: var(--font-weight-semibold);
+}
+.stage-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--color-text-secondary);
+}
+.rule-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.rule-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: var(--color-surface-1);
+  border: 1px solid var(--color-border-0);
+}
+.r-lbl { font-size: 10px; color: var(--color-text-tertiary); }
+.r-val { font-size: 11.5px; font-weight: var(--font-weight-semibold); font-family: var(--font-mono); color: var(--color-text-primary); }
+.open-wave-line {
   font-size: 11px;
+  color: var(--color-text-secondary);
+  padding-top: 4px;
+  border-top: 1px dashed var(--color-border-0);
 }
 
 .sub-section {
@@ -1660,6 +1608,12 @@ function regimeClass(r: string): string {
   flex: 1;
   min-height: 110px;
   overflow: hidden;
+}
+.sub-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .sub-title {
   margin: 0;
@@ -1704,49 +1658,16 @@ function regimeClass(r: string): string {
   border-bottom: 1px solid var(--color-border-0);
   white-space: nowrap;
 }
-.sub-title-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.back-best-link {
-  flex-shrink: 0;
-  padding: 0 5px;
-  border: none;
-  background: transparent;
-  color: var(--color-accent);
-  font-size: 11px;
-  font-family: var(--font-sans);
-  cursor: pointer;
-}
-.back-best-link:hover {
-  text-decoration: underline;
-}
-.mini-table tbody tr.trade-row {
-  cursor: pointer;
-  transition: background var(--transition-fast);
-}
-.mini-table tbody tr.trade-row:hover td {
-  background: var(--color-surface-1);
-}
-.mini-table tbody tr.trade-row.focused td {
-  background: var(--color-accent-dim);
-}
+.mini-table tbody tr.trade-row { cursor: pointer; transition: background var(--transition-fast); }
+.mini-table tbody tr.trade-row:hover td { background: var(--color-surface-1); }
+.mini-table tbody tr.trade-row.focused td { background: var(--color-accent-dim); }
 .oos-tag {
   padding: 0 4px;
   border-radius: 3px;
   font-size: 10px;
 }
-.oos-tag.oos {
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
-  font-weight: var(--font-weight-semibold);
-}
-.oos-tag.is {
-  background: var(--color-surface-2);
-  color: var(--color-text-tertiary);
-}
+.oos-tag.oos { background: var(--color-accent-dim); color: var(--color-accent); font-weight: var(--font-weight-semibold); }
+.oos-tag.is { background: var(--color-surface-2); color: var(--color-text-tertiary); }
 .no-trades {
   padding: 14px;
   text-align: center;
@@ -1761,17 +1682,4 @@ function regimeClass(r: string): string {
 .down { color: var(--color-down); }
 .warn { color: var(--color-warning); }
 .muted { color: var(--color-text-tertiary); }
-
-@media (max-height: 820px) {
-  .sp-detail-drawer {
-    padding: 8px 14px 10px;
-  }
-  .drawer-header {
-    padding-bottom: 6px;
-    margin-bottom: 6px;
-  }
-  .drawer-body {
-    gap: 12px;
-  }
-}
 </style>

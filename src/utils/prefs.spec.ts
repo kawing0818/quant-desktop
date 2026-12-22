@@ -23,7 +23,6 @@ import {
   parseDefaultSort,
   parseJsonArray,
   parseMarketCompareMode,
-  parseStrategyPreference,
   parseThemeMode,
   parseTickerChartEnabled,
   parseTickerChartStyle,
@@ -345,13 +344,5 @@ describe('parseMarketCompareMode / 统一策略信号列 / 偏好解析', () => 
     expect(parseMarketCompareMode('leading')).toBe('leading');
     expect(parseMarketCompareMode('weighted')).toBe('weighted');
     expect(parseMarketCompareMode('invalid')).toBe('leading');
-  });
-
-  it('parseStrategyPreference 默认 balanced，支持 win_rate / payoff', () => {
-    expect(parseStrategyPreference(undefined)).toBe('balanced');
-    expect(parseStrategyPreference('balanced')).toBe('balanced');
-    expect(parseStrategyPreference('win_rate')).toBe('win_rate');
-    expect(parseStrategyPreference('payoff')).toBe('payoff');
-    expect(parseStrategyPreference('bogus')).toBe('balanced');
   });
 });

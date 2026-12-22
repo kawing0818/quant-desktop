@@ -13,12 +13,12 @@ use quant_core::datasource::market_clock::{
 };
 use quant_core::domain::{sym_key, KLineData, MinuteData, Quote, RadarPhase, SyncPayload};
 use quant_core::strategy::{
-    benchmark_index_for, compute_intraday_vwap, evaluate_stock_profile_with_context,
+    analyze_intraday_patterns, benchmark_index_for, evaluate_stock_profile_with_context,
     evaluate_symbol_signal_from_base, is_cn_etf, is_eligible_a_share, is_strategy_eligible,
-    supports_position, BenchmarkRegimeStore, IntradayContext, LiveSignal, MarketRegime,
-    PreparedLiveHistory, SignalDebouncer, StockEvalContext, StockPosition, StockStrategyProfile,
-    StrategyOverviewResponse, StrategyPreference, StrengthTag, BENCHMARK_INDICES,
-    MIN_BARS_FOR_BACKTEST, STRATEGY_ENGINE_VERSION,
+    supports_position, BenchmarkRegimeStore, IntradayContext, IntradayPatternSnapshot, LiveSignal,
+    MarketRegime, PreparedLiveHistory, SignalDebouncer, StockEvalContext, StockPosition,
+    StockStage, StockStrategyProfile, StrategyOverviewResponse, StrategyPreference, StrengthTag,
+    BENCHMARK_INDICES, MIN_BARS_FOR_BACKTEST, STRATEGY_ENGINE_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -30,33 +30,24 @@ use crate::state::AppState;
 
 const DAILY_BARS_FETCH_COUNT: u32 = 750;
 const MAX_CONCURRENT_FETCHES: usize = 4;
+const INTRADAY_REFRESH_CONCURRENCY: usize = 3;
+const MAX_INTRADAY_TARGETS: usize = 12;
 const LIVE_STRENGTH_TTL_TRADING: Duration = Duration::from_secs(30);
 const LIVE_STRENGTH_TTL_CLOSED: Duration = Duration::from_secs(120);
-const SETTING_STRATEGY_PREFERENCE: &str = "strategy_preference";
+const INTRADAY_TTL_TRADING: Duration = Duration::from_secs(30);
+const INTRADAY_TTL_CLOSED: Duration = Duration::from_secs(120);
 const SETTING_CHART_COMPARE_MARKET_MODE: &str = "chart_compare_market_mode";
 
-pub(crate) fn normalize_strategy_preference(raw: &str) -> &'static str {
-    match raw.trim() {
-        "win_rate" => "win_rate",
-        "payoff" => "payoff",
-        _ => "balanced",
-    }
+pub(crate) fn normalize_strategy_preference(_raw: &str) -> &'static str {
+    "balanced"
 }
 
-pub(crate) fn parse_strategy_preference(raw: &str) -> StrategyPreference {
-    match raw.trim() {
-        "win_rate" => StrategyPreference::WinRate,
-        "payoff" => StrategyPreference::Payoff,
-        _ => StrategyPreference::Balanced,
-    }
+pub(crate) fn parse_strategy_preference(_raw: &str) -> StrategyPreference {
+    StrategyPreference::Balanced
 }
 
-fn user_pref_from_payload(payload: &SyncPayload) -> StrategyPreference {
-    payload
-        .settings
-        .get(SETTING_STRATEGY_PREFERENCE)
-        .map(|s| parse_strategy_preference(s))
-        .unwrap_or_default()
+fn user_pref_from_payload(_payload: &SyncPayload) -> StrategyPreference {
+    StrategyPreference::Balanced
 }
 
 fn user_market_mode_from_payload(payload: &SyncPayload) -> &'static str {
@@ -118,6 +109,8 @@ struct SharedEngineInner {
     benchmark_updated_day: HashMap<String, String>,
     /// `"CN:sh600519"` -> `(quote, market_mode, fetched_at)`
     live_strength_quotes: HashMap<String, (LiveStrengthQuote, String, Instant)>,
+    /// `"CN:sh600519"` -> `(snapshot, fetched_at)` for 1-min intraday microstructure radar
+    intraday_snapshots: HashMap<String, (IntradayPatternSnapshot, Instant)>,
 }
 
 /// Server-side shared A-share & ETF strategy backtest & real-time signal service.
@@ -130,6 +123,7 @@ pub struct ServerStrategyEngine {
     db: Arc<ServerDb>,
     shared: RwLock<SharedEngineInner>,
     in_flight: Mutex<HashSet<String>>,
+    intraday_in_flight: Mutex<HashSet<String>>,
     trackers: RwLock<HashMap<i64, Arc<Mutex<UserSignalTracker>>>>,
     fetch_sem: Arc<Semaphore>,
 }
@@ -140,6 +134,7 @@ impl ServerStrategyEngine {
             db,
             shared: RwLock::new(SharedEngineInner::default()),
             in_flight: Mutex::new(HashSet::new()),
+            intraday_in_flight: Mutex::new(HashSet::new()),
             trackers: RwLock::new(HashMap::new()),
             fetch_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_FETCHES)),
         };
@@ -645,6 +640,139 @@ impl ServerStrategyEngine {
         st.benchmarks.all_latest()
     }
 
+    pub fn get_stage_for(&self, code: &str, market: &str) -> StockStage {
+        let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
+        st.profiles
+            .get(&sym_key(market, code))
+            .map(|(p, _)| p.stage())
+            .unwrap_or(StockStage::TrendBroken)
+    }
+
+    pub fn get_cached_intraday(&self, key: &str) -> Option<IntradayPatternSnapshot> {
+        let ttl = if MarketSession::current().is_trading() {
+            INTRADAY_TTL_TRADING
+        } else {
+            INTRADAY_TTL_CLOSED
+        };
+        let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
+        st.intraday_snapshots
+            .get(key)
+            .filter(|(_, ts)| ts.elapsed() < ttl)
+            .map(|(s, _)| s.clone())
+    }
+
+    /// Lightweight background 1-min intraday microstructure refresh (30s TTL, concurrency 3)
+    /// for held positions and `PullbackReady` stocks so Mobile Ticker Bar receives real
+    /// intraday radar signals automatically.
+    pub fn refresh_intraday_background(
+        self: &Arc<Self>,
+        state: &AppState,
+        targets: Vec<(String, String, Option<f64>)>,
+    ) {
+        if targets.is_empty() {
+            return;
+        }
+        let ttl = if MarketSession::current().is_trading() {
+            INTRADAY_TTL_TRADING
+        } else {
+            INTRADAY_TTL_CLOSED
+        };
+        let today = beijing_today_dash();
+        let mut stale: Vec<(String, String, String, f64, Option<f64>, Vec<f64>, Vec<f64>, Option<f64>)> = Vec::new();
+        {
+            let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
+            for (code, market, vr) in targets {
+                if stale.len() >= MAX_INTRADAY_TARGETS {
+                    break;
+                }
+                if !is_strategy_eligible(&code, &market) {
+                    continue;
+                }
+                let key = sym_key(&market, &code);
+                if st
+                    .intraday_snapshots
+                    .get(&key)
+                    .is_some_and(|(_, ts)| ts.elapsed() < ttl)
+                {
+                    continue;
+                }
+                let Some((bars, _)) = st.daily_bars.get(&key) else {
+                    continue;
+                };
+                if bars.is_empty() {
+                    continue;
+                }
+                let lh = st.live_histories.get(&key);
+                let prev_close = lh
+                    .and_then(|h| h.prev_bar_close(None))
+                    .unwrap_or_else(|| bars.last().map(|b| b.close).unwrap_or(0.0));
+                let prev_ma5 = lh
+                    .map(|h| h.prev_closes_for_ma5(None).to_vec())
+                    .unwrap_or_default();
+                let prev_ma10 = lh
+                    .map(|h| h.prev_closes_for_ma10(None).to_vec())
+                    .unwrap_or_default();
+                let support_ma = st
+                    .profiles
+                    .get(&key)
+                    .and_then(|(p, _)| p.trend_summary.as_ref())
+                    .and_then(|t| t.support_ma_price);
+                stale.push((key, code, market, prev_close, support_ma, prev_ma5, prev_ma10, vr));
+            }
+        }
+        if stale.is_empty() {
+            return;
+        }
+        let mut to_run = Vec::new();
+        {
+            let mut inflight = self.intraday_in_flight.lock().unwrap_or_else(|e| e.into_inner());
+            for item in stale {
+                if inflight.insert(item.0.clone()) {
+                    to_run.push(item);
+                }
+            }
+        }
+        if to_run.is_empty() {
+            return;
+        }
+        let engine = Arc::clone(self);
+        let ds = Arc::clone(&state.ds_manager);
+        let sem = Arc::new(Semaphore::new(INTRADAY_REFRESH_CONCURRENCY));
+        tokio::spawn(async move {
+            let mut handles = Vec::with_capacity(to_run.len());
+            for (key, code, market, prev_close, support_ma, prev_ma5, prev_ma10, vr) in to_run {
+                let eng = Arc::clone(&engine);
+                let ds = Arc::clone(&ds);
+                let sem = Arc::clone(&sem);
+                let today_c = today.clone();
+                handles.push(tokio::spawn(async move {
+                    let _permit = sem.acquire().await;
+                    let bars = ds
+                        .fetch_minute_with_fallback(&code, &market, |_, _, _| {})
+                        .await;
+                    if !bars.is_empty() {
+                        let snap = analyze_intraday_patterns(
+                            &bars,
+                            &today_c,
+                            prev_close,
+                            support_ma,
+                            &prev_ma5,
+                            &prev_ma10,
+                            vr,
+                        );
+                        let mut st = eng.shared.write().unwrap_or_else(|e| e.into_inner());
+                        st.intraday_snapshots.insert(key.clone(), (snap, Instant::now()));
+                    }
+                    let mut inflight = eng.intraday_in_flight.lock().unwrap_or_else(|e| e.into_inner());
+                    inflight.remove(&key);
+                }));
+            }
+            for h in handles {
+                let _ = h.await;
+            }
+        });
+    }
+
     /// Resolve precomputed nearby-MA prior sums for a batch of ticker items under one read lock.
     pub fn get_nearby_ma_prior_sums(
         &self,
@@ -691,8 +819,8 @@ impl ServerStrategyEngine {
         market_up: u32,
         market_down: u32,
         volume_ratios: &HashMap<String, f64>,
-        vwap_map: &HashMap<String, f64>,
-        user_pref: StrategyPreference,
+        intraday_map: &HashMap<String, IntradayPatternSnapshot>,
+        _user_pref: StrategyPreference,
         live_strength_quotes: &HashMap<String, LiveStrengthQuote>,
         phase_timing: (RadarPhase, bool, f64),
         immediate: bool,
@@ -788,17 +916,7 @@ impl ServerStrategyEngine {
                 continue;
             };
 
-            let adjusted_profile: Option<StockStrategyProfile> =
-                if user_pref != StrategyPreference::Balanced {
-                    cached_profile.map(|p| {
-                        let mut c = p.clone();
-                        c.apply_preference(user_pref);
-                        c
-                    })
-                } else {
-                    None
-                };
-            let profile_ref = adjusted_profile.as_ref().or(cached_profile);
+            let profile_ref = cached_profile;
 
             let is_etf = is_cn_etf(code, market);
             let bench_regime = st.benchmarks.latest_for(code);
@@ -822,13 +940,18 @@ impl ServerStrategyEngine {
                 quote.name.as_str()
             };
             let pos = positions_map.get(&key);
+            let intraday = intraday_map.get(&key).cloned().or_else(|| {
+                st.intraday_snapshots.get(&key).map(|(s, _)| s.clone())
+            });
+            let vwap = intraday.as_ref().and_then(|s| s.vwap);
             let ctx = IntradayContext {
                 today_date: today.clone(),
                 benchmark_regime: bench_regime,
                 market_up,
                 market_down,
                 volume_ratio: volume_ratios.get(&key).copied(),
-                vwap: vwap_map.get(&key).copied(),
+                vwap,
+                intraday,
                 phase,
                 allow_sector_lag,
                 vol_progress,
@@ -896,22 +1019,53 @@ pub(crate) fn load_user_sync_payload(state: &AppState, user_id: i64) -> SyncPayl
         .unwrap_or_default()
 }
 
-pub(crate) fn collect_cached_vwaps(
+pub(crate) fn collect_intraday_snapshots(
     state: &AppState,
     symbols: impl IntoIterator<Item = (String, String)>,
+    volume_ratios: &HashMap<String, f64>,
     today: &str,
-) -> HashMap<String, f64> {
-    let mut vwap_map = HashMap::new();
+) -> HashMap<String, IntradayPatternSnapshot> {
+    let mut map = HashMap::new();
     for (code, market) in symbols {
         let key = sym_key(&market, &code);
+        if let Some(snap) = state.strategy_engine.get_cached_intraday(&key) {
+            map.insert(key, snap);
+            continue;
+        }
         let cache_key = format!("intraday:{}", key);
         if let Some(bars) = state.market_cache.get_arc::<Vec<MinuteData>>(&cache_key) {
-            if let Some(v) = compute_intraday_vwap(&bars, today) {
-                vwap_map.insert(key, v);
+            if !bars.is_empty() {
+                let (prev_close, support_ma, prev_ma5, prev_ma10) = {
+                    let st = state.strategy_engine.shared.read().unwrap_or_else(|e| e.into_inner());
+                    let lh = st.live_histories.get(&key);
+                    let pc = lh
+                        .and_then(|h| h.prev_bar_close(None))
+                        .unwrap_or_else(|| bars.first().map(|b| b.price).unwrap_or(0.0));
+                    let pm5 = lh.map(|h| h.prev_closes_for_ma5(None).to_vec()).unwrap_or_default();
+                    let pm10 = lh.map(|h| h.prev_closes_for_ma10(None).to_vec()).unwrap_or_default();
+                    let sma = st
+                        .profiles
+                        .get(&key)
+                        .and_then(|(p, _)| p.trend_summary.as_ref())
+                        .and_then(|t| t.support_ma_price);
+                    (pc, sma, pm5, pm10)
+                };
+                let snap = analyze_intraday_patterns(
+                    &bars,
+                    today,
+                    prev_close,
+                    support_ma,
+                    &prev_ma5,
+                    &prev_ma10,
+                    volume_ratios.get(&key).copied(),
+                );
+                if snap.bar_count > 0 {
+                    map.insert(key, snap);
+                }
             }
         }
     }
-    vwap_map
+    map
 }
 
 // ── REST Payloads & Handlers ──
@@ -959,10 +1113,14 @@ pub struct UpsertPositionReq {
     pub stop_loss_pct: Option<f64>,
     #[serde(default)]
     pub take_profit_pct: Option<f64>,
+    #[serde(default)]
+    pub stop_loss_price: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct SetPreferenceReq {
+    #[allow(dead_code)]
+    #[serde(default)]
     pub preference: String,
 }
 
@@ -1079,7 +1237,9 @@ async fn build_user_strategy_bundle(
         .iter()
         .map(|(code, market, _)| (code.clone(), market.clone()))
         .collect();
-    let vwap_map = collect_cached_vwaps(state, eligible_pairs.iter().cloned(), &today);
+    let empty_vr = HashMap::new();
+    let intraday_map =
+        collect_intraday_snapshots(state, eligible_pairs.iter().cloned(), &empty_vr, &today);
     let live_strength_quotes = if !eligible_pairs.is_empty() {
         state
             .strategy_engine
@@ -1096,8 +1256,8 @@ async fn build_user_strategy_bundle(
         &positions_map,
         up,
         down,
-        &HashMap::new(),
-        &vwap_map,
+        &empty_vr,
+        &intraday_map,
         user_pref,
         &live_strength_quotes,
         current_radar_timing(),
@@ -1122,30 +1282,25 @@ async fn build_user_strategy_bundle(
     }
 }
 
+/// Benign no-op compatibility endpoint for older mobile clients.
 pub async fn set_preference(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(req): Json<SetPreferenceReq>,
+    Json(_req): Json<SetPreferenceReq>,
 ) -> Response {
-    let normalized = normalize_strategy_preference(&req.preference);
-    let (version, _) = match state.db.mutate_user_setting(
-        user.user_id,
-        SETTING_STRATEGY_PREFERENCE,
-        normalized,
-    ) {
-        Ok(res) => res,
-        Err(e) => {
-            tracing::error!("set_preference db error: {}", e);
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "保存策略偏好失败");
-        }
-    };
-
+    let version = state
+        .db
+        .get_sync_snapshot(user.user_id)
+        .ok()
+        .flatten()
+        .map(|r| r.version)
+        .unwrap_or(0);
     let bundle = build_user_strategy_bundle(&state, user.user_id, false, None).await;
     (
         StatusCode::OK,
         Json(SetPreferenceResp {
             version,
-            preference: normalized.to_string(),
+            preference: "balanced".to_string(),
             bundle,
         }),
     )
@@ -1258,6 +1413,7 @@ pub async fn upsert_position(
         req.quantity,
         req.stop_loss_pct,
         req.take_profit_pct,
+        req.stop_loss_price,
         beijing_now_iso(),
     ) {
         Ok(p) => p,
@@ -1366,7 +1522,8 @@ async fn recompute_single_signal(
     let (up, down) = read_cached_breadth(state, session);
     let today = beijing_today_dash();
     let pair = vec![(code.to_string(), market.to_string())];
-    let vwap_map = collect_cached_vwaps(state, pair.clone(), &today);
+    let empty_vr = HashMap::new();
+    let intraday_map = collect_intraday_snapshots(state, pair.clone(), &empty_vr, &today);
     let live_strength_quotes = state
         .strategy_engine
         .get_fresh_live_strength_quotes(state, &pair, market_mode)
@@ -1382,8 +1539,8 @@ async fn recompute_single_signal(
         &positions_map,
         up,
         down,
-        &HashMap::new(),
-        &vwap_map,
+        &empty_vr,
+        &intraday_map,
         user_pref,
         &live_strength_quotes,
         current_radar_timing(),

@@ -395,6 +395,7 @@ fn main() {
                 quantity: Some(500.0),
                 stop_loss_pct: Some(6.0),
                 take_profit_pct: Some(12.0),
+                stop_loss_price: None,
                 updated_at: format!("{}T09:35:00", today_date),
             });
         }

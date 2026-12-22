@@ -4,7 +4,6 @@ import type {
   KLineData,
   MarketOverview,
   MinuteData,
-  StrategyPreference,
   VolumeCompareData,
 } from '@/types';
 import type {
@@ -12,7 +11,6 @@ import type {
   AuthRefreshResponse,
   AuthUser,
   MobilePositionMutateResponse,
-  MobilePreferenceMutateResponse,
   MobileStockStrategyDetail,
   MobileStrategyBundle,
   MobileTickerFeed,
@@ -26,6 +24,7 @@ export const STORAGE_KEYS = {
   sparklineOverride: 'qd_mobile_sparkline_override',
   activeGroupName: 'qd_mobile_active_group',
   tickerSortMode: 'qd_mobile_ticker_sort',
+  tickerGroupModeOverride: 'qd_mobile_ticker_group_mode',
 } as const;
 
 export class ApiError extends Error {
@@ -495,6 +494,7 @@ export class MobileApiClient {
     quantity?: number | null;
     stopLossPct?: number | null;
     takeProfitPct?: number | null;
+    stopLossPrice?: number | null;
   }): Promise<MobilePositionMutateResponse> {
     return this.requestAuth<MobilePositionMutateResponse>('/api/strategy/position', {
       method: 'PUT',
@@ -506,6 +506,7 @@ export class MobileApiClient {
         quantity: payload.quantity ?? null,
         stop_loss_pct: payload.stopLossPct ?? null,
         take_profit_pct: payload.takeProfitPct ?? null,
+        stop_loss_price: payload.stopLossPrice ?? null,
       }),
     });
   }
@@ -514,14 +515,6 @@ export class MobileApiClient {
     const qs = new URLSearchParams({ code, market }).toString();
     return this.requestAuth<MobilePositionMutateResponse>(`/api/strategy/position?${qs}`, {
       method: 'DELETE',
-    });
-  }
-
-  setStrategyPreference(preference: StrategyPreference): Promise<MobilePreferenceMutateResponse> {
-    return this.requestAuth<MobilePreferenceMutateResponse>('/api/strategy/preference', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ preference }),
     });
   }
 

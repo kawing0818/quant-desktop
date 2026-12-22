@@ -4,16 +4,19 @@
 import { computed } from 'vue';
 import type { MarketSummaryLike } from '@/types';
 import { formatMarketSummaryMetrics } from '@/utils/format';
+import type { MarketThermometerDisplay } from '@/utils/strategyFormat';
 
 const props = withDefaults(
   defineProps<{
     summary: MarketSummaryLike | null;
+    thermometer?: MarketThermometerDisplay | null;
     variant?: 'desktop' | 'mobile' | 'preview';
     transparent?: boolean;
     clickable?: boolean;
     loadingText?: string;
   }>(),
   {
+    thermometer: null,
     variant: 'desktop',
     transparent: false,
     clickable: false,
@@ -135,6 +138,20 @@ const turnoverLineTitle = computed(() => {
       <span class="bar-up" :style="{ width: metrics.upPct }" />
       <span class="bar-flat" :style="{ width: metrics.flatPct }" />
       <span class="bar-down" :style="{ width: metrics.downPct }" />
+    </div>
+
+    <div
+      v-if="!isMobile && thermometer"
+      class="ov-thermo"
+      :title="`中证1000 温度计：${thermometer.compact}`"
+    >
+      <span class="ov-label">中证1000</span>
+      <span class="ov-thermo-val" :class="`thermo-${thermometer.tone}`">
+        <span class="ov-thermo-dot" aria-hidden="true" />
+        <span class="ov-thermo-state">{{ thermometer.label }}</span>
+        <span class="ov-thermo-sep" aria-hidden="true">·</span>
+        <span class="ov-thermo-guide">{{ thermometer.guidance }}</span>
+      </span>
     </div>
   </component>
 </template>
@@ -275,6 +292,49 @@ const turnoverLineTitle = computed(() => {
 .bar-down {
   background: var(--color-down);
   transition: width var(--transition-normal);
+}
+.ov-thermo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 3px;
+  font-size: 9.5px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.ov-thermo-val {
+  --th-color: var(--color-text-tertiary);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+}
+.ov-thermo-val.thermo-bull { --th-color: var(--color-up); }
+.ov-thermo-val.thermo-bear { --th-color: var(--color-down); }
+.ov-thermo-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--th-color) 82%, transparent);
+  flex-shrink: 0;
+}
+.ov-thermo-state {
+  color: color-mix(in srgb, var(--th-color) 76%, var(--color-text-secondary));
+  font-weight: var(--font-weight-medium);
+  flex-shrink: 0;
+}
+.ov-thermo-sep {
+  color: var(--color-text-tertiary);
+  opacity: 0.7;
+  flex-shrink: 0;
+}
+.ov-thermo-guide {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--color-text-tertiary);
 }
 .up { color: var(--color-up); }
 .down { color: var(--color-down); }

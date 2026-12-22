@@ -417,8 +417,8 @@ onUnmounted(() => {
           v-if="signalStrip"
           density="compact"
           :strip="signalStrip"
-          action-label="回测"
-          action-title="在主界面打开该股完整 1 年回测与策略详情"
+          action-label="策略"
+          action-title="在主界面打开趋势分时回调工作台与日K标注"
           action-icon="activity"
           @action="openStrategyInMain"
         />

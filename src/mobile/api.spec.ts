@@ -267,6 +267,7 @@ describe('MobileApiClient strategy & position endpoints', () => {
       quantity: 100,
       stopLossPct: 5,
       takeProfitPct: 12,
+      stopLossPrice: 1420,
     });
     await client.deletePosition('sh600519', 'CN');
 
@@ -292,6 +293,7 @@ describe('MobileApiClient strategy & position endpoints', () => {
           quantity: 100,
           stop_loss_pct: 5,
           take_profit_pct: 12,
+          stop_loss_price: 1420,
         },
       },
       {

@@ -82,6 +82,7 @@ function mountChart(opts?: {
   liveSignal?: ReturnType<typeof ref<LiveSignal | null>>;
   positionCost?: ReturnType<typeof ref<number | null>>;
   showSignals?: ReturnType<typeof ref<boolean>>;
+  dailyCount?: ReturnType<typeof ref<number | undefined>>;
 }) {
   const code = ref('sh600000');
   const market = ref('cn');
@@ -104,6 +105,7 @@ function mountChart(opts?: {
         liveSignal: opts?.liveSignal,
         positionCost: opts?.positionCost,
         showSignals: opts?.showSignals,
+        dailyCount: opts?.dailyCount,
         onSelectDailyBar: opts?.onSelectDailyBar,
       });
       return () => null;
@@ -570,7 +572,7 @@ describe('useChart 日 K 双击选日', () => {
     expect((onSelectDailyBar.mock.calls[0][0] as DailyBarSelection).prevClose).toBe(10.5);
 
     // 代码触发 selectDailyBar（供移动端按钮使用）
-    api.selectDailyBar('2026-12-08');
+    expect(await api.selectDailyBar('2026-12-08')).toBe(true);
     expect(onSelectDailyBar).toHaveBeenCalledTimes(2);
     expect((onSelectDailyBar.mock.calls[1][0] as DailyBarSelection).date).toBe('2026-12-08');
 
@@ -852,11 +854,131 @@ describe('K 线蜡烛涨跌色（resolveCandleColor）', () => {
     await api.loadData('daily');
 
     // 第 30 根到第 34 根（中点 32），可见宽度 40 根 → 右边界索引应为 32 + 20 = 52
-    expect(api.scrollToDate(dailyBars[30].date, dailyBars[34].date)).toBe(true);
+    expect(await api.scrollToDate(dailyBars[30].date, dailyBars[34].date)).toBe(true);
     expect(scrollToDataIndex).toHaveBeenCalledWith(52, 240);
 
     delete (mocks.chart as Record<string, unknown>).getVisibleRange;
     delete (mocks.chart as Record<string, unknown>).scrollToDataIndex;
+  });
+
+  it('dailyCount 透传至 get_kline，且 scrollToDate 自动前向翻页补齐样本内日期并刷新 overlay', async () => {
+    setActivePinia(createPinia());
+    mocks.state.loader = null;
+    mocks.state.actionListeners.clear();
+    vi.clearAllMocks();
+
+    const makeRange = (startYear: number, startMonth: number, startDay: number, len: number) =>
+      Array.from({ length: len }, (_, i) => {
+        const d = new Date(Date.UTC(startYear, startMonth, startDay + i));
+        const yyyy = d.getUTCFullYear();
+        const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+        const dd = String(d.getUTCDate()).padStart(2, '0');
+        return { date: `${yyyy}-${mm}-${dd}`, open: 10, high: 11, low: 9.5, close: 10.5, volume: 1000 };
+      });
+
+    const olderBars = makeRange(2024, 5, 1, 120);
+    const recentBars = makeRange(2026, 0, 1, 120);
+
+    invokeMock.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd !== 'get_kline') return undefined;
+      if (args?.endDate) return olderBars;
+      return recentBars;
+    });
+
+    const resetData = vi.fn();
+    const scrollToDataIndex = vi.fn();
+    (mocks.chart as Record<string, unknown>).resetData = resetData;
+    (mocks.chart as Record<string, unknown>).getVisibleRange = vi.fn(() => ({ from: 80, to: 120 }));
+    (mocks.chart as Record<string, unknown>).scrollToDataIndex = scrollToDataIndex;
+
+    const strategyTrades = ref<StrategyTradeRecord[]>([
+      {
+        strategy: 'trend_pullback',
+        entry_date: olderBars[20].date,
+        entry_price: 10,
+        exit_date: olderBars[24].date,
+        exit_price: 11,
+        holding_days: 4,
+        return_pct: 10,
+        exit_reason: 'take_profit',
+        entry_reason: '回踩企稳',
+        exit_note: '止盈',
+        is_oos: false,
+      },
+    ]);
+    const showSignals = ref(true);
+    const dailyCount = ref<number | undefined>(750);
+
+    const { api } = mountChart({ strategyTrades, showSignals, dailyCount });
+    await api.initChart('daily');
+    await api.loadData('daily');
+
+    expect(invokeMock).toHaveBeenCalledWith('get_kline', {
+      code: 'sh600000',
+      market: 'cn',
+      period: 'daily',
+      count: 750,
+    });
+
+    resetData.mockClear();
+    const createOverlay = (mocks.chart as Record<string, ReturnType<typeof vi.fn>>).createOverlay;
+    createOverlay.mockClear();
+
+    // 目标样本内交易早于 recentBars[0]，应自动翻页加载 olderBars、resetData 并重绘 overlay 后居中滚动
+    const ok = await api.scrollToDate(olderBars[20].date, olderBars[24].date);
+    expect(ok).toBe(true);
+    expect(
+      invokeMock.mock.calls.some(([, args]) => Boolean((args as { endDate?: string } | undefined)?.endDate)),
+    ).toBe(true);
+    expect(resetData).toHaveBeenCalledTimes(1);
+    expect(createOverlay).toHaveBeenCalled();
+    // olderBars[20..24] 在拼接后中点索引 22，半视口 20 → 42
+    expect(scrollToDataIndex).toHaveBeenCalledWith(42, 240);
+
+    delete (mocks.chart as Record<string, unknown>).resetData;
+    delete (mocks.chart as Record<string, unknown>).getVisibleRange;
+    delete (mocks.chart as Record<string, unknown>).scrollToDataIndex;
+  });
+
+  it('selectDailyBar 显式传入旧日期时自动翻页命中；不存在时返回 false 且不回退到最新一根', async () => {
+    setActivePinia(createPinia());
+    mocks.state.loader = null;
+    mocks.state.actionListeners.clear();
+    vi.clearAllMocks();
+
+    const olderBars = [
+      { date: '2024-06-03', open: 9, high: 9.5, low: 8.8, close: 9.2, volume: 1000 },
+      { date: '2024-06-04', open: 9.2, high: 9.8, low: 9.1, close: 9.6, volume: 1100 },
+    ];
+    const recentBars = [
+      { date: '2026-12-08', open: 10, high: 10.5, low: 9.9, close: 10.2, volume: 1000 },
+      { date: '2026-12-09', open: 10.2, high: 10.8, low: 10.1, close: 10.6, volume: 1200 },
+    ];
+
+    invokeMock.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd !== 'get_kline') return undefined;
+      if (args?.endDate) return olderBars;
+      return recentBars;
+    });
+
+    const onSelectDailyBar = vi.fn();
+    const { api } = mountChart({ onSelectDailyBar });
+    await api.initChart('daily');
+    await api.loadData('daily');
+
+    // 自动前向补齐历史后准确触发 2024-06-04
+    expect(await api.selectDailyBar('2024-06-04')).toBe(true);
+    expect(onSelectDailyBar).toHaveBeenCalledTimes(1);
+    expect((onSelectDailyBar.mock.calls[0][0] as DailyBarSelection).date).toBe('2024-06-04');
+
+    // 已加载区间内缺失的非交易日（如 2026-12-06）返回 false，不误开最新一根
+    onSelectDailyBar.mockClear();
+    expect(await api.selectDailyBar('2026-12-06')).toBe(false);
+    expect(onSelectDailyBar).not.toHaveBeenCalled();
+
+    // 早于历史起点的日期同样返回 false，不误开最新一根
+    expect(await api.selectDailyBar('2019-01-02')).toBe(false);
+    expect(onSelectDailyBar).not.toHaveBeenCalled();
   });
 
   it('持仓成本线与策略开关解耦：关掉买卖点标注、切到周 K / 分钟 K 时均常驻显示，且支持超界贴边与止损防重叠', async () => {

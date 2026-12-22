@@ -211,11 +211,12 @@ describe('sync store', () => {
     expect(isSyncableSettingKey('index_codes')).toBe(true);
     expect(isSyncableSettingKey('ticker_signal_alert_mode')).toBe(true);
     expect(isSyncableSettingKey('ticker_sort_mode')).toBe(true);
+    expect(isSyncableSettingKey('ticker_group_mode')).toBe(true);
     expect(isSyncableSettingKey('minute_show_compare_avg5')).toBe(true);
     expect(isSyncableSettingKey('chart_compare_market_mode')).toBe(true);
     expect(isSyncableSettingKey('chart_overlay_market')).toBe(true);
     expect(isSyncableSettingKey('ticker_strength_radar')).toBe(true);
-    expect(isSyncableSettingKey('strategy_preference')).toBe(true);
+    expect(isSyncableSettingKey('strategy_preference')).toBe(false);
     expect(isSyncableSettingKey('chart_overlay_board')).toBe(false);
     expect(isSyncableSettingKey('stock_pinned_concepts')).toBe(false);
     expect(isSyncableSettingKey('window_x')).toBe(false);

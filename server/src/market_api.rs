@@ -21,14 +21,15 @@ use quant_core::domain::{
     MarketSummary, MinuteData, Quote, StockStrengthRadar, SyncPayload, VolumeCompareData,
 };
 use quant_core::strategy::{
-    is_strategy_eligible, trim_stale_last_close, LiveSignal, StockPosition, NEARBY_MA_PERIODS,
+    is_strategy_eligible, trim_stale_last_close, LiveSignal, MarketRegime, StockPosition,
+    StockStage, NEARBY_MA_PERIODS,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::auth::{json_error, AuthUser};
 use crate::state::AppState;
 use crate::strategy_api::{
-    collect_cached_vwaps, load_user_sync_payload, normalize_strategy_preference,
+    collect_intraday_snapshots, load_user_sync_payload, normalize_strategy_preference,
     parse_strategy_preference,
 };
 
@@ -76,6 +77,7 @@ pub struct MobileTickerSettings {
     pub ticker_nearby_ma_mode: String,
     pub ticker_signal_mode: String,
     pub ticker_signal_alert_mode: String,
+    pub ticker_group_mode: String,
     pub ticker_items_per_page: u32,
     pub sector_top_n: usize,
     pub minute_show_nearby_ma: bool,
@@ -102,6 +104,8 @@ pub struct MobileTickerFeed {
     pub server_time: i64,
     pub settings: MobileTickerSettings,
     pub overview: Option<MobileOverview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zz1000_regime: Option<MarketRegime>,
     pub items: Vec<MobileTickerItem>,
     pub groups: Vec<MobileWatchGroup>,
 }
@@ -280,6 +284,12 @@ fn parse_user_feed_prefs(payload: &SyncPayload) -> ParsedUserFeedPrefs {
     }
     .to_string();
 
+    let ticker_group_mode = match get_str("ticker_group_mode") {
+        Some("group") => "group",
+        _ => "stage",
+    }
+    .to_string();
+
     let ticker_nearby_ma_threshold = get_str("ticker_nearby_ma_threshold")
         .and_then(|s| s.parse::<f64>().ok())
         .filter(|v| v.is_finite() && *v > 0.0)
@@ -350,6 +360,7 @@ fn parse_user_feed_prefs(payload: &SyncPayload) -> ParsedUserFeedPrefs {
             ticker_nearby_ma_mode,
             ticker_signal_mode,
             ticker_signal_alert_mode,
+            ticker_group_mode,
             ticker_items_per_page,
             sector_top_n,
             minute_show_nearby_ma,
@@ -921,12 +932,13 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
             volume_ratios.insert(sym_key(&it.market, &it.code), vr);
         }
     }
-    let vwap_map = collect_cached_vwaps(
+    let intraday_map = collect_intraday_snapshots(
         &state,
         items
             .iter()
             .filter(|it| it.kind == "stock")
             .map(|it| (it.code.clone(), it.market.clone())),
+        &volume_ratios,
         &today_bj,
     );
 
@@ -949,6 +961,30 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
             .strategy_engine
             .ensure_warmup_background(&state, strategy_entries.clone());
 
+        if session.is_trading() {
+            let mut intraday_targets: Vec<(String, String, Option<f64>)> = strategy_entries
+                .iter()
+                .filter_map(|(code, market, _)| {
+                    let sk = sym_key(market, code);
+                    let has_pos = positions_map.contains_key(&sk);
+                    let ready =
+                        state.strategy_engine.get_stage_for(code, market) == StockStage::PullbackReady;
+                    if has_pos || ready {
+                        Some((code.clone(), market.clone(), volume_ratios.get(&sk).copied()))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            intraday_targets.sort_by_key(|(c, m, _)| {
+                let sk = sym_key(m, c);
+                !positions_map.contains_key(&sk)
+            });
+            state
+                .strategy_engine
+                .refresh_intraday_background(&state, intraday_targets);
+        }
+
         let live_signals = state.strategy_engine.evaluate_live_signals_for_user(
             user.user_id,
             &strategy_entries,
@@ -957,7 +993,7 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
             market_up,
             market_down,
             &volume_ratios,
-            &vwap_map,
+            &intraday_map,
             user_pref,
             &live_strength_quotes,
             current_radar_timing(),
@@ -983,12 +1019,19 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
         it.position = positions_map.get(&sk).cloned();
     }
 
+    let zz1000_regime = state
+        .strategy_engine
+        .get_benchmark_regimes()
+        .get("sh000852")
+        .copied();
+
     let feed = MobileTickerFeed {
         session: session_label(session).to_string(),
         recommended_interval_ms: session.recommended_interval() * 1000,
         server_time: Utc::now().timestamp_millis(),
         settings: prefs.settings,
         overview,
+        zz1000_regime,
         items,
         groups: prefs.watch_groups,
     };

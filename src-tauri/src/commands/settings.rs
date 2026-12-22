@@ -38,9 +38,7 @@ pub fn set_setting(
             crate::window_bounds::clamp_and_save(&window, &db);
         }
     }
-    if key == crate::db::keys::STRATEGY_PREFERENCE {
-        crate::strategy::notify_preference_changed(&app, &value);
-    } else if key == crate::db::keys::CHART_COMPARE_MARKET_MODE {
+    if key == crate::db::keys::CHART_COMPARE_MARKET_MODE {
         crate::strategy::notify_market_mode_changed(&app, &value);
     }
     Ok(())

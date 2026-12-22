@@ -15,7 +15,7 @@ const emit = defineEmits<{
 <template>
   <MobileSheet
     :open="open"
-    label="策略逻辑与风控说明"
+    label="趋势分时回调说明与风控"
     :z-index="430"
     height="86dvh"
     max-height="86dvh"
@@ -28,7 +28,7 @@ const emit = defineEmits<{
   >
     <template #header>
       <header class="guide-head">
-        <h3 class="guide-title">策略逻辑与风控说明</h3>
+        <h3 class="guide-title">趋势分时回调说明与风控</h3>
         <button type="button" class="guide-close" aria-label="关闭" @click="emit('close')">
           <X :size="16" />
         </button>

@@ -63,6 +63,7 @@ pub fn upsert_position(
     quantity: Option<f64>,
     stop_loss_pct: Option<f64>,
     take_profit_pct: Option<f64>,
+    stop_loss_price: Option<f64>,
 ) -> Result<StockPosition, String> {
     engine.upsert_position(
         &app_handle,
@@ -72,6 +73,7 @@ pub fn upsert_position(
         quantity,
         stop_loss_pct,
         take_profit_pct,
+        stop_loss_price,
     )
 }
 

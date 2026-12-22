@@ -31,7 +31,16 @@ describe('parseTickerSortMode', () => {
     for (const mode of TICKER_SORT_MODES) {
       expect(parseTickerSortMode(mode)).toBe(mode);
       expect(TICKER_SORT_LABELS[mode].menu.length).toBeGreaterThan(0);
+      expect(typeof TICKER_SORT_LABELS[mode].compact).toBe('string');
+      if (mode !== 'default') {
+        expect(TICKER_SORT_LABELS[mode].compact.length).toBeGreaterThan(0);
+      }
     }
+    expect(TICKER_SORT_LABELS.volume_desc.compact).toBe('量↓');
+    expect(TICKER_SORT_LABELS.volume_asc.compact).toBe('量↑');
+    expect(TICKER_SORT_LABELS.volume_desc.short).toBe('放量');
+    expect(TICKER_SORT_LABELS.volume_asc.short).toBe('缩量');
+    expect(TICKER_SORT_LABELS.default.compact).toBe('');
     expect(parseTickerSortMode(undefined)).toBe('default');
     expect(parseTickerSortMode(null)).toBe('default');
     expect(parseTickerSortMode('')).toBe('default');

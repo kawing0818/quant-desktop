@@ -24,10 +24,10 @@ function close() {
       class="guide-dialog"
       role="dialog"
       aria-modal="true"
-      aria-label="波段策略逻辑与风控说明"
+      aria-label="趋势分时回调说明与风控"
     >
       <header class="guide-header">
-        <h2 class="guide-title">波段策略逻辑与风控说明</h2>
+        <h2 class="guide-title">趋势分时回调说明与风控</h2>
         <button
           type="button"
           class="guide-close-btn"

@@ -82,8 +82,8 @@ async function onClearClick() {
             {{ formatSignedPct(form.previewPnlPct.value, 2) }}
           </strong>
         </span>
-        <span v-if="form.signal.value?.stop_loss_price" class="pos-hint-chip">
-          策略参考止损 {{ form.signal.value.stop_loss_price.toFixed(form.precision.value) }}
+        <span v-if="form.autoNStopPrice.value !== null" class="pos-hint-chip">
+          自动N字止损 {{ form.autoNStopPrice.value.toFixed(form.precision.value) }}
         </span>
       </div>
 
@@ -101,17 +101,43 @@ async function onClearClick() {
           />
         </div>
 
-        <div class="pos-field">
-          <label class="pos-label">持仓股数（可选，仅作参考）</label>
-          <NInputNumber
-            v-model:value="form.quantity.value"
-            :min="0"
-            :step="100"
-            :precision="0"
-            placeholder="留空不计股数"
-            size="small"
-            style="width: 100%"
-          />
+        <div class="pos-row-2">
+          <div class="pos-field">
+            <label class="pos-label">持仓股数（可选）</label>
+            <NInputNumber
+              v-model:value="form.quantity.value"
+              :min="0"
+              :step="100"
+              :precision="0"
+              placeholder="留空不计股数"
+              size="small"
+              style="width: 100%"
+            />
+          </div>
+
+          <div class="pos-field">
+            <div class="pos-label-row">
+              <label class="pos-label">N字止损价（元）</label>
+              <button
+                v-if="form.autoNStopPrice.value !== null"
+                type="button"
+                class="pos-fill-btn tabular-nums"
+                @click="form.fillAutoNStop()"
+              >
+                填入 {{ form.autoNStopPrice.value.toFixed(form.precision.value) }}
+              </button>
+            </div>
+            <NInputNumber
+              v-model:value="form.stopLossPrice.value"
+              :min="0.001"
+              :step="form.priceStep.value"
+              :precision="form.precision.value"
+              :placeholder="form.autoNStopPrice.value !== null ? `自动 ${form.autoNStopPrice.value.toFixed(form.precision.value)}` : '留空自动算低点'"
+              size="small"
+              clearable
+              style="width: 100%"
+            />
+          </div>
         </div>
 
         <div class="pos-row-2">
@@ -123,7 +149,7 @@ async function onClearClick() {
               :max="30"
               :step="0.5"
               :precision="1"
-              placeholder="默认用 ATR 止损"
+              placeholder="无N字价时生效"
               size="small"
               clearable
               style="width: 100%"
@@ -141,7 +167,7 @@ async function onClearClick() {
               :max="100"
               :step="1"
               :precision="1"
-              placeholder="默认动态止盈"
+              placeholder="默认破MA10退出"
               size="small"
               clearable
               style="width: 100%"
@@ -154,10 +180,10 @@ async function onClearClick() {
 
         <p class="pos-note">
           <template v-if="form.isStrategyEligible.value">
-            录入持仓后，将在行情条、自选表及分时 / 全周期 K 线图中自动展示浮盈亏与成本线，并融合自定义或 ATR 动态止盈/止损触发卖出提示。
+            止损优先级：显式「N字止损价」&gt; 止损百分比 &gt; 自动识别的近期 N 字低点×0.99；同时融合 MA5/MA10 持续 1 小时走弱与反 T 高抛提醒。
           </template>
           <template v-else>
-            录入持仓后，将在行情条、自选表及分时 / 全周期 K 线图中自动跟踪浮盈亏并叠加成本线（波段策略卖点仅针对 A 股个股生效）。
+            录入持仓后，将在行情条、自选表及分时 / 全周期 K 线图中自动跟踪浮盈亏并叠加成本线。
           </template>
         </p>
       </div>
@@ -218,6 +244,18 @@ async function onClearClick() {
 .pos-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .pos-field { display: flex; flex-direction: column; gap: 4px; }
 .pos-label { font-size: var(--text-xs); color: var(--color-text-secondary); }
+.pos-label-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.pos-fill-btn {
+  border: none;
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  border-radius: 3px;
+  padding: 0 5px;
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  cursor: pointer;
+}
+.pos-fill-btn:hover { filter: brightness(1.08); }
 .req { color: var(--color-up); margin-left: 2px; }
 .field-sub { font-size: 11px; color: var(--color-text-tertiary); font-family: var(--font-mono); }
 .pos-note { margin: 2px 0 0; font-size: 11px; line-height: 1.5; color: var(--color-text-tertiary); }

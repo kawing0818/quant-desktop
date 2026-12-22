@@ -70,6 +70,7 @@ pub fn benchmark_index_for(code: &str) -> &'static str {
 /// 全部可能需要同步的基准指数列表（供后台日 K 预热同步使用）。
 pub const BENCHMARK_INDICES: &[(&str, &str)] = &[
     ("sh000001", "上证指数"),
+    ("sh000852", "中证1000"),
     ("sz399006", "创业板指"),
     ("sh000688", "科创50"),
     ("bj899050", "北证50"),

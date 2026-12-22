@@ -1,12 +1,12 @@
 import type {
   LiveSignal,
   MarketCompareMode,
+  MarketRegime,
   StockPosition,
   StockStrategyProfile,
   StrategyOverviewResponse,
-  StrategyPreference,
 } from '@/types';
-import type { TickerSignalAlertMode, TickerSignalMode } from '@/utils/prefs';
+import type { TickerGroupMode, TickerSignalAlertMode, TickerSignalMode } from '@/utils/prefs';
 
 export type MarketSession =
   | 'PreOpen'
@@ -52,6 +52,7 @@ export interface MobileTickerSettings {
   ticker_nearby_ma_mode: 'off' | 'nearby' | 'always';
   ticker_signal_mode?: TickerSignalMode;
   ticker_signal_alert_mode?: TickerSignalAlertMode;
+  ticker_group_mode?: TickerGroupMode;
   ticker_items_per_page: number;
   sector_top_n?: number;
   minute_show_nearby_ma?: boolean;
@@ -59,7 +60,6 @@ export interface MobileTickerSettings {
   chart_compare_market_mode?: MarketCompareMode;
   chart_overlay_market?: boolean;
   ticker_strength_radar?: boolean;
-  strategy_preference?: StrategyPreference;
 }
 
 export interface MobileOverview {
@@ -82,6 +82,7 @@ export interface MobileTickerFeed {
   server_time: number;
   settings: MobileTickerSettings;
   overview?: MobileOverview | null;
+  zz1000_regime?: MarketRegime | null;
   items: MobileTickerItem[];
   groups?: MobileWatchGroup[];
 }
@@ -118,9 +119,4 @@ export interface MobilePositionMutateResponse {
   version: number;
   position: StockPosition | null;
   signal: LiveSignal | null;
-}
-
-export interface MobilePreferenceMutateResponse extends MobileStrategyBundle {
-  version: number;
-  preference: StrategyPreference;
 }

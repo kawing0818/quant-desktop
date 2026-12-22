@@ -2,8 +2,17 @@ import { describe, expect, it } from 'vitest';
 import {
   MOBILE_POSITIONS_GROUP,
   MOBILE_SIGNALS_GROUP,
+  MOBILE_STAGE_PULLBACK_READY,
+  MOBILE_STAGE_TREND_BROKEN,
+  MOBILE_STAGE_WAIT_B_WAVE,
+  MOBILE_STAGE_WAIT_PULLBACK,
+  isMobileStageGroup,
+  isMobileVirtualGroup,
+  mobileGroupToStage,
   normalizeSavedMobileGroupName,
   resolveMobileActiveGroupName,
+  resolveMobileStageFallbackGroup,
+  stageToMobileGroup,
 } from './activeGroup';
 
 const GROUPS = ['自选股', '科技', '持仓观察'];
@@ -128,5 +137,61 @@ describe('resolveMobileActiveGroupName', () => {
         hasPositions: false,
       }),
     ).toBe('自选股');
+  });
+
+  it('策略分队虚拟名映射及 stage ↔ group 模式切换', () => {
+    expect(stageToMobileGroup('pullback_ready')).toBe(MOBILE_STAGE_PULLBACK_READY);
+    expect(stageToMobileGroup('wait_b_wave')).toBe(MOBILE_STAGE_WAIT_B_WAVE);
+    expect(stageToMobileGroup('wait_pullback')).toBe(MOBILE_STAGE_WAIT_PULLBACK);
+    expect(stageToMobileGroup('trend_broken')).toBe(MOBILE_STAGE_TREND_BROKEN);
+    expect(mobileGroupToStage(MOBILE_STAGE_WAIT_B_WAVE)).toBe('wait_b_wave');
+    expect(mobileGroupToStage(MOBILE_SIGNALS_GROUP)).toBeNull();
+    expect(isMobileStageGroup(MOBILE_STAGE_TREND_BROKEN)).toBe(true);
+    expect(isMobileVirtualGroup(MOBILE_STAGE_PULLBACK_READY)).toBe(true);
+    expect(resolveMobileStageFallbackGroup({ wait_pullback: 3 })).toBe(MOBILE_STAGE_WAIT_PULLBACK);
+    expect(resolveMobileStageFallbackGroup({})).toBe(MOBILE_STAGE_PULLBACK_READY);
+
+    expect(
+      resolveMobileActiveGroupName({
+        groupNames: GROUPS,
+        current: '科技',
+        saved: '科技',
+        hasPositions: false,
+        groupMode: 'stage',
+        stageCounts: { pullback_ready: 0, wait_b_wave: 2 },
+      }),
+    ).toBe(MOBILE_STAGE_WAIT_B_WAVE);
+
+    expect(
+      resolveMobileActiveGroupName({
+        groupNames: GROUPS,
+        current: MOBILE_STAGE_WAIT_B_WAVE,
+        saved: MOBILE_STAGE_WAIT_B_WAVE,
+        hasPositions: false,
+        groupMode: 'stage',
+        stageCounts: { pullback_ready: 3 },
+      }),
+    ).toBe(MOBILE_STAGE_WAIT_B_WAVE);
+
+    expect(
+      resolveMobileActiveGroupName({
+        groupNames: GROUPS,
+        current: MOBILE_STAGE_WAIT_B_WAVE,
+        saved: MOBILE_STAGE_WAIT_B_WAVE,
+        hasPositions: false,
+        groupMode: 'group',
+      }),
+    ).toBe('自选股');
+
+    expect(
+      resolveMobileActiveGroupName({
+        groupNames: GROUPS,
+        current: MOBILE_POSITIONS_GROUP,
+        saved: MOBILE_POSITIONS_GROUP,
+        hasPositions: false,
+        groupMode: 'stage',
+        stageCounts: { trend_broken: 1 },
+      }),
+    ).toBe(MOBILE_STAGE_TREND_BROKEN);
   });
 });

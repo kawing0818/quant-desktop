@@ -502,6 +502,7 @@ fn main() {
                 quantity: Some(1000.0),
                 stop_loss_pct: Some(6.0),
                 take_profit_pct: Some(12.0),
+                stop_loss_price: None,
                 updated_at: format!("{}T09:35:00", today_date),
             })
         } else {
@@ -552,14 +553,11 @@ fn main() {
     );
 
     // Strategy / signal distribution sanity check
-    let mut strat_counts = [0usize; 4];
+    let mut strat_counts = [0usize; 1];
     let mut conf_counts = [0usize; 3];
     for f in &fixtures {
         let s_idx = match f.profile.best_strategy {
-            StrategyId::MaTrendSwing => 0,
-            StrategyId::TrendPullback => 1,
-            StrategyId::VolumeBreakout => 2,
-            StrategyId::OversoldRebound => 3,
+            StrategyId::TrendPullback => 0,
         };
         strat_counts[s_idx] += 1;
         let c_idx = match f.profile.confidence {
@@ -570,8 +568,8 @@ fn main() {
         conf_counts[c_idx] += 1;
     }
     println!(
-        "Best strategy dist: MaTrendSwing={}, TrendPullback={}, VolumeBreakout={}, OversoldRebound={}",
-        strat_counts[0], strat_counts[1], strat_counts[2], strat_counts[3]
+        "Best strategy dist: TrendPullback={}",
+        strat_counts[0]
     );
     println!(
         "Confidence dist: High={}, Medium={}, Low={}",

@@ -1508,6 +1508,8 @@ pub fn run() {
             commands::watchlist::remove_watch,
             commands::watchlist::remove_watch_from_group,
             commands::watchlist::set_watch_groups,
+            commands::watchlist::batch_update_watch_groups,
+            commands::watchlist::batch_remove_watches,
             commands::watchlist::move_group_member_top,
             commands::watchlist::move_group_member_up,
             commands::watchlist::move_group_member_down,

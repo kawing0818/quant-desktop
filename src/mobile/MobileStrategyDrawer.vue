@@ -1,33 +1,28 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { BookOpen, ChevronDown, ChevronUp, LineChart, RefreshCw, Wallet, X } from '@lucide/vue';
-import type {
-  LiveSignal,
-  StockPosition,
-  StockStrategyProfile,
-  StrategyId,
-  StrategyPreference,
-} from '@/types';
+import type { LiveSignal, StockPosition, StockStage, StockStrategyProfile } from '@/types';
 import { formatCode, formatPrice, getQuotePrecision } from '@/utils/format';
 import {
   STRATEGY_BENCHMARKS,
   STRATEGY_FILTER_OPTIONS,
-  STRATEGY_PREFERENCE_OPTIONS,
-  confidenceLabel,
   exitReasonLabel,
   filterStrategyRows,
+  formatMarketThermometer,
   formatProfitFactor,
+  formatPullbackShort,
   formatSignedPct,
-  formatTrendSummaryBadge,
   isActionableSignal,
   pctToneClass,
   regimeLabel,
+  resolveRowStage,
   signalKindLabel,
   signalSortRank,
   signalTone,
+  stageLabel,
+  stageSortRank,
   type StrategyFilterMode,
 } from '@/utils/strategyFormat';
-import StrategyComparisonTable from '@/components/strategy/StrategyComparisonTable.vue';
 import { mobileApi } from './api';
 import MobileSheet from './MobileSheet.vue';
 import MobilePositionSheet, { type MobilePositionTarget } from './MobilePositionSheet.vue';
@@ -48,36 +43,11 @@ const emit = defineEmits<{
 const bundle = ref<MobileStrategyBundle | null>(null);
 const loading = ref(false);
 const refreshing = ref(false);
-const switchingPref = ref(false);
 const errorMsg = ref('');
 const filterMode = ref<StrategyFilterMode>('all');
 const expandedKey = ref<string | null>(null);
-const inspectedStrategyByKey = ref<Record<string, StrategyId>>({});
 const guideOpen = ref(false);
 const posTarget = ref<MobilePositionTarget | null>(null);
-
-const activePreference = computed<StrategyPreference>(
-  () => bundle.value?.overview.preference ?? 'balanced',
-);
-
-async function selectPreference(pref: StrategyPreference) {
-  if (switchingPref.value || activePreference.value === pref) return;
-  switchingPref.value = true;
-  errorMsg.value = '';
-  try {
-    const res = await mobileApi.setStrategyPreference(pref);
-    bundle.value = {
-      overview: res.overview,
-      signals: res.signals,
-      positions: res.positions,
-    };
-    emit('positionUpdated');
-  } catch (e) {
-    errorMsg.value = e instanceof Error ? e.message : '切换策略偏好失败';
-  } finally {
-    switchingPref.value = false;
-  }
-}
 
 async function loadBundle(force = false) {
   if (force) refreshing.value = true;
@@ -109,10 +79,20 @@ watch(
     userPickedFilter = false;
     if (!bundle.value && !loading.value) await loadBundle(false);
     if (!userPickedFilter) {
-      filterMode.value = counts.value.actionable > 0 ? 'actionable' : 'all';
+      if (counts.value.actionable > 0) filterMode.value = 'actionable';
+      else if (counts.value.pullbackReady > 0) filterMode.value = 'pullback_ready';
+      else filterMode.value = 'all';
     }
   },
   { immediate: true },
+);
+
+const zz1000Thermometer = computed(() =>
+  formatMarketThermometer(bundle.value?.overview.benchmark_regimes?.['sh000852']),
+);
+
+const secondaryBenchmarks = computed(() =>
+  STRATEGY_BENCHMARKS.filter((bm) => bm.code !== 'sh000852'),
 );
 
 const itemBySym = computed(() => {
@@ -129,10 +109,7 @@ const signalBySym = computed(() => {
   for (const it of props.items) {
     if (it.kind === 'stock' && it.signal) {
       const k = `${it.market}:${it.code}`;
-      const existing = map.get(k);
-      if (!existing || existing.strategy === it.signal.strategy) {
-        map.set(k, it.signal);
-      }
+      map.set(k, it.signal);
     }
   }
   return map;
@@ -150,6 +127,12 @@ interface MobileStrategyRow {
   profile: StockStrategyProfile;
   signal: LiveSignal | undefined;
   position: StockPosition | undefined;
+  stage: StockStage;
+  pullbackDays: number;
+  pullbackDepthPct: number;
+  supportMaPeriod: number | null;
+  supportMaPrice: number | null;
+  nStopPrice: number | null;
   price: number | null;
   changePct: number | null;
 }
@@ -161,12 +144,20 @@ const rows = computed<MobileStrategyRow[]>(() => {
     const ticker = itemBySym.value.get(symKey);
     const signal = signalBySym.value.get(symKey);
     const position = positionBySym.value.get(symKey);
+    const ts = profile.trend_summary ?? null;
+    const stage = resolveRowStage(profile, signal);
     return {
       symKey,
       itemKey: ticker?.key ?? `stock:${profile.market}:${profile.code}`,
       profile,
       signal,
       position,
+      stage,
+      pullbackDays: signal?.pullback_days ?? ts?.pullback_days ?? 0,
+      pullbackDepthPct: signal?.pullback_depth_pct ?? ts?.pullback_depth_pct ?? 0,
+      supportMaPeriod: ts?.support_ma_period ?? null,
+      supportMaPrice: ts?.support_ma_price ?? null,
+      nStopPrice: position?.stop_loss_price ?? signal?.stop_loss_price ?? signal?.n_stop_price ?? ts?.n_stop_price ?? null,
       price: ticker?.price ?? signal?.current_price ?? null,
       changePct: ticker?.change_pct ?? null,
     };
@@ -175,30 +166,41 @@ const rows = computed<MobileStrategyRow[]>(() => {
     const ra = a.signal ? signalSortRank(a.signal.kind) : 0;
     const rb = b.signal ? signalSortRank(b.signal.kind) : 0;
     if (rb !== ra) return rb - ra;
-    return b.profile.win_rate - a.profile.win_rate;
+    const sa = stageSortRank(a.stage);
+    const sb = stageSortRank(b.stage);
+    if (sb !== sa) return sb - sa;
+    return b.profile.profit_factor - a.profile.profit_factor;
   });
   return out;
 });
 
 const counts = computed(() => {
   let actionable = 0;
-  let buy = 0;
-  let high = 0;
+  let pullbackReady = 0;
+  let waitBWave = 0;
+  let waitPullback = 0;
+  let trendBroken = 0;
   let position = 0;
   for (const r of rows.value) {
     if (r.signal && isActionableSignal(r.signal.kind)) actionable += 1;
-    if (r.signal?.kind === 'buy' || r.signal?.kind === 'watch_buy') buy += 1;
-    if (r.profile.confidence === 'high') high += 1;
     if (r.position) position += 1;
+    switch (r.stage) {
+      case 'pullback_ready': pullbackReady += 1; break;
+      case 'wait_b_wave': waitBWave += 1; break;
+      case 'wait_pullback': waitPullback += 1; break;
+      default: trendBroken += 1; break;
+    }
   }
-  return { actionable, buy, high, position };
+  return { actionable, pullbackReady, waitBWave, waitPullback, trendBroken, position };
 });
 
 function filterCount(mode: StrategyFilterMode): number {
   switch (mode) {
     case 'actionable': return counts.value.actionable;
-    case 'buy': return counts.value.buy;
-    case 'high': return counts.value.high;
+    case 'pullback_ready': return counts.value.pullbackReady;
+    case 'wait_b_wave': return counts.value.waitBWave;
+    case 'wait_pullback': return counts.value.waitPullback;
+    case 'trend_broken': return counts.value.trendBroken;
     case 'position': return counts.value.position;
     default: return rows.value.length;
   }
@@ -206,27 +208,12 @@ function filterCount(mode: StrategyFilterMode): number {
 
 const filteredRows = computed(() => filterStrategyRows(rows.value, filterMode.value));
 
-function toggleExpand(symKey: string, best: StrategyId) {
-  if (expandedKey.value === symKey) {
-    expandedKey.value = null;
-  } else {
-    expandedKey.value = symKey;
-    if (!inspectedStrategyByKey.value[symKey]) {
-      inspectedStrategyByKey.value = { ...inspectedStrategyByKey.value, [symKey]: best };
-    }
-  }
-}
-
-function selectStrategy(symKey: string, id: StrategyId) {
-  inspectedStrategyByKey.value = { ...inspectedStrategyByKey.value, [symKey]: id };
+function toggleExpand(symKey: string) {
+  expandedKey.value = expandedKey.value === symKey ? null : symKey;
 }
 
 function activeEval(row: MobileStrategyRow) {
-  const id = inspectedStrategyByKey.value[row.symKey] ?? row.profile.best_strategy;
-  return (
-    row.profile.all_strategies.find((s) => s.strategy === id) ??
-    row.profile.all_strategies[0]
-  );
+  return row.profile.all_strategies[0] ?? null;
 }
 
 function openPositionEditor(row: MobileStrategyRow) {
@@ -257,14 +244,15 @@ function handlePositionSaved(ev: {
 }
 
 function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string {
-  return formatPrice(v, '--', getQuotePrecision(row.profile.code, row.price ?? 10));
+  if (v == null || !Number.isFinite(v) || v <= 0) return '--';
+  return formatPrice(v, '--', getQuotePrecision(row.profile.code, row.price ?? v));
 }
 </script>
 
 <template>
   <MobileSheet
     :open="open"
-    label="波段策略工作台"
+    label="趋势分时回调看板"
     :z-index="310"
     height="92dvh"
     max-height="92dvh"
@@ -278,20 +266,20 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
     <template #header>
       <header class="st-header">
         <div class="st-header-left">
-          <h2 class="st-title">波段策略 · A股+ETF</h2>
+          <h2 class="st-title">趋势分时回调 · 待办看板</h2>
           <span v-if="bundle" class="st-sub tabular-nums">
-            {{ bundle.overview.eligible_count }} 标的 · 高置信 {{ bundle.overview.high_confidence_count }}
+            {{ bundle.overview.eligible_count }} 标的 · 盯买 {{ counts.pullbackReady }} · 信号 {{ counts.actionable }}
           </span>
         </div>
         <div class="st-header-actions">
           <button
             type="button"
             class="st-pill-btn"
-            title="查看 4 套波段策略逻辑与风控规则"
+            title="查看趋势分时回调规则与 N字风控说明"
             @click="guideOpen = true"
           >
             <BookOpen :size="13" aria-hidden="true" />
-            <span>策略说明</span>
+            <span>说明</span>
           </button>
           <button
             type="button"
@@ -310,19 +298,25 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
       </header>
     </template>
 
-    <div v-if="bundle" class="regime-strip">
-      <span class="regime-label">大盘环境</span>
+    <!-- 中证1000 温度计 + 其余指数 -->
+    <div v-if="bundle" class="regime-strip tabular-nums">
+      <span class="thermo-chip" :class="`thermo-${zz1000Thermometer.tone}`">
+        <span class="thermo-dot" aria-hidden="true" />
+        <strong>中证1000</strong>
+        <span>{{ zz1000Thermometer.compact }}</span>
+      </span>
       <span
-        v-for="bm in STRATEGY_BENCHMARKS"
+        v-for="bm in secondaryBenchmarks"
         :key="bm.code"
         class="regime-chip"
         :class="`reg-${bundle.overview.benchmark_regimes[bm.code] ?? 'neutral'}`"
       >
-        {{ bm.label }} · {{ regimeLabel(bundle.overview.benchmark_regimes[bm.code] ?? 'neutral') }}
+        {{ bm.label }}·{{ regimeLabel(bundle.overview.benchmark_regimes[bm.code] ?? 'neutral') }}
       </span>
     </div>
 
-    <div class="filter-bar" role="tablist">
+    <!-- 阶段分队筛选胶囊 -->
+    <div class="filter-bar" role="tablist" aria-label="阶段分队筛选">
       <button
         v-for="opt in STRATEGY_FILTER_OPTIONS"
         :key="opt.value"
@@ -335,23 +329,6 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
       </button>
     </div>
 
-    <div class="pref-strip" role="radiogroup" aria-label="策略风格偏好">
-      <span class="pref-strip-label">偏好</span>
-      <button
-        v-for="opt in STRATEGY_PREFERENCE_OPTIONS"
-        :key="opt.value"
-        type="button"
-        role="radio"
-        class="pref-pill"
-        :class="{ active: activePreference === opt.value }"
-        :aria-checked="activePreference === opt.value"
-        :disabled="switchingPref"
-        @click="selectPreference(opt.value)"
-      >
-        {{ opt.label }}
-      </button>
-    </div>
-
     <div v-if="errorMsg" class="st-error" role="alert">
       <span>{{ errorMsg }}</span>
       <button type="button" class="retry-btn" @click="loadBundle(false)">重试</button>
@@ -359,10 +336,10 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
 
     <div class="st-body">
       <div v-if="loading && !bundle" class="st-empty">
-        正在同步近 2.5 年前复权日 K 并运行 Walk-Forward 回测…
+        正在同步近 2.5 年前复权日 K 并评估双多头阶段…
       </div>
       <div v-else-if="filteredRows.length === 0" class="st-empty">
-        {{ rows.length === 0 ? '暂无可分析的 A 股或 ETF 自选（已排除指数与 LOF）' : '当前筛选下暂无标的' }}
+        {{ rows.length === 0 ? '暂无可分析的 A 股或 ETF 自选（已排除指数与 LOF）' : '当前分队下暂无标的' }}
       </div>
 
       <article v-for="row in filteredRows" :key="row.symKey" class="stock-card">
@@ -370,9 +347,7 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
           <div class="card-id">
             <span class="c-name">{{ row.profile.name }}</span>
             <span class="c-code tabular-nums">{{ formatCode(row.profile.code) }}</span>
-            <span class="conf-pill" :class="`conf-${row.profile.confidence}`">
-              {{ confidenceLabel(row.profile.confidence) }}
-            </span>
+            <span class="stage-pill" :class="`stage-${row.stage}`">{{ stageLabel(row.stage) }}</span>
           </div>
           <div class="card-quote tabular-nums">
             <span class="c-price" :class="pctToneClass(row.changePct)">{{ fmtPrice(row, row.price) }}</span>
@@ -386,20 +361,11 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
           <span class="sig-pill" :class="row.signal ? `sig-${signalTone(row.signal.kind)}` : 'sig-neutral'">
             {{ row.signal?.badge_text || (row.signal ? signalKindLabel(row.signal.kind) : '观望') }}
           </span>
-          <span
-            v-if="row.signal?.strength_context?.tag"
-            class="sc-pill"
-            :class="[
-              `sc-${row.signal.strength_context.tone || 'weak'}`,
-              { 'is-tentative': row.signal.strength_context.phase === 'early' },
-            ]"
-          >
-            {{ row.signal.strength_context.label }}
-            <template v-if="row.signal.strength_context.metric_text">
-              {{ row.signal.strength_context.metric_text }}
-            </template>
+          <span v-if="row.signal?.intraday_tag" class="intraday-tag">{{ row.signal.intraday_tag }}</span>
+          <span class="dw-dots">
+            <span class="dw-tag" :class="row.profile.trend_summary?.daily_bullish ? 'is-ok' : ''">日</span>
+            <span class="dw-tag" :class="row.profile.trend_summary?.weekly_bullish ? 'is-ok' : ''">周</span>
           </span>
-          <span class="best-name">首选 · {{ row.profile.best_strategy_name }}</span>
           <span
             v-if="row.position && row.signal?.position_pnl_pct != null"
             class="pos-pnl tabular-nums"
@@ -410,37 +376,30 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
         </div>
 
         <p v-if="row.signal?.reason" class="card-reason">{{ row.signal.reason }}</p>
-        <div v-if="row.signal?.factors?.length" class="card-factors tabular-nums">
-          <span v-for="f in row.signal.factors" :key="f.label" class="factor-chip">
-            {{ f.label }} {{ f.score }}/{{ f.max_score }}
-          </span>
-        </div>
 
         <div class="metrics-grid tabular-nums">
           <div class="m-cell">
-            <span class="m-lbl">2.5年胜率</span>
-            <span class="m-val" :class="row.profile.win_rate >= 60 ? 'up' : ''">
-              {{ row.profile.trade_count > 0 ? `${row.profile.win_rate.toFixed(1)}%` : '--' }}
-            </span>
-          </div>
-          <div class="m-cell">
-            <span class="m-lbl">样本外</span>
-            <span class="m-val" :class="row.profile.oos_win_rate >= 50 && row.profile.oos_trade_count > 0 ? 'up' : ''">
-              {{ row.profile.oos_trade_count > 0 ? `${row.profile.oos_win_rate.toFixed(0)}% (${row.profile.oos_trade_count})` : '--' }}
-            </span>
-          </div>
-          <div class="m-cell">
-            <span class="m-lbl">盈亏比</span>
-            <span class="m-val">{{ row.profile.trade_count > 0 ? formatProfitFactor(row.profile.profit_factor) : '--' }}</span>
-          </div>
-          <div class="m-cell">
-            <span class="m-lbl">期望 / 回撤</span>
+            <span class="m-lbl">回调进度</span>
             <span class="m-val">
-              <em :class="row.profile.trade_count > 0 ? pctToneClass(row.profile.expectancy_pct) : ''">
-                {{ row.profile.trade_count > 0 ? formatSignedPct(row.profile.expectancy_pct, 1) : '--' }}
-              </em>
-              /
-              <em class="down">-{{ row.profile.max_drawdown_pct.toFixed(1) }}%</em>
+              {{ formatPullbackShort(row.pullbackDays, row.pullbackDepthPct) || '未回调' }}
+            </span>
+          </div>
+          <div class="m-cell">
+            <span class="m-lbl">支撑均线</span>
+            <span class="m-val">
+              {{ row.supportMaPeriod && row.supportMaPrice ? `MA${row.supportMaPeriod} ${fmtPrice(row, row.supportMaPrice)}` : '--' }}
+            </span>
+          </div>
+          <div class="m-cell">
+            <span class="m-lbl">N字止损</span>
+            <span class="m-val" :class="{ 'is-custom': Boolean(row.position?.stop_loss_price) }">
+              {{ fmtPrice(row, row.nStopPrice) }}
+            </span>
+          </div>
+          <div class="m-cell">
+            <span class="m-lbl">2.5年参考</span>
+            <span class="m-val">
+              {{ row.profile.trade_count > 0 ? `${formatProfitFactor(row.profile.profit_factor)} / ${row.profile.win_rate.toFixed(0)}%` : '--' }}
             </span>
           </div>
         </div>
@@ -450,10 +409,10 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
             <LineChart :size="13" aria-hidden="true" />
             <span>日K买卖点</span>
           </button>
-          <button type="button" class="act-btn" @click="toggleExpand(row.symKey, row.profile.best_strategy)">
+          <button type="button" class="act-btn" @click="toggleExpand(row.symKey)">
             <ChevronUp v-if="expandedKey === row.symKey" :size="13" aria-hidden="true" />
             <ChevronDown v-else :size="13" aria-hidden="true" />
-            <span>{{ row.profile.all_strategies.length }} 策略与逐笔</span>
+            <span>详情与逐笔</span>
           </button>
           <button
             type="button"
@@ -467,31 +426,28 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
         </div>
 
         <div v-if="expandedKey === row.symKey" class="expand-box">
-          <p v-if="row.profile.trend_summary || activeEval(row)?.active_open_trade" class="trend-line tabular-nums">
-            <span v-if="row.profile.trend_summary">{{ formatTrendSummaryBadge(row.profile.trend_summary) }}</span>
-            <span v-if="activeEval(row)?.active_open_trade">
-              {{ row.profile.trend_summary ? ' · ' : '' }}在途 {{ activeEval(row)!.active_open_trade!.holding_days }}日 {{ formatSignedPct(activeEval(row)!.active_open_trade!.unrealized_pnl_pct ?? 0, 1) }}
-            </span>
-          </p>
-
-          <StrategyComparisonTable
-            :strategies="row.profile.all_strategies"
-            :best-strategy="row.profile.best_strategy"
-            :active-strategy="activeEval(row)?.strategy ?? null"
-            density="mobile"
-            @select="selectStrategy(row.symKey, $event)"
-          />
-
-          <p v-if="row.profile.strength_stats?.length" class="strength-stats-line tabular-nums">
-            历史5日验证：
-            <span v-for="(st, i) in row.profile.strength_stats" :key="st.tag">
-              {{ i > 0 ? ' · ' : '' }}{{ st.label }} {{ st.win_rate_5d.toFixed(0) }}%({{ st.count }}次)
-            </span>
-          </p>
+          <div class="rule-summary tabular-nums">
+            <p v-if="row.profile.trend_summary?.stage_note" class="stage-note">
+              {{ row.profile.trend_summary.stage_note }}
+            </p>
+            <div class="rule-meta">
+              <span>日K：{{ row.profile.trend_summary?.daily_bullish ? '多头' : '未共振' }}</span>
+              <span>周K：{{ row.profile.trend_summary?.weekly_bullish ? '多头' : '未共振' }}</span>
+              <span>样本：{{ row.profile.trade_count }} 笔</span>
+              <span v-if="row.profile.trend_summary?.b_wave_ready" class="bwave-tag">B浪到位</span>
+            </div>
+            <p v-if="activeEval(row)?.active_open_trade" class="open-line">
+              在途模拟：{{ activeEval(row)!.active_open_trade!.holding_days }}日
+              <strong :class="pctToneClass(activeEval(row)!.active_open_trade!.unrealized_pnl_pct)">
+                {{ formatSignedPct(activeEval(row)!.active_open_trade!.unrealized_pnl_pct ?? 0, 1) }}
+              </strong>
+              · N止损 {{ fmtPrice(row, activeEval(row)!.active_open_trade!.stop_loss) }}
+            </p>
+          </div>
 
           <div class="trades-list">
             <div class="trades-hd">
-              {{ activeEval(row)?.strategy_name }} · 近 2.5 年模拟交易（{{ activeEval(row)?.trades.length ?? 0 }} 笔）
+              近 2.5 年模拟逐笔（{{ activeEval(row)?.trades.length ?? 0 }} 笔）
             </div>
             <div v-if="!activeEval(row)?.trades.length" class="trades-empty">近 2.5 年未触发该策略买点</div>
             <div
@@ -574,100 +530,82 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
 .filter-bar { padding: 8px 12px; }
 .regime-strip::-webkit-scrollbar,
 .filter-bar::-webkit-scrollbar { display: none; }
-.regime-label { flex-shrink: 0; font-size: 11px; color: var(--color-text-tertiary); }
+.thermo-chip {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+}
+.thermo-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-text-tertiary); }
+.thermo-chip.thermo-bull { background: var(--color-up-bg); color: var(--color-up); }
+.thermo-chip.thermo-bull .thermo-dot { background: var(--color-up); }
+.thermo-chip.thermo-bear { background: var(--color-down-bg); color: var(--color-down); }
+.thermo-chip.thermo-bear .thermo-dot { background: var(--color-down); }
 .regime-chip { flex-shrink: 0; font-size: 11px; padding: 2px 7px; border-radius: var(--radius-full); background: var(--color-surface-2); color: var(--color-text-secondary); }
 .regime-chip.reg-bullish { background: var(--color-up-bg); color: var(--color-up); }
 .regime-chip.reg-bearish { background: var(--color-down-bg); color: var(--color-down); }
 .f-tab { flex: 0 0 auto; padding: 4px 10px; border-radius: var(--radius-full); border: none; background: var(--color-surface-2); color: var(--color-text-secondary); font-size: 12px; white-space: nowrap; cursor: pointer; }
 .f-tab.active { background: var(--color-accent-dim); color: var(--color-accent); font-weight: 600; }
-.pref-strip {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 12px;
-  border-bottom: 1px solid var(--color-border-0);
-  background: var(--color-surface-0);
-}
-.pref-strip-label { font-size: 11px; color: var(--color-text-tertiary); }
-.pref-pill {
-  padding: 2px 9px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--color-border-1);
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-size: 11px;
-  cursor: pointer;
-}
-.pref-pill.active {
-  border-color: var(--color-accent);
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
-  font-weight: 600;
-}
-.pref-pill:disabled { opacity: 0.6; }
-.sc-pill {
-  padding: 1px 6px;
-  border-radius: var(--radius-full);
-  background: var(--color-surface-2);
-  color: var(--color-text-secondary);
-  font-size: 10.5px;
-  font-weight: 500;
-}
-.sc-pill.sc-up { background: var(--color-up-bg); color: var(--color-up); }
-.sc-pill.sc-down { background: var(--color-down-bg); color: var(--color-down); }
-.sc-pill.is-tentative { border: 1px dashed currentColor; opacity: 0.82; }
-.card-factors { display: flex; flex-wrap: wrap; gap: 4px; }
-.factor-chip {
-  padding: 1px 5px;
-  border-radius: 3px;
-  background: var(--color-surface-2);
-  color: var(--color-text-secondary);
-  font-size: 10px;
-  font-family: var(--font-mono);
-}
-.strength-stats-line {
-  margin: 0;
-  font-size: 10.5px;
-  color: var(--color-text-secondary);
-  line-height: 1.4;
-}
 .st-error { flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 12px; background: var(--color-error-bg); color: var(--color-error); font-size: 12px; }
 .retry-btn { border: 1px solid var(--color-error-border); background: transparent; color: inherit; border-radius: var(--radius-sm); padding: 2px 8px; font-size: 11px; }
 .st-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px calc(16px + env(safe-area-inset-bottom, 0px)); display: flex; flex-direction: column; gap: 10px; }
 .st-empty { text-align: center; padding: 44px 20px; font-size: 13px; color: var(--color-text-secondary); }
-.trend-line { margin: 0 0 6px; font-size: 11px; color: var(--color-text-secondary); line-height: 1.4; }
 .stock-card { padding: 11px 12px; border-radius: var(--radius-md); background: var(--color-surface-1); border: 1px solid var(--color-border-0); display: flex; flex-direction: column; gap: 7px; }
 .card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .card-id { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .c-name { font-size: 14.5px; font-weight: 700; color: var(--color-text-primary); }
 .c-code { font-size: 11px; font-family: var(--font-mono); color: var(--color-text-tertiary); }
-.conf-pill { font-size: 10px; padding: 1px 5px; border-radius: 3px; background: var(--color-surface-2); color: var(--color-text-secondary); }
-.conf-pill.conf-high { background: var(--color-up-bg); color: var(--color-up); }
-.conf-pill.conf-medium { background: var(--color-accent-dim); color: var(--color-accent); }
+.stage-pill { font-size: 10px; padding: 1px 5px; border-radius: 3px; font-weight: 600; background: var(--color-surface-2); color: var(--color-text-secondary); }
+.stage-pill.stage-pullback_ready { background: var(--color-accent-dim); color: var(--color-accent); }
+.stage-pill.stage-wait_b_wave { background: var(--color-warning-bg); color: var(--color-warning); }
+.stage-pill.stage-wait_pullback { background: var(--color-up-bg); color: var(--color-up); }
+.stage-pill.stage-trend_broken { background: var(--color-surface-2); color: var(--color-text-tertiary); }
 .card-quote { display: inline-flex; align-items: baseline; gap: 6px; font-family: var(--font-mono); }
 .c-price { font-size: 14px; font-weight: 700; }
 .c-pct { font-size: 12px; }
-.card-signal-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.card-signal-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .sig-pill { padding: 2px 7px; border-radius: var(--radius-sm); font-size: 11px; font-weight: 600; background: var(--color-surface-2); color: var(--color-text-secondary); }
 .sig-pill.sig-buy { background: var(--color-up); color: #ffffff; }
 .sig-pill.sig-watch { background: var(--color-warning-bg); color: var(--color-warning); }
 .sig-pill.sig-sell,
 .sig-pill.sig-stop { background: var(--color-down); color: #ffffff; }
 .sig-pill.sig-hold { background: var(--color-accent-dim); color: var(--color-accent); }
-.best-name { font-size: 11.5px; color: var(--color-text-secondary); }
+.intraday-tag { font-size: 11px; color: var(--color-text-secondary); }
+.dw-dots { display: inline-flex; align-items: center; gap: 2px; }
+.dw-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  background: var(--color-surface-2);
+  color: var(--color-text-tertiary);
+}
+.dw-tag.is-ok { background: var(--color-up-bg); color: var(--color-up); font-weight: 600; }
 .pos-pnl { margin-left: auto; font-size: 11.5px; font-weight: 600; font-family: var(--font-mono); }
 .card-reason { margin: 0; font-size: 12px; line-height: 1.45; color: var(--color-text-secondary); }
 .metrics-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 6px 8px; border-radius: var(--radius-sm); background: var(--color-surface-0); border: 1px solid var(--color-border-0); }
 .m-cell { display: flex; flex-direction: column; gap: 2px; }
 .m-lbl { font-size: 10px; color: var(--color-text-tertiary); }
-.m-val { font-size: 11.5px; font-weight: 600; font-family: var(--font-mono); color: var(--color-text-primary); }
-.m-val em { font-style: normal; }
+.m-val { font-size: 11px; font-weight: 600; font-family: var(--font-mono); color: var(--color-text-primary); }
+.m-val.is-custom { color: var(--color-warning); }
 .card-actions { display: flex; gap: 6px; }
 .act-btn { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 30px; border-radius: var(--radius-sm); border: 1px solid var(--color-border-1); background: var(--color-surface-0); color: var(--color-text-secondary); font-size: 11.5px; font-weight: 500; cursor: pointer; }
 .act-btn.act-primary { border-color: var(--color-accent); background: var(--color-accent-dim); color: var(--color-accent); font-weight: 600; }
 .act-btn.act-pos { border-color: var(--color-warning); color: var(--color-warning); }
 .expand-box { margin-top: 2px; padding-top: 8px; border-top: 1px dashed var(--color-border-0); display: flex; flex-direction: column; gap: 8px; }
+.rule-summary { display: flex; flex-direction: column; gap: 4px; padding: 7px 8px; border-radius: var(--radius-sm); background: var(--color-surface-0); border: 1px solid var(--color-border-0); }
+.stage-note { margin: 0; font-size: 11.5px; color: var(--color-text-secondary); line-height: 1.4; }
+.rule-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 11px; color: var(--color-text-secondary); }
+.bwave-tag { padding: 0 5px; border-radius: 3px; background: var(--color-accent-dim); color: var(--color-accent); font-size: 10px; font-weight: 600; }
+.open-line { margin: 0; font-size: 11px; color: var(--color-text-primary); }
 .trades-list { display: flex; flex-direction: column; gap: 4px; }
 .trades-hd { font-size: 11px; font-weight: 600; color: var(--color-text-secondary); }
 .trades-empty { font-size: 11.5px; color: var(--color-text-tertiary); }

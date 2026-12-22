@@ -75,6 +75,8 @@ pub mod keys {
     /// 旧值 `ma` 由前端按 ma_desc 读取。
     /// 显示开关关掉时前端把对应模式退回 default，键值保留，重新打开后恢复。
     pub const TICKER_SORT_MODE: &str = "ticker_sort_mode";
+    /// 行情条分组视图模式：策略自动分队 "stage"（默认） / 手动自选分组 "group"。
+    pub const TICKER_GROUP_MODE: &str = "ticker_group_mode";
     pub const WATCHLIST_COLUMNS: &str = "watchlist_columns";
     pub const WATCHLIST_DEFAULT_SORT: &str = "watchlist_default_sort";
     pub const COLOR_SCHEME: &str = "color_scheme";
@@ -88,8 +90,6 @@ pub mod keys {
     pub const CHART_OVERLAY_MARKET: &str = "chart_overlay_market";
     /// 行情条是否显示波段强弱雷达提示（现用于中性态下是否显示客观强弱异动，默认 "1"）。
     pub const TICKER_STRENGTH_RADAR: &str = "ticker_strength_radar";
-    /// 策略优选偏好：balanced（均衡）/ win_rate（胜率优先）/ payoff（盈亏比优先）。默认 "balanced"。
-    pub const STRATEGY_PREFERENCE: &str = "strategy_preference";
     /// 老板键(全局快捷键,按下即隐藏主窗口)。空串表示不设 —— 见 `crate::hotkey`。
     pub const BOSS_KEY: &str = "boss_key";
 
@@ -292,6 +292,7 @@ impl Database {
                 quantity        REAL,
                 stop_loss_pct   REAL,
                 take_profit_pct REAL,
+                stop_loss_price REAL,
                 updated_at      TEXT NOT NULL,
                 PRIMARY KEY (code, market)
             );
@@ -304,6 +305,10 @@ impl Database {
                 PRIMARY KEY (code, market)
             );"
         )?;
+        // Idempotent migration for existing databases missing `positions.stop_loss_price`.
+        if !Self::column_exists(conn, "positions", "stop_loss_price")? {
+            conn.execute("ALTER TABLE positions ADD COLUMN stop_loss_price REAL", [])?;
+        }
         Ok(())
     }
 
@@ -489,6 +494,8 @@ impl Database {
         (keys::TICKER_SIGNAL_ALERT_MODE, "strong"),
         // 行情条排序：默认保持分组顺序。只在键不存在时写入，老用户已选过的模式不会被盖掉。
         (keys::TICKER_SORT_MODE, "default"),
+        // 行情条分组视图模式：默认策略自动分队（stage），可切手动自选分组（group）。
+        (keys::TICKER_GROUP_MODE, "stage"),
         // 自选列表
         (keys::WATCHLIST_COLUMNS, DEFAULT_WATCHLIST_COLUMNS_JSON),
         (keys::WATCHLIST_DEFAULT_SORT, ""),
@@ -501,7 +508,6 @@ impl Database {
         (keys::CHART_COMPARE_MARKET_MODE, "leading"),
         (keys::CHART_OVERLAY_MARKET, "0"),
         (keys::TICKER_STRENGTH_RADAR, "1"),
-        (keys::STRATEGY_PREFERENCE, "balanced"),
         // 通用。默认不占用任何全局热键:注册一个用户没要的组合键会去抢别的软件
         // 已经在用的键,而失败的提示用户根本看不到(设置页没开)。空串 = 不注册。
         (keys::BOSS_KEY, ""),
@@ -595,6 +601,31 @@ impl Database {
         let mut stmt = conn.prepare("SELECT id FROM watch_groups")?;
         let rows = stmt.query_map([], |row| row.get(0))?;
         rows.collect::<SqliteResult<std::collections::HashSet<_>>>()
+    }
+
+    /// 池中全部自选 id。批量操作先按这份集合丢掉已经不存在的 watch_id。
+    fn all_watch_ids(conn: &Connection) -> SqliteResult<std::collections::HashSet<i64>> {
+        let mut stmt = conn.prepare("SELECT id FROM watchlist")?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        rows.collect::<SqliteResult<std::collections::HashSet<_>>>()
+    }
+
+    /// 往分组里插入一只自选。已在组内则 IGNORE，保持原有 `sort_order`。
+    fn insert_group_member_ignore(
+        conn: &Connection,
+        group_id: i64,
+        watch_id: i64,
+    ) -> SqliteResult<usize> {
+        let next_sort: i32 = conn.query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM watch_group_members WHERE group_id = ?1",
+            params![group_id],
+            |row| row.get(0),
+        )?;
+        conn.execute(
+            "INSERT OR IGNORE INTO watch_group_members (group_id, watch_id, sort_order)
+             VALUES (?1, ?2, ?3)",
+            params![group_id, watch_id, next_sort],
+        )
     }
 
     /// 默认分组 id —— 展示顺序最靠前的那个。迁移保证了它一定存在。
@@ -765,6 +796,215 @@ impl Database {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// 批量调整分组归属。一次事务内完成，调用方拿到影响面计数后再决定怎么提示。
+    ///
+    /// 已经不存在的 watch_id / 分组 id 会被丢掉，而不是让整批失败 —— 菜单或勾选
+    /// 是打开时的快照，期间分组或自选可能已被别处删掉。过滤后若一只都不剩，
+    /// 返回空结果，不当成参数错误。
+    pub fn batch_update_watch_groups(
+        &self,
+        watch_ids: &[i64],
+        action: BatchGroupAction,
+        from_group_id: Option<i64>,
+        target_group_ids: &[i64],
+    ) -> SqliteResult<BatchGroupResult> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let alive_watches = Self::all_watch_ids(&conn)?;
+        let mut seen_watch = std::collections::HashSet::new();
+        let mut wids: Vec<i64> = Vec::new();
+        for &wid in watch_ids {
+            if seen_watch.insert(wid) && alive_watches.contains(&wid) {
+                wids.push(wid);
+            }
+        }
+        if wids.is_empty() {
+            return Ok(BatchGroupResult::default());
+        }
+
+        let alive_groups = Self::all_group_ids(&conn)?;
+        let mut targets: Vec<i64> = Vec::new();
+        for &gid in target_group_ids {
+            if alive_groups.contains(&gid) && !targets.contains(&gid) {
+                targets.push(gid);
+            }
+        }
+
+        match action {
+            BatchGroupAction::Move => {
+                if from_group_id.is_none() {
+                    return Err(rusqlite::Error::InvalidParameterName(
+                        "移动分组需要指定来源分组".into(),
+                    ));
+                }
+                if targets.is_empty() {
+                    return Err(rusqlite::Error::InvalidParameterName(
+                        "请至少选择一个有效目标分组".into(),
+                    ));
+                }
+            }
+            BatchGroupAction::Add => {
+                if targets.is_empty() {
+                    return Err(rusqlite::Error::InvalidParameterName(
+                        "请至少选择一个有效目标分组".into(),
+                    ));
+                }
+            }
+            BatchGroupAction::Set => {
+                if targets.is_empty() {
+                    return Err(rusqlite::Error::InvalidParameterName(
+                        "至少要属于一个分组，如需删除请用「删除自选」".into(),
+                    ));
+                }
+            }
+            BatchGroupAction::RemoveFromGroup => {
+                if from_group_id.is_none() {
+                    return Err(rusqlite::Error::InvalidParameterName(
+                        "移出分组需要指定来源分组".into(),
+                    ));
+                }
+            }
+        }
+
+        let tx = conn.unchecked_transaction()?;
+        let mut result = BatchGroupResult::default();
+
+        match action {
+            BatchGroupAction::Move => {
+                let from_gid = from_group_id.unwrap();
+                for &wid in &wids {
+                    let mut changed = false;
+                    for &tgid in &targets {
+                        if Self::insert_group_member_ignore(&tx, tgid, wid)? > 0 {
+                            changed = true;
+                        }
+                    }
+                    if !targets.contains(&from_gid) {
+                        let removed = tx.execute(
+                            "DELETE FROM watch_group_members WHERE group_id = ?1 AND watch_id = ?2",
+                            params![from_gid, wid],
+                        )?;
+                        if removed > 0 {
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        result.affected += 1;
+                    } else {
+                        result.unchanged += 1;
+                    }
+                }
+            }
+            BatchGroupAction::Add => {
+                for &wid in &wids {
+                    let mut changed = false;
+                    for &tgid in &targets {
+                        if Self::insert_group_member_ignore(&tx, tgid, wid)? > 0 {
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        result.affected += 1;
+                    } else {
+                        result.unchanged += 1;
+                    }
+                }
+            }
+            BatchGroupAction::Set => {
+                let placeholders = targets.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+                for &wid in &wids {
+                    let mut changed = false;
+                    {
+                        let mut sql = format!(
+                            "DELETE FROM watch_group_members WHERE watch_id = ? AND group_id NOT IN ({})",
+                            placeholders
+                        );
+                        let mut args: Vec<&dyn rusqlite::ToSql> = vec![&wid];
+                        for g in &targets {
+                            args.push(g);
+                        }
+                        if tx.execute(&mut sql, args.as_slice())? > 0 {
+                            changed = true;
+                        }
+                    }
+                    for &tgid in &targets {
+                        if Self::insert_group_member_ignore(&tx, tgid, wid)? > 0 {
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        result.affected += 1;
+                    } else {
+                        result.unchanged += 1;
+                    }
+                }
+            }
+            BatchGroupAction::RemoveFromGroup => {
+                let from_gid = from_group_id.unwrap();
+                for &wid in &wids {
+                    let exists: bool = tx.query_row(
+                        "SELECT EXISTS(
+                            SELECT 1 FROM watch_group_members
+                            WHERE group_id = ?1 AND watch_id = ?2
+                         )",
+                        params![from_gid, wid],
+                        |row| row.get(0),
+                    )?;
+                    if !exists {
+                        result.unchanged += 1;
+                        continue;
+                    }
+                    let count: i64 = tx.query_row(
+                        "SELECT COUNT(*) FROM watch_group_members m
+                         INNER JOIN watch_groups g ON g.id = m.group_id
+                         WHERE m.watch_id = ?1",
+                        params![wid],
+                        |row| row.get(0),
+                    )?;
+                    if count <= 1 {
+                        result.skipped_only_group += 1;
+                        continue;
+                    }
+                    tx.execute(
+                        "DELETE FROM watch_group_members WHERE group_id = ?1 AND watch_id = ?2",
+                        params![from_gid, wid],
+                    )?;
+                    result.affected += 1;
+                }
+            }
+        }
+
+        tx.commit()?;
+        Ok(result)
+    }
+
+    /// 批量彻底删除自选：先清掉全部分组关联，再从池中移除。
+    /// 未知或重复的 id 会被忽略，返回实际删掉的池表行数。
+    pub fn batch_remove_watches(&self, watch_ids: &[i64]) -> SqliteResult<usize> {
+        let mut seen = std::collections::HashSet::new();
+        let mut wids: Vec<i64> = Vec::new();
+        for &wid in watch_ids {
+            if seen.insert(wid) {
+                wids.push(wid);
+            }
+        }
+        if wids.is_empty() {
+            return Ok(0);
+        }
+
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.unchecked_transaction()?;
+        let mut deleted = 0usize;
+        for &wid in &wids {
+            tx.execute(
+                "DELETE FROM watch_group_members WHERE watch_id = ?1",
+                params![wid],
+            )?;
+            deleted += tx.execute("DELETE FROM watchlist WHERE id = ?1", params![wid])?;
+        }
+        tx.commit()?;
+        Ok(deleted)
     }
 
     // ── 组内排序 ──
@@ -1350,8 +1590,8 @@ impl Database {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "INSERT OR REPLACE INTO positions
-             (code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             (code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, stop_loss_price, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 pos.code,
                 pos.market,
@@ -1359,6 +1599,7 @@ impl Database {
                 pos.quantity,
                 pos.stop_loss_pct,
                 pos.take_profit_pct,
+                pos.stop_loss_price,
                 pos.updated_at,
             ],
         )?;
@@ -1368,7 +1609,7 @@ impl Database {
     pub fn get_all_positions(&self) -> SqliteResult<Vec<quant_core::strategy::StockPosition>> {
         let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare_cached(
-            "SELECT code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, updated_at
+            "SELECT code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, stop_loss_price, updated_at
              FROM positions ORDER BY updated_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -1379,7 +1620,8 @@ impl Database {
                 quantity: row.get(3)?,
                 stop_loss_pct: row.get(4)?,
                 take_profit_pct: row.get(5)?,
-                updated_at: row.get(6)?,
+                stop_loss_price: row.get(6)?,
+                updated_at: row.get(7)?,
             })
         })?;
         rows.collect()
@@ -1456,6 +1698,24 @@ enum MoveMode {
     Top,
     Up,
     Down,
+}
+
+/// 批量调整自选分组归属的动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BatchGroupAction {
+    Move,
+    Add,
+    Set,
+    RemoveFromGroup,
+}
+
+/// 批量分组调整的影响面。前端据此拼提示，而不是只看成功/失败。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct BatchGroupResult {
+    pub affected: usize,
+    pub unchanged: usize,
+    pub skipped_only_group: usize,
 }
 
 pub use crate::domain::{WatchGroup, WatchItem, WatchlistSnapshot};
@@ -2170,6 +2430,7 @@ mod tests {
                 "ticker_signal_mode",
                 "ticker_signal_alert_mode",
                 "ticker_sort_mode",
+                "ticker_group_mode",
                 "watchlist_columns",
                 "watchlist_default_sort",
                 "color_scheme",
@@ -2178,7 +2439,6 @@ mod tests {
                 "chart_compare_market_mode",
                 "chart_overlay_market",
                 "ticker_strength_radar",
-                "strategy_preference",
                 "boss_key",
             ]
         );
@@ -2307,6 +2567,16 @@ mod tests {
         assert_eq!(v, "default", "行情条默认按分组顺序");
     }
 
+    #[test]
+    fn ticker_group_mode_defaults_to_stage() {
+        let v = Database::DEFAULT_SETTINGS
+            .iter()
+            .find(|(k, _)| *k == keys::TICKER_GROUP_MODE)
+            .map(|(_, v)| *v)
+            .expect("ticker_group_mode 应在默认值表里");
+        assert_eq!(v, "stage", "行情条默认按策略自动分队");
+    }
+
     /// 画法默认带刻度（`axis`）—— 拼错的值只会静默退回默认，症状是
     /// 「设置页选了带刻度、实际画的是纯曲线」。
     #[test]
@@ -2385,12 +2655,14 @@ mod tests {
             quantity: Some(100.0),
             stop_loss_pct: Some(5.0),
             take_profit_pct: Some(15.0),
+            stop_loss_price: Some(1388.0),
             updated_at: "2026-01-03T10:00:00".to_string(),
         };
         db.upsert_position(&pos).unwrap();
         let all_pos = db.get_all_positions().unwrap();
         assert_eq!(all_pos.len(), 1);
         assert!((all_pos[0].cost_price - 1450.5).abs() < 1e-6);
+        assert_eq!(all_pos[0].stop_loss_price, Some(1388.0));
         db.delete_position("sh600519", "CN").unwrap();
         assert!(db.get_all_positions().unwrap().is_empty());
 
@@ -2648,5 +2920,215 @@ mod tests {
 
         drop(db);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn group_watch_ids(db: &Database, gid: i64) -> Vec<i64> {
+        db.get_watchlist_snapshot()
+            .unwrap()
+            .groups
+            .into_iter()
+            .find(|g| g.id == gid)
+            .unwrap_or_else(|| panic!("group {} should exist", gid))
+            .watch_ids
+    }
+
+    // ── 批量分组 ──
+
+    #[test]
+    fn batch_move_preserves_unrelated_groups_and_existing_target_order() {
+        let dir = temp_app_dir("batch-move");
+        let db = Database::open(dir.clone()).unwrap();
+        let g1 = db.get_watchlist_snapshot().unwrap().default_group_id;
+        let g2 = db.add_watch_group("科技").unwrap().id;
+        let g3 = db.add_watch_group("长线").unwrap().id;
+
+        db.add_watch("sh600519", "CN", "贵州茅台", &[g1, g3]).unwrap();
+        db.add_watch("sz000001", "CN", "平安银行", &[g2]).unwrap();
+        db.add_watch("sz300750", "CN", "宁德时代", &[g1, g2]).unwrap();
+        let maotai = watch_id_of(&db, "sh600519");
+        let pingan = watch_id_of(&db, "sz000001");
+        let catl = watch_id_of(&db, "sz300750");
+
+        // 宁德时代已在科技组，且排在平安银行后面；移动时不得把它挪到队尾之外的新位置
+        // —— IGNORE 必须保住它原来的 sort_order。
+        assert_eq!(group_watch_ids(&db, g2), vec![pingan, catl]);
+
+        let res = db
+            .batch_update_watch_groups(&[maotai, catl], BatchGroupAction::Move, Some(g1), &[g2])
+            .unwrap();
+        assert_eq!(res.affected, 2);
+        assert_eq!(res.unchanged, 0);
+
+        assert_eq!(
+            group_names_of(&db, maotai),
+            vec!["科技".to_string(), "长线".to_string()],
+            "移动只离开来源分组，其它归属必须保留"
+        );
+        assert_eq!(group_names_of(&db, catl), vec!["科技".to_string()]);
+        assert_eq!(
+            group_watch_ids(&db, g2),
+            vec![pingan, catl, maotai],
+            "已在目标分组的股票应保持原有组内顺序"
+        );
+        assert!(!group_watch_ids(&db, g1).contains(&maotai));
+        assert!(!group_watch_ids(&db, g1).contains(&catl));
+
+        drop(db);
+        std::fs::remove_dir_all(&dir).expect("临时测试目录应可清理");
+    }
+
+    #[test]
+    fn batch_move_onto_same_group_is_noop() {
+        let dir = temp_app_dir("batch-move-same");
+        let db = Database::open(dir.clone()).unwrap();
+        let g1 = db.get_watchlist_snapshot().unwrap().default_group_id;
+        db.add_watch("sh600519", "CN", "贵州茅台", &[g1]).unwrap();
+        db.add_watch("sz000001", "CN", "平安银行", &[g1]).unwrap();
+        let ids = vec![watch_id_of(&db, "sh600519"), watch_id_of(&db, "sz000001")];
+
+        let res = db
+            .batch_update_watch_groups(&ids, BatchGroupAction::Move, Some(g1), &[g1])
+            .unwrap();
+        assert_eq!(res.affected, 0);
+        assert_eq!(res.unchanged, 2);
+        assert_eq!(group_watch_ids(&db, g1), ids);
+
+        drop(db);
+        std::fs::remove_dir_all(&dir).expect("临时测试目录应可清理");
+    }
+
+    #[test]
+    fn batch_add_joins_groups_without_leaving_origin() {
+        let dir = temp_app_dir("batch-add");
+        let db = Database::open(dir.clone()).unwrap();
+        let g1 = db.get_watchlist_snapshot().unwrap().default_group_id;
+        let g2 = db.add_watch_group("科技").unwrap().id;
+        let g3 = db.add_watch_group("长线").unwrap().id;
+        db.add_watch("sh600519", "CN", "贵州茅台", &[g1]).unwrap();
+        db.add_watch("sz000001", "CN", "平安银行", &[g1, g2]).unwrap();
+        let maotai = watch_id_of(&db, "sh600519");
+        let pingan = watch_id_of(&db, "sz000001");
+
+        let res = db
+            .batch_update_watch_groups(&[maotai, pingan], BatchGroupAction::Add, None, &[g2, g3])
+            .unwrap();
+        assert_eq!(res.affected, 2, "茅台新进两组，平安新进长线，都应算 affected");
+        assert_eq!(res.unchanged, 0);
+
+        assert_eq!(
+            group_names_of(&db, maotai),
+            vec!["科技".to_string(), "自选股".to_string(), "长线".to_string()]
+        );
+        assert_eq!(
+            group_names_of(&db, pingan),
+            vec!["科技".to_string(), "自选股".to_string(), "长线".to_string()]
+        );
+
+        let again = db
+            .batch_update_watch_groups(&[maotai, pingan], BatchGroupAction::Add, None, &[g2, g3])
+            .unwrap();
+        assert_eq!(again.affected, 0);
+        assert_eq!(again.unchanged, 2, "已经在目标分组里应计 unchanged");
+
+        drop(db);
+        std::fs::remove_dir_all(&dir).expect("临时测试目录应可清理");
+    }
+
+    #[test]
+    fn batch_set_overwrites_memberships_and_rejects_empty_targets() {
+        let dir = temp_app_dir("batch-set");
+        let db = Database::open(dir.clone()).unwrap();
+        let g1 = db.get_watchlist_snapshot().unwrap().default_group_id;
+        let g2 = db.add_watch_group("科技").unwrap().id;
+        let g3 = db.add_watch_group("长线").unwrap().id;
+        db.add_watch("sh600519", "CN", "贵州茅台", &[g1, g2]).unwrap();
+        db.add_watch("sz000001", "CN", "平安银行", &[g1]).unwrap();
+        let maotai = watch_id_of(&db, "sh600519");
+        let pingan = watch_id_of(&db, "sz000001");
+
+        let res = db
+            .batch_update_watch_groups(&[maotai, pingan], BatchGroupAction::Set, None, &[g2, g3])
+            .unwrap();
+        assert_eq!(res.affected, 2);
+        assert_eq!(group_names_of(&db, maotai), vec!["科技".to_string(), "长线".to_string()]);
+        assert_eq!(group_names_of(&db, pingan), vec!["科技".to_string(), "长线".to_string()]);
+
+        assert!(
+            db.batch_update_watch_groups(&[maotai], BatchGroupAction::Set, None, &[])
+                .is_err(),
+            "空目标集合应被拒绝"
+        );
+        assert!(
+            db.batch_update_watch_groups(&[maotai], BatchGroupAction::Set, None, &[9999, 8888])
+                .is_err(),
+            "全部失效的目标分组应被拒绝"
+        );
+        assert_eq!(
+            group_names_of(&db, maotai),
+            vec!["科技".to_string(), "长线".to_string()],
+            "被拒绝的 set 不得改动现有归属"
+        );
+
+        drop(db);
+        std::fs::remove_dir_all(&dir).expect("临时测试目录应可清理");
+    }
+
+    #[test]
+    fn batch_remove_from_group_protects_only_group_stocks() {
+        let dir = temp_app_dir("batch-rm-grp");
+        let db = Database::open(dir.clone()).unwrap();
+        let g1 = db.get_watchlist_snapshot().unwrap().default_group_id;
+        let g2 = db.add_watch_group("科技").unwrap().id;
+        db.add_watch("sh600519", "CN", "贵州茅台", &[g1, g2]).unwrap();
+        db.add_watch("sz000001", "CN", "平安银行", &[g1]).unwrap();
+        db.add_watch("sz300750", "CN", "宁德时代", &[g2]).unwrap();
+        let maotai = watch_id_of(&db, "sh600519");
+        let pingan = watch_id_of(&db, "sz000001");
+        let catl = watch_id_of(&db, "sz300750");
+
+        let res = db
+            .batch_update_watch_groups(
+                &[maotai, pingan, catl],
+                BatchGroupAction::RemoveFromGroup,
+                Some(g1),
+                &[],
+            )
+            .unwrap();
+        assert_eq!(res.affected, 1, "只有多归属的茅台应被移出默认分组");
+        assert_eq!(res.skipped_only_group, 1, "仅属于默认分组的平安应被保护");
+        assert_eq!(res.unchanged, 1, "宁德时代本来就不在默认分组");
+
+        assert_eq!(group_names_of(&db, maotai), vec!["科技".to_string()]);
+        assert_eq!(group_names_of(&db, pingan), vec![DEFAULT_GROUP_NAME.to_string()]);
+        assert_eq!(db.get_watchlist().unwrap().len(), 3, "保护路径不得删掉股票");
+
+        drop(db);
+        std::fs::remove_dir_all(&dir).expect("临时测试目录应可清理");
+    }
+
+    #[test]
+    fn batch_remove_watches_clears_memberships_and_ignores_unknown_ids() {
+        let dir = temp_app_dir("batch-rm-watch");
+        let db = Database::open(dir.clone()).unwrap();
+        let g1 = db.get_watchlist_snapshot().unwrap().default_group_id;
+        let g2 = db.add_watch_group("科技").unwrap().id;
+        db.add_watch("sh600519", "CN", "贵州茅台", &[g1, g2]).unwrap();
+        db.add_watch("sz000001", "CN", "平安银行", &[g1]).unwrap();
+        let maotai = watch_id_of(&db, "sh600519");
+        let pingan = watch_id_of(&db, "sz000001");
+
+        let deleted = db
+            .batch_remove_watches(&[maotai, maotai, 9999, pingan])
+            .unwrap();
+        assert_eq!(deleted, 2);
+        assert!(db.get_watchlist().unwrap().is_empty());
+        let snap = db.get_watchlist_snapshot().unwrap();
+        assert!(snap.groups.iter().all(|g| g.watch_ids.is_empty()));
+
+        assert_eq!(db.batch_remove_watches(&[]).unwrap(), 0);
+        assert_eq!(db.batch_remove_watches(&[12345]).unwrap(), 0);
+
+        drop(db);
+        std::fs::remove_dir_all(&dir).expect("临时测试目录应可清理");
     }
 }

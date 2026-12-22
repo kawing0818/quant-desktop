@@ -15,6 +15,7 @@ import {
   TICKER_PLATE_OPACITY_MAX,
   TICKER_PLATE_OPACITY_MIN,
   type TickerChartStyle,
+  type TickerGroupMode,
   type TickerNearbyMaMode,
   type TickerPlateMode,
   type TickerSignalAlertMode,
@@ -26,7 +27,7 @@ import TickerAlertBanner from '@/components/ticker/TickerAlertBanner.vue';
 import TickerItemRow from '@/components/ticker/TickerItemRow.vue';
 import type { TickerMaRowData } from '@/components/ticker/TickerSubRows.vue';
 import type { MarketSummary } from '@/types';
-import type { TickerSignalDisplay } from '@/utils/strategyFormat';
+import { formatMarketThermometer, type TickerSignalDisplay } from '@/utils/strategyFormat';
 import {
   DAILY_MA_PERIODS,
   evaluateMaProximity,
@@ -37,7 +38,7 @@ import SettingsRow from './SettingsRow.vue';
 import SegmentedControl from './SegmentedControl.vue';
 import HotkeyInput from './HotkeyInput.vue';
 import { NSwitch } from 'naive-ui';
-import { CircleAlert, Zap } from '@lucide/vue';
+import { CircleAlert, Folder, Sparkles, Zap } from '@lucide/vue';
 
 const settings = useSettingsStore();
 
@@ -108,6 +109,11 @@ const signalModeOptions: { value: TickerSignalMode; label: string }[] = [
   { value: 'off', label: '关闭' },
   { value: 'active', label: '仅买卖点' },
   { value: 'always', label: '始终显示' },
+];
+
+const groupModeOptions: { value: TickerGroupMode; label: string }[] = [
+  { value: 'stage', label: '策略分队' },
+  { value: 'group', label: '自选分组' },
 ];
 
 const signalAlertModeOptions: { value: TickerSignalAlertMode; label: string }[] = [
@@ -223,6 +229,8 @@ const PREVIEW_OVERVIEW_SUMMARY: MarketSummary = {
   flat: 106,
   down: 722,
 };
+
+const PREVIEW_THERMOMETER = formatMarketThermometer('bullish');
 
 interface PreviewRow {
   name: string;
@@ -424,6 +432,18 @@ function rowTone(pct: string): 'up' | 'down' {
             :value="settings.tickerShowIndices"
             aria-label="行情条固定显示指数"
             @update:value="settings.setTickerShowIndices($event)"
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          title="分组视图模式"
+          description="默认按策略自动分队（盯买 / 等B浪 / 等回调 / 趋势破），也可一键切回手动自选分组；双端行情条同步"
+        >
+          <SegmentedControl
+            :model-value="settings.tickerGroupMode"
+            :options="groupModeOptions"
+            label="行情条分组视图模式"
+            @update:model-value="settings.setTickerGroupMode($event)"
           />
         </SettingsRow>
 
@@ -678,6 +698,7 @@ function rowTone(pct: string): 'up' | 'down' {
               v-if="settings.tickerShowOverview"
               variant="preview"
               :summary="PREVIEW_OVERVIEW_SUMMARY"
+              :thermometer="PREVIEW_THERMOMETER"
               :transparent="settings.tickerTransparent"
             />
 
@@ -713,11 +734,24 @@ function rowTone(pct: string): 'up' | 'down' {
                 <Zap :size="9" aria-hidden="true" />
                 3
               </span>
-              <span class="preview-pos-tab">持仓</span>
-              <span class="preview-group-tab active">
-                自选股
-                <span class="preview-sig-dot" aria-hidden="true" />
+              <span class="preview-mode-btn" :class="{ 'is-stage': settings.tickerGroupMode === 'stage' }">
+                <Sparkles v-if="settings.tickerGroupMode === 'stage'" :size="9" aria-hidden="true" />
+                <Folder v-else :size="9" aria-hidden="true" />
               </span>
+              <span class="preview-pos-tab">持仓</span>
+              <template v-if="settings.tickerGroupMode === 'stage'">
+                <span class="preview-group-tab active">
+                  盯买
+                  <span class="preview-sig-dot" aria-hidden="true" />
+                </span>
+                <span class="preview-group-tab">等B浪</span>
+              </template>
+              <template v-else>
+                <span class="preview-group-tab active">
+                  自选股
+                  <span class="preview-sig-dot" aria-hidden="true" />
+                </span>
+              </template>
               <span class="preview-group-count tabular-nums">{{ PREVIEW_ROWS.length }}</span>
             </div>
 
@@ -847,6 +881,19 @@ function rowTone(pct: string): 'up' | 'down' {
   font-size: 9.5px;
   font-weight: var(--font-weight-semibold);
   line-height: 14px;
+}
+.preview-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-tertiary);
+}
+.preview-mode-btn.is-stage {
+  color: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
 }
 .preview-pos-tab {
   display: inline-flex;

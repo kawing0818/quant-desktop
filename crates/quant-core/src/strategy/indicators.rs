@@ -13,6 +13,16 @@ pub struct IndicatorSeries {
     pub weekly_ma5: Vec<Option<f64>>,
     /// 滚动周线 MA10（严格无未来函数）
     pub weekly_ma10: Vec<Option<f64>>,
+    /// 上一已完成周的周线 MA10（严格无未来函数，用于周线趋势斜率）
+    pub weekly_ma10_prev: Vec<Option<f64>>,
+    /// 过去 25 日（不含当日：`i-25..i`）最高价，用于回调天数与幅度判定
+    pub high25: Vec<Option<f64>>,
+    /// 距过去 25 日最高点的回调交易日数（创新高时为 0）
+    pub pullback_days: Vec<u16>,
+    /// 相对过去 25 日最高点（含当日高点）的回撤幅度百分比 `[0, 100]`
+    pub pullback_depth_pct: Vec<f64>,
+    /// 近 10 日（`[i-9..=i]`）最低价，作为基础 N 字结构防守位（对齐 5~10 日回调周期）
+    pub n_low: Vec<Option<f64>>,
     pub atr14: Vec<Option<f64>>,
     pub rsi6: Vec<Option<f64>>,
     pub rsi14: Vec<Option<f64>>,
@@ -54,7 +64,8 @@ impl IndicatorSeries {
         let ma20 = sma(&closes, 20);
         let ma30 = sma(&closes, 30);
         let ma60 = sma(&closes, 60);
-        let (weekly_ma5, weekly_ma10) = causal_weekly_mas(bars);
+        let (weekly_ma5, weekly_ma10, weekly_ma10_prev) = causal_weekly_mas_ext(bars);
+        let (high25, pullback_days, pullback_depth_pct, n_low) = compute_pullback_metrics(bars);
         let atr14 = atr(bars, 14);
         let rsi6 = rsi(&closes, 6);
         let rsi14 = rsi(&closes, 14);
@@ -108,6 +119,11 @@ impl IndicatorSeries {
             ma60,
             weekly_ma5,
             weekly_ma10,
+            weekly_ma10_prev,
+            high25,
+            pullback_days,
+            pullback_depth_pct,
+            n_low,
             atr14,
             rsi6,
             rsi14,
@@ -805,9 +821,18 @@ pub(crate) fn rolling_percentile(values: &[Option<f64>], window: usize) -> Vec<O
 /// 对于任意索引 `i`，仅使用 `bars[0..=i]` 中已完成的周收盘价 + 当周截至 `i` 的最新收盘价；
 /// 若日期无法解析为 `YYYY-MM-DD`（如测试合成数据），自动按每 5 个交易日一周兜底。
 pub fn causal_weekly_mas(bars: &[KLineData]) -> (Vec<Option<f64>>, Vec<Option<f64>>) {
+    let (w5, w10, _) = causal_weekly_mas_ext(bars);
+    (w5, w10)
+}
+
+/// Strictly causal rolling weekly MA5, MA10, and previous completed week's MA10.
+pub fn causal_weekly_mas_ext(
+    bars: &[KLineData],
+) -> (Vec<Option<f64>>, Vec<Option<f64>>, Vec<Option<f64>>) {
     let n = bars.len();
     let mut w5 = vec![None; n];
     let mut w10 = vec![None; n];
+    let mut w10_prev = vec![None; n];
     let mut completed: Vec<f64> = Vec::with_capacity(n / 5 + 2);
     let mut cur_week: Option<(i32, u32)> = None;
     let mut cur_close: Option<f64> = None;
@@ -825,17 +850,79 @@ pub fn causal_weekly_mas(bars: &[KLineData]) -> (Vec<Option<f64>>, Vec<Option<f6
         cur_week = Some(wk);
         cur_close = Some(bar.close);
 
-        let total_weeks = completed.len() + 1;
+        let cl = completed.len();
+        let total_weeks = cl + 1;
         if total_weeks >= 5 {
-            let tail_sum: f64 = completed[completed.len() - 4..].iter().sum::<f64>() + bar.close;
+            let tail_sum: f64 = completed[cl - 4..].iter().sum::<f64>() + bar.close;
             w5[i] = Some(tail_sum / 5.0);
         }
         if total_weeks >= 10 {
-            let tail_sum: f64 = completed[completed.len() - 9..].iter().sum::<f64>() + bar.close;
+            let tail_sum: f64 = completed[cl - 9..].iter().sum::<f64>() + bar.close;
             w10[i] = Some(tail_sum / 10.0);
         }
+        if cl >= 10 {
+            let prev_sum: f64 = completed[cl - 10..].iter().sum();
+            w10_prev[i] = Some(prev_sum / 10.0);
+        }
     }
-    (w5, w10)
+    (w5, w10, w10_prev)
+}
+
+/// Strictly causal per-bar pullback metrics:
+/// - `high25[i]`: max high over prior 25 bars `[i.saturating_sub(25)..i]` (excludes `i`)
+/// - `pullback_days[i]`: trading bars since that peak (`0` when bar `i` reaches/exceeds `high25`)
+/// - `pullback_depth_pct[i]`: `max(0, (1 - close / max(high25, high[i])) * 100)`
+/// - `n_low[i]`: lowest low over `[i.saturating_sub(9)..=i]` (10-bar N-structure window)
+pub fn compute_pullback_metrics(
+    bars: &[KLineData],
+) -> (Vec<Option<f64>>, Vec<u16>, Vec<f64>, Vec<Option<f64>>) {
+    let n = bars.len();
+    let mut high25 = vec![None; n];
+    let mut pb_days = vec![0u16; n];
+    let mut pb_depth = vec![0.0f64; n];
+    let mut n_low = vec![None; n];
+
+    for i in 0..n {
+        let low_start = i.saturating_sub(9);
+        let mut min_l = f64::INFINITY;
+        for b in &bars[low_start..=i] {
+            if b.low.is_finite() && b.low > 0.0 && b.low < min_l {
+                min_l = b.low;
+            }
+        }
+        if min_l.is_finite() {
+            n_low[i] = Some(min_l);
+        }
+
+        if i == 0 {
+            continue;
+        }
+        let win_start = i.saturating_sub(25);
+        let mut peak_h = f64::NEG_INFINITY;
+        let mut peak_idx = win_start;
+        for k in win_start..i {
+            let h = bars[k].high;
+            if h.is_finite() && h >= peak_h {
+                peak_h = h;
+                peak_idx = k;
+            }
+        }
+        if peak_h.is_finite() && peak_h > 0.0 {
+            high25[i] = Some(peak_h);
+            let cur_h = bars[i].high;
+            if cur_h.is_finite() && cur_h >= peak_h {
+                pb_days[i] = 0;
+                let dd = (1.0 - bars[i].close / cur_h) * 100.0;
+                pb_depth[i] = if dd.is_finite() && dd > 0.0 { dd } else { 0.0 };
+            } else {
+                pb_days[i] = (i - peak_idx) as u16;
+                let dd = (1.0 - bars[i].close / peak_h) * 100.0;
+                pb_depth[i] = if dd.is_finite() && dd > 0.0 { dd } else { 0.0 };
+            }
+        }
+    }
+
+    (high25, pb_days, pb_depth, n_low)
 }
 
 /// Strictly causal per-bar selection of the highest-scoring active support MA (`MA10`/`MA20`/`MA30`).
@@ -1296,6 +1383,11 @@ mod tests {
         assert!(eq(full_ind.ma60[cut], trunc_ind.ma60[cut]));
         assert!(eq(full_ind.weekly_ma5[cut], trunc_ind.weekly_ma5[cut]));
         assert!(eq(full_ind.weekly_ma10[cut], trunc_ind.weekly_ma10[cut]));
+        assert!(eq(full_ind.weekly_ma10_prev[cut], trunc_ind.weekly_ma10_prev[cut]));
+        assert!(eq(full_ind.high25[cut], trunc_ind.high25[cut]));
+        assert_eq!(full_ind.pullback_days[cut], trunc_ind.pullback_days[cut]);
+        assert!((full_ind.pullback_depth_pct[cut] - trunc_ind.pullback_depth_pct[cut]).abs() < 1e-10);
+        assert!(eq(full_ind.n_low[cut], trunc_ind.n_low[cut]));
         assert!(eq(full_ind.atr14[cut], trunc_ind.atr14[cut]));
         assert!(eq(full_ind.rsi6[cut], trunc_ind.rsi6[cut]));
         assert!(eq(full_ind.rsi14[cut], trunc_ind.rsi14[cut]));

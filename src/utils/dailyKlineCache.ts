@@ -65,26 +65,37 @@ export function fetchDailyKlineFresh(
   datasource: string,
   code: string,
   market: string,
+  count?: number,
 ): Promise<KLineData[]> {
   const key = dailyCacheKey(datasource, market, code);
-  const pending = dailyBarsInflight.get(key);
+  const validCount =
+    typeof count === 'number' && Number.isFinite(count) && count > 0 && Number.isInteger(count)
+      ? count
+      : undefined;
+  const inflightKey = validCount !== undefined ? `${key}:${validCount}` : key;
+  const pending = dailyBarsInflight.get(inflightKey);
   if (pending) return pending;
 
-  const req = invoke<KLineData[]>('get_kline', {
+  const payload: { code: string; market: string; period: 'daily'; count?: number } = {
     code,
     market,
     period: 'daily',
-  })
+  };
+  if (validCount !== undefined) {
+    payload.count = validCount;
+  }
+
+  const req = invoke<KLineData[]>('get_kline', payload)
     .then((bars) => {
       const list = Array.isArray(bars) ? bars : [];
       storeDailyCache(key, list);
       return list;
     })
     .finally(() => {
-      dailyBarsInflight.delete(key);
+      dailyBarsInflight.delete(inflightKey);
     });
 
-  dailyBarsInflight.set(key, req);
+  dailyBarsInflight.set(inflightKey, req);
   return req;
 }
 

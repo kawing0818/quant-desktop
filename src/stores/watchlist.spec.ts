@@ -204,4 +204,53 @@ describe('IPC 参数拼写', () => {
 
     await expect(store.deleteGroup(2)).resolves.toBe(3);
   });
+
+  it('batch_update_watch_groups 传 camelCase 参数', async () => {
+    const store = await load(
+      snapshot([item(1, 'a')], [group(1, '自选股', [1]), group(2, '科技', [])]),
+    );
+    invokeMock.mockResolvedValueOnce({ affected: 1, unchanged: 0, skipped_only_group: 0 });
+    invokeMock.mockResolvedValueOnce(
+      snapshot([item(1, 'a')], [group(1, '自选股', []), group(2, '科技', [1])]),
+    );
+
+    await store.batchUpdateGroups([1], 'move', { fromGroupId: 1, targetGroupIds: [2] });
+    expect(invokeMock).toHaveBeenCalledWith('batch_update_watch_groups', {
+      watchIds: [1],
+      action: 'move',
+      fromGroupId: 1,
+      targetGroupIds: [2],
+    });
+  });
+
+  it('batch_remove_watches 传 watchIds', async () => {
+    const store = await load(snapshot([item(1, 'a')], [group(1, '自选股', [1])]));
+    invokeMock.mockResolvedValueOnce(1);
+    invokeMock.mockResolvedValueOnce(snapshot([], [group(1, '自选股', [])]));
+
+    await expect(store.batchRemoveStocks([1, 2])).resolves.toBe(1);
+    expect(invokeMock).toHaveBeenCalledWith('batch_remove_watches', {
+      watchIds: [1, 2],
+    });
+  });
+
+  it('addGroup 默认切到新分组；switchTo:false 时留在原分组', async () => {
+    const store = await load(snapshot([], [group(1, '自选股', [])]));
+    store.activeGroupId = 1;
+
+    invokeMock.mockResolvedValueOnce(group(2, '科技', []));
+    invokeMock.mockResolvedValueOnce(
+      snapshot([], [group(1, '自选股', []), group(2, '科技', [])]),
+    );
+    await expect(store.addGroup('科技')).resolves.toBe(2);
+    expect(store.activeGroupId).toBe(2);
+
+    invokeMock.mockResolvedValueOnce(group(3, '长线', []));
+    invokeMock.mockResolvedValueOnce(
+      snapshot([], [group(1, '自选股', []), group(2, '科技', []), group(3, '长线', [])]),
+    );
+    await expect(store.addGroup('长线', { switchTo: false })).resolves.toBe(3);
+    expect(invokeMock).toHaveBeenCalledWith('add_watch_group', { name: '长线' });
+    expect(store.activeGroupId).toBe(2);
+  });
 });

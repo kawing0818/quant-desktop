@@ -37,7 +37,7 @@ watch(
         :class="{ active: activeTab === 'strategies' }"
         @click="activeTab = 'strategies'"
       >
-        4 套波段策略规则
+        趋势分时回调规则
       </button>
       <button
         type="button"
@@ -47,14 +47,14 @@ watch(
         :class="{ active: activeTab === 'engine' }"
         @click="activeTab = 'engine'"
       >
-        回测口径 · 置信度 · 盘中实时风控
+        温度计 · 分时雷达 · N字风控
       </button>
     </div>
 
     <div class="sg-body">
       <template v-if="activeTab === 'strategies'">
         <p class="sg-lead">
-          所有策略均采用低自由度规则（无参数暴力拟合），指标计算严格仅读取当日及历史数据（零未来函数），每只 A 股及场内 ETF 独立回测近 2.5 年（约 750 根日 K）并结合经验贝叶斯收缩与强弱/行业共振评分，自动挑选符合当前偏好（均衡 / 偏高胜率 / 偏高盈亏比）的首选策略。
+          全站统一采用「趋势分时回调」策略：以日K+周K双多头严选趋势，以「时间×幅度」过滤急杀接飞刀，再用 1 分钟分时微观形态（1h站稳均价线/放量回踩/双次撑稳）择时买入，以 N 字结构止损与 MA5/MA10 持续 1 小时走弱动态退出，辅以反T高抛提醒。
         </p>
 
         <div class="sg-cards">

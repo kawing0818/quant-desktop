@@ -6,6 +6,7 @@ import {
   h,
   inject,
   onMounted,
+  onUnmounted,
   ref,
   watch,
   type Component,
@@ -17,16 +18,19 @@ import { useQuoteStore } from '@/stores/quote';
 import { useMarketStore } from '@/stores/market';
 import { useSettingsStore } from '@/stores/settings';
 import { useStrategyStore } from '@/stores/strategy';
-import type { WatchItem } from '@/types';
+import type { BatchGroupAction, BatchGroupResult, WatchItem } from '@/types';
 import {
   ArrowDown,
   ArrowUp,
   ArrowUpToLine,
   Check,
+  FolderInput,
   FolderMinus,
   FolderPlus,
   Inbox,
   LineChart,
+  ListChecks,
+  Minus,
   Plus,
   Trash2,
   Upload,
@@ -35,17 +39,24 @@ import {
 } from '@lucide/vue';
 import { formatAmount, formatPrice, formatVolume, formatCode, cnCategory, getQuotePrecision } from '@/utils/format';
 import { columnLabel, type ColumnKey } from '@/utils/prefs';
+import {
+  computeBatchRemoveFromGroupPreview,
+  formatBatchGroupFeedback,
+  pruneSelectionToVisible,
+  resolveDragWatchIds,
+  toggleBatchSelection,
+  WATCH_DRAG_MIME,
+} from '@/utils/watchGroups';
 import { reorderByDrop, useDragReorder } from '@/composables/useDragReorder';
 import {
   calcPositionPnlPct,
-  effectiveWinRate,
-  formatFactorsText,
   formatSignedPct,
   isActionableSignal,
   isStrategyEligible,
   signalTone,
   sortItemsByPosition,
   sortItemsBySignal,
+  stageLabel,
   summarizeGroupSignals,
   supportsPosition,
   unifiedSignalSortScore,
@@ -56,6 +67,8 @@ import ImportWatchlistDialog from './ImportWatchlistDialog.vue';
 import PositionDialog, { type PositionDialogTarget } from './PositionDialog.vue';
 import GroupTabs from './GroupTabs.vue';
 import MarketTag from './MarketTag.vue';
+import BatchActionBar from './BatchActionBar.vue';
+import BatchDeleteDialog from './BatchDeleteDialog.vue';
 import DetailLoading from '@/components/detail/DetailLoading.vue';
 import { prefetchWhenIdle } from '@/utils/prefetch';
 import { CLEAR_INDEX_DETAIL_KEY, OPEN_STRATEGY_PAGE_KEY, type OpenStrategyTarget } from '@/utils/keys';
@@ -108,6 +121,11 @@ onMounted(() => {
     selectedRow.value = null;
   });
   prefetchWhenIdle(loadStockDetail);
+  window.addEventListener('keydown', onBatchKeydown);
+});
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onBatchKeydown);
 });
 
 const selectedRow = ref<WatchItem | null>(null);
@@ -226,12 +244,42 @@ function coloredPct(row: WatchItem, text: string) {
 /** 可排序的数值列。排除 code/name —— 它们是字符串，做减法没有意义。 */
 type NumericColumnKey = 'price' | 'change_pct' | 'change' | 'volume' | 'turnover' | 'turnover_rate';
 
-function sorterOf(key: NumericColumnKey) {
-  return (a: WatchItem, b: WatchItem) => {
-    const qa = quoteStore.getQuote(a.code, a.market);
-    const qb = quoteStore.getQuote(b.code, b.market);
-    return (qa?.[key] ?? 0) - (qb?.[key] ?? 0);
-  };
+function numericValue(row: WatchItem, key: NumericColumnKey): number {
+  return quoteStore.getQuote(row.code, row.market)?.[key] ?? 0;
+}
+
+function positionPnlOf(row: WatchItem): number {
+  const pos = strategyStore.getPosition(row.code, row.market);
+  const q = quoteStore.getQuote(row.code, row.market);
+  return calcPositionPnlPct(q?.price, pos?.cost_price) ?? -9999;
+}
+
+function signalScoreOf(row: WatchItem): number {
+  const sig = isStrategyEligible(row.code, row.market)
+    ? strategyStore.getSignal(row.code, row.market)
+    : undefined;
+  return unifiedSignalSortScore(sig);
+}
+
+/** 列比较：表头 sorter 与 Shift 连选用的视觉顺序必须走同一套，否则连选会对错行。 */
+function compareByColumn(a: WatchItem, b: WatchItem, key: ColumnKey): number {
+  switch (key) {
+    case 'code':
+      return a.code.localeCompare(b.code);
+    case 'name':
+      return a.name.localeCompare(b.name, 'zh-CN');
+    case 'price':
+    case 'change_pct':
+    case 'change':
+    case 'volume':
+    case 'turnover':
+    case 'turnover_rate':
+      return numericValue(a, key) - numericValue(b, key);
+    case 'signal':
+      return signalScoreOf(a) - signalScoreOf(b);
+    case 'position':
+      return positionPnlOf(a) - positionPnlOf(b);
+  }
 }
 
 function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
@@ -289,7 +337,7 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
       };
     case 'price':
       return {
-        title, key, width, sorter: sorterOf('price'),
+        title, key, width, sorter: (a, b) => compareByColumn(a, b, 'price'),
         render: (row) => {
           const q = quoteStore.getQuote(row.code, row.market);
           if (!q) return '--';
@@ -298,7 +346,7 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
       };
     case 'change_pct':
       return {
-        title, key, width, sorter: sorterOf('change_pct'),
+        title, key, width, sorter: (a, b) => compareByColumn(a, b, 'change_pct'),
         render: (row) => {
           const q = quoteStore.getQuote(row.code, row.market);
           if (!q) return '--';
@@ -307,7 +355,7 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
       };
     case 'change':
       return {
-        title, key, width, sorter: sorterOf('change'),
+        title, key, width, sorter: (a, b) => compareByColumn(a, b, 'change'),
         render: (row) => {
           const q = quoteStore.getQuote(row.code, row.market);
           if (!q) return '--';
@@ -317,7 +365,7 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
       };
     case 'volume':
       return {
-        title, key, width, sorter: sorterOf('volume'),
+        title, key, width, sorter: (a, b) => compareByColumn(a, b, 'volume'),
         render: (row) => {
           const q = quoteStore.getQuote(row.code, row.market);
           if (!q || q.volume == null) return '--';
@@ -326,7 +374,7 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
       };
     case 'turnover':
       return {
-        title, key, width, sorter: sorterOf('turnover'),
+        title, key, width, sorter: (a, b) => compareByColumn(a, b, 'turnover'),
         render: (row) => {
           const q = quoteStore.getQuote(row.code, row.market);
           if (!q || q.turnover == null) return '--';
@@ -335,7 +383,7 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
       };
     case 'turnover_rate':
       return {
-        title, key, width, sorter: sorterOf('turnover_rate'),
+        title, key, width, sorter: (a, b) => compareByColumn(a, b, 'turnover_rate'),
         render: (row) => {
           const q = quoteStore.getQuote(row.code, row.market);
           if (!q || q.turnover_rate == null) return '--';
@@ -347,14 +395,7 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
         title,
         key,
         width,
-        sorter: (a: WatchItem, b: WatchItem) => {
-          const sa = isStrategyEligible(a.code, a.market) ? strategyStore.getSignal(a.code, a.market) : undefined;
-          const sb = isStrategyEligible(b.code, b.market) ? strategyStore.getSignal(b.code, b.market) : undefined;
-          const ra = unifiedSignalSortScore(sa);
-          const rb = unifiedSignalSortScore(sb);
-          if (ra !== rb) return ra - rb;
-          return (sa ? effectiveWinRate(sa) : 0) - (sb ? effectiveWinRate(sb) : 0);
-        },
+        sorter: (a: WatchItem, b: WatchItem) => compareByColumn(a, b, 'signal'),
         render: (row) => {
           if (!isStrategyEligible(row.code, row.market)) {
             return h('span', { class: 'sig-muted', title: '仅支持 A 股个股与场内 ETF' }, '--');
@@ -365,12 +406,12 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
           }
           const sc = sig.strength_context ?? null;
           const hasStrength = Boolean(sc && sc.tag);
-          const factorsText = formatFactorsText(sig.factors);
+          const stopVal = sig.stop_loss_price ?? sig.n_stop_price;
           const tooltipParts = [
-            `${sig.strategy_name} | ${sig.reason}`,
-            sig.stop_loss_price ? `止损 ${sig.stop_loss_price.toFixed(2)}` : '',
+            `${sig.stage ? stageLabel(sig.stage) : sig.strategy_name} | ${sig.reason}`,
+            stopVal ? `N字止损 ${stopVal.toFixed(2)}` : '',
+            sig.intraday_tag ? `分时：${sig.intraday_tag}` : '',
             hasStrength && sc?.note ? `强弱：${sc.note}` : '',
-            factorsText ? `因子：${factorsText}` : '',
           ].filter(Boolean);
           const tooltip = tooltipParts.join(' | ');
 
@@ -388,15 +429,17 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
                 title: tooltip,
               },
               [
-                h('span', { class: 'sig-pill' }, sc.label),
+                h('span', { class: 'sig-pill' }, sig.badge_text || sc.label),
                 sc.metric_text ? h('span', { class: 'sig-wr tabular-nums' }, sc.metric_text) : null,
               ],
             );
           }
 
           const tone = signalTone(sig.kind);
-          const displayWr = effectiveWinRate(sig);
-          const winText = displayWr > 0 ? `${displayWr.toFixed(0)}%` : '';
+          const pbMeta =
+            sig.pullback_days && sig.pullback_depth_pct
+              ? `${sig.pullback_days}d-${Math.round(sig.pullback_depth_pct)}%`
+              : '';
           const isNew = recentAlertKeys.value.has(`${row.market}:${row.code}`);
           return h(
             'div',
@@ -416,7 +459,11 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
                     sc.short_tag,
                   )
                 : null,
-              winText ? h('span', { class: 'sig-wr tabular-nums' }, winText) : null,
+              sig.kind === 'neutral' && pbMeta
+                ? h('span', { class: 'sig-wr tabular-nums' }, pbMeta)
+                : stopVal && (sig.kind === 'buy' || sig.kind === 'stop_loss')
+                  ? h('span', { class: 'sig-wr tabular-nums' }, `止${stopVal.toFixed(2)}`)
+                  : null,
             ],
           );
         },
@@ -426,14 +473,7 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
         title,
         key,
         width,
-        sorter: (a: WatchItem, b: WatchItem) => {
-          const pnlOf = (row: WatchItem) => {
-            const pos = strategyStore.getPosition(row.code, row.market);
-            const q = quoteStore.getQuote(row.code, row.market);
-            return calcPositionPnlPct(q?.price, pos?.cost_price) ?? -9999;
-          };
-          return pnlOf(a) - pnlOf(b);
-        },
+        sorter: (a: WatchItem, b: WatchItem) => compareByColumn(a, b, 'position'),
         render: (row) => {
           if (!supportsPosition(row.code, row.market)) {
             return h('span', { class: 'sig-muted' }, '--');
@@ -486,15 +526,300 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
  * 改完设置必须重新挂载表格才生效 —— AppLayout 用 v-if 切换设置页与看盘界面，
  * 返回时表格本来就会重建，所以这点自动成立。
  */
+const batchMode = ref(false);
+const selectedWatchIds = ref<Set<number>>(new Set());
+const selectionAnchorId = ref<number | null>(null);
+const batchBusy = ref(false);
+const showBatchDeleteConfirm = ref(false);
+const batchPopoverOpen = ref(false);
+const draggingWatchIds = ref<number[]>([]);
+
+const activeSort = ref<{ key: ColumnKey; order: 'ascend' | 'descend' } | null>(
+  settings.watchlistDefaultSort ? { ...settings.watchlistDefaultSort } : null,
+);
+
+const visualDisplayedItems = computed<WatchItem[]>(() => {
+  const items = displayedItems.value.slice();
+  const sort = activeSort.value;
+  if (!sort) return items;
+  const dir = sort.order === 'descend' ? -1 : 1;
+  items.sort((a, b) => dir * compareByColumn(a, b, sort.key));
+  return items;
+});
+
+const visualDisplayedIds = computed<number[]>(() => visualDisplayedItems.value.map((i) => i.id));
+
+const selectedWatchItems = computed(() =>
+  visualDisplayedItems.value.filter((item) => selectedWatchIds.value.has(item.id)),
+);
+
+const removePreview = computed(() =>
+  computeBatchRemoveFromGroupPreview(
+    watchlist.groups,
+    watchlist.activeGroupId,
+    [...selectedWatchIds.value],
+  ),
+);
+
+function enterBatchMode(preselectId?: number) {
+  batchMode.value = true;
+  selectedRow.value = null;
+  if (preselectId != null) {
+    selectedWatchIds.value = new Set([preselectId]);
+    selectionAnchorId.value = preselectId;
+  }
+}
+
+function exitBatchMode() {
+  batchMode.value = false;
+  selectedWatchIds.value = new Set();
+  selectionAnchorId.value = null;
+  batchPopoverOpen.value = false;
+}
+
+function toggleBatchMode() {
+  if (batchMode.value) exitBatchMode();
+  else enterBatchMode();
+}
+
+function applyBatchToggle(rowId: number, shiftKey: boolean) {
+  const { nextSelected, nextAnchorId } = toggleBatchSelection(
+    selectedWatchIds.value,
+    visualDisplayedIds.value,
+    rowId,
+    { shiftKey, anchorId: selectionAnchorId.value },
+  );
+  selectedWatchIds.value = nextSelected;
+  selectionAnchorId.value = nextAnchorId;
+}
+
+function selectAllVisible() {
+  selectedWatchIds.value = new Set(visualDisplayedIds.value);
+  selectionAnchorId.value = visualDisplayedIds.value[0] ?? null;
+}
+
+function invertVisibleSelection() {
+  const next = new Set<number>();
+  for (const id of visualDisplayedIds.value) {
+    if (!selectedWatchIds.value.has(id)) next.add(id);
+  }
+  selectedWatchIds.value = next;
+}
+
+function clearBatchSelection() {
+  selectedWatchIds.value = new Set();
+  selectionAnchorId.value = null;
+}
+
+function onBatchKeydown(e: KeyboardEvent) {
+  if (e.key !== 'Escape' || !batchMode.value) return;
+  const target = e.target as HTMLElement | null;
+  if (
+    target instanceof HTMLInputElement
+    || target instanceof HTMLTextAreaElement
+    || target?.isContentEditable
+  ) {
+    return;
+  }
+  if (
+    showAddDialog.value
+    || showImportDialog.value
+    || showPositionDialog.value
+    || pendingDelete.value
+    || showBatchDeleteConfirm.value
+    || showCtxMenu.value
+    || batchPopoverOpen.value
+  ) {
+    return;
+  }
+  exitBatchMode();
+}
+
+watch(
+  [() => watchlist.activeGroupId, virtualView],
+  () => {
+    selectedWatchIds.value = new Set();
+    selectionAnchorId.value = null;
+  },
+);
+
+watch(visualDisplayedIds, (ids) => {
+  selectedWatchIds.value = pruneSelectionToVisible(selectedWatchIds.value, ids);
+});
+
+function showBatchFeedback(
+  action: BatchGroupAction,
+  result: BatchGroupResult,
+  extra?: { targetGroupIds?: number[]; fromGroupId?: number; singleItemName?: string },
+) {
+  const fb = formatBatchGroupFeedback({
+    action,
+    result,
+    targetGroupNames: extra?.targetGroupIds?.map((id) => watchlist.groupName(id)).filter(Boolean),
+    fromGroupName: extra?.fromGroupId != null ? watchlist.groupName(extra.fromGroupId) : undefined,
+    singleItemName: extra?.singleItemName,
+  });
+  if (fb.level === 'success') message.success(fb.text);
+  else if (fb.level === 'warning') message.warning(fb.text);
+  else message.info(fb.text);
+}
+
+async function runBatchGroupAction(
+  action: BatchGroupAction,
+  watchIds: number[],
+  options?: { fromGroupId?: number | null; targetGroupIds?: number[]; singleItemName?: string },
+) {
+  if (watchIds.length === 0) return null;
+  batchBusy.value = true;
+  try {
+    const res = await watchlist.batchUpdateGroups(watchIds, action, {
+      fromGroupId: options?.fromGroupId,
+      targetGroupIds: options?.targetGroupIds,
+    });
+    if (!res) {
+      if (watchlist.error) message.error(watchlist.error);
+      return null;
+    }
+    showBatchFeedback(action, res, {
+      targetGroupIds: options?.targetGroupIds,
+      fromGroupId: options?.fromGroupId ?? undefined,
+      singleItemName: options?.singleItemName,
+    });
+    if (batchMode.value && res.affected > 0) {
+      clearBatchSelection();
+    }
+    return res;
+  } finally {
+    batchBusy.value = false;
+  }
+}
+
+async function handleMoveToGroup(groupId: number) {
+  await runBatchGroupAction('move', [...selectedWatchIds.value], {
+    fromGroupId: watchlist.activeGroupId,
+    targetGroupIds: [groupId],
+  });
+}
+
+async function handleSetGroups(groupIds: number[]) {
+  await runBatchGroupAction('set', [...selectedWatchIds.value], { targetGroupIds: groupIds });
+}
+
+async function handleAddToGroups(groupIds: number[]) {
+  await runBatchGroupAction('add', [...selectedWatchIds.value], { targetGroupIds: groupIds });
+}
+
+async function handleRemoveFromGroup() {
+  await runBatchGroupAction('remove_from_group', [...selectedWatchIds.value], {
+    fromGroupId: watchlist.activeGroupId,
+  });
+}
+
+async function handleCreateGroupAndMove(name: string) {
+  const ids = [...selectedWatchIds.value];
+  const fromId = watchlist.activeGroupId;
+  if (ids.length === 0) return;
+  batchBusy.value = true;
+  try {
+    const newId = await watchlist.addGroup(name, { switchTo: false });
+    if (newId === null) {
+      if (watchlist.error) message.error(watchlist.error);
+      return;
+    }
+    const res = isVirtualView.value
+      ? await watchlist.batchSetGroups(ids, [newId])
+      : await watchlist.batchMoveToGroups(ids, [newId], fromId);
+    if (!res) {
+      if (watchlist.error) message.error(watchlist.error);
+      return;
+    }
+    showBatchFeedback(isVirtualView.value ? 'set' : 'move', res, {
+      targetGroupIds: [newId],
+      fromGroupId: fromId,
+    });
+    if (res.affected > 0) clearBatchSelection();
+  } finally {
+    batchBusy.value = false;
+  }
+}
+
+async function confirmBatchDelete() {
+  const ids = selectedWatchItems.value.map((i) => i.id);
+  showBatchDeleteConfirm.value = false;
+  if (ids.length === 0) return;
+  batchBusy.value = true;
+  try {
+    const deleted = await watchlist.batchRemoveStocks(ids);
+    if (deleted == null) {
+      if (watchlist.error) message.error(watchlist.error);
+      return;
+    }
+    if (deleted > 0) {
+      message.success(`已删除 ${deleted} 只自选`);
+      clearBatchSelection();
+    }
+  } finally {
+    batchBusy.value = false;
+  }
+}
+
 const columns = computed<DataTableColumns<WatchItem>>(() => {
   const def = settings.watchlistDefaultSort;
-  return settings.watchlistColumns.map((key) => {
+  const dataCols = settings.watchlistColumns.map((key) => {
     const col = buildColumn(key);
     if (def && def.key === key) {
       return { ...col, defaultSortOrder: def.order };
     }
     return col;
   });
+  if (!batchMode.value) return dataCols;
+
+  const visibleIds = visualDisplayedIds.value;
+  const selectedCount = visibleIds.filter((id) => selectedWatchIds.value.has(id)).length;
+  const allSelected = visibleIds.length > 0 && selectedCount === visibleIds.length;
+  const someSelected = selectedCount > 0 && !allSelected;
+  return [
+    {
+      title: () => h(
+        'button',
+        {
+          type: 'button',
+          class: ['batch-check', allSelected || someSelected ? 'is-checked' : ''],
+          role: 'checkbox',
+          'aria-checked': allSelected ? 'true' : someSelected ? 'mixed' : 'false',
+          'aria-label': allSelected ? '取消全选' : '全选当前列表',
+          onClick: (e: MouseEvent) => {
+            e.stopPropagation();
+            if (allSelected) clearBatchSelection();
+            else selectAllVisible();
+          },
+        },
+        allSelected ? [h(Check, { size: 12 })] : someSelected ? [h(Minus, { size: 12 })] : [],
+      ),
+      key: '__batch_select',
+      width: 38,
+      align: 'center',
+      render: (row) => {
+        const checked = selectedWatchIds.value.has(row.id);
+        return h(
+          'button',
+          {
+            type: 'button',
+            class: ['batch-check', checked ? 'is-checked' : ''],
+            role: 'checkbox',
+            'aria-checked': checked ? 'true' : 'false',
+            'aria-label': checked ? `取消选择 ${row.name}` : `选择 ${row.name}`,
+            onClick: (e: MouseEvent) => {
+              e.stopPropagation();
+              applyBatchToggle(row.id, e.shiftKey);
+            },
+          },
+          checked ? [h(Check, { size: 12 })] : [],
+        );
+      },
+    },
+    ...dataCols,
+  ];
 });
 
 // ── 右键菜单 ──
@@ -507,8 +832,8 @@ const showCtxMenu = ref(false);
 function handleContextMenu(e: MouseEvent, row: WatchItem) {
   e.preventDefault();
   // 菜单大致尺寸，用来把位置夹进视口
-  const menuW = 176;
-  const menuH = 230;
+  const menuW = 188;
+  const menuH = 280;
   ctxX.value = Math.min(e.clientX, window.innerWidth - menuW);
   ctxY.value = Math.min(e.clientY, window.innerHeight - menuH);
   ctxItem.value = row;
@@ -542,6 +867,8 @@ const iconTop = renderMenuIcon(ArrowUpToLine);
 const iconUp = renderMenuIcon(ArrowUp);
 const iconDown = renderMenuIcon(ArrowDown);
 const iconFolder = renderMenuIcon(FolderPlus);
+const iconMove = renderMenuIcon(FolderInput);
+const iconBatch = renderMenuIcon(ListChecks);
 const iconRemove = renderMenuIcon(FolderMinus);
 const iconDelete = renderMenuIcon(Trash2, '#f85149');
 const checkMark = renderMenuIcon(Check);
@@ -560,6 +887,23 @@ const groupOptions = computed<DropdownOption[]>(() => {
     // naive-ui 的 dropdown 没有 checkbox 类型，用 icon 位置画勾
     icon: memberOf.has(g.id) ? checkMark : undefined,
   }));
+});
+
+const moveGroupOptions = computed<DropdownOption[]>(() => {
+  if (isVirtualView.value) {
+    return watchlist.groups.map((g) => ({
+      key: `set:${g.id}`,
+      label: g.name,
+      icon: iconMove,
+    }));
+  }
+  return watchlist.groups
+    .filter((g) => g.id !== watchlist.activeGroupId)
+    .map((g) => ({
+      key: `move:${g.id}`,
+      label: g.name,
+      icon: iconMove,
+    }));
 });
 
 const ctxEligible = computed(() =>
@@ -595,7 +939,16 @@ const ctxOptions = computed<DropdownOption[]>(() => [
         { type: 'divider' as const, key: 'd_strat' },
       ]
     : []),
+  ...(watchlist.groups.length > 1
+    ? [{
+        label: isVirtualView.value ? '仅归入分组' : '移动到分组',
+        key: 'move-or-set',
+        icon: iconMove,
+        children: moveGroupOptions.value,
+      }]
+    : []),
   { label: '添加到分组', key: 'groups', icon: iconFolder, children: groupOptions.value },
+  { label: '批量调整分组…', key: 'batch', icon: iconBatch },
   { type: 'divider', key: 'd2' },
   // 跨分组聚合视图不对应单一分组，不提供「从本组移除」；只剩一个分组时也不重复列出
   ...(isVirtualView.value || isOnlyGroup.value
@@ -663,6 +1016,35 @@ async function handleCtxSelect(key: string) {
     return;
   }
 
+  if (key.startsWith('move:')) {
+    const gid = Number(key.slice(5));
+    const res = await watchlist.batchMoveToGroups([item.id], [gid], watchlist.activeGroupId);
+    if (res) {
+      showBatchFeedback('move', res, {
+        targetGroupIds: [gid],
+        fromGroupId: watchlist.activeGroupId,
+        singleItemName: item.name,
+      });
+    } else if (watchlist.error) {
+      message.error(watchlist.error);
+    }
+    return;
+  }
+
+  if (key.startsWith('set:')) {
+    const gid = Number(key.slice(4));
+    const res = await watchlist.batchSetGroups([item.id], [gid]);
+    if (res) {
+      showBatchFeedback('set', res, {
+        targetGroupIds: [gid],
+        singleItemName: item.name,
+      });
+    } else if (watchlist.error) {
+      message.error(watchlist.error);
+    }
+    return;
+  }
+
   switch (key) {
     case 'top': await watchlist.moveTop(item.id); break;
     case 'up': await watchlist.moveUp(item.id); break;
@@ -672,6 +1054,9 @@ async function handleCtxSelect(key: string) {
       break;
     case 'strategy':
       openStrategyPage?.({ code: item.code, market: item.market });
+      break;
+    case 'batch':
+      enterBatchMode(item.id);
       break;
     case 'remove':
       // 这一项只在「还有别的分组」时出现（见 isOnlyGroup），只是移除归属
@@ -687,20 +1072,32 @@ const emptyGroupName = computed(() => watchlist.groupName(watchlist.activeGroupI
 
 // ── 表格行拖拽排序（仅在未按列排序时启用） ──
 
-const isColumnSorted = ref(Boolean(settings.watchlistDefaultSort));
+const isColumnSorted = computed(() => activeSort.value !== null);
 
 function handleSorterChange(sorter: DataTableSortState | DataTableSortState[] | null) {
   if (!sorter) {
-    isColumnSorted.value = false;
+    activeSort.value = null;
     return;
   }
   const list = Array.isArray(sorter) ? sorter : [sorter];
-  isColumnSorted.value = list.some((s) => s.order === 'ascend' || s.order === 'descend');
+  const active = list.find((s) => s.order === 'ascend' || s.order === 'descend');
+  if (!active || (active.order !== 'ascend' && active.order !== 'descend')) {
+    activeSort.value = null;
+    return;
+  }
+  activeSort.value = {
+    key: String(active.columnKey) as ColumnKey,
+    order: active.order,
+  };
 }
 
-const canDragRows = computed(
-  () => !isVirtualView.value && !isColumnSorted.value && watchlist.visibleItems.length > 1,
+const canReorderRows = computed(
+  () => !isVirtualView.value && !isColumnSorted.value && !batchMode.value && watchlist.visibleItems.length > 1,
 );
+const canDragToGroup = computed(() =>
+  isVirtualView.value ? watchlist.groups.length > 0 : watchlist.groups.length > 1,
+);
+const rowDraggable = computed(() => canReorderRows.value || canDragToGroup.value);
 const {
   dragKey: dragRowId,
   overKey: overRowId,
@@ -710,7 +1107,7 @@ const {
   onDrop: onRowDrop,
   onDragEnd: onRowDragEnd,
 } = useDragReorder<number>({
-  enabled: canDragRows,
+  enabled: canReorderRows,
   axis: 'y',
   onDrop: (dragId, overId, after) => {
     const ids = watchlist.visibleItems.map((i) => i.id);
@@ -718,6 +1115,63 @@ const {
     if (next) void watchlist.reorderGroupMembers(next);
   },
 });
+
+function handleRowDragStart(row: WatchItem, e: DragEvent) {
+  if (!rowDraggable.value) return;
+  const ids = resolveDragWatchIds(
+    row.id,
+    batchMode.value,
+    selectedWatchIds.value,
+    visualDisplayedIds.value,
+  );
+  draggingWatchIds.value = ids;
+  if (canReorderRows.value) {
+    onRowDragStart(row.id, e);
+  }
+  e.dataTransfer?.setData(WATCH_DRAG_MIME, JSON.stringify(ids));
+  e.dataTransfer?.setData('text/plain', ids.join(','));
+  if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copyMove';
+  if (ids.length > 1 && e.dataTransfer?.setDragImage) {
+    const pill = document.createElement('div');
+    pill.textContent = `${ids.length} 只自选`;
+    pill.style.cssText = [
+      'position:fixed',
+      'top:-1000px',
+      'left:-1000px',
+      'padding:4px 10px',
+      'border-radius:999px',
+      'background:var(--color-accent)',
+      'color:#fff',
+      'font-size:12px',
+      'font-family:var(--font-sans)',
+      'white-space:nowrap',
+    ].join(';');
+    document.body.appendChild(pill);
+    e.dataTransfer.setDragImage(pill, 12, 12);
+    requestAnimationFrame(() => pill.remove());
+  }
+}
+
+function handleRowDragEnd() {
+  draggingWatchIds.value = [];
+  onRowDragEnd();
+}
+
+async function handleDropWatchesToGroup(payload: {
+  targetGroupId: number;
+  watchIds: number[];
+  mode: 'move' | 'add';
+}) {
+  draggingWatchIds.value = [];
+  const action: BatchGroupAction = payload.mode === 'move' ? 'move' : 'add';
+  await runBatchGroupAction(action, payload.watchIds, {
+    fromGroupId: payload.mode === 'move' ? watchlist.activeGroupId : undefined,
+    targetGroupIds: [payload.targetGroupId],
+    singleItemName: payload.watchIds.length === 1
+      ? watchlist.itemsById.get(payload.watchIds[0])?.name
+      : undefined,
+  });
+}
 
 function selectByCode(code: string, market: string) {
   const found = watchlist.items.find((w) => w.code === code && w.market === market);
@@ -741,7 +1195,12 @@ defineExpose({
 <template>
   <div class="watchlist-container">
     <div class="watchlist-header">
-      <GroupTabs :signals-filter-active="isVirtualView" @select-group="exitVirtualView" />
+      <GroupTabs
+        :signals-filter-active="isVirtualView"
+        :dragging-watch-ids="draggingWatchIds"
+        @select-group="exitVirtualView"
+        @drop-watches="handleDropWatchesToGroup"
+      />
       <div class="header-actions">
         <button
           type="button"
@@ -792,6 +1251,18 @@ defineExpose({
           <span class="positions-cnt tabular-nums">{{ positionItems.length }}</span>
         </button>
         <button
+          v-if="watchlist.items.length > 0"
+          type="button"
+          class="batch-toggle-btn"
+          :class="{ active: batchMode }"
+          :aria-pressed="batchMode"
+          :title="batchMode ? '退出批量调整' : '批量调整分组'"
+          @click="toggleBatchMode"
+        >
+          <ListChecks :size="13" aria-hidden="true" />
+          <span>{{ batchMode ? '完成' : '批量' }}</span>
+        </button>
+        <button
           class="import-btn"
           @click="showImportDialog = true"
           aria-label="导入自选"
@@ -805,6 +1276,30 @@ defineExpose({
         </button>
       </div>
     </div>
+
+    <BatchActionBar
+      v-if="batchMode"
+      :selected-count="selectedWatchIds.size"
+      :total-count="visualDisplayedIds.length"
+      :is-virtual-view="isVirtualView"
+      :active-group-id="watchlist.activeGroupId"
+      :active-group-name="watchlist.groupName(watchlist.activeGroupId)"
+      :groups="watchlist.groups"
+      :removable-count="removePreview.removableIds.length"
+      :protected-only-group-count="removePreview.protectedOnlyGroupIds.length"
+      :busy="batchBusy"
+      @select-all="selectAllVisible"
+      @invert-selection="invertVisibleSelection"
+      @clear-selection="clearBatchSelection"
+      @exit="exitBatchMode"
+      @move-to-group="handleMoveToGroup"
+      @create-group-and-move="handleCreateGroupAndMove"
+      @set-groups="handleSetGroups"
+      @add-to-groups="handleAddToGroups"
+      @remove-from-group="handleRemoveFromGroup"
+      @request-delete="showBatchDeleteConfirm = true"
+      @popover-open-change="batchPopoverOpen = $event"
+    />
 
     <div v-if="watchlist.error" class="error-state" role="alert">
       <p class="error-text">{{ watchlist.error }}</p>
@@ -837,23 +1332,37 @@ defineExpose({
       v-else
       :columns="columns"
       :data="displayedItems"
+      :row-key="(row: WatchItem) => row.id"
       :bordered="false"
       :single-line="true"
       size="small"
       :row-props="(row: WatchItem) => ({
-        draggable: canDragRows,
+        draggable: rowDraggable,
         class: [
           dragRowId === row.id ? 'row-dragging' : '',
           overRowId === row.id && !dropAfter ? 'row-drop-before' : '',
           overRowId === row.id && dropAfter ? 'row-drop-after' : '',
+          batchMode && selectedWatchIds.has(row.id) ? 'row-batch-selected' : '',
         ].filter(Boolean).join(' '),
-        style: `height: 36px; cursor: pointer; ${selectedRow?.id === row.id ? 'background: var(--color-bg-elevated, rgba(255,255,255,0.04))' : ''}`,
+        style: `height: 36px; cursor: pointer; ${
+          !batchMode && selectedRow?.id === row.id
+            ? 'background: var(--color-bg-elevated, rgba(255,255,255,0.04))'
+            : ''
+        }`,
         onContextmenu: (e: MouseEvent) => handleContextMenu(e, row),
-        onDragstart: (e: DragEvent) => onRowDragStart(row.id, e),
+        onDragstart: (e: DragEvent) => handleRowDragStart(row, e),
         onDragover: (e: DragEvent) => onRowDragOver(row.id, e),
         onDrop: (e: DragEvent) => onRowDrop(e),
-        onDragend: onRowDragEnd,
-        onClick: () => {
+        onDragend: handleRowDragEnd,
+        onClick: (e: MouseEvent) => {
+          if (batchMode) {
+            applyBatchToggle(row.id, e.shiftKey);
+            return;
+          }
+          if (e.ctrlKey || e.metaKey) {
+            enterBatchMode(row.id);
+            return;
+          }
           if (selectedRow?.id === row.id) {
             selectedRow = null;
           } else {
@@ -885,6 +1394,13 @@ defineExpose({
       confirm-text="删除自选"
       @close="pendingDelete = null"
       @confirm="confirmDelete"
+    />
+    <BatchDeleteDialog
+      :show="showBatchDeleteConfirm"
+      :items="selectedWatchItems"
+      :groups-of="watchlist.groupsOf"
+      @close="showBatchDeleteConfirm = false"
+      @confirm="confirmBatchDelete"
     />
 
     <NDropdown
@@ -1063,6 +1579,27 @@ defineExpose({
     animation: none;
   }
 }
+.batch-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 9px;
+  height: 28px;
+  border: 1px solid var(--color-border-1);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  font-family: var(--font-sans);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+}
+.batch-toggle-btn:hover,
+.batch-toggle-btn.active {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-accent-dim);
+}
 .import-btn:hover {
   border-color: var(--color-accent);
   color: var(--color-accent);
@@ -1161,6 +1698,26 @@ defineExpose({
 }
 :deep(tr.row-drop-after td) {
   box-shadow: inset 0 -2px 0 var(--color-accent);
+}
+:deep(tr.row-batch-selected td) {
+  background: var(--color-accent-dim);
+}
+:deep(.batch-check) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--color-border-1);
+  border-radius: 3px;
+  background: var(--color-surface-0);
+  color: var(--color-accent);
+  cursor: pointer;
+}
+:deep(.batch-check.is-checked) {
+  border-color: var(--color-accent);
+  background: var(--color-accent-dim);
 }
 :deep(.sig-muted) {
   color: var(--color-text-tertiary);

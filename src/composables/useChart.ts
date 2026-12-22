@@ -240,6 +240,8 @@ export function useChart(options: {
   positionCost?: MaybeRef<number | null | undefined>;
   /** 是否显示日 K 买卖点标注 */
   showSignals?: MaybeRef<boolean | undefined>;
+  /** 日 K 主加载条数（未传时走数据源默认 200 根，策略工作台传 750 覆盖近 2.5 年） */
+  dailyCount?: MaybeRef<number | undefined>;
   /** 日 K 模式下双击 K 线柱时回调，用于打开该交易日的历史分时图 */
   onSelectDailyBar?: (sel: DailyBarSelection) => void;
 }) {
@@ -248,6 +250,9 @@ export function useChart(options: {
 
   let abortController: AbortController | null = null;
   let refreshTimer: ReturnType<typeof setInterval> | null = null;
+  let pendingLoadPromise: Promise<void> | null = null;
+  let pendingForwardPromise: Promise<KCLineData[]> | null = null;
+  let pendingForwardEpoch = -1;
 
   /**
    * 数据代次：每次 `loadData` 自增，异步请求回来时对不上就整批丢掉。
@@ -434,28 +439,97 @@ export function useChart(options: {
     });
   }
 
-  /** 以代码方式打开当前悬停/指定日期的历史分时（供移动端点击按钮或策略逐笔明细触发）。 */
-  function selectDailyBar(date?: string) {
-    if (currentPeriod.value !== 'daily') return;
-    const list = allData.value;
-    if (list.length === 0) return;
-    if (date) {
-      const byDate = list.findIndex((b) => formatBeijingDate(b.timestamp) === date);
-      if (byDate >= 0) {
-        emitSelectionByIndex(byDate);
-        return;
+  /** 等待主加载完成并在目标日期早于已加载最早日 K 时自动前向翻页补齐历史数据。 */
+  async function ensureDateLoaded(targetDate: string): Promise<boolean> {
+    while (pendingLoadPromise) {
+      const p = pendingLoadPromise;
+      await p;
+      if (pendingLoadPromise === p) break;
+    }
+    if (!chart.value || currentPeriod.value !== 'daily') return false;
+    const epoch = dataEpoch;
+    if (allData.value.some((b) => formatBeijingDate(b.timestamp) === targetDate)) {
+      return true;
+    }
+
+    let prependedAny = false;
+    if (hasMoreForward.value && allData.value.length > 0) {
+      const earliestDate = formatBeijingDate(allData.value[0].timestamp);
+      if (targetDate >= earliestDate) {
+        return false;
+      }
+      const targetMs = new Date(`${targetDate}T00:00:00+08:00`).getTime();
+      const targetTs = Number.isFinite(targetMs) ? targetMs : new Date(targetDate).getTime();
+      for (let page = 0; page < 6; page++) {
+        if (!hasMoreForward.value || allData.value.length === 0) break;
+        const curEarliest = allData.value[0];
+        if (targetDate >= formatBeijingDate(curEarliest.timestamp)) break;
+        const diffDays = Math.max(1, Math.ceil((curEarliest.timestamp - targetTs) / 86_400_000));
+        const reqCount = Math.min(800, Math.max(200, Math.ceil(diffDays * 0.72) + 80));
+        const added = await loadMoreHistory(reqCount);
+        if (epoch !== dataEpoch || !chart.value || currentPeriod.value !== 'daily') {
+          return false;
+        }
+        if (added.length === 0) break;
+        prependedAny = true;
+        if (allData.value.some((b) => formatBeijingDate(b.timestamp) === targetDate)) {
+          break;
+        }
       }
     }
+
+    if (prependedAny && chart.value && epoch === dataEpoch && currentPeriod.value === 'daily') {
+      const ch = chart.value as unknown as { resetData?: () => void };
+      if (typeof ch.resetData === 'function') {
+        ch.resetData();
+      } else {
+        chart.value.setDataLoader(dataLoader);
+      }
+      syncPrecisionCore(allData.value);
+      syncStrategyOverlays();
+      syncPositionCostOverlay(true);
+    }
+
+    return allData.value.some((b) => formatBeijingDate(b.timestamp) === targetDate);
+  }
+
+  /** 以代码方式打开当前悬停/指定日期的历史分时（供移动端点击按钮或策略逐笔明细触发）。 */
+  async function selectDailyBar(date?: string): Promise<boolean> {
+    if (pendingLoadPromise) {
+      await pendingLoadPromise;
+    }
+    if (currentPeriod.value !== 'daily') return false;
+    const epoch = dataEpoch;
+    if (date) {
+      await ensureDateLoaded(date);
+      if (epoch !== dataEpoch || currentPeriod.value !== 'daily') return false;
+      const byDate = allData.value.findIndex((b) => formatBeijingDate(b.timestamp) === date);
+      if (byDate >= 0) {
+        emitSelectionByIndex(byDate);
+        return true;
+      }
+      return false;
+    }
+    const list = allData.value;
+    if (list.length === 0) return false;
     const idx = resolveHoveredBarIndex();
     emitSelectionByIndex(idx >= 0 ? idx : list.length - 1);
+    return true;
   }
 
   /**
    * 将日 K 视图平滑居中滚动到指定日期（或一笔交易的起止中点），
    * 避免 klinecharts 默认的 `scrollToTimestamp` 把目标 K 线贴在最右侧边缘。
    */
-  function scrollToDate(date: string, endDate?: string): boolean {
+  async function scrollToDate(date: string, endDate?: string): Promise<boolean> {
+    if (pendingLoadPromise) {
+      await pendingLoadPromise;
+    }
     if (!chart.value || currentPeriod.value !== 'daily') return false;
+    const epoch = dataEpoch;
+    await ensureDateLoaded(date);
+    if (epoch !== dataEpoch || !chart.value || currentPeriod.value !== 'daily') return false;
+
     const ch = chart.value as unknown as {
       getDataList?: () => KCLineData[];
       getVisibleRange?: () => { from: number; to: number };
@@ -465,7 +539,12 @@ export function useChart(options: {
       scrollToTimestamp?: (timestamp: number, animationDuration?: number) => void;
     };
     const fromChart = ch.getDataList?.();
-    const list = fromChart && fromChart.length > 0 ? fromChart : allData.value;
+    const list =
+      fromChart &&
+      fromChart.length > 0 &&
+      fromChart.some((b) => formatBeijingDate(b.timestamp) === date)
+        ? fromChart
+        : allData.value;
     if (!list || list.length === 0) return false;
 
     const startIdx = list.findIndex((b) => formatBeijingDate(b.timestamp) === date);
@@ -601,53 +680,72 @@ export function useChart(options: {
 
   // ---- 懒加载历史数据 ----
 
-  async function loadMoreHistory(): Promise<KCLineData[]> {
+  function loadMoreHistory(countOverride?: number): Promise<KCLineData[]> {
     const epoch = dataEpoch;
-    if (!hasMoreForward.value || loading.value) return [];
+    if (!hasMoreForward.value) return Promise.resolve([]);
+    if (pendingForwardPromise && pendingForwardEpoch === epoch) {
+      return pendingForwardPromise;
+    }
+    if (loading.value) return Promise.resolve([]);
     // 分钟 K 不做前向加载：腾讯 mkline 不按 end_date 翻页，传了也返回最近一段，
     // 前向结果会与已有数据整段重叠；再 prepend 进图表就是两端重复的 K 线。
     if (minuteKSpan(currentPeriod.value) !== null) {
       hasMoreForward.value = false;
-      return [];
+      return Promise.resolve([]);
     }
+    const rawCount = typeof countOverride === 'number' && Number.isFinite(countOverride)
+      ? Math.round(countOverride)
+      : 200;
+    const count = Math.min(800, Math.max(200, rawCount));
+
     loading.value = true;
-    try {
-      const earliest = allData.value[0];
-      const endDate = earliest ? formatDate(earliest.timestamp - 86_400_000) : undefined;
-      const count = 200;
-      const data = await invoke<KLineData[]>('get_kline', {
-        code: unref(options.code),
-        market: unref(options.market),
-        period: currentPeriod.value,
-        endDate,
-        count,
-      });
-      // 切股/切周期后旧请求才回来：直接丢弃，既不改 allData，也不把翻页结果
-      // 交回给旧 loader 的 callback（否则会 prepend 到新标的的图上）。
-      if (epoch !== dataEpoch) return [];
-      const newBars = mapKLineToChart(data);
-      let uniqueBars: KCLineData[] = [];
-      if (newBars.length > 0) {
-        const existing = new Set(allData.value.map((d) => d.timestamp));
-        uniqueBars = newBars.filter((d) => !existing.has(d.timestamp));
-        if (uniqueBars.length > 0) {
-          allData.value = [
-            ...uniqueBars.sort((a, b) => a.timestamp - b.timestamp),
-            ...allData.value,
-          ];
+    let task: Promise<KCLineData[]> | null = null;
+    task = (async () => {
+      try {
+        const earliest = allData.value[0];
+        const endDate = earliest ? formatDate(earliest.timestamp - 86_400_000) : undefined;
+        const data = await invoke<KLineData[]>('get_kline', {
+          code: unref(options.code),
+          market: unref(options.market),
+          period: currentPeriod.value,
+          endDate,
+          count,
+        });
+        // 切股/切周期后旧请求才回来：直接丢弃，既不改 allData，也不把翻页结果
+        // 交回给旧 loader 的 callback（否则会 prepend 到新标的的图上）。
+        if (epoch !== dataEpoch) return [];
+        const newBars = mapKLineToChart(data);
+        let uniqueBars: KCLineData[] = [];
+        if (newBars.length > 0) {
+          const existing = new Set(allData.value.map((d) => d.timestamp));
+          uniqueBars = newBars.filter((d) => !existing.has(d.timestamp));
+          if (uniqueBars.length > 0) {
+            allData.value = [
+              ...uniqueBars.sort((a, b) => a.timestamp - b.timestamp),
+              ...allData.value,
+            ];
+          }
+        }
+        klineData.value = allData.value;
+        hasMoreForward.value = uniqueBars.length > 0 && newBars.length >= 100;
+        // 只把去重后的 bar 交给图表：forward 是 prepend，重复项会直接叠进图里。
+        return uniqueBars;
+      } catch (e) {
+        console.error('[useChart] forward load failed:', e);
+        return [];
+      } finally {
+        // 旧代次的请求不能把新代次的 loading / pending 清掉
+        if (epoch === dataEpoch) loading.value = false;
+        if (task && pendingForwardPromise === task) {
+          pendingForwardPromise = null;
+          pendingForwardEpoch = -1;
         }
       }
-      klineData.value = allData.value;
-      hasMoreForward.value = uniqueBars.length > 0 && newBars.length >= 100;
-      // 只把去重后的 bar 交给图表：forward 是 prepend，重复项会直接叠进图里。
-      return uniqueBars;
-    } catch (e) {
-      console.error('[useChart] forward load failed:', e);
-      return [];
-    } finally {
-      // 旧代次的请求不能把新代次的 loading 清掉
-      if (epoch === dataEpoch) loading.value = false;
-    }
+    })();
+
+    pendingForwardPromise = task;
+    pendingForwardEpoch = epoch;
+    return task;
   }
 
   // ---- 数据加载器 ----
@@ -1040,7 +1138,7 @@ export function useChart(options: {
 
   // ---- 数据加载 ----
 
-  async function loadData(period: PeriodType) {
+  function loadData(period: PeriodType): Promise<void> {
     const loadKey = `${unref(options.code)}:${unref(options.market)}:${period}`;
     if (loadKey !== lastLoadKey) {
       // 换股/换周期：旧定时器必须立刻停。新标的加载失败时 catch 不会走到
@@ -1050,6 +1148,8 @@ export function useChart(options: {
     }
     // 先换代号：从这一刻起，旧标的的 forward/增量请求回来都会被丢掉。
     dataEpoch += 1;
+    pendingForwardPromise = null;
+    pendingForwardEpoch = -1;
     if (abortController) {
       abortController.abort();
     }
@@ -1066,61 +1166,75 @@ export function useChart(options: {
     hoveredTimestamp = null;
     hoveredDay.value = null;
 
-    try {
-      const code = unref(options.code);
-      const market = unref(options.market);
-      const data = period === 'daily'
-        ? await fetchDailyKlineFresh(settings.activeDatasource, code, market)
-        : await invoke<KLineData[]>('get_kline', {
-            code,
-            market,
-            period: period,
-          });
-      if (signal.aborted) return;
+    let task: Promise<void> | null = null;
+    task = (async () => {
+      try {
+        const code = unref(options.code);
+        const market = unref(options.market);
+        const data = period === 'daily'
+          ? await fetchDailyKlineFresh(
+              settings.activeDatasource,
+              code,
+              market,
+              unref(options.dailyCount),
+            )
+          : await invoke<KLineData[]>('get_kline', {
+              code,
+              market,
+              period: period,
+            });
+        if (signal.aborted) return;
 
-      if (data.length) {
-        const mapped = mapKLineToChart(data).sort((a, b) => a.timestamp - b.timestamp);
-        const liveMerged = mergeLiveQuoteIntoLastBar(mapped, period, unref(options.liveQuote));
-        if (liveMerged) {
-          mapped[mapped.length - 1] = liveMerged;
+        if (data.length) {
+          const mapped = mapKLineToChart(data).sort((a, b) => a.timestamp - b.timestamp);
+          const liveMerged = mergeLiveQuoteIntoLastBar(mapped, period, unref(options.liveQuote));
+          if (liveMerged) {
+            mapped[mapped.length - 1] = liveMerged;
+          }
+          allData.value = mapped;
+          const isSina = settings.activeDatasource === 'sina';
+          // 分钟 K 不做前向加载：mkline 不按 end_date 翻页，见 loadMoreHistory。
+          hasMoreForward.value = !isSina && minuteKSpan(period) === null;
+          klineData.value = mapped;
+          syncHoveredDay();
+        } else {
+          // 空响应也要清掉上一只股票的数据：syncPrecision 还会读 klineData，
+          // 留着旧精度会让新标的（比如 ETF 3 位 vs 股票 2 位）显示错。
+          klineData.value = [];
+          hasMoreForward.value = false;
+          hoveredDay.value = null;
         }
-        allData.value = mapped;
-        const isSina = settings.activeDatasource === 'sina';
-        // 分钟 K 不做前向加载：mkline 不按 end_date 翻页，见 loadMoreHistory。
-        hasMoreForward.value = !isSina && minuteKSpan(period) === null;
-        klineData.value = mapped;
-        syncHoveredDay();
-      } else {
-        // 空响应也要清掉上一只股票的数据：syncPrecision 还会读 klineData，
-        // 留着旧精度会让新标的（比如 ETF 3 位 vs 股票 2 位）显示错。
-        klineData.value = [];
-        hasMoreForward.value = false;
-        hoveredDay.value = null;
-      }
 
-      if (signal.aborted) return;
-      if (chart.value) {
-        chart.value.setSymbol({ ticker: unref(options.code), name: unref(options.name) || unref(options.code) });
-        chart.value.setPeriod(periodToKlinecharts(period));
-        chart.value.setDataLoader(dataLoader);
-        applySubPaneHeight();
-        syncPrecisionCore(klineData.value);
-        syncStrategyOverlays();
-        syncPositionCostOverlay(true);
+        if (signal.aborted) return;
+        if (chart.value) {
+          chart.value.setSymbol({ ticker: unref(options.code), name: unref(options.name) || unref(options.code) });
+          chart.value.setPeriod(periodToKlinecharts(period));
+          chart.value.setDataLoader(dataLoader);
+          applySubPaneHeight();
+          syncPrecisionCore(klineData.value);
+          syncStrategyOverlays();
+          syncPositionCostOverlay(true);
+        }
+        startAutoRefresh(period);
+      } catch (e) {
+        if (signal.aborted) return;
+        // 加载失败后不再前向翻页：hasMoreForward 在开头被重置为 true，而错误
+        // 遮罩后面仍是旧图表；旧 loader 补一次 forward 会把最近一段 prepend 进去。
+        hasMoreForward.value = false;
+        error.value = `加载数据失败: ${String(e).slice(0, 160)}`;
+        console.error('[useChart] loadData failed:', e);
+      } finally {
+        if (!signal.aborted) {
+          loading.value = false;
+        }
+        if (task && pendingLoadPromise === task) {
+          pendingLoadPromise = null;
+        }
       }
-      startAutoRefresh(period);
-    } catch (e) {
-      if (signal.aborted) return;
-      // 加载失败后不再前向翻页：hasMoreForward 在开头被重置为 true，而错误
-      // 遮罩后面仍是旧图表；旧 loader 补一次 forward 会把最近一段 prepend 进去。
-      hasMoreForward.value = false;
-      error.value = `加载数据失败: ${String(e).slice(0, 160)}`;
-      console.error('[useChart] loadData failed:', e);
-    } finally {
-      if (!signal.aborted) {
-        loading.value = false;
-      }
-    }
+    })();
+
+    pendingLoadPromise = task;
+    return task;
   }
 
   // ---- 初始化 ----
@@ -1160,6 +1274,9 @@ export function useChart(options: {
     detachDailySelectListeners();
     barSubscriber = null;
     lastCostOverlaySig = '';
+    pendingLoadPromise = null;
+    pendingForwardPromise = null;
+    pendingForwardEpoch = -1;
     paneResizeObserver?.disconnect();
     paneResizeObserver = null;
     if (abortController) {

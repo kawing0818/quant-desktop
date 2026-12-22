@@ -780,7 +780,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn strategy_preference_endpoint_updates_sync_snapshot_and_normalizes() {
+    async fn strategy_preference_endpoint_returns_benign_balanced_noop() {
         let (app, _) = test_app(true);
 
         let reg_res = app
@@ -803,7 +803,6 @@ mod tests {
             .unwrap()
             .to_string();
 
-        // Set win_rate preference
         let r1 = app
             .clone()
             .oneshot(
@@ -821,65 +820,7 @@ mod tests {
             .unwrap();
         assert_eq!(r1.status(), StatusCode::OK);
         let j1 = read_json(r1).await;
-        assert_eq!(j1["version"], 1);
-        assert_eq!(j1["preference"], "win_rate");
-        assert_eq!(j1["overview"]["preference"], "win_rate");
-
-        // Verify persisted in sync snapshot
-        let snap = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/sync/snapshot")
-                    .header("authorization", format!("Bearer {}", token))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(read_json(snap).await["payload"]["settings"]["strategy_preference"], "win_rate");
-
-        // Set payoff preference
-        let r2 = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::PUT)
-                    .uri("/api/strategy/preference")
-                    .header("authorization", format!("Bearer {}", token))
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        serde_json::json!({"preference": "payoff"}).to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r2.status(), StatusCode::OK);
-        let j2 = read_json(r2).await;
-        assert_eq!(j2["version"], 2);
-        assert_eq!(j2["preference"], "payoff");
-        assert_eq!(j2["overview"]["preference"], "payoff");
-
-        // Invalid value normalizes to balanced
-        let r3 = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::PUT)
-                    .uri("/api/strategy/preference")
-                    .header("authorization", format!("Bearer {}", token))
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        serde_json::json!({"preference": "bogus"}).to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r3.status(), StatusCode::OK);
-        let j3 = read_json(r3).await;
-        assert_eq!(j3["version"], 3);
-        assert_eq!(j3["preference"], "balanced");
-        assert_eq!(j3["overview"]["preference"], "balanced");
+        assert_eq!(j1["preference"], "balanced");
+        assert_eq!(j1["overview"]["preference"], "balanced");
     }
 }

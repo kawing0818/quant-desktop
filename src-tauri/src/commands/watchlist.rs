@@ -104,6 +104,52 @@ pub fn set_watch_groups(
     Ok(())
 }
 
+/// 批量调整分组归属。`affected == 0` 时不广播 —— 界面重拉快照即可，其它窗口无需刷新。
+#[tauri::command]
+pub fn batch_update_watch_groups(
+    app_handle: tauri::AppHandle,
+    db: State<'_, Arc<Database>>,
+    watch_ids: Vec<i64>,
+    action: crate::db::BatchGroupAction,
+    from_group_id: Option<i64>,
+    target_group_ids: Option<Vec<i64>>,
+) -> Result<crate::db::BatchGroupResult, String> {
+    let res = db
+        .batch_update_watch_groups(
+            &watch_ids,
+            action,
+            from_group_id,
+            target_group_ids.as_deref().unwrap_or(&[]),
+        )
+        .map_err(|e| db_error("batch_update_watch_groups", e))?;
+    if res.affected > 0 {
+        emit_or_warn(&app_handle, "watchlist-changed", ());
+        log::info!(
+            "[watchlist] batch {:?} groups: affected={} unchanged={} skipped_only_group={}",
+            action, res.affected, res.unchanged, res.skipped_only_group
+        );
+    }
+    Ok(res)
+}
+
+/// 批量彻底删除自选。有实际删除时同时通知策略侧，股票池已经变了。
+#[tauri::command]
+pub fn batch_remove_watches(
+    app_handle: tauri::AppHandle,
+    db: State<'_, Arc<Database>>,
+    watch_ids: Vec<i64>,
+) -> Result<usize, String> {
+    let deleted = db
+        .batch_remove_watches(&watch_ids)
+        .map_err(|e| db_error("batch_remove_watches", e))?;
+    if deleted > 0 {
+        emit_or_warn(&app_handle, "watchlist-changed", ());
+        crate::strategy::notify_watchlist_changed(&app_handle);
+        log::info!("[watchlist] batch removed {} watch(es)", deleted);
+    }
+    Ok(deleted)
+}
+
 // ── 组内排序 ──
 // 全部按 (group_id, watch_id) 定位:多归属下同一只股票在不同分组里位置不同，
 // 只给 watch_id 无法确定该动哪个分组。

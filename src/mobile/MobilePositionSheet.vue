@@ -93,8 +93,8 @@ function parseInput(e: Event): number | null {
             {{ formatSignedPct(form.previewPnlPct.value, 2) }}
           </strong>
         </span>
-        <span v-if="form.signal.value?.stop_loss_price" class="pos-ref">
-          策略参考止损 {{ form.signal.value.stop_loss_price.toFixed(form.precision.value) }}
+        <span v-if="form.autoNStopPrice.value !== null" class="pos-ref">
+          自动N字止损 {{ form.autoNStopPrice.value.toFixed(form.precision.value) }}
         </span>
       </div>
 
@@ -132,6 +132,30 @@ function parseInput(e: Event): number | null {
           </label>
         </div>
 
+        <div class="pos-field">
+          <div class="pos-label-row">
+            <span class="pos-label">N字止损价（元，优先于百分比止损）</span>
+            <button
+              v-if="form.autoNStopPrice.value !== null"
+              type="button"
+              class="pos-fill-btn tabular-nums"
+              @click="form.fillAutoNStop()"
+            >
+              一键填入 {{ form.autoNStopPrice.value.toFixed(form.precision.value) }}
+            </button>
+          </div>
+          <input
+            :value="form.stopLossPrice.value ?? ''"
+            type="number"
+            inputmode="decimal"
+            step="any"
+            min="0.001"
+            :placeholder="form.autoNStopPrice.value !== null ? `留空按自动 ${form.autoNStopPrice.value.toFixed(form.precision.value)}` : '留空自动识别近期N低点'"
+            class="pos-input tabular-nums"
+            @input="form.stopLossPrice.value = parseInput($event)"
+          />
+        </div>
+
         <div class="pos-grid">
           <label class="pos-field">
             <span class="pos-label">自定义止损 (%)</span>
@@ -142,7 +166,7 @@ function parseInput(e: Event): number | null {
               step="0.5"
               min="0.5"
               max="30"
-              placeholder="默认 ATR 止损"
+              placeholder="无N字价时生效"
               class="pos-input tabular-nums"
               @input="form.stopLossPct.value = parseInput($event)"
             />
@@ -160,7 +184,7 @@ function parseInput(e: Event): number | null {
               step="1"
               min="1"
               max="100"
-              placeholder="默认动态止盈"
+              placeholder="默认破MA10退出"
               class="pos-input tabular-nums"
               @input="form.takeProfitPct.value = parseInput($event)"
             />
@@ -172,7 +196,7 @@ function parseInput(e: Event): number | null {
 
         <p class="pos-hint">
           <template v-if="form.isStrategyEligible.value">
-            保存后会实时写入云端并同步到桌面端，分时与全周期 K 线图自动绘制成本线，并结合自定义或 ATR 规则跟踪止损止盈。
+            保存后实时同步桌面端，止损优先使用显式「N字止损价」，否则按止损百分比或自动 N 低点×0.99 防下影扫损。
           </template>
           <template v-else>
             保存后会实时写入云端并同步到桌面端，行情条与分时 / 全周期 K 线图将自动展示浮盈亏与成本线。
@@ -247,6 +271,18 @@ function parseInput(e: Event): number | null {
 .pos-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .pos-field { display: flex; flex-direction: column; gap: 4px; }
 .pos-label { font-size: 12px; color: var(--color-text-secondary); }
+.pos-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pos-fill-btn {
+  border: none;
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  border-radius: var(--radius-sm);
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  cursor: pointer;
+}
 .req { color: var(--color-up); font-style: normal; margin-left: 2px; }
 .pos-input {
   height: 36px;
