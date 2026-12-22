@@ -412,16 +412,28 @@ mod tests {
             prev_close: Some(1500.0),
             interval_minutes: 1,
             source: "tencent".to_string(),
-            bars: vec![MinuteData {
-                time: "2026-12-01 09:30".to_string(),
-                price: 1505.0,
-                open: 1505.0,
-                high: 1505.0,
-                low: 1505.0,
-                volume: 1000,
-                avg_price: 1505.0,
-                leading_price: None,
-            }],
+            bars: vec![
+                MinuteData {
+                    time: "2026-12-01 09:30".to_string(),
+                    price: 1505.0,
+                    open: 1505.0,
+                    high: 1505.0,
+                    low: 1505.0,
+                    volume: 1000,
+                    avg_price: 1505.0,
+                    leading_price: None,
+                },
+                MinuteData {
+                    time: "2026-12-01 15:00".to_string(),
+                    price: 1510.0,
+                    open: 1510.0,
+                    high: 1510.0,
+                    low: 1510.0,
+                    volume: 800,
+                    avg_price: 1510.0,
+                    leading_price: None,
+                },
+            ],
             volume_compare: None,
         };
         state
@@ -464,7 +476,74 @@ mod tests {
         let json = read_json(res).await;
         assert_eq!(json["source"], "archive");
         assert_eq!(json["date"], "2026-12-01");
-        assert_eq!(json["bars"].as_array().unwrap().len(), 1);
+        assert_eq!(json["bars"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn hist_minute_archive_write_guards_reject_in_progress_and_incomplete() {
+        use chrono::{FixedOffset, TimeZone};
+        use quant_core::datasource::hist_minute::{
+            is_hist_minute_complete, is_trade_date_closed, should_archive_hist_minute,
+        };
+
+        let tz = FixedOffset::east_opt(8 * 3600).unwrap();
+        let morning = tz.with_ymd_and_hms(2026, 12, 22, 11, 22, 0).unwrap();
+        let ready = tz.with_ymd_and_hms(2026, 12, 22, 15, 5, 0).unwrap();
+
+        assert!(!is_trade_date_closed("2026-12-22", morning));
+        assert!(!is_trade_date_closed("2026-12-23", morning));
+        assert!(is_trade_date_closed("2026-12-01", morning));
+
+        let incomplete = HistoricalMinuteData {
+            code: "sh600519".to_string(),
+            market: "CN".to_string(),
+            date: "2026-12-01".to_string(),
+            prev_close: Some(1500.0),
+            interval_minutes: 1,
+            source: "tencent".to_string(),
+            bars: vec![MinuteData {
+                time: "2026-12-01 11:22".to_string(),
+                price: 1505.0,
+                open: 1505.0,
+                high: 1505.0,
+                low: 1505.0,
+                volume: 1000,
+                avg_price: 1505.0,
+                leading_price: None,
+            }],
+            volume_compare: None,
+        };
+        assert!(!is_hist_minute_complete(&incomplete.bars));
+        assert!(!should_archive_hist_minute(&incomplete, morning));
+
+        let today_complete = HistoricalMinuteData {
+            date: "2026-12-22".to_string(),
+            bars: vec![
+                MinuteData {
+                    time: "2026-12-22 09:30".to_string(),
+                    price: 1505.0,
+                    open: 1505.0,
+                    high: 1505.0,
+                    low: 1505.0,
+                    volume: 1000,
+                    avg_price: 1505.0,
+                    leading_price: None,
+                },
+                MinuteData {
+                    time: "2026-12-22 15:00".to_string(),
+                    price: 1510.0,
+                    open: 1510.0,
+                    high: 1510.0,
+                    low: 1510.0,
+                    volume: 800,
+                    avg_price: 1510.0,
+                    leading_price: None,
+                },
+            ],
+            ..incomplete.clone()
+        };
+        assert!(!should_archive_hist_minute(&today_complete, morning));
+        assert!(should_archive_hist_minute(&today_complete, ready));
     }
 
     #[tokio::test]

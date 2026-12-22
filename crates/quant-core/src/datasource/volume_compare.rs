@@ -333,7 +333,7 @@ fn bars_to_day_curve(date_ymd: &str, bars: &[MinuteData], is_index: bool) -> Day
     }
 }
 
-fn parse_bar_hhmm(time: &str) -> Option<u32> {
+pub(super) fn parse_bar_hhmm(time: &str) -> Option<u32> {
     let hm = time.split_whitespace().last()?;
     let mut parts = hm.split(':');
     let hh = parts.next()?.parse::<u32>().ok()?;

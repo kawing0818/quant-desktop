@@ -233,7 +233,42 @@ pub async fn get_historical_intraday(
             Ok(resp) if resp.status().is_success() => {
                 if let Ok(Some(data)) = resp.json::<Option<HistoricalMinuteData>>().await {
                     if !data.bars.is_empty() {
-                        return Ok(Some(data));
+                        let now = quant_core::datasource::market_clock::beijing_now();
+                        if !quant_core::datasource::hist_minute::is_trade_date_closed(&date, now)
+                            || quant_core::datasource::hist_minute::is_hist_minute_complete(
+                                &data.bars,
+                            )
+                        {
+                            return Ok(Some(data));
+                        }
+                        log::warn!(
+                            "[hist-minute] cloud data incomplete for {}:{} {} ({} bars), trying local repair",
+                            market,
+                            code,
+                            date,
+                            data.bars.len()
+                        );
+                        let cloud_fallback = data;
+                        match quant_core::datasource::hist_minute::fetch_historical_minute_with_compare(
+                            &code,
+                            &market,
+                            &date,
+                            prev_close_hint,
+                            &prior,
+                            None,
+                        )
+                        .await
+                        {
+                            Ok(Some(local_data))
+                                if quant_core::datasource::hist_minute::should_prefer_refetched_hist_minute(
+                                    &cloud_fallback,
+                                    &local_data,
+                                ) =>
+                            {
+                                return Ok(Some(local_data));
+                            }
+                            _ => return Ok(Some(cloud_fallback)),
+                        }
                     }
                 }
             }

@@ -6,6 +6,7 @@ use chrono::Utc;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
+use quant_core::datasource::hist_minute::is_hist_minute_complete;
 use quant_core::domain::{HistoricalMinuteData, KLineData, MinuteData, SyncPayload};
 use quant_core::strategy::{StockPosition, StockStrategyProfile};
 use rusqlite::{params, Connection, OptionalExtension, Result as SqliteResult, Row, Transaction};
@@ -347,45 +348,43 @@ impl ServerDb {
         trade_date: &str,
     ) -> SqliteResult<Option<HistoricalMinuteData>> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        // Prefer 1-min over 5-min (`ORDER BY interval_min ASC`)
-        let row: Option<(Option<f64>, u32, String, Vec<u8>)> = conn
-            .query_row(
-                "SELECT prev_close, interval_min, source, bars_zlib
-                 FROM hist_minute_archive
-                 WHERE symbol = ?1 AND trade_date = ?2
-                 ORDER BY interval_min ASC
-                 LIMIT 1",
-                params![symbol, trade_date],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()?;
+        // Prefer 1-min over 5-min (`ORDER BY interval_min ASC`); at most two rows.
+        let mut stmt = conn.prepare(
+            "SELECT prev_close, interval_min, source, bars_zlib
+             FROM hist_minute_archive
+             WHERE symbol = ?1 AND trade_date = ?2
+             ORDER BY interval_min ASC",
+        )?;
+        let rows = stmt.query_map(params![symbol, trade_date], |r| {
+            Ok((
+                r.get::<_, Option<f64>>(0)?,
+                r.get::<_, u32>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Vec<u8>>(3)?,
+            ))
+        })?;
 
-        let Some((prev_close, interval_minutes, _orig_source, blob)) = row else {
-            return Ok(None);
-        };
-
-        let mut decoder = ZlibDecoder::new(blob.as_slice());
-        let mut json_bytes = Vec::new();
-        if decoder.read_to_end(&mut json_bytes).is_err() {
-            return Ok(None);
+        let mut fallback: Option<HistoricalMinuteData> = None;
+        for row in rows {
+            let (prev_close, interval_minutes, _orig_source, blob) = row?;
+            let Some(data) = decode_archived_hist_minute(
+                code,
+                market,
+                trade_date,
+                prev_close,
+                interval_minutes,
+                &blob,
+            ) else {
+                continue;
+            };
+            if is_hist_minute_complete(&data.bars) {
+                return Ok(Some(data));
+            }
+            if fallback.is_none() {
+                fallback = Some(data);
+            }
         }
-        let Ok(bars) = serde_json::from_slice::<Vec<MinuteData>>(&json_bytes) else {
-            return Ok(None);
-        };
-        if bars.is_empty() {
-            return Ok(None);
-        }
-
-        Ok(Some(HistoricalMinuteData {
-            code: code.to_string(),
-            market: market.to_string(),
-            date: trade_date.to_string(),
-            prev_close,
-            interval_minutes,
-            source: "archive".to_string(),
-            bars,
-            volume_compare: None,
-        }))
+        Ok(fallback)
     }
 
     pub fn store_archived_hist_minute(
@@ -554,5 +553,90 @@ impl ServerDb {
 
         tx.commit()?;
         Ok((new_version, positions))
+    }
+}
+
+fn decode_archived_hist_minute(
+    code: &str,
+    market: &str,
+    trade_date: &str,
+    prev_close: Option<f64>,
+    interval_minutes: u32,
+    blob: &[u8],
+) -> Option<HistoricalMinuteData> {
+    let mut decoder = ZlibDecoder::new(blob);
+    let mut json_bytes = Vec::new();
+    if decoder.read_to_end(&mut json_bytes).is_err() {
+        return None;
+    }
+    let Ok(bars) = serde_json::from_slice::<Vec<MinuteData>>(&json_bytes) else {
+        return None;
+    };
+    if bars.is_empty() {
+        return None;
+    }
+    Some(HistoricalMinuteData {
+        code: code.to_string(),
+        market: market.to_string(),
+        date: trade_date.to_string(),
+        prev_close,
+        interval_minutes,
+        source: "archive".to_string(),
+        bars,
+        volume_compare: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bar(time: &str) -> MinuteData {
+        MinuteData {
+            time: time.to_string(),
+            price: 10.0,
+            open: 10.0,
+            high: 10.0,
+            low: 10.0,
+            volume: 100,
+            avg_price: 10.0,
+            leading_price: None,
+        }
+    }
+
+    fn sample(interval: u32, times: &[&str]) -> HistoricalMinuteData {
+        HistoricalMinuteData {
+            code: "sh600519".to_string(),
+            market: "CN".to_string(),
+            date: "2026-12-01".to_string(),
+            prev_close: Some(1500.0),
+            interval_minutes: interval,
+            source: "tencent".to_string(),
+            bars: times.iter().map(|t| bar(t)).collect(),
+            volume_compare: None,
+        }
+    }
+
+    #[test]
+    fn archived_hist_minute_prefers_complete_row_over_incomplete_1min() {
+        let db = ServerDb::open_in_memory().unwrap();
+        db.store_archived_hist_minute(
+            "CN:sh600519",
+            &sample(1, &["2026-12-01 09:30", "2026-12-01 11:22"]),
+        )
+        .unwrap();
+        db.store_archived_hist_minute(
+            "CN:sh600519",
+            &sample(5, &["2026-12-01 09:30", "2026-12-01 15:00"]),
+        )
+        .unwrap();
+
+        let got = db
+            .get_archived_hist_minute("CN:sh600519", "sh600519", "CN", "2026-12-01")
+            .unwrap()
+            .expect("archived row");
+        assert_eq!(got.interval_minutes, 5);
+        assert!(is_hist_minute_complete(&got.bars));
+        assert_eq!(got.bars.last().unwrap().time, "2026-12-01 15:00");
     }
 }

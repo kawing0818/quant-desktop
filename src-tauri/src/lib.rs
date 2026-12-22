@@ -1617,7 +1617,7 @@ fn detect_and_set_proxy() {
         // Exclude domestic stock APIs from proxy
         std::env::set_var(
             "NO_PROXY",
-            "sinajs.cn,sina.com.cn,gtimg.cn,gu.qq.com,qq.com,eastmoney.com,localhost,127.0.0.1",
+            "sinajs.cn,sina.com.cn,gtimg.cn,gu.qq.com,qq.com,eastmoney.com,cls.cn,localhost,127.0.0.1",
         );
         log::info!("[proxy] {} (stock APIs excluded)", proxy);
         return;

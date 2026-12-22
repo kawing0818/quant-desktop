@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use chrono::{Datelike, FixedOffset, NaiveTime, Weekday};
+use quant_core::datasource::hist_minute::{is_hist_minute_complete, should_archive_hist_minute};
 use quant_core::datasource::market_clock::beijing_now;
 use quant_core::datasource::volume_compare::fetch_tencent_day_minute;
 use quant_core::datasource::INDEX_POOL_NAMES;
@@ -97,7 +98,7 @@ async fn run_archive_pass(state: &AppState, today_ymd: &str) {
             .get_archived_hist_minute(&archive_symbol, &code, &market, today_ymd)
             .ok()
             .flatten()
-            .is_some()
+            .is_some_and(|d| is_hist_minute_complete(&d.bars))
         {
             skipped += 1;
             continue;
@@ -105,7 +106,14 @@ async fn run_archive_pass(state: &AppState, today_ymd: &str) {
 
         match fetch_tencent_day_minute(&code, &market, today_ymd).await {
             Ok(Some(data)) if !data.bars.is_empty() => {
-                if let Err(e) = state.db.store_archived_hist_minute(&archive_symbol, &data) {
+                if !should_archive_hist_minute(&data, beijing_now()) {
+                    tracing::debug!(
+                        "[archiver] skip incomplete {} {} ({} bars)",
+                        archive_symbol,
+                        today_ymd,
+                        data.bars.len()
+                    );
+                } else if let Err(e) = state.db.store_archived_hist_minute(&archive_symbol, &data) {
                     tracing::warn!(
                         "[archiver] failed to store {} {}: {}",
                         archive_symbol,

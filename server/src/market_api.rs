@@ -8,10 +8,11 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
 use quant_core::datasource::hist_minute::{
-    attach_historical_volume_compare, fetch_historical_minute,
+    attach_historical_volume_compare, fetch_historical_minute, is_hist_minute_complete,
+    is_trade_date_closed, should_archive_hist_minute, should_prefer_refetched_hist_minute,
 };
 use quant_core::datasource::market::clamp_top_n;
-use quant_core::datasource::market_clock::{beijing_today_dash, MarketSession};
+use quant_core::datasource::market_clock::{beijing_now, beijing_today_dash, MarketSession};
 use quant_core::datasource::{cn_category, DEFAULT_INDEX_CODES, INDEX_POOL_NAMES};
 use quant_core::domain::{
     sym_key, HistoricalMinuteData, IndexQuote, KLineData, MarketOverview, MarketSummary,
@@ -1041,6 +1042,9 @@ pub async fn market_hist_minute(
     }
 
     let archive_symbol = normalize_archive_symbol(&q.code, &q.market);
+    let now = beijing_now();
+    let date_closed = is_trade_date_closed(date, now);
+    let paid = state.paid_hist.is_configured().then_some(&state.paid_hist);
 
     // Parse up to 4 prior trading dates (comma-separated "YYYY-MM-DD,...") for historical 今昨成交比 + 5日均量
     let prior_dates: Vec<String> = q
@@ -1053,32 +1057,73 @@ pub async fn market_hist_minute(
         .take(4)
         .collect();
 
-    // 1. Fetch target day (SQLite archive first, otherwise multi-tier chain + read-through cache)
-    let mut target = match state
-        .db
-        .get_archived_hist_minute(&archive_symbol, &q.code, &q.market, date)
-    {
-        Ok(Some(mut archived)) => {
-            if archived.prev_close.is_none() {
-                archived.prev_close = q.prev_close.filter(|v| v.is_finite() && *v > 0.0);
+    // 1. Fetch target day. Archive is only consulted for closed sessions; incomplete
+    // closed-day rows self-heal from upstream instead of being served forever.
+    let mut target = if date_closed {
+        match state
+            .db
+            .get_archived_hist_minute(&archive_symbol, &q.code, &q.market, date)
+        {
+            Ok(Some(mut archived)) => {
+                if archived.prev_close.is_none() {
+                    archived.prev_close = q.prev_close.filter(|v| v.is_finite() && *v > 0.0);
+                }
+                if is_hist_minute_complete(&archived.bars) {
+                    archived
+                } else {
+                    tracing::info!(
+                        "archived hist-minute incomplete for {} {} ({} bars), attempting repair",
+                        archive_symbol,
+                        date,
+                        archived.bars.len()
+                    );
+                    match fetch_historical_minute(
+                        &q.code,
+                        &q.market,
+                        date,
+                        q.prev_close.or(archived.prev_close),
+                        paid,
+                    )
+                    .await
+                    {
+                        Ok(Some(fresh))
+                            if should_prefer_refetched_hist_minute(&archived, &fresh) =>
+                        {
+                            if should_archive_hist_minute(&fresh, now) {
+                                if let Err(e) =
+                                    state.db.store_archived_hist_minute(&archive_symbol, &fresh)
+                                {
+                                    tracing::warn!(
+                                        "failed to store repaired hist-minute archive for {} {}: {}",
+                                        archive_symbol,
+                                        date,
+                                        e
+                                    );
+                                }
+                            }
+                            fresh
+                        }
+                        _ => archived,
+                    }
+                }
             }
-            archived
-        }
-        _ => {
-            let paid = state.paid_hist.is_configured().then_some(&state.paid_hist);
-            match fetch_historical_minute(&q.code, &q.market, date, q.prev_close, paid).await {
+            _ => match fetch_historical_minute(&q.code, &q.market, date, q.prev_close, paid).await {
                 Ok(Some(data)) => {
-                    if let Err(e) = state.db.store_archived_hist_minute(&archive_symbol, &data) {
-                        tracing::warn!(
-                            "failed to store hist-minute archive for {} {}: {}",
-                            archive_symbol,
-                            date,
-                            e
-                        );
+                    if should_archive_hist_minute(&data, now) {
+                        if let Err(e) = state.db.store_archived_hist_minute(&archive_symbol, &data) {
+                            tracing::warn!(
+                                "failed to store hist-minute archive for {} {}: {}",
+                                archive_symbol,
+                                date,
+                                e
+                            );
+                        }
                     }
                     data
                 }
-                Ok(None) => return (StatusCode::OK, Json(None::<HistoricalMinuteData>)).into_response(),
+                Ok(None) => {
+                    return (StatusCode::OK, Json(None::<HistoricalMinuteData>)).into_response()
+                }
                 Err(e) => {
                     tracing::warn!(
                         "hist-minute fetch failed for {}:{} {}: {}",
@@ -1089,6 +1134,21 @@ pub async fn market_hist_minute(
                     );
                     return (StatusCode::OK, Json(None::<HistoricalMinuteData>)).into_response();
                 }
+            },
+        }
+    } else {
+        match fetch_historical_minute(&q.code, &q.market, date, q.prev_close, paid).await {
+            Ok(Some(data)) => data,
+            Ok(None) => return (StatusCode::OK, Json(None::<HistoricalMinuteData>)).into_response(),
+            Err(e) => {
+                tracing::warn!(
+                    "hist-minute fetch failed for {}:{} {}: {}",
+                    q.market,
+                    q.code,
+                    date,
+                    e
+                );
+                return (StatusCode::OK, Json(None::<HistoricalMinuteData>)).into_response();
             }
         }
     };
@@ -1102,7 +1162,7 @@ pub async fn market_hist_minute(
                 .db
                 .get_archived_hist_minute(&archive_symbol, &q.code, &q.market, pd)
             {
-                if !archived_prior.bars.is_empty() {
+                if is_hist_minute_complete(&archived_prior.bars) {
                     archived_priors.push((archived_prior.date, archived_prior.bars));
                 }
             }
@@ -1116,7 +1176,9 @@ pub async fn market_hist_minute(
         )
         .await;
         for (_, item) in fetched_priors {
-            let _ = state.db.store_archived_hist_minute(&archive_symbol, &item);
+            if should_archive_hist_minute(&item, now) {
+                let _ = state.db.store_archived_hist_minute(&archive_symbol, &item);
+            }
         }
     }
 

@@ -4,9 +4,16 @@
 //!   3. Optional Paid HTTP provider (`mairui` | `tushare`, full history 1-min)
 //!   4. TDX TCP 5-min fallback (~488 trading days, `interval_minutes: 5`, `source: "tdx_5m"`)
 
+use chrono::Timelike;
+
 use crate::domain::{AppError, HistoricalMinuteData, MinuteData};
 use super::market_clock::{format_yyyymmdd_dash, normalize_yyyymmdd};
 use super::{cn_category, headers, normalize_cn_code, split_cn_code, tdx, volume_compare};
+
+/// 完整交易日末根分钟下限：覆盖通达信 1 分钟收到 14:59、腾讯/5 分钟/付费源收到 15:00。
+const COMPLETE_BAR_MIN_HHMM: u32 = 1455;
+/// A 股 15:00 收盘后再等 5 分钟，才把当日分时视为可归档。
+const CLOSE_ARCHIVE_READY_HHMM: u32 = 1505;
 
 /// Optional paid historical minute provider configuration.
 #[derive(Debug, Clone, Default)]
@@ -44,6 +51,60 @@ fn normalize_cn_for_paid(code: &str, market: &str) -> Option<(String, &'static s
 
 fn normalize_ymd_dash(date: &str) -> Option<String> {
     normalize_yyyymmdd(date).map(|d| format_yyyymmdd_dash(&d))
+}
+
+/// 分时 bars 中最晚一根的 `HHMM`。无法解析的时间戳会被跳过。
+pub fn last_bar_hhmm(bars: &[MinuteData]) -> Option<u32> {
+    bars.iter()
+        .filter_map(|b| volume_compare::parse_bar_hhmm(&b.time))
+        .max()
+}
+
+/// 是否覆盖到完整交易日收盘附近（末根 >= 14:55）。
+pub fn is_hist_minute_complete(bars: &[MinuteData]) -> bool {
+    !bars.is_empty() && last_bar_hhmm(bars).is_some_and(|hhmm| hhmm >= COMPLETE_BAR_MIN_HHMM)
+}
+
+/// 该交易日是否已经收盘并可归档。非法日期视为未收盘。
+pub fn is_trade_date_closed(trade_date: &str, now: chrono::DateTime<chrono::FixedOffset>) -> bool {
+    let Some(date) = normalize_ymd_dash(trade_date) else {
+        return false;
+    };
+    let today = now.format("%Y-%m-%d").to_string();
+    if date.as_str() < today.as_str() {
+        return true;
+    }
+    if date.as_str() > today.as_str() {
+        return false;
+    }
+    now.hour() * 100 + now.minute() >= CLOSE_ARCHIVE_READY_HHMM
+}
+
+/// 仅在交易日已收盘且 bars 完整时才允许写入归档，避免盘中残缺数据污染库。
+pub fn should_archive_hist_minute(
+    data: &HistoricalMinuteData,
+    now: chrono::DateTime<chrono::FixedOffset>,
+) -> bool {
+    is_trade_date_closed(&data.date, now) && is_hist_minute_complete(&data.bars)
+}
+
+/// 重新拉取的分时是否明显优于已有归档/云端结果。
+pub fn should_prefer_refetched_hist_minute(
+    existing: &HistoricalMinuteData,
+    fresh: &HistoricalMinuteData,
+) -> bool {
+    if fresh.bars.is_empty() {
+        return false;
+    }
+    if is_hist_minute_complete(&fresh.bars) && !is_hist_minute_complete(&existing.bars) {
+        return true;
+    }
+    if last_bar_hhmm(&fresh.bars) > last_bar_hhmm(&existing.bars)
+        && fresh.bars.len() >= existing.bars.len()
+    {
+        return true;
+    }
+    fresh.bars.len() > existing.bars.len() && fresh.interval_minutes <= existing.interval_minutes
 }
 
 fn finalize_paid_bars(
@@ -369,5 +430,158 @@ mod tests {
             api_key: Some("secret".into()),
         };
         assert!(full.is_configured());
+    }
+
+    fn bar(time: &str) -> MinuteData {
+        MinuteData {
+            time: time.to_string(),
+            price: 10.0,
+            open: 10.0,
+            high: 10.0,
+            low: 10.0,
+            volume: 100,
+            avg_price: 10.0,
+            leading_price: None,
+        }
+    }
+
+    fn hist(date: &str, interval: u32, times: &[&str]) -> HistoricalMinuteData {
+        HistoricalMinuteData {
+            code: "sh600519".to_string(),
+            market: "CN".to_string(),
+            date: date.to_string(),
+            prev_close: Some(10.0),
+            interval_minutes: interval,
+            source: "tencent".to_string(),
+            bars: times.iter().map(|t| bar(t)).collect(),
+            volume_compare: None,
+        }
+    }
+
+    fn bj(y: i32, m: u32, d: u32, hh: u32, mm: u32) -> chrono::DateTime<chrono::FixedOffset> {
+        use chrono::TimeZone;
+        chrono::FixedOffset::east_opt(8 * 3600)
+            .unwrap()
+            .with_ymd_and_hms(y, m, d, hh, mm, 0)
+            .unwrap()
+    }
+
+    #[test]
+    fn last_bar_and_completeness_cover_session_cutoffs() {
+        assert_eq!(last_bar_hhmm(&[]), None);
+        assert!(!is_hist_minute_complete(&[]));
+
+        let morning = vec![bar("2026-12-01 09:30"), bar("2026-12-01 11:22")];
+        assert_eq!(last_bar_hhmm(&morning), Some(1122));
+        assert!(!is_hist_minute_complete(&morning));
+
+        let early_afternoon = vec![bar("2026-12-01 09:30"), bar("2026-12-01 13:45")];
+        assert!(!is_hist_minute_complete(&early_afternoon));
+
+        let tdx_close = vec![bar("2026-12-01 09:30"), bar("2026-12-01 14:59")];
+        assert!(is_hist_minute_complete(&tdx_close));
+
+        let tencent_close = vec![bar("2026-12-01 09:30"), bar("2026-12-01 15:00")];
+        assert!(is_hist_minute_complete(&tencent_close));
+    }
+
+    #[test]
+    fn trade_date_closed_depends_on_calendar_and_post_close_buffer() {
+        let morning = bj(2026, 12, 22, 11, 22);
+        assert!(is_trade_date_closed("2026-12-21", morning));
+        assert!(!is_trade_date_closed("2026-12-23", morning));
+        assert!(!is_trade_date_closed("2026-12-22", morning));
+        assert!(!is_trade_date_closed("not-a-date", morning));
+
+        let at_close = bj(2026, 12, 22, 15, 0);
+        assert!(!is_trade_date_closed("2026-12-22", at_close));
+
+        let ready = bj(2026, 12, 22, 15, 5);
+        assert!(is_trade_date_closed("2026-12-22", ready));
+        assert!(is_trade_date_closed("20261222", ready));
+    }
+
+    #[test]
+    fn archive_guard_requires_closed_day_and_complete_bars() {
+        let complete = hist("2026-12-21", 1, &["2026-12-21 09:30", "2026-12-21 15:00"]);
+        let incomplete = hist("2026-12-21", 1, &["2026-12-21 09:30", "2026-12-21 11:22"]);
+        let today_complete = hist("2026-12-22", 1, &["2026-12-22 09:30", "2026-12-22 15:00"]);
+
+        let morning = bj(2026, 12, 22, 11, 22);
+        assert!(!should_archive_hist_minute(&today_complete, morning));
+        assert!(!should_archive_hist_minute(&incomplete, morning));
+        assert!(should_archive_hist_minute(&complete, morning));
+
+        let ready = bj(2026, 12, 22, 15, 5);
+        assert!(should_archive_hist_minute(&today_complete, ready));
+        assert!(!should_archive_hist_minute(
+            &hist("2026-12-22", 1, &["2026-12-22 09:30", "2026-12-22 14:30"]),
+            ready
+        ));
+    }
+
+    #[test]
+    fn prefer_refetched_hist_minute_repairs_partial_days_only() {
+        let partial_1m: Vec<String> = (0..113)
+            .map(|i| format!("2026-12-01 {:02}:{:02}", 9 + (30 + i) / 60, (30 + i) % 60))
+            .collect();
+        let complete_1m: Vec<String> = (0..240)
+            .map(|i| {
+                let minute = if i < 120 { 9 * 60 + 30 + i } else { 13 * 60 + (i - 120) };
+                format!("2026-12-01 {:02}:{:02}", minute / 60, minute % 60)
+            })
+            .collect();
+        let partial_refs: Vec<&str> = partial_1m.iter().map(String::as_str).collect();
+        let complete_refs: Vec<&str> = complete_1m.iter().map(String::as_str).collect();
+
+        let existing_partial = hist("2026-12-01", 1, &partial_refs);
+        let fresh_complete = hist("2026-12-01", 1, &complete_refs);
+        assert!(should_prefer_refetched_hist_minute(
+            &existing_partial,
+            &fresh_complete
+        ));
+
+        let existing_partial_1m = hist(
+            "2026-12-01",
+            1,
+            &["2026-12-01 09:30", "2026-12-01 11:22"],
+        );
+        let fresh_5m = hist(
+            "2026-12-01",
+            5,
+            &["2026-12-01 09:30", "2026-12-01 15:00"],
+        );
+        assert!(should_prefer_refetched_hist_minute(
+            &existing_partial_1m,
+            &fresh_5m
+        ));
+
+        let existing_complete = hist(
+            "2026-12-01",
+            1,
+            &["2026-12-01 09:30", "2026-12-01 15:00"],
+        );
+        let empty_fresh = hist("2026-12-01", 1, &[]);
+        assert!(!should_prefer_refetched_hist_minute(
+            &existing_complete,
+            &empty_fresh
+        ));
+        let worse_fresh = hist("2026-12-01", 1, &["2026-12-01 09:30"]);
+        assert!(!should_prefer_refetched_hist_minute(
+            &existing_complete,
+            &worse_fresh
+        ));
+
+        let halted = hist(
+            "2026-12-01",
+            1,
+            &["2026-12-01 09:30", "2026-12-01 10:15"],
+        );
+        let halted_again = hist(
+            "2026-12-01",
+            1,
+            &["2026-12-01 09:30", "2026-12-01 10:15"],
+        );
+        assert!(!should_prefer_refetched_hist_minute(&halted, &halted_again));
     }
 }

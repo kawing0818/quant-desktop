@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Timelike;
 use crate::domain::{MarketOverview, MarketSummary, SectorItem, AppError};
-use super::headers::{self, EASTMONEY_REFERER, SINA_REFERER, TENCENT_REFERER};
+use super::headers::{self, CLS_REFERER, EASTMONEY_REFERER, SINA_REFERER, TENCENT_REFERER};
 use super::market_clock::beijing_now;
 use super::split_js_assignment;
 use super::volume_compare::{
@@ -20,8 +20,10 @@ use super::volume_compare::{
 /// - 成交额:新浪 `hq.sinajs.cn/list=sh000001,sz399106`,第 9 字段=成交额(元)。
 ///   注意用深证综指 `sz399106`(覆盖深市全市场),不用成指 `sz399001`。
 /// - 涨跌家数:东财 `push2ex.eastmoney.com/getTopicZDFenBu`,返回涨跌分布自算。
-/// - 板块排名:东财 `push2delay.eastmoney.com/api/qt/clist/get`,
-///   行业 `m:90+t:2`、概念 `m:90+t:3`。
+/// - 板块排名:东财 `push2delay.eastmoney.com/api/qt/clist/get` 为主源
+///   (行业 `m:90+t:2`、概念 `m:90+t:3`);东财 WAF 掐 TLS 时依次回落财联社
+///   `x-quote.cls.cn` 与新浪 `vip.stock.finance.sina.com.cn`,三路都失败才用
+///   5 分钟内的 last-known-good 缓存。
 /// - 较昨日同期的成交额增量与盘中预计全天成交额:腾讯分时 `ifzq.gtimg.cn/appstock/app/{minute,day}/query`
 ///   —— 每行是「时间 点位 累计成交量 累计成交额」,五日那份直接给出近 4 个历史交易日的完整曲线。
 ///
@@ -36,6 +38,16 @@ pub struct MarketOverviewClient {
     /// `get_market_overview` 后写入，行情条短时间内读 `get_market_summary`
     /// 直接命中，避免两个窗口重复打同一组 HTTP 接口。
     summary_cache: Mutex<Option<(Instant, MarketSummary)>>,
+    /// 东财 `clist/get` 失败后的冷却起点。冷却期内跳过东财，避免每 60s 再撞 WAF。
+    eastmoney_board_cooldown: Mutex<Option<Instant>>,
+    /// 板块排名 last-known-good。仅在东财 / 财联社 / 新浪三路都失败时回落。
+    sector_cache: Mutex<HashMap<(SectorKind, String), (Instant, Vec<SectorItem>)>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum SectorKind {
+    Industry,
+    Concept,
 }
 
 /// 基于腾讯分时曲线推算的量能对比指标（与 `fetch_total_turnover` 独立，同源同时刻）。
@@ -64,6 +76,16 @@ const TENCENT_INDEX_URL: &str = "http://qt.gtimg.cn/q=sh000001,sz399106";
 const EASTMONEY_PUSH2EX: &str = "https://push2ex.eastmoney.com";
 /// 东财板块列表接口(可用的延迟域名)
 const EASTMONEY_PUSH2DELAY: &str = "https://push2delay.eastmoney.com";
+/// 财联社板块排名
+const CLS_PLATE_LIST_URL: &str = "https://x-quote.cls.cn/web_quote/plate/plate_list";
+/// 新浪行业板块
+const SINA_INDUSTRY_BOARD_URL: &str = "https://vip.stock.finance.sina.com.cn/q/view/newSinaHy.php";
+/// 新浪概念板块
+const SINA_CONCEPT_BOARD_URL: &str = "https://vip.stock.finance.sina.com.cn/q/view/newFLJK.php?param=class";
+/// 东财 `clist/get` 失败后的冷却时长，避免每轮轮询再撞 WAF。
+const EASTMONEY_BOARD_COOLDOWN: Duration = Duration::from_secs(300);
+/// 三路直播源都失败时，允许回落的 last-known-good 板块排名有效期。
+const SECTOR_STALE_TTL: Duration = Duration::from_secs(300);
 
 /// 两市成交额口径的两个指数 —— 与 `SINA_INDEX_URL` 一致,增量和上面那个数才可比。
 const TURNOVER_CODES: [&str; 2] = ["sh000001", "sz399106"];
@@ -92,6 +114,8 @@ impl MarketOverviewClient {
         Self {
             history_days: Mutex::new(None),
             summary_cache: Mutex::new(None),
+            eastmoney_board_cooldown: Mutex::new(None),
+            sector_cache: Mutex::new(HashMap::new()),
         }
     }
 
@@ -154,11 +178,14 @@ impl MarketOverviewClient {
         mut on_err: impl FnMut(&str, &AppError),
     ) -> MarketOverview {
         let n = clamp_top_n(top_n);
-        let (turnover_res, breadth_res, industry_res, concept_res, metrics) = tokio::join!(
+        let (turnover_res, breadth_res, (industry_res, concept_res), metrics) = tokio::join!(
             self.fetch_total_turnover(),
             self.fetch_market_breadth(),
-            self.fetch_sector_ranking("m:90+t:2", direction, n),
-            self.fetch_concept_ranking(direction, n),
+            async {
+                let ind = self.fetch_sector_ranking("m:90+t:2", direction, n).await;
+                let con = self.fetch_concept_ranking(direction, n).await;
+                (ind, con)
+            },
             self.fetch_turnover_metrics(),
         );
         let s = self.build_summary(turnover_res, breadth_res, metrics, &mut on_err);
@@ -279,19 +306,19 @@ impl MarketOverviewClient {
     ///
     /// 先按 `industry_prefetch_size` 多拉一批,再合并同名板块(见 `merge_duplicate_boards`)
     /// 才截取 —— 直接按 `top_n` 拉,榜首那对「白酒Ⅱ / 白酒Ⅲ」就会吃掉两个名额。
+    /// 东财失败时依次回落财联社、新浪与短时 stale 缓存。
     pub async fn fetch_sector_ranking(
         &self,
         fs: &str,
         direction: &str,
         top_n: usize,
     ) -> Result<Vec<SectorItem>, AppError> {
-        let n = clamp_top_n(top_n);
-        let items = self
-            .fetch_sector_ranking_paged(fs, direction, industry_prefetch_size(n))
-            .await?;
-        let mut merged = merge_duplicate_boards(items, direction);
-        merged.truncate(n);
-        Ok(merged)
+        let kind = if fs == "m:90+t:3" {
+            SectorKind::Concept
+        } else {
+            SectorKind::Industry
+        };
+        self.fetch_board_ranking(kind, fs, direction, top_n).await
     }
 
     /// 概念板块排名 —— 与 `fetch_sector_ranking` 相同,但先多拉一些再剔除
@@ -307,16 +334,162 @@ impl MarketOverviewClient {
         direction: &str,
         top_n: usize,
     ) -> Result<Vec<SectorItem>, AppError> {
-        let n = clamp_top_n(top_n);
-        let mut items = self
-            .fetch_sector_ranking_paged("m:90+t:3", direction, concept_prefetch_size(n))
-            .await?;
-        items.retain(|s| !is_non_concept_board(&s.code, &s.name));
-        // 概念榜没有申万那套 Ⅱ/Ⅲ 同名板块,但接口偶尔会把同一个板块吐两遍
-        // (实测行业榜里 `BK1032 风电设备` 连出两条),合并一下省得榜上出现两行一样的。
-        let mut merged = merge_duplicate_boards(items, direction);
+        self.fetch_board_ranking(SectorKind::Concept, "m:90+t:3", direction, top_n)
+            .await
+    }
+
+    fn eastmoney_board_in_cooldown(&self) -> bool {
+        let guard = self
+            .eastmoney_board_cooldown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .map(|started| started.elapsed() < EASTMONEY_BOARD_COOLDOWN)
+            .unwrap_or(false)
+    }
+
+    fn mark_eastmoney_board_failed(&self) {
+        let mut guard = self
+            .eastmoney_board_cooldown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some(Instant::now());
+    }
+
+    fn store_sector_cache(&self, kind: SectorKind, dir: &str, items: &[SectorItem]) {
+        let mut stored = items.to_vec();
+        stored.truncate(SECTOR_TOP_N_MAX);
+        let mut guard = self.sector_cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard.insert((kind, dir.to_string()), (Instant::now(), stored));
+    }
+
+    fn cached_sector(&self, kind: SectorKind, dir: &str, top_n: usize) -> Option<Vec<SectorItem>> {
+        let guard = self.sector_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let (ts, items) = guard.get(&(kind, dir.to_string()))?;
+        if ts.elapsed() >= SECTOR_STALE_TTL || items.is_empty() {
+            return None;
+        }
+        let mut cached = items.clone();
+        cached.truncate(clamp_top_n(top_n));
+        Some(cached)
+    }
+
+    fn finalize_live_boards(
+        &self,
+        kind: SectorKind,
+        dir: &str,
+        n: usize,
+        mut items: Vec<SectorItem>,
+    ) -> Option<Vec<SectorItem>> {
+        if kind == SectorKind::Concept {
+            items.retain(|s| !is_non_concept_board(&s.code, &s.name));
+        }
+        let mut merged = merge_duplicate_boards(items, dir);
+        if merged.is_empty() {
+            return None;
+        }
+        self.store_sector_cache(kind, dir, &merged);
         merged.truncate(n);
-        Ok(merged)
+        Some(merged)
+    }
+
+    async fn fetch_board_ranking(
+        &self,
+        kind: SectorKind,
+        eastmoney_fs: &str,
+        direction: &str,
+        top_n: usize,
+    ) -> Result<Vec<SectorItem>, AppError> {
+        let dir = if direction == "down" { "down" } else { "up" };
+        let n = clamp_top_n(top_n);
+
+        if !self.eastmoney_board_in_cooldown() {
+            let prefetch = match kind {
+                SectorKind::Industry => industry_prefetch_size(n),
+                SectorKind::Concept => concept_prefetch_size(n),
+            };
+            match self
+                .fetch_sector_ranking_paged(eastmoney_fs, dir, prefetch)
+                .await
+            {
+                Ok(items) => {
+                    if let Some(merged) = self.finalize_live_boards(kind, dir, n, items) {
+                        return Ok(merged);
+                    }
+                    self.mark_eastmoney_board_failed();
+                    log::debug!("[market] eastmoney {:?} board ranking empty", kind);
+                }
+                Err(e) => {
+                    self.mark_eastmoney_board_failed();
+                    log::debug!("[market] eastmoney {:?} board ranking failed: {e}", kind);
+                }
+            }
+        } else {
+            log::debug!("[market] eastmoney {:?} board ranking skipped during cooldown", kind);
+        }
+
+        match self.fetch_cls_board_ranking(kind, dir, n).await {
+            Ok(items) => return Ok(items),
+            Err(e) => {
+                log::debug!("[market] cls {:?} board ranking failed: {e}", kind);
+            }
+        }
+
+        let sina_err = match self.fetch_sina_board_ranking(kind, dir, n).await {
+            Ok(items) => return Ok(items),
+            Err(e) => {
+                log::debug!("[market] sina {:?} board ranking failed: {e}", kind);
+                e
+            }
+        };
+
+        if let Some(cached) = self.cached_sector(kind, dir, n) {
+            log::debug!("[market] using stale {:?} board ranking cache", kind);
+            return Ok(cached);
+        }
+        Err(sina_err)
+    }
+
+    async fn fetch_cls_board_ranking(
+        &self,
+        kind: SectorKind,
+        dir: &str,
+        n: usize,
+    ) -> Result<Vec<SectorItem>, AppError> {
+        let plate_type = match kind {
+            SectorKind::Industry => "industry",
+            SectorKind::Concept => "concept",
+        };
+        let rever = if dir == "down" { "0" } else { "1" };
+        let page = if n > 30 { 2 } else { 1 };
+        let url = format!(
+            "{CLS_PLATE_LIST_URL}?app=CailianpressWeb&os=web&page={page}&rever={rever}&sv=8.4.6&type={plate_type}&way=change"
+        );
+        let body: serde_json::Value = headers::http_get_json(
+            &url,
+            CLS_REFERER,
+            "cls",
+            "板块排名",
+            Some(Duration::from_secs(6)),
+        )
+        .await?;
+        self.finalize_live_boards(kind, dir, n, parse_cls_plates(&body))
+            .ok_or_else(|| AppError::parse("cls", "板块排名为空"))
+    }
+
+    async fn fetch_sina_board_ranking(
+        &self,
+        kind: SectorKind,
+        dir: &str,
+        n: usize,
+    ) -> Result<Vec<SectorItem>, AppError> {
+        let url = match kind {
+            SectorKind::Industry => SINA_INDUSTRY_BOARD_URL,
+            SectorKind::Concept => SINA_CONCEPT_BOARD_URL,
+        };
+        let body = headers::http_get_gbk(url, SINA_REFERER, "sina", "板块排名").await?;
+        self.finalize_live_boards(kind, dir, n, parse_sina_boards(&body))
+            .ok_or_else(|| AppError::parse("sina", "板块排名为空"))
     }
 
     async fn fetch_sector_ranking_paged(
@@ -617,6 +790,100 @@ fn parse_clist(body: &serde_json::Value) -> Vec<SectorItem> {
                 leader_pct: item.get("f136").and_then(|v| v.as_f64()),
                 laggard_name: item.get("f207").and_then(|v| v.as_str()).map(|s| s.to_string()),
                 laggard_pct: item.get("f222").and_then(|v| v.as_f64()),
+            })
+        })
+        .collect()
+}
+
+/// 解析财联社 `plate_list` 响应。`change` / `first_stock.change` 是小数比例
+/// (`0.0167` = 1.67%)。`first_stock` 无论涨跌榜都是领涨股，只能填 `leader_*`。
+fn parse_cls_plates(body: &serde_json::Value) -> Vec<SectorItem> {
+    let Some(arr) = body.pointer("/data/plate_data").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let code = item.get("secu_code")?.as_str()?.trim();
+            if code.is_empty() {
+                return None;
+            }
+            let name = item.get("secu_name")?.as_str()?.trim();
+            if name.is_empty() {
+                return None;
+            }
+            let change_pct = item.get("change")?.as_f64().filter(|v| v.is_finite())? * 100.0;
+            Some(SectorItem {
+                code: code.to_string(),
+                name: name.to_string(),
+                change_pct,
+                leader_name: item
+                    .pointer("/first_stock/secu_name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+                leader_pct: item
+                    .pointer("/first_stock/change")
+                    .and_then(|v| v.as_f64())
+                    .filter(|v| v.is_finite())
+                    .map(|v| v * 100.0),
+                laggard_name: None,
+                laggard_pct: None,
+            })
+        })
+        .collect()
+}
+
+/// 解析新浪行业/概念板块页。页面是 JS 赋值，对象值是逗号分隔字段串。
+/// 字段 9 / 12 是领涨股涨跌幅与名称；新浪不提供领跌股。
+fn parse_sina_boards(body: &str) -> Vec<SectorItem> {
+    let Some(start) = body.find('{') else {
+        return Vec::new();
+    };
+    let Some(end) = body.rfind('}') else {
+        return Vec::new();
+    };
+    if end < start {
+        return Vec::new();
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&body[start..=end]) else {
+        return Vec::new();
+    };
+    let Some(obj) = value.as_object() else {
+        return Vec::new();
+    };
+    obj.values()
+        .filter_map(|val| {
+            let raw = val.as_str()?;
+            let fields: Vec<&str> = raw.split(',').collect();
+            if fields.len() < 13 {
+                return None;
+            }
+            let code = fields[0].trim();
+            if code.is_empty() {
+                return None;
+            }
+            let name = fields[1].trim();
+            if name.is_empty() {
+                return None;
+            }
+            let change_pct = fields[5]
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())?;
+            Some(SectorItem {
+                code: code.to_string(),
+                name: name.to_string(),
+                change_pct,
+                leader_name: (!fields[12].trim().is_empty()).then(|| fields[12].trim().to_string()),
+                leader_pct: fields[9]
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite()),
+                laggard_name: None,
+                laggard_pct: None,
             })
         })
         .collect()
@@ -1123,5 +1390,115 @@ var hq_str_sz399106="深证综指,1,2,3,4,5,0,0,57760736028,951499754726.529,0";
         );
         let total = parse_tencent_turnover(&body);
         assert!((total - (851_878_483_470.0 + 862_334_790_000.0)).abs() < 1.0);
+    }
+
+    #[test]
+    fn parses_cls_plates_converts_ratio_and_maps_leader_only() {
+        let body = serde_json::json!({
+            "data": { "plate_data": [
+                {
+                    "secu_code": "cls801010",
+                    "secu_name": " 半导体 ",
+                    "change": 0.0167,
+                    "first_stock": { "secu_name": "中芯国际", "change": 0.052 }
+                },
+                {
+                    "secu_code": "",
+                    "secu_name": "空代码",
+                    "change": 0.01
+                },
+                {
+                    "secu_code": "cls801020",
+                    "secu_name": "非数字涨跌幅",
+                    "change": "n/a"
+                },
+                {
+                    "secu_code": "cls801030",
+                    "secu_name": "缺涨跌幅"
+                }
+            ]}
+        });
+        let items = parse_cls_plates(&body);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].code, "cls801010");
+        assert_eq!(items[0].name, "半导体");
+        assert!((items[0].change_pct - 1.67).abs() < 1e-9);
+        assert_eq!(items[0].leader_name.as_deref(), Some("中芯国际"));
+        assert!((items[0].leader_pct.unwrap() - 5.2).abs() < 1e-9);
+        assert_eq!(items[0].laggard_name, None);
+        assert_eq!(items[0].laggard_pct, None);
+    }
+
+    #[test]
+    fn parses_sina_boards_from_js_assignment() {
+        let industry = r#"var S_Finance_bankuai_sinaindustry = {"hangye_ZA01":"hangye_ZA01,农业,10,1.2,0.3,1.25,100,200,xx,3.45,yy,zz,领涨农业","short":"a,b,c"};"#;
+        let items = parse_sina_boards(industry);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].code, "hangye_ZA01");
+        assert_eq!(items[0].name, "农业");
+        assert!((items[0].change_pct - 1.25).abs() < 1e-9);
+        assert_eq!(items[0].leader_name.as_deref(), Some("领涨农业"));
+        assert_eq!(items[0].leader_pct, Some(3.45));
+        assert_eq!(items[0].laggard_name, None);
+        assert_eq!(items[0].laggard_pct, None);
+
+        let concept = r#"var S_Finance_bankuai_class = {"gn_hwqc":"gn_hwqc,华为汽车,8,2.1,0.4,-2.50,10,20,xx,1.10,yy,zz,赛力斯","bad":"only,three,fields"};"#;
+        let concept_items = parse_sina_boards(concept);
+        assert_eq!(concept_items.len(), 1);
+        assert_eq!(concept_items[0].name, "华为汽车");
+        assert!((concept_items[0].change_pct + 2.50).abs() < 1e-9);
+        assert_eq!(concept_items[0].leader_name.as_deref(), Some("赛力斯"));
+        assert_eq!(concept_items[0].laggard_name, None);
+
+        assert!(parse_sina_boards("not-json").is_empty());
+        assert!(parse_sina_boards(r#"{"x":"a,b"}"#).is_empty());
+    }
+
+    #[test]
+    fn eastmoney_board_cooldown_and_stale_sector_cache() {
+        let client = MarketOverviewClient::new();
+        assert!(!client.eastmoney_board_in_cooldown());
+        client.mark_eastmoney_board_failed();
+        assert!(client.eastmoney_board_in_cooldown());
+
+        let up_items: Vec<SectorItem> = (0..8)
+            .map(|i| board(&format!("BK{i:04}"), &format!("板块{i}"), 8.0 - i as f64))
+            .collect();
+        let down_items = vec![board("BK9999", "下跌板块", -3.2)];
+        client.store_sector_cache(SectorKind::Industry, "up", &up_items);
+        client.store_sector_cache(SectorKind::Industry, "down", &down_items);
+
+        let cached_up = client.cached_sector(SectorKind::Industry, "up", 5).unwrap();
+        assert_eq!(cached_up.len(), 5);
+        assert_eq!(cached_up[0].code, "BK0000");
+        let cached_down = client.cached_sector(SectorKind::Industry, "down", 10).unwrap();
+        assert_eq!(cached_down.len(), 1);
+        assert_eq!(cached_down[0].name, "下跌板块");
+        assert!(client.cached_sector(SectorKind::Concept, "up", 5).is_none());
+
+        {
+            let mut guard = client.sector_cache.lock().unwrap();
+            let stale_at = Instant::now()
+                .checked_sub(SECTOR_STALE_TTL + Duration::from_secs(1))
+                .expect("instant subtract");
+            guard.insert(
+                (SectorKind::Industry, "up".to_string()),
+                (stale_at, up_items),
+            );
+        }
+        assert!(client.cached_sector(SectorKind::Industry, "up", 5).is_none());
+        assert!(client.cached_sector(SectorKind::Industry, "down", 10).is_some());
+    }
+
+    #[tokio::test]
+    #[ignore = "访问线上板块源，手动验证多源回退"]
+    async fn live_board_ranking_fallback_returns_industry_and_concept() {
+        let client = MarketOverviewClient::new();
+        let up = client.fetch_overview("up", 5, |_, _| {}).await;
+        assert_eq!(up.industry.len(), 5, "industry up: {:?}", up.industry);
+        assert_eq!(up.concept.len(), 5, "concept up: {:?}", up.concept);
+        let down = client.fetch_overview("down", 5, |_, _| {}).await;
+        assert_eq!(down.industry.len(), 5, "industry down: {:?}", down.industry);
+        assert_eq!(down.concept.len(), 5, "concept down: {:?}", down.concept);
     }
 }

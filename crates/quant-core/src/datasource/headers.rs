@@ -8,6 +8,7 @@ use crate::domain::AppError;
 pub(super) const SINA_REFERER: &str = "https://finance.sina.com.cn";
 pub(super) const TENCENT_REFERER: &str = "https://gu.qq.com";
 pub(super) const EASTMONEY_REFERER: &str = "https://quote.eastmoney.com/";
+pub(super) const CLS_REFERER: &str = "https://www.cls.cn/";
 pub(super) const THS_REFERER: &str = "https://d.10jqka.com.cn/";
 
 /// Pool of realistic browser User-Agent strings (Windows Chrome/Edge/Firefox)
