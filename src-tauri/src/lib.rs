@@ -1138,12 +1138,20 @@ pub fn run() {
             let volume_client = Arc::new(
                 crate::datasource::volume_compare::VolumeCompareClient::new(),
             );
+            let leading_client = Arc::new(
+                crate::datasource::leading::IndexLeadingClient::new(),
+            );
+            let board_client = Arc::new(
+                quant_core::datasource::board_strength::StockBoardClient::new(),
+            );
             let strategy_engine = Arc::new(crate::strategy::StrategyEngine::new(
                 db.clone(),
                 ds_manager.clone(),
                 cache.clone(),
                 market_client.clone(),
                 volume_client.clone(),
+                board_client.clone(),
+                leading_client.clone(),
             ));
             strategy_engine.restore_from_db();
 
@@ -1154,12 +1162,8 @@ pub fn run() {
             app.manage(market_client);
             app.manage(volume_client);
             app.manage(strategy_engine.clone());
-            app.manage(Arc::new(
-                crate::datasource::leading::IndexLeadingClient::new(),
-            ));
-            app.manage(Arc::new(
-                quant_core::datasource::board_strength::StockBoardClient::new(),
-            ));
+            app.manage(leading_client);
+            app.manage(board_client);
             app.manage(Arc::new(TickerDetailState::new()));
             app.manage(Arc::new(TickerContextState::new()));
             app.manage(MainWindowState::new());
@@ -1530,7 +1534,6 @@ pub fn run() {
             commands::market::get_market_overview,
             commands::market::get_market_summary,
             commands::market::get_overview_interval,
-            commands::market::get_strength_radars,
             commands::market::get_benchmark_intraday,
             commands::window::show_main_window,
             commands::window::set_ticker_visible,

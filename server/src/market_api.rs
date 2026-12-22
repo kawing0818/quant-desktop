@@ -11,7 +11,6 @@ use quant_core::datasource::hist_minute::{
     attach_historical_volume_compare, fetch_historical_minute, is_hist_minute_complete,
     is_trade_date_closed, should_archive_hist_minute, should_prefer_refetched_hist_minute,
 };
-use quant_core::datasource::board_strength::{RadarMarketContext, RadarSymbolInput};
 use quant_core::datasource::market::clamp_top_n;
 use quant_core::datasource::market_clock::{
     beijing_now, beijing_today_dash, current_radar_timing, MarketSession,
@@ -22,13 +21,16 @@ use quant_core::domain::{
     MarketSummary, MinuteData, Quote, StockStrengthRadar, SyncPayload, VolumeCompareData,
 };
 use quant_core::strategy::{
-    is_eligible_a_share, trim_stale_last_close, LiveSignal, StockPosition, NEARBY_MA_PERIODS,
+    is_strategy_eligible, trim_stale_last_close, LiveSignal, StockPosition, NEARBY_MA_PERIODS,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::auth::{json_error, AuthUser};
 use crate::state::AppState;
-use crate::strategy_api::{collect_cached_vwaps, load_user_sync_payload};
+use crate::strategy_api::{
+    collect_cached_vwaps, load_user_sync_payload, normalize_strategy_preference,
+    parse_strategy_preference,
+};
 
 // ── Mobile Ticker Feed Types (matches src/mobile/types.ts) ──
 
@@ -59,6 +61,7 @@ pub struct MobileTickerItem {
     pub nearby_ma: Option<MobileNearbyMa>,
     pub signal: Option<LiveSignal>,
     pub position: Option<StockPosition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub radar: Option<StockStrengthRadar>,
 }
 
@@ -80,6 +83,7 @@ pub struct MobileTickerSettings {
     pub chart_compare_market_mode: String,
     pub chart_overlay_market: bool,
     pub ticker_strength_radar: bool,
+    pub strategy_preference: String,
 }
 
 pub type MobileOverview = MarketSummary;
@@ -250,6 +254,10 @@ fn parse_user_feed_prefs(payload: &SyncPayload) -> ParsedUserFeedPrefs {
     .to_string();
     let chart_overlay_market = get_str("chart_overlay_market") == Some("1");
     let ticker_strength_radar = get_str("ticker_strength_radar") != Some("0");
+    let strategy_preference = get_str("strategy_preference")
+        .map(normalize_strategy_preference)
+        .unwrap_or("balanced")
+        .to_string();
 
     let ticker_nearby_ma_mode = match get_str("ticker_nearby_ma_mode") {
         Some("nearby") => "nearby",
@@ -349,6 +357,7 @@ fn parse_user_feed_prefs(payload: &SyncPayload) -> ParsedUserFeedPrefs {
             chart_compare_market_mode,
             chart_overlay_market,
             ticker_strength_radar,
+            strategy_preference,
         },
         ticker_show_indices,
         index_codes,
@@ -879,16 +888,16 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
         }
     }
 
-    // Strategy live signals + positions for eligible A-shares (non-blocking warmup)
+    // Unified strategy live signals (A-shares + CN ETFs, with objective strength context) + positions
     let positions = payload.positions.unwrap_or_default();
     let positions_map: HashMap<String, StockPosition> = positions
         .into_iter()
         .map(|p| (sym_key(&p.market, &p.code), p))
         .collect();
 
-    let a_share_entries: Vec<(String, String, String)> = items
+    let strategy_entries: Vec<(String, String, String)> = items
         .iter()
-        .filter(|it| it.kind == "stock" && is_eligible_a_share(&it.code, &it.market))
+        .filter(|it| it.kind == "stock" && is_strategy_eligible(&it.code, &it.market))
         .map(|it| (it.code.clone(), it.market.clone(), it.name.clone()))
         .collect();
 
@@ -921,20 +930,37 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
         &today_bj,
     );
 
-    if !a_share_entries.is_empty() {
+    if !strategy_entries.is_empty() {
+        let strategy_pairs: Vec<(String, String)> = strategy_entries
+            .iter()
+            .map(|(code, market, _)| (code.clone(), market.clone()))
+            .collect();
+        let live_strength_quotes = state
+            .strategy_engine
+            .get_fresh_live_strength_quotes(
+                &state,
+                &strategy_pairs,
+                &prefs.settings.chart_compare_market_mode,
+            )
+            .await;
+        let user_pref = parse_strategy_preference(&prefs.settings.strategy_preference);
+
         state
             .strategy_engine
-            .ensure_warmup_background(&state, a_share_entries.clone());
+            .ensure_warmup_background(&state, strategy_entries.clone());
 
         let live_signals = state.strategy_engine.evaluate_live_signals_for_user(
             user.user_id,
-            &a_share_entries,
+            &strategy_entries,
             &quote_map,
             &positions_map,
             market_up,
             market_down,
             &volume_ratios,
             &vwap_map,
+            user_pref,
+            &live_strength_quotes,
+            current_radar_timing(),
             false,
         );
 
@@ -948,71 +974,13 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
     }
 
     // Attach positions to all non-index stock items (including ETF/LOF/HK/US),
-    // independent of whether any A-share strategy entries exist.
+    // independent of whether any strategy-eligible entries exist.
     for it in &mut items {
         if it.kind != "stock" {
             continue;
         }
         let sk = sym_key(&it.market, &it.code);
         it.position = positions_map.get(&sk).cloned();
-    }
-
-    // Attach Swing Strength Radar for stock/ETF items (batched ulist.np + cached baselines + per-board leading).
-    let radar_pairs: Vec<(String, String)> = items
-        .iter()
-        .filter(|it| it.kind == "stock")
-        .map(|it| (it.code.clone(), it.market.clone()))
-        .collect();
-    if !radar_pairs.is_empty() {
-        let history = state.strategy_engine.radar_daily_bars_snapshot(&radar_pairs);
-        let (phase, allow_sector_lag, vol_progress) = current_radar_timing();
-        let market_ctx = RadarMarketContext {
-            phase,
-            allow_sector_lag,
-            vol_progress,
-            today_bj: today_bj.clone(),
-            market_up,
-            market_down,
-        };
-        let radar_items: Vec<RadarSymbolInput> = items
-            .iter()
-            .filter(|it| it.kind == "stock")
-            .map(|it| {
-                let sk = sym_key(&it.market, &it.code);
-                let q = quote_map.get(&sk);
-                RadarSymbolInput {
-                    code: it.code.clone(),
-                    market: it.market.clone(),
-                    live_pct: it.change_pct,
-                    price: q.map(|x| x.price).or(it.price),
-                    high: q.map(|x| x.high),
-                    low: q.map(|x| x.low),
-                    volume: q.map(|x| x.volume as f64),
-                    volume_ratio: volume_ratios.get(&sk).copied(),
-                    vwap: vwap_map.get(&sk).copied(),
-                    previous_kind: None,
-                }
-            })
-            .collect();
-        let empty_industries: HashMap<String, (String, String)> = HashMap::new();
-        let (mut radars, _) = state
-            .board_client
-            .fetch_strength_radars(
-                &radar_items,
-                &empty_industries,
-                &history,
-                &market_ctx,
-                &state.leading_client,
-                &prefs.settings.chart_compare_market_mode,
-            )
-            .await;
-        for it in &mut items {
-            if it.kind != "stock" {
-                continue;
-            }
-            let sk = sym_key(&it.market, &it.code);
-            it.radar = radars.remove(&sk);
-        }
     }
 
     let feed = MobileTickerFeed {

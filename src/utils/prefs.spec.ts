@@ -23,6 +23,7 @@ import {
   parseDefaultSort,
   parseJsonArray,
   parseMarketCompareMode,
+  parseStrategyPreference,
   parseThemeMode,
   parseTickerChartEnabled,
   parseTickerChartStyle,
@@ -313,13 +314,30 @@ describe('parseAccelerator', () => {
   });
 });
 
-describe('parseMarketCompareMode / 强弱状态列', () => {
-  it('ALL_COLUMNS 在 change_pct 后包含单个 strength_radar 列', () => {
+describe('parseMarketCompareMode / 统一策略信号列 / 偏好解析', () => {
+  it('ALL_COLUMNS 在 change_pct 后包含统一的 signal（策略信号）列，不再包含 strength_radar', () => {
     const keys = ALL_COLUMNS.map((c) => c.key);
     const pctIdx = keys.indexOf('change_pct');
-    expect(keys[pctIdx + 1]).toBe('strength_radar');
+    expect(keys[pctIdx + 1]).toBe('signal');
+    expect(ALL_COLUMNS.find((c) => c.key === 'signal')?.label).toBe('策略信号');
+    expect(keys).not.toContain('strength_radar');
     expect(keys).not.toContain('vs_market');
     expect(keys).not.toContain('vs_industry');
+  });
+
+  it('parseColumns 将旧版 strength_radar 迁移为 signal 并去重', () => {
+    expect(parseColumns('["code","name","strength_radar","price"]')).toEqual([
+      'code',
+      'name',
+      'signal',
+      'price',
+    ]);
+    expect(parseColumns('["code","name","strength_radar","signal","price"]')).toEqual([
+      'code',
+      'name',
+      'signal',
+      'price',
+    ]);
   });
 
   it('parseMarketCompareMode 默认 leading，仅 weighted 切换', () => {
@@ -327,5 +345,13 @@ describe('parseMarketCompareMode / 强弱状态列', () => {
     expect(parseMarketCompareMode('leading')).toBe('leading');
     expect(parseMarketCompareMode('weighted')).toBe('weighted');
     expect(parseMarketCompareMode('invalid')).toBe('leading');
+  });
+
+  it('parseStrategyPreference 默认 balanced，支持 win_rate / payoff', () => {
+    expect(parseStrategyPreference(undefined)).toBe('balanced');
+    expect(parseStrategyPreference('balanced')).toBe('balanced');
+    expect(parseStrategyPreference('win_rate')).toBe('win_rate');
+    expect(parseStrategyPreference('payoff')).toBe('payoff');
+    expect(parseStrategyPreference('bogus')).toBe('balanced');
   });
 });

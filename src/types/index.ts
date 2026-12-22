@@ -252,7 +252,40 @@ export type StrategyId =
 
 export type ConfidenceLevel = 'high' | 'medium' | 'low';
 
+export type StrategyPreference = 'balanced' | 'win_rate' | 'payoff';
+
 export type MarketRegime = 'bullish' | 'neutral' | 'bearish';
+
+export type StrengthTag = 'counter_strong' | 'sector_lead' | 'sector_lag' | 'sustained_weak';
+
+export interface StrengthContext {
+  tag: StrengthTag | null;
+  label: string;
+  short_tag: string;
+  tone: 'up' | 'down' | 'weak' | '';
+  metric_text: string;
+  industry_name: string | null;
+  alpha_d1: number | null;
+  rs5: number | null;
+  rs20: number | null;
+  rs20_pct: number | null;
+  phase: RadarPhase;
+  note: string;
+}
+
+export interface StrengthEventStat {
+  tag: StrengthTag;
+  label: string;
+  count: number;
+  win_rate_5d: number;
+  avg_return_5d: number;
+}
+
+export interface FactorScore {
+  label: string;
+  score: number;
+  max_score: number;
+}
 
 export type SignalKind = 'buy' | 'watch_buy' | 'sell' | 'stop_loss' | 'hold' | 'neutral';
 
@@ -311,13 +344,16 @@ export interface StrategyEvalResult {
   trade_count: number;
   win_count: number;
   win_rate: number;
+  shrunk_win_rate?: number;
   avg_win_pct: number;
   avg_loss_pct: number;
   profit_factor: number;
   expectancy_pct: number;
+  adj_expectancy_pct?: number;
   total_return_pct: number;
   max_drawdown_pct: number;
   avg_holding_days: number;
+  eval_days?: number;
   oos_trade_count: number;
   oos_win_rate: number;
   oos_expectancy_pct: number;
@@ -335,6 +371,7 @@ export interface StockStrategyProfile {
   best_strategy_name: string;
   confidence: ConfidenceLevel;
   win_rate: number;
+  shrunk_win_rate?: number;
   oos_win_rate: number;
   profit_factor: number;
   expectancy_pct: number;
@@ -343,10 +380,14 @@ export interface StockStrategyProfile {
   trade_count: number;
   oos_trade_count: number;
   avg_holding_days: number;
+  eval_days?: number;
   bar_count: number;
   last_bar_date: string;
   updated_at: string;
   engine_version?: number;
+  is_etf?: boolean;
+  industry_name?: string | null;
+  strength_stats?: StrengthEventStat[];
   trend_summary?: TrendContextSummary | null;
   all_strategies: StrategyEvalResult[];
 }
@@ -361,6 +402,7 @@ export interface StrategyOverviewResponse {
   analyzing: boolean;
   progress_done: number;
   progress_total: number;
+  preference?: StrategyPreference;
 }
 
 export interface StockPosition {
@@ -382,7 +424,9 @@ export interface LiveSignal {
   strategy_name: string;
   confidence: ConfidenceLevel;
   win_rate: number;
+  shrunk_win_rate?: number;
   oos_win_rate: number;
+  is_etf?: boolean;
   score: number;
   current_price: number;
   reference_price?: number | null;
@@ -395,6 +439,8 @@ export interface LiveSignal {
   has_position: boolean;
   reason: string;
   badge_text: string;
+  strength_context?: StrengthContext | null;
+  factors?: FactorScore[];
   updated_at: number;
 }
 
@@ -411,86 +457,11 @@ export interface SignalAlertEvent {
   triggered_at: number;
 }
 
-// ── 波段强弱雷达 & 大盘分时节奏对照 ──
+// ── 强弱上下文与大盘分时节奏对照 ──
 
 export type MarketCompareMode = 'leading' | 'weighted';
 
 export type RadarPhase = 'early' | 'intraday' | 'late' | 'closed';
-
-export interface RadarBaseline {
-  sample_days: number;
-  sigma_stock: number;
-  sigma_market: number;
-  beta: number;
-  sigma_alpha: number;
-  atr_pct: number;
-  prev_close?: number | null;
-  ma5?: number | null;
-  ma10?: number | null;
-  ma20?: number | null;
-  ma20_slope_pct?: number | null;
-  vol_ma5?: number | null;
-  rs20_p75?: number | null;
-  rs20_p20?: number | null;
-  rs5_p78?: number | null;
-  ind_corr?: number | null;
-  sigma_industry?: number | null;
-  sigma_ex_industry?: number | null;
-}
-
-export interface RadarLiveContext {
-  phase: RadarPhase;
-  allow_sector_lag: boolean;
-  vol_progress: number;
-  volume_ratio?: number | null;
-  vwap?: number | null;
-  bar_pos?: number | null;
-  price?: number | null;
-  high?: number | null;
-  low?: number | null;
-  volume?: number | null;
-  market_up?: number;
-  market_down?: number;
-}
-
-export type StrengthRadarKind =
-  | 'counter_strong'
-  | 'strong_pullback'
-  | 'sector_lag'
-  | 'sector_lead'
-  | 'sustained_weak';
-
-export type StrengthRadarTone = 'up' | 'opportunity' | 'neutral' | 'down' | 'weak' | '';
-
-export interface StockStrengthRadar {
-  code: string;
-  market: string;
-  kind: StrengthRadarKind | null;
-  label: string;
-  tone: StrengthRadarTone;
-  short_tag: string;
-  metric_text: string;
-  reason: string;
-  priority: number;
-  industry_name: string | null;
-  used_leading: boolean;
-  market_d1: number | null;
-  market_d5: number | null;
-  market_d20: number | null;
-  industry_d1: number | null;
-  industry_d5: number | null;
-  industry_d20: number | null;
-  stock_d1: number | null;
-  stock_d5: number | null;
-  stock_d20: number | null;
-  phase?: RadarPhase;
-  benchmark_code?: string;
-  benchmark_name?: string;
-  baseline?: RadarBaseline | null;
-  live_ctx?: RadarLiveContext | null;
-  volume_ratio?: number | null;
-  alpha_d1?: number | null;
-}
 
 export interface BenchmarkIntradayCurve {
   id: string;

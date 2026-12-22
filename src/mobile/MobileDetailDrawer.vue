@@ -22,7 +22,7 @@ import {
   bestStrategyTrades as selectBestStrategyTrades,
   calcPositionPnlPct,
   formatDetailSignalStrip,
-  isEligibleAShare,
+  isStrategyEligible,
   pctToneClass,
   supportsPosition,
 } from '@/utils/strategyFormat';
@@ -31,7 +31,6 @@ import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import { useMarketRhythmOverlay } from '@/composables/useMarketRhythmOverlay';
 import DetailChartPane from '@/components/detail/DetailChartPane.vue';
 import DetailSignalStrip from '@/components/detail/DetailSignalStrip.vue';
-import StrengthRadarBadge from '@/components/detail/StrengthRadarBadge.vue';
 import PositionPillButton from '@/components/detail/PositionPillButton.vue';
 import HistoricalMinuteDialog from '@/components/detail/HistoricalMinuteDialog.vue';
 import { mobileApi } from './api';
@@ -62,7 +61,6 @@ const activeSubIndicator = ref<SubIndicatorType>('VOL');
 const historicalSelection = ref<DailyBarSelection | null>(null);
 const showStrategyMarkers = ref(true);
 const posTarget = ref<MobilePositionTarget | null>(null);
-const radarNoteExpanded = ref(false);
 
 const isMarketOverlayEligible = computed(() =>
   Boolean(
@@ -88,7 +86,7 @@ const strategyPositionOverride = ref<StockPosition | null | undefined>(undefined
 let strategyAbort: AbortController | null = null;
 
 const isEligibleStock = computed(() =>
-  Boolean(props.item && props.item.kind === 'stock' && isEligibleAShare(props.item.code, props.item.market)),
+  Boolean(props.item && props.item.kind === 'stock' && isStrategyEligible(props.item.code, props.item.market)),
 );
 
 const canPosition = computed(() =>
@@ -112,7 +110,7 @@ const positionPnlPct = computed(() =>
 
 async function loadStrategyDetail(item: MobileTickerItem) {
   strategyAbort?.abort();
-  if (item.kind !== 'stock' || !isEligibleAShare(item.code, item.market)) {
+  if (item.kind !== 'stock' || !isStrategyEligible(item.code, item.market)) {
     strategyProfile.value = null;
     strategySignalOverride.value = null;
     strategyPositionOverride.value = undefined;
@@ -326,7 +324,6 @@ watch(
   (next, prev) => {
     if (next !== prev) {
       historicalSelection.value = null;
-      radarNoteExpanded.value = false;
       strategyPositionOverride.value = undefined;
       swipeTracker.cancel();
       resetSwipeVisual();
@@ -417,12 +414,6 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
               <span class="drawer-badge" :class="{ 'is-index': item.kind === 'index' }">{{ badgeText }}</span>
               <h2 class="drawer-name">{{ item.name }}</h2>
               <span class="drawer-code tabular-nums">{{ displayCode }}</span>
-              <StrengthRadarBadge
-                v-if="item.kind === 'stock'"
-                density="mobile"
-                :radar="item.radar ?? null"
-                @click="radarNoteExpanded = !radarNoteExpanded"
-              />
             </div>
             <div class="drawer-quote-row tabular-nums">
               <span class="drawer-price" :class="pctClass">{{ priceText }}</span>
@@ -453,15 +444,6 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
             </button>
           </div>
         </header>
-
-        <div
-          v-if="radarNoteExpanded && item.kind === 'stock' && item.radar?.kind && item.radar.reason"
-          class="radar-expand-note"
-          :class="`tone-${item.radar.tone}`"
-          @click="radarNoteExpanded = false"
-        >
-          {{ item.radar.reason }}
-        </div>
 
         <DetailSignalStrip v-if="signalStrip" density="mobile" expandable :strip="signalStrip" />
 
@@ -584,24 +566,6 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
 .drawer-badge.is-index { background: var(--color-accent-dim); color: var(--color-accent); border-color: transparent; }
 .drawer-name { margin: 0; font-size: 16px; font-weight: 700; color: var(--color-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .drawer-code { font-size: 11.5px; color: var(--color-text-tertiary); font-family: var(--font-mono); flex-shrink: 0; }
-.radar-expand-note {
-  flex-shrink: 0;
-  padding: 4px 8px;
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-2);
-  border: 1px solid var(--color-border-0);
-  color: var(--color-text-secondary);
-  font-size: 11px;
-  line-height: 1.35;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
-.radar-expand-note.tone-up { background: var(--color-up-bg); color: var(--color-up); border-color: transparent; }
-.radar-expand-note.tone-opportunity { background: var(--color-warning-bg); color: var(--color-warning); border-color: transparent; }
-.radar-expand-note.tone-down { background: var(--color-down-bg); color: var(--color-down); border-color: transparent; }
-.radar-expand-note.tone-weak { color: var(--color-down); }
 .drawer-quote-row { display: flex; align-items: baseline; flex-wrap: nowrap; gap: 6px; overflow: hidden; }
 .drawer-price { font-size: 18px; font-weight: 700; font-family: var(--font-mono); }
 .drawer-change { font-size: 12px; font-weight: 600; font-family: var(--font-mono); }

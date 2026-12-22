@@ -1,31 +1,23 @@
 <script setup lang="ts">
-import { ref, computed, watch, inject, onUnmounted } from 'vue';
-import { invoke } from '@tauri-apps/api/core';
+import { ref, computed, watch, inject } from 'vue';
 import type {
   WatchItem,
   PeriodType,
   SubIndicatorType,
   MainOverlayType,
   DailyBarSelection,
-  StockStrengthRadar,
 } from '@/types';
 import { useQuoteStore } from '@/stores/quote';
 import { useStrategyStore } from '@/stores/strategy';
-import { useSettingsStore } from '@/stores/settings';
 import { useEscapeKey } from '@/composables/useEscapeKey';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import { useMarketRhythmOverlay } from '@/composables/useMarketRhythmOverlay';
-import {
-  evaluateLiveStrengthRadar,
-  getCurrentRadarTiming,
-  RadarDebounceTracker,
-} from '@/utils/boardStrength';
-import { formatCode, formatIndexCode, cnCategory, getQuotePrecision } from '@/utils/format';
+import { formatCode, cnCategory, getQuotePrecision } from '@/utils/format';
 import {
   bestStrategyTrades,
   calcPositionPnlPct,
   formatDetailSignalStrip,
-  isEligibleAShare,
+  isStrategyEligible,
   supportsPosition,
 } from '@/utils/strategyFormat';
 import { OPEN_STRATEGY_PAGE_KEY, type OpenStrategyTarget } from '@/utils/keys';
@@ -35,7 +27,6 @@ import StockSummary from './StockSummary.vue';
 import DepthPanel from './DepthPanel.vue';
 import DetailChartPane from './DetailChartPane.vue';
 import DetailSignalStrip from './DetailSignalStrip.vue';
-import StrengthRadarBadge from './StrengthRadarBadge.vue';
 import PositionPillButton from './PositionPillButton.vue';
 import HistoricalMinuteDialog from './HistoricalMinuteDialog.vue';
 
@@ -49,11 +40,10 @@ const emit = defineEmits<{
 
 const quoteStore = useQuoteStore();
 const strategyStore = useStrategyStore();
-const settings = useSettingsStore();
 const openStrategyPage = inject<((target?: OpenStrategyTarget) => void) | undefined>(OPEN_STRATEGY_PAGE_KEY);
 
 const quote = computed(() => quoteStore.getQuote(props.item.code, props.item.market));
-const isEligible = computed(() => isEligibleAShare(props.item.code, props.item.market));
+const isEligible = computed(() => isStrategyEligible(props.item.code, props.item.market));
 const canPosition = computed(() => supportsPosition(props.item.code, props.item.market));
 const liveSignal = computed(() =>
   isEligible.value ? strategyStore.getSignal(props.item.code, props.item.market) ?? null : null,
@@ -102,91 +92,11 @@ const { canOverlayMarket, intradayBenchmarks } = useMarketRhythmOverlay({
   isMinute: computed(() => activePeriod.value === 'minute'),
 });
 
-const baseRadar = ref<StockStrengthRadar | null>(null);
-const liveBenchmarkPctMap = computed<Record<string, number>>(() => {
-  const map: Record<string, number> = {};
-  for (const idx of quoteStore.indices) {
-    if (Number.isFinite(idx.change_pct)) {
-      map[formatIndexCode(idx.code)] = idx.change_pct;
-    }
-  }
-  return map;
-});
-const radarDebouncer = new RadarDebounceTracker();
-const liveRadar = computed<StockStrengthRadar | null>(() => {
-  if (!isRadarEligible.value) return null;
-  const key = `${props.item.market.toUpperCase()}:${props.item.code}`;
-  const q = quote.value;
-  const candidate = evaluateLiveStrengthRadar(
-    baseRadar.value,
-    q?.change_pct,
-    settings.chartCompareMarketMode,
-    liveBenchmarkPctMap.value,
-    {
-      liveQuote: q ? { price: q.price, high: q.high, low: q.low, volume: q.volume } : null,
-      previousKind: radarDebouncer.confirmedKind(key),
-      timing: getCurrentRadarTiming(),
-    },
-  );
-  return radarDebouncer.stabilize(key, candidate);
-});
-
-let radarTimer: ReturnType<typeof setInterval> | null = null;
-let radarEpoch = 0;
-
-function stopRadarPoll() {
-  if (radarTimer !== null) {
-    clearInterval(radarTimer);
-    radarTimer = null;
-  }
-}
-
-async function fetchStockRadar(code: string, market: string, gen: number) {
-  try {
-    const res = await invoke<Record<string, StockStrengthRadar>>('get_strength_radars', {
-      symbols: [{ code, market }],
-    });
-    if (gen !== radarEpoch) return;
-    baseRadar.value =
-      res?.[`${market.toUpperCase()}:${code}`] ??
-      res?.[`${market}:${code}`] ??
-      res?.[code] ??
-      null;
-  } catch (e) {
-    if (gen !== radarEpoch) return;
-    console.warn('[StockDetail] get_strength_radars failed:', e);
-  }
-}
-
-watch(
-  () => [props.item.code, props.item.market, settings.chartCompareMarketMode] as const,
-  ([code, market]) => {
-    stopRadarPoll();
-    radarDebouncer.clear();
-    radarEpoch += 1;
-    const gen = radarEpoch;
-    if (market.toUpperCase() !== 'CN' || cnCategory(code) === 'ZS') {
-      baseRadar.value = null;
-      return;
-    }
-    void fetchStockRadar(code, market, gen);
-    radarTimer = setInterval(() => {
-      void fetchStockRadar(code, market, gen);
-    }, 30_000);
-  },
-  { immediate: true },
-);
-
-onUnmounted(() => {
-  radarEpoch += 1;
-  stopRadarPoll();
-});
-
 watch(
   () => [props.item.code, props.item.market] as const,
   ([code, market]) => {
     historicalSelection.value = null;
-    if (isEligibleAShare(code, market)) {
+    if (isStrategyEligible(code, market)) {
       void strategyStore.fetchStockDetail(code, market);
     }
   },
@@ -213,7 +123,6 @@ useEscapeKey(() => emit('close'));
           :precision="pricePrecision"
           @click="showPositionDialog = true"
         />
-        <StrengthRadarBadge :radar="liveRadar" />
       </div>
       <button class="detail-close" @click="emit('close')" aria-label="关闭详情">&times;</button>
     </div>

@@ -564,20 +564,23 @@ describe('派生配置的解析与兜底', () => {
     expect(store.indexPool).toEqual([['s_sh000001', '上证指数'], ['s_sz399001', '深证成指']]);
   });
 
-  it('chart_compare_market_mode / chart_overlay_market / ticker_strength_radar 解析、写入与远端同步', async () => {
+  it('chart_compare_market_mode / chart_overlay_market / ticker_strength_radar / strategy_preference 解析、写入与远端同步', async () => {
     const def = await load({});
     expect(def.chartCompareMarketMode).toBe('leading');
     expect(def.chartOverlayMarket).toBe(false);
     expect(def.tickerStrengthRadar).toBe(true);
+    expect(def.strategyPreference).toBe('balanced');
 
     const populated = await load({
       chart_compare_market_mode: 'weighted',
       chart_overlay_market: '1',
       ticker_strength_radar: '0',
+      strategy_preference: 'payoff',
     });
     expect(populated.chartCompareMarketMode).toBe('weighted');
     expect(populated.chartOverlayMarket).toBe(true);
     expect(populated.tickerStrengthRadar).toBe(false);
+    expect(populated.strategyPreference).toBe('payoff');
 
     invokeMock.mockResolvedValue(undefined);
     emitMock.mockClear();
@@ -599,12 +602,21 @@ describe('派生配置的解析与兜底', () => {
     });
     expect(def.tickerStrengthRadar).toBe(false);
 
+    await def.setStrategyPreference('win_rate');
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', {
+      key: 'strategy_preference',
+      value: 'win_rate',
+    });
+    expect(def.strategyPreference).toBe('win_rate');
+
     invokeMock.mockClear();
     emitMock.mockClear();
     def.applyRemoteSetting('chart_compare_market_mode', 'leading');
     def.applyRemoteSetting('ticker_strength_radar', '1');
+    def.applyRemoteSetting('strategy_preference', 'payoff');
     expect(def.chartCompareMarketMode).toBe('leading');
     expect(def.tickerStrengthRadar).toBe(true);
+    expect(def.strategyPreference).toBe('payoff');
     expect(invokeMock).not.toHaveBeenCalled();
     expect(emitMock).not.toHaveBeenCalled();
   });

@@ -108,6 +108,19 @@ pub struct RadarHistoryInputs {
     pub benchmarks: HashMap<String, Vec<KLineData>>,
 }
 
+/// Live benchmark & primary industry snapshot for the unified live signal pipeline.
+#[derive(Debug, Clone)]
+pub struct LiveStrengthQuote {
+    pub benchmark_code: String,
+    pub benchmark_d1: Option<f64>,
+    pub used_leading: bool,
+    pub industry_code: Option<String>,
+    pub industry_name: Option<String>,
+    pub industry_d1: Option<f64>,
+    pub industry_d5: Option<f64>,
+    pub industry_d20: Option<f64>,
+}
+
 /// Convert a CN symbol into `(canonical_code, eastmoney_secid)`.
 /// `"sh"` maps to `"1.{digits}"`; `"sz"` and `"bj"` map to `"0.{digits}"`.
 pub fn to_eastmoney_secid(code: &str, market: &str) -> Option<(String, String)> {
@@ -119,14 +132,9 @@ pub fn to_eastmoney_secid(code: &str, market: &str) -> Option<(String, String)> 
 }
 
 /// Map a canonical CN symbol to its aligned benchmark `(canonical_index, eastmoney_secid, short_label)`.
-/// Reuses `crate::strategy::universe::benchmark_index_for` and maps STAR ETFs (`sh588xxx`) to `sh000688`.
+/// Reuses `crate::strategy::universe::benchmark_index_for` (covering STAR & ChiNext ETFs).
 pub fn benchmark_for_radar(canonical_code: &str) -> (&'static str, &'static str, &'static str) {
-    let bench = if canonical_code.starts_with("sh588") {
-        "sh000688"
-    } else {
-        benchmark_index_for(canonical_code)
-    };
-    match bench {
+    match benchmark_index_for(canonical_code) {
         "sz399006" => ("sz399006", "0.399006", "创业板"),
         "sh000688" => ("sh000688", "1.000688", "科创50"),
         "bj899050" => ("bj899050", "0.899050", "北证50"),
@@ -1171,7 +1179,7 @@ pub fn evaluate_strength_radar(
 /// Constructor is strictly pure and never touches `shared_client()`.
 pub struct StockBoardClient {
     industry_map_cache: TtlCache<(String, String)>,
-    industry_daily_cache: TtlCache<Vec<KLineData>>,
+    industry_daily_cache: TtlCache<(usize, Vec<KLineData>)>,
     intraday_cache: TtlCache<BenchmarkIntradayCurve>,
     ulist_cache: TtlCache<UlistQuote>,
     host_cooldowns: Mutex<HashMap<String, Instant>>,
@@ -1273,10 +1281,110 @@ impl StockBoardClient {
         out
     }
 
-    async fn fetch_industry_daily_batched(
+    /// Resolve Eastmoney primary industry `(bk_code, merged_name)` for CN `GP-A` items.
+    ///
+    /// Returns `(resolved_by_sym_key, newly_discovered)` where each newly discovered entry is
+    /// `(code, market, bk_code, merged_name)`.
+    pub async fn resolve_primary_industries(
+        &self,
+        items: &[(String, String)],
+        known_industries: &HashMap<String, (String, String)>,
+    ) -> (
+        HashMap<String, (String, String)>,
+        Vec<(String, String, String, String)>,
+    ) {
+        let mut resolved: HashMap<String, (String, String)> = HashMap::new();
+        let mut missing: Vec<(String, String, String, String)> = Vec::new();
+        let mut seen_missing: HashSet<String> = HashSet::new();
+
+        for (code, market) in items {
+            let Some((canonical, secid)) = to_eastmoney_secid(code, market) else {
+                continue;
+            };
+            if cn_category(&canonical) != "GP-A" {
+                continue;
+            }
+            let key = sym_key(market, code);
+            let canon_key = sym_key(market, &canonical);
+            if let Some(pair) = known_industries
+                .get(&key)
+                .or_else(|| known_industries.get(&canon_key))
+                .cloned()
+                .or_else(|| self.industry_map_cache.get(&canonical, INDUSTRY_MAP_TTL))
+            {
+                resolved.insert(key, pair);
+            } else if seen_missing.insert(canonical.clone()) {
+                missing.push((code.clone(), market.clone(), canonical, secid));
+            }
+        }
+
+        let mut newly_discovered: Vec<(String, String, String, String)> = Vec::new();
+        if !missing.is_empty() && !self.host_in_cooldown(HOST_PUSH2DELAY) {
+            let sem = Arc::new(Semaphore::new(WATCHLIST_SPT1_CONCURRENCY));
+            let mut handles = Vec::with_capacity(missing.len());
+            for (code, market, canonical, secid) in missing {
+                let sem = Arc::clone(&sem);
+                handles.push(tokio::spawn(async move {
+                    let _permit = sem.acquire().await.ok()?;
+                    let url = format!(
+                        "{EASTMONEY_SLIST_BASE}?fltt=2&invt=2&spt=1&secid={secid}&fields=f12,f14,f19&pn=1&pz=5&po=1&fid=f3"
+                    );
+                    match headers::http_get_json::<Value>(
+                        &url,
+                        EASTMONEY_REFERER,
+                        "eastmoney",
+                        "所属行业",
+                        Some(SPT1_WATCHLIST_TIMEOUT),
+                    )
+                    .await
+                    {
+                        Ok(body) => Some((code, market, canonical, Ok(parse_spt1_primary(&body)))),
+                        Err(e) => Some((code, market, canonical, Err(e))),
+                    }
+                }));
+            }
+
+            let mut any_err = false;
+            let mut any_ok = false;
+            for handle in handles {
+                let Ok(Some((code, market, canonical, res))) = handle.await else {
+                    continue;
+                };
+                match res {
+                    Ok(Some(pair)) => {
+                        any_ok = true;
+                        self.industry_map_cache
+                            .insert(canonical, pair.clone());
+                        let key = sym_key(&market, &code);
+                        resolved.insert(key, pair.clone());
+                        newly_discovered.push((code, market, pair.0, pair.1));
+                    }
+                    Ok(None) => {
+                        any_ok = true;
+                    }
+                    Err(e) => {
+                        any_err = true;
+                        log::debug!("[board_strength] spt=1 failed for {canonical}: {e}");
+                    }
+                }
+            }
+            if any_err && !any_ok {
+                self.mark_host_failed(HOST_PUSH2DELAY);
+            }
+        }
+
+        (resolved, newly_discovered)
+    }
+
+    /// Fetch daily klines for Eastmoney industry boards (`90.{bk_code}`), up to `limit` bars
+    /// (typically 750 for 2.5y backtests). Cached entries with a smaller requested limit are
+    /// transparently refreshed.
+    pub async fn fetch_industry_daily_history(
         &self,
         bk_codes: &[String],
+        limit: usize,
     ) -> HashMap<String, Vec<KLineData>> {
+        let req_limit = limit.clamp(80, 1000);
         let mut out: HashMap<String, Vec<KLineData>> = HashMap::new();
         let mut missing: Vec<String> = Vec::new();
         let mut seen: HashSet<&str> = HashSet::new();
@@ -1286,10 +1394,15 @@ impl StockBoardClient {
                 continue;
             }
             let (fresh, stale) = self.industry_daily_cache.get_with_stale(bk, INDUSTRY_DAILY_TTL);
-            if let Some(bars) = fresh {
+            if let Some((cached_limit, bars)) = fresh {
+                if cached_limit >= req_limit {
+                    out.insert(bk.clone(), bars);
+                    continue;
+                }
                 out.insert(bk.clone(), bars);
+                missing.push(bk.clone());
             } else {
-                if let Some(bars) = stale {
+                if let Some((_, bars)) = stale {
                     out.insert(bk.clone(), bars);
                 }
                 missing.push(bk.clone());
@@ -1307,7 +1420,7 @@ impl StockBoardClient {
             handles.push(tokio::spawn(async move {
                 let _permit = sem.acquire().await.ok()?;
                 let url = format!(
-                    "{EASTMONEY_KLINE_BASE}?secid=90.{bk}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58&klt=101&fqt=1&end=20500101&lmt=80"
+                    "{EASTMONEY_KLINE_BASE}?secid=90.{bk}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58&klt=101&fqt=1&end=20500101&lmt={req_limit}"
                 );
                 let res = headers::http_get_json::<Value>(
                     &url,
@@ -1331,7 +1444,8 @@ impl StockBoardClient {
             match res {
                 Ok(bars) if !bars.is_empty() => {
                     any_ok = true;
-                    self.industry_daily_cache.insert(bk.clone(), bars.clone());
+                    self.industry_daily_cache
+                        .insert(bk.clone(), (req_limit, bars.clone()));
                     out.insert(bk, bars);
                 }
                 Ok(_) => {
@@ -1350,6 +1464,152 @@ impl StockBoardClient {
             self.clear_host_failed(HOST_PUSH2HIS);
         }
         out
+    }
+
+    async fn fetch_industry_daily_batched(
+        &self,
+        bk_codes: &[String],
+    ) -> HashMap<String, Vec<KLineData>> {
+        self.fetch_industry_daily_history(bk_codes, 80).await
+    }
+
+    /// Lightweight live benchmark & primary industry quote fetcher for the unified live signal
+    /// engine (skips fetching individual stock quotes since callers already hold 2s live `Quote`s).
+    pub async fn fetch_live_strength_quotes(
+        &self,
+        items: &[(String, String)],
+        known_industries: &HashMap<String, (String, String)>,
+        leading_client: &IndexLeadingClient,
+        market_mode: &str,
+    ) -> (
+        HashMap<String, LiveStrengthQuote>,
+        Vec<(String, String, String, String)>,
+    ) {
+        struct Entry {
+            key: String,
+            bench_code: &'static str,
+            industry: Option<(String, String)>,
+        }
+
+        let (resolved_ind, newly_discovered) = self
+            .resolve_primary_industries(items, known_industries)
+            .await;
+
+        let mut entries: Vec<Entry> = Vec::with_capacity(items.len());
+        let mut secid_set: HashSet<String> = HashSet::new();
+        let mut needed_benchmarks: Vec<(&'static str, &'static str)> = Vec::new();
+        let mut seen_benches: HashSet<&'static str> = HashSet::new();
+
+        for (code, market) in items {
+            let Some((canonical, _)) = to_eastmoney_secid(code, market) else {
+                continue;
+            };
+            let cat = cn_category(&canonical);
+            if cat == "ZS" {
+                continue;
+            }
+            let (bench_code, bench_secid, _) = benchmark_for_radar(&canonical);
+            if seen_benches.insert(bench_code) {
+                needed_benchmarks.push((bench_code, bench_secid));
+                secid_set.insert(bench_secid.to_string());
+            }
+            let key = sym_key(market, code);
+            let industry = if cat == "GP-A" {
+                resolved_ind.get(&key).cloned()
+            } else {
+                None
+            };
+            if let Some((ref bk, _)) = industry {
+                if validate_bk_code(bk) {
+                    secid_set.insert(format!("90.{bk}"));
+                }
+            }
+            entries.push(Entry {
+                key,
+                bench_code,
+                industry,
+            });
+        }
+
+        if entries.is_empty() {
+            return (HashMap::new(), newly_discovered);
+        }
+
+        let secids: Vec<String> = secid_set.into_iter().collect();
+        let leading_fut = async {
+            let mut map: HashMap<&'static str, super::leading::LeadingCurve> = HashMap::new();
+            if market_mode == "weighted" {
+                return map;
+            }
+            let mut handles = Vec::with_capacity(needed_benchmarks.len());
+            for &(bench_code, _) in &needed_benchmarks {
+                handles.push(async move {
+                    let res = leading_client.fetch_leading(bench_code, "CN").await;
+                    (bench_code, res.ok().flatten())
+                });
+            }
+            for (bench_code, opt) in futures_join_all(handles).await {
+                if let Some(curve) = opt {
+                    map.insert(bench_code, curve);
+                }
+            }
+            map
+        };
+
+        let (quotes, leading_curves) =
+            tokio::join!(self.fetch_ulist_batched(&secids), leading_fut);
+
+        let mut bench_live: HashMap<&'static str, (Option<f64>, bool)> =
+            HashMap::with_capacity(needed_benchmarks.len());
+        for &(bench_code, bench_secid) in &needed_benchmarks {
+            let bq = quotes.get(bench_secid);
+            let lc = leading_curves.get(bench_code);
+            let leading_d1 = lc.and_then(|c| c.latest_leading_pct());
+            let weighted_d1 = bq
+                .and_then(|q| q.d1)
+                .or_else(|| lc.and_then(|c| c.latest_weighted_pct()));
+            bench_live.insert(
+                bench_code,
+                resolve_market_d1(market_mode, leading_d1, weighted_d1),
+            );
+        }
+
+        let mut out = HashMap::with_capacity(entries.len());
+        for e in entries {
+            let (benchmark_d1, used_leading) = bench_live
+                .get(e.bench_code)
+                .copied()
+                .unwrap_or((None, false));
+            let (industry_code, industry_name, industry_d1, industry_d5, industry_d20) =
+                match e.industry {
+                    Some((bk, name)) => {
+                        let iq = quotes.get(&format!("90.{bk}"));
+                        (
+                            Some(bk),
+                            Some(name),
+                            iq.and_then(|q| q.d1),
+                            iq.and_then(|q| q.d5),
+                            iq.and_then(|q| q.d20),
+                        )
+                    }
+                    None => (None, None, None, None, None),
+                };
+            out.insert(
+                e.key,
+                LiveStrengthQuote {
+                    benchmark_code: e.bench_code.to_string(),
+                    benchmark_d1,
+                    used_leading,
+                    industry_code,
+                    industry_name,
+                    industry_d1,
+                    industry_d5,
+                    industry_d20,
+                },
+            );
+        }
+
+        (out, newly_discovered)
     }
 
     /// Batch-compute Swing Strength Radars for CN stocks/ETFs/LOFs (skipping non-CN and indices).

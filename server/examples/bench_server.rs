@@ -799,6 +799,9 @@ async fn main() {
     let al_d2 = snapshot_alloc_stats(bl_d2);
 
     // Stage E: evaluate_live_signals_for_user
+    let empty_lsq: HashMap<String, quant_core::datasource::board_strength::LiveStrengthQuote> =
+        HashMap::new();
+    let phase_timing = quant_core::datasource::market_clock::current_radar_timing();
     let bl_e = reset_alloc_stats();
     let t_e = Instant::now();
     for _ in 0..RUNS {
@@ -811,6 +814,9 @@ async fn main() {
             2050,
             &empty_vr,
             &vwap_map,
+            quant_core::strategy::StrategyPreference::Balanced,
+            &empty_lsq,
+            phase_timing,
             false,
         ));
     }

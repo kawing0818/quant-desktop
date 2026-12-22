@@ -215,6 +215,7 @@ describe('sync store', () => {
     expect(isSyncableSettingKey('chart_compare_market_mode')).toBe(true);
     expect(isSyncableSettingKey('chart_overlay_market')).toBe(true);
     expect(isSyncableSettingKey('ticker_strength_radar')).toBe(true);
+    expect(isSyncableSettingKey('strategy_preference')).toBe(true);
     expect(isSyncableSettingKey('chart_overlay_board')).toBe(false);
     expect(isSyncableSettingKey('stock_pinned_concepts')).toBe(false);
     expect(isSyncableSettingKey('window_x')).toBe(false);

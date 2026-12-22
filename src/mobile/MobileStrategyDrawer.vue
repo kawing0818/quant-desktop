@@ -6,11 +6,13 @@ import type {
   StockPosition,
   StockStrategyProfile,
   StrategyId,
+  StrategyPreference,
 } from '@/types';
 import { formatCode, formatPrice, getQuotePrecision } from '@/utils/format';
 import {
   STRATEGY_BENCHMARKS,
   STRATEGY_FILTER_OPTIONS,
+  STRATEGY_PREFERENCE_OPTIONS,
   confidenceLabel,
   exitReasonLabel,
   filterStrategyRows,
@@ -46,12 +48,36 @@ const emit = defineEmits<{
 const bundle = ref<MobileStrategyBundle | null>(null);
 const loading = ref(false);
 const refreshing = ref(false);
+const switchingPref = ref(false);
 const errorMsg = ref('');
 const filterMode = ref<StrategyFilterMode>('all');
 const expandedKey = ref<string | null>(null);
 const inspectedStrategyByKey = ref<Record<string, StrategyId>>({});
 const guideOpen = ref(false);
 const posTarget = ref<MobilePositionTarget | null>(null);
+
+const activePreference = computed<StrategyPreference>(
+  () => bundle.value?.overview.preference ?? 'balanced',
+);
+
+async function selectPreference(pref: StrategyPreference) {
+  if (switchingPref.value || activePreference.value === pref) return;
+  switchingPref.value = true;
+  errorMsg.value = '';
+  try {
+    const res = await mobileApi.setStrategyPreference(pref);
+    bundle.value = {
+      overview: res.overview,
+      signals: res.signals,
+      positions: res.positions,
+    };
+    emit('positionUpdated');
+  } catch (e) {
+    errorMsg.value = e instanceof Error ? e.message : '切换策略偏好失败';
+  } finally {
+    switchingPref.value = false;
+  }
+}
 
 async function loadBundle(force = false) {
   if (force) refreshing.value = true;
@@ -101,7 +127,13 @@ const signalBySym = computed(() => {
   const map = new Map<string, LiveSignal>();
   for (const s of bundle.value?.signals ?? []) map.set(`${s.market}:${s.code}`, s);
   for (const it of props.items) {
-    if (it.kind === 'stock' && it.signal) map.set(`${it.market}:${it.code}`, it.signal);
+    if (it.kind === 'stock' && it.signal) {
+      const k = `${it.market}:${it.code}`;
+      const existing = map.get(k);
+      if (!existing || existing.strategy === it.signal.strategy) {
+        map.set(k, it.signal);
+      }
+    }
   }
   return map;
 });
@@ -232,7 +264,7 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
 <template>
   <MobileSheet
     :open="open"
-    label="A 股波段策略工作台"
+    label="波段策略工作台"
     :z-index="310"
     height="92dvh"
     max-height="92dvh"
@@ -246,9 +278,9 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
     <template #header>
       <header class="st-header">
         <div class="st-header-left">
-          <h2 class="st-title">A 股波段策略</h2>
+          <h2 class="st-title">波段策略 · A股+ETF</h2>
           <span v-if="bundle" class="st-sub tabular-nums">
-            {{ bundle.overview.eligible_count }} 股 · 高置信 {{ bundle.overview.high_confidence_count }}
+            {{ bundle.overview.eligible_count }} 标的 · 高置信 {{ bundle.overview.high_confidence_count }}
           </span>
         </div>
         <div class="st-header-actions">
@@ -264,7 +296,7 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
           <button
             type="button"
             class="st-icon-btn"
-            title="强制重新拉取 1 年日 K 回测"
+            title="强制重新拉取 2.5 年日 K 回测"
             aria-label="重新分析"
             :disabled="loading || refreshing"
             @click="loadBundle(true)"
@@ -303,6 +335,23 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
       </button>
     </div>
 
+    <div class="pref-strip" role="radiogroup" aria-label="策略风格偏好">
+      <span class="pref-strip-label">偏好</span>
+      <button
+        v-for="opt in STRATEGY_PREFERENCE_OPTIONS"
+        :key="opt.value"
+        type="button"
+        role="radio"
+        class="pref-pill"
+        :class="{ active: activePreference === opt.value }"
+        :aria-checked="activePreference === opt.value"
+        :disabled="switchingPref"
+        @click="selectPreference(opt.value)"
+      >
+        {{ opt.label }}
+      </button>
+    </div>
+
     <div v-if="errorMsg" class="st-error" role="alert">
       <span>{{ errorMsg }}</span>
       <button type="button" class="retry-btn" @click="loadBundle(false)">重试</button>
@@ -310,10 +359,10 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
 
     <div class="st-body">
       <div v-if="loading && !bundle" class="st-empty">
-        正在同步近 1 年前复权日 K 并运行 Walk-Forward 回测…
+        正在同步近 2.5 年前复权日 K 并运行 Walk-Forward 回测…
       </div>
       <div v-else-if="filteredRows.length === 0" class="st-empty">
-        {{ rows.length === 0 ? '暂无可分析的 A 股自选（已自动排除 ETF/指数）' : '当前筛选下暂无标的' }}
+        {{ rows.length === 0 ? '暂无可分析的 A 股或 ETF 自选（已排除指数与 LOF）' : '当前筛选下暂无标的' }}
       </div>
 
       <article v-for="row in filteredRows" :key="row.symKey" class="stock-card">
@@ -337,6 +386,19 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
           <span class="sig-pill" :class="row.signal ? `sig-${signalTone(row.signal.kind)}` : 'sig-neutral'">
             {{ row.signal?.badge_text || (row.signal ? signalKindLabel(row.signal.kind) : '观望') }}
           </span>
+          <span
+            v-if="row.signal?.strength_context?.tag"
+            class="sc-pill"
+            :class="[
+              `sc-${row.signal.strength_context.tone || 'weak'}`,
+              { 'is-tentative': row.signal.strength_context.phase === 'early' },
+            ]"
+          >
+            {{ row.signal.strength_context.label }}
+            <template v-if="row.signal.strength_context.metric_text">
+              {{ row.signal.strength_context.metric_text }}
+            </template>
+          </span>
           <span class="best-name">首选 · {{ row.profile.best_strategy_name }}</span>
           <span
             v-if="row.position && row.signal?.position_pnl_pct != null"
@@ -348,10 +410,15 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
         </div>
 
         <p v-if="row.signal?.reason" class="card-reason">{{ row.signal.reason }}</p>
+        <div v-if="row.signal?.factors?.length" class="card-factors tabular-nums">
+          <span v-for="f in row.signal.factors" :key="f.label" class="factor-chip">
+            {{ f.label }} {{ f.score }}/{{ f.max_score }}
+          </span>
+        </div>
 
         <div class="metrics-grid tabular-nums">
           <div class="m-cell">
-            <span class="m-lbl">1年胜率</span>
+            <span class="m-lbl">2.5年胜率</span>
             <span class="m-val" :class="row.profile.win_rate >= 60 ? 'up' : ''">
               {{ row.profile.trade_count > 0 ? `${row.profile.win_rate.toFixed(1)}%` : '--' }}
             </span>
@@ -415,11 +482,18 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
             @select="selectStrategy(row.symKey, $event)"
           />
 
+          <p v-if="row.profile.strength_stats?.length" class="strength-stats-line tabular-nums">
+            历史5日验证：
+            <span v-for="(st, i) in row.profile.strength_stats" :key="st.tag">
+              {{ i > 0 ? ' · ' : '' }}{{ st.label }} {{ st.win_rate_5d.toFixed(0) }}%({{ st.count }}次)
+            </span>
+          </p>
+
           <div class="trades-list">
             <div class="trades-hd">
-              {{ activeEval(row)?.strategy_name }} · 近 1 年模拟交易（{{ activeEval(row)?.trades.length ?? 0 }} 笔）
+              {{ activeEval(row)?.strategy_name }} · 近 2.5 年模拟交易（{{ activeEval(row)?.trades.length ?? 0 }} 笔）
             </div>
-            <div v-if="!activeEval(row)?.trades.length" class="trades-empty">近 1 年未触发该策略买点</div>
+            <div v-if="!activeEval(row)?.trades.length" class="trades-empty">近 2.5 年未触发该策略买点</div>
             <div
               v-for="(t, idx) in [...(activeEval(row)?.trades ?? [])].reverse().slice(0, 8)"
               :key="`${t.entry_date}-${idx}`"
@@ -506,6 +580,58 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
 .regime-chip.reg-bearish { background: var(--color-down-bg); color: var(--color-down); }
 .f-tab { flex: 0 0 auto; padding: 4px 10px; border-radius: var(--radius-full); border: none; background: var(--color-surface-2); color: var(--color-text-secondary); font-size: 12px; white-space: nowrap; cursor: pointer; }
 .f-tab.active { background: var(--color-accent-dim); color: var(--color-accent); font-weight: 600; }
+.pref-strip {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--color-border-0);
+  background: var(--color-surface-0);
+}
+.pref-strip-label { font-size: 11px; color: var(--color-text-tertiary); }
+.pref-pill {
+  padding: 2px 9px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border-1);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+.pref-pill.active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  font-weight: 600;
+}
+.pref-pill:disabled { opacity: 0.6; }
+.sc-pill {
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+.sc-pill.sc-up { background: var(--color-up-bg); color: var(--color-up); }
+.sc-pill.sc-down { background: var(--color-down-bg); color: var(--color-down); }
+.sc-pill.is-tentative { border: 1px dashed currentColor; opacity: 0.82; }
+.card-factors { display: flex; flex-wrap: wrap; gap: 4px; }
+.factor-chip {
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+  font-size: 10px;
+  font-family: var(--font-mono);
+}
+.strength-stats-line {
+  margin: 0;
+  font-size: 10.5px;
+  color: var(--color-text-secondary);
+  line-height: 1.4;
+}
 .st-error { flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 12px; background: var(--color-error-bg); color: var(--color-error); font-size: 12px; }
 .retry-btn { border: 1px solid var(--color-error-border); background: transparent; color: inherit; border-radius: var(--radius-sm); padding: 2px 8px; font-size: 11px; }
 .st-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px calc(16px + env(safe-area-inset-bottom, 0px)); display: flex; flex-direction: column; gap: 10px; }

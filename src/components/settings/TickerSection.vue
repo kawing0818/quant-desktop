@@ -24,7 +24,7 @@ import SparklinePreview from './SparklinePreview.vue';
 import MarketOverviewStrip from '@/components/market/MarketOverviewStrip.vue';
 import TickerAlertBanner from '@/components/ticker/TickerAlertBanner.vue';
 import TickerItemRow from '@/components/ticker/TickerItemRow.vue';
-import type { TickerMaRowData, TickerRadarRowData } from '@/components/ticker/TickerSubRows.vue';
+import type { TickerMaRowData } from '@/components/ticker/TickerSubRows.vue';
 import type { MarketSummary } from '@/types';
 import type { TickerSignalDisplay } from '@/utils/strategyFormat';
 import {
@@ -231,7 +231,7 @@ interface PreviewRow {
   delta: string;
   ma: DailyMaLevel;
   signal?: PreviewSignal;
-  radar?: TickerRadarRowData;
+  neutralStrength?: TickerSignalDisplay;
 }
 
 function previewMa(period: (typeof DAILY_MA_PERIODS)[number], value: number): DailyMaLevel {
@@ -251,14 +251,15 @@ const PREVIEW_ROWS: PreviewRow[] = [
     pct: '+1.24%',
     delta: '+3.2亿',
     ma: previewMa(20, 1482.50),
-    signal: { badge: '买·回踩', meta: '68%', rightText: '止1435.00', tone: 'buy', strong: true, actionable: true, title: '' },
-    radar: {
-      kind: 'strong_pullback',
-      label: '强势回踩',
-      shortTag: '白酒',
-      metricText: '20日+8.4%',
-      tone: 'opportunity',
-      title: '近20日跑赢大盘 +8.4%，今日温和回踩',
+    signal: {
+      badge: '买·回踩',
+      contextTag: '共振',
+      meta: '64%',
+      rightText: '止1435.00',
+      tone: 'buy',
+      strong: true,
+      actionable: true,
+      title: '顺势回踩 + 主线共振融合在单一行',
     },
   },
   {
@@ -267,14 +268,14 @@ const PREVIEW_ROWS: PreviewRow[] = [
     pct: '+0.31%',
     delta: '-860万',
     ma: previewMa(5, 272.20),
-    signal: { badge: '临买·突破', meta: '64%', rightText: '距-0.8%', tone: 'watch', strong: false, actionable: true, title: '' },
-    radar: {
-      kind: 'counter_strong',
-      label: '逆势抗跌',
-      shortTag: '领先',
-      metricText: '超额+1.9%',
-      tone: 'up',
-      title: '上证领先 -1.59%，个股 +0.31%（逆势跑赢 +1.90%）',
+    neutralStrength: {
+      badge: '逆势抗跌',
+      meta: '电池',
+      rightText: 'α+1.9%',
+      tone: 'strength-up',
+      strong: false,
+      isStrengthOnly: true,
+      title: '无买卖点时在同一副行提示客观强弱异动',
     },
   },
   {
@@ -283,9 +284,33 @@ const PREVIEW_ROWS: PreviewRow[] = [
     pct: '+2.31%',
     delta: '+5.8亿',
     ma: previewMa(30, 309.40),
-    signal: { badge: '卖·止盈', meta: '', rightText: '盈+6.4%', tone: 'sell', strong: true, actionable: true, title: '' },
+    signal: {
+      badge: '临买·突破',
+      contextTag: '逆势',
+      meta: '61%',
+      rightText: '距-0.8%',
+      tone: 'watch',
+      strong: false,
+      actionable: true,
+      title: '',
+    },
   },
-  { name: '招商银行', price: '42.18', pct: '-0.52%', delta: '-1.4亿', ma: previewMa(10, 42.36) },
+  {
+    name: '招商银行',
+    price: '42.18',
+    pct: '-0.52%',
+    delta: '-1.4亿',
+    ma: previewMa(10, 42.36),
+    signal: {
+      badge: '卖·止盈',
+      meta: '',
+      rightText: '盈+6.4%',
+      tone: 'sell',
+      strong: true,
+      actionable: true,
+      title: '',
+    },
+  },
   { name: '中国平安', price: '56.72', pct: '+0.88%', delta: '+2.1亿', ma: previewMa(120, 55.80) },
   { name: '五粮液', price: '138.90', pct: '-1.07%', delta: '-6200万', ma: previewMa(60, 141.10) },
   { name: '隆基绿能', price: '18.63', pct: '+3.42%', delta: '+4.5亿', ma: previewMa(5, 18.50) },
@@ -332,17 +357,22 @@ const previewIndexRows = computed(() =>
 function previewSignalOf(row: PreviewRow): TickerSignalDisplay | null {
   const mode = settings.tickerSignalMode;
   if (mode === 'off') return null;
-  const sig: PreviewSignal = row.signal ?? {
+  if (row.signal) {
+    if (mode === 'active' && !row.signal.actionable) return null;
+    return row.signal;
+  }
+  if (row.neutralStrength && settings.tickerStrengthRadar) {
+    return row.neutralStrength;
+  }
+  if (mode === 'active') return null;
+  return {
     badge: '观望',
     meta: '',
     rightText: '61%',
     tone: 'neutral',
     strong: false,
-    actionable: false,
     title: '',
   };
-  if (mode === 'active' && !sig.actionable) return null;
-  return sig;
 }
 
 const previewStockRows = computed(() =>
@@ -350,7 +380,6 @@ const previewStockRows = computed(() =>
     row,
     maInfo: previewMaOf(row),
     signalInfo: previewSignalOf(row),
-    radarInfo: settings.tickerStrengthRadar ? (row.radar ?? null) : null,
   })),
 );
 
@@ -463,7 +492,7 @@ function rowTone(pct: string): 'up' | 'down' {
 
         <SettingsRow
           title="显示买卖点信号"
-          description="基于 1 年回测策略与盘中量比/分时/大盘实时过滤，在 A 股下方显示推荐买点、临近买点、卖点与止损提示（自动排除 ETF 与指数）"
+          description="基于 2.5 年跨周期回测与强弱/行业共振融合，在 A 股与场内 ETF 下方显示推荐买点、临近买点、卖点与止损提示（自动排除指数与 LOF）"
         >
           <SegmentedControl
             :model-value="settings.tickerSignalMode"
@@ -474,26 +503,26 @@ function rowTone(pct: string): 'up' | 'down' {
         </SettingsRow>
 
         <SettingsRow
+          title="无信号时提示强弱异动"
+          description="有买卖点时强弱与行业共振会自动融进信号行；开启后无买卖点时也在同一副行提示逆势抗跌、主线共振、强板掉队等异动"
+        >
+          <NSwitch
+            size="small"
+            :value="settings.tickerStrengthRadar"
+            aria-label="无信号时提示强弱异动"
+            @update:value="settings.setTickerStrengthRadar($event)"
+          />
+        </SettingsRow>
+
+        <SettingsRow
           title="盘中出信号提醒"
-          description="仅在交易时段当 A 股首次触发新买卖点时在行情条顶部弹出内联提醒（悬停看图、点击直达跨分组买卖点汇总）；启动与休市不误报，同日同类信号不重复打扰"
+          description="仅在交易时段当 A 股或 ETF 首次触发新买卖点时在行情条顶部弹出内联提醒（悬停看图、点击直达跨分组买卖点汇总）；启动与休市不误报，同日同类信号不重复打扰"
         >
           <SegmentedControl
             :model-value="settings.tickerSignalAlertMode"
             :options="signalAlertModeOptions"
             label="盘中出信号提醒范围"
             @update:model-value="settings.setTickerSignalAlertMode($event)"
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          title="强弱状态雷达"
-          description="仅在触发逆势抗跌、强势回踩、强板掉队等波段异动时展开副行，平时隐身"
-        >
-          <NSwitch
-            size="small"
-            :value="settings.tickerStrengthRadar"
-            aria-label="强弱状态雷达"
-            @update:value="settings.setTickerStrengthRadar($event)"
           />
         </SettingsRow>
 
@@ -695,7 +724,7 @@ function rowTone(pct: string): 'up' | 'down' {
             <div class="preview-stock-wrap">
               <div class="preview-stock-list">
                 <TickerItemRow
-                  v-for="{ row, maInfo, signalInfo, radarInfo } in previewStockRows"
+                  v-for="{ row, maInfo, signalInfo } in previewStockRows"
                   :key="row.name"
                   :name="row.name"
                   :price-text="row.price"
@@ -708,7 +737,6 @@ function rowTone(pct: string): 'up' | 'down' {
                   :transparent="settings.tickerTransparent"
                   :ma="maInfo"
                   :signal="signalInfo"
-                  :radar="radarInfo"
                 >
                   <template #chart>
                     <SparklinePreview

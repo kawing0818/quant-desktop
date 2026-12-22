@@ -1,16 +1,20 @@
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
-use crate::domain::{KLineData, MinuteData, Quote};
+use crate::domain::{KLineData, MinuteData, Quote, RadarPhase};
 use super::StockStrategyProfile;
 use super::backtest::{round2, round4, ActiveOpenTradeSnapshot, ConfidenceLevel};
 use super::indicators::{
     atr_tail_state, bollinger, macd_tail_state, parse_iso_week, prev_sma_next, rolling_percentile,
-    rsi_from_avgs, rsi_tail_avgs, true_range, IndicatorSeries, MacdTailState,
+    rsi_from_avgs, rsi_tail_avgs, sma, true_range, ActiveSupportTail, IndicatorSeries,
+    MacdTailState,
 };
 use super::regime::{adjust_regime_intraday, day_key, MarketRegime};
+use super::strength::{StrengthContext, StrengthLiveTail, StrengthPoint, StrengthTag};
 use super::templates::{
-    evaluate_entry_point, evaluate_exit_point, EvalPoint, ExitReason, OpenTradeState, StrategyId,
+    evaluate_entry_point, evaluate_exit_point, EvalPoint, ExitReason, FactorScore, OpenTradeState,
+    StrategyId,
 };
+use super::universe::is_cn_etf;
 
 /// Daily MA periods used for nearby-MA detection across desktop, server, and `PreparedLiveHistory`.
 pub const NEARBY_MA_PERIODS: [u32; 6] = [5, 10, 20, 30, 60, 120];
@@ -155,8 +159,8 @@ impl SignalKind {
     }
 }
 
-/// 盘中实时上下文（来自 `MarketSummary`、`VolumeCompare` 与候选股分时 VWAP）。
-#[derive(Debug, Clone, Default)]
+/// 盘中实时上下文（来自 `MarketSummary`、`VolumeCompare`、候选股分时 VWAP 与实时相对强弱行情）。
+#[derive(Debug, Clone)]
 pub struct IntradayContext {
     /// 当前北京时间日期 `YYYY-MM-DD`
     pub today_date: String,
@@ -169,6 +173,46 @@ pub struct IntradayContext {
     pub volume_ratio: Option<f64>,
     /// 候选股当日分时累计均价（VWAP）
     pub vwap: Option<f64>,
+    /// 当前交易时段相位（盘初 Early 仅观察不发新 Buy，止损/卖出全时段生效）
+    pub phase: RadarPhase,
+    /// 是否启用「强板掉队」判定与买点降级（通常 10:30 后开启）
+    pub allow_sector_lag: bool,
+    /// 当前日内累计成交时间进度 `(0, 1]`，用于无 `VolumeCompare` 时的量比兜底估算
+    pub vol_progress: f64,
+    /// 基准指数实时涨跌幅（%）
+    pub benchmark_live_pct: Option<f64>,
+    /// 个股主行业名称（ETF 为 None）
+    pub industry_name: Option<String>,
+    /// 主行业实时涨跌幅（%）
+    pub industry_live_pct: Option<f64>,
+    /// 主行业近 5 日涨跌幅（%）
+    pub industry_d5: Option<f64>,
+    /// 主行业近 20 日涨跌幅（%）
+    pub industry_d20: Option<f64>,
+    /// 上一轮强弱状态标签（用于盘中/尾盘滞回防抖）
+    pub previous_strength_tag: Option<StrengthTag>,
+}
+
+impl Default for IntradayContext {
+    fn default() -> Self {
+        Self {
+            today_date: String::new(),
+            benchmark_regime: None,
+            market_up: 0,
+            market_down: 0,
+            volume_ratio: None,
+            vwap: None,
+            phase: RadarPhase::Closed,
+            allow_sector_lag: true,
+            vol_progress: 1.0,
+            benchmark_live_pct: None,
+            industry_name: None,
+            industry_live_pct: None,
+            industry_d5: None,
+            industry_d20: None,
+            previous_strength_tag: None,
+        }
+    }
 }
 
 /// 推送给主界面、行情条与悬停浮窗的实时信号快照。
@@ -181,10 +225,16 @@ pub struct LiveSignal {
     pub strategy: StrategyId,
     pub strategy_name: String,
     pub confidence: ConfidenceLevel,
-    /// 1 年历史回测胜率（%）
+    /// 历史回测原始胜率（%）
     pub win_rate: f64,
+    /// 经验贝叶斯收缩胜率（%）
+    #[serde(default)]
+    pub shrunk_win_rate: f64,
     /// 样本外回测胜率（%）
     pub oos_win_rate: f64,
+    /// 是否为场内 ETF
+    #[serde(default)]
+    pub is_etf: bool,
     /// 综合条件评分 `[0, 100]`
     pub score: u8,
     pub current_price: f64,
@@ -213,6 +263,12 @@ pub struct LiveSignal {
     pub reason: String,
     /// 用于行情条的极简标签（如 `买·回踩` / `临买` / `卖·止盈` / `止损`）
     pub badge_text: String,
+    /// 客观横截面强弱上下文（含 Hold/Neutral/Low 在内始终尽可能挂载）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strength_context: Option<StrengthContext>,
+    /// 策略连续评分的因子归因明细
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub factors: Vec<FactorScore>,
     /// 更新时间戳（Unix 秒）
     pub updated_at: i64,
 }
@@ -259,6 +315,11 @@ struct LiveTailState {
     prev_high20_close: Option<f64>,
     // Precomputed sums of trailing (period - 1) closes for NEARBY_MA_PERIODS [5,10,20,30,60,120]
     nearby_ma_sums: [Option<f64>; 6],
+    // O(1) causal active support MA tail (last 44 prior bars)
+    active_support_tail: ActiveSupportTail,
+    // O(1) causal relative strength tail
+    strength_tail: StrengthLiveTail,
+    is_etf: bool,
 }
 
 impl Default for LiveTailState {
@@ -296,6 +357,9 @@ impl Default for LiveTailState {
             vol_ma20_prev: None,
             prev_high20_close: None,
             nearby_ma_sums: [None; 6],
+            active_support_tail: ActiveSupportTail::default(),
+            strength_tail: StrengthLiveTail::default(),
+            is_etf: false,
         }
     }
 }
@@ -350,10 +414,18 @@ fn next_rsi(avgs: Option<(f64, f64)>, prev_close: f64, live_close: f64, period: 
 }
 
 impl LiveTailState {
-    fn from_prior(prior: &[KLineData]) -> Self {
+    fn from_prior(
+        prior: &[KLineData],
+        bench_bars: Option<&[KLineData]>,
+        industry_bars: Option<&[KLineData]>,
+        is_etf: bool,
+    ) -> Self {
         let m = prior.len();
         if m == 0 {
-            return Self::default();
+            return Self {
+                is_etf,
+                ..Self::default()
+            };
         }
         let closes: Vec<f64> = prior.iter().map(|b| b.close).collect();
         let volumes: Vec<f64> = prior.iter().map(|b| b.volume as f64).collect();
@@ -364,6 +436,17 @@ impl LiveTailState {
         let (sma30_state, _, _) = sma_state_with_lookback(&closes, 30, None);
         let (sma60_state, _, ma60_prev10) =
             sma_state_with_lookback(&closes, 60, Some(m.saturating_sub(10)));
+
+        let ma10_all = sma(&closes, 10);
+        let ma20_all = sma(&closes, 20);
+        let ma30_all = sma(&closes, 30);
+        let active_support_tail = ActiveSupportTail::from_prior(prior, &ma10_all, &ma20_all, &ma30_all);
+        let strength_tail = StrengthLiveTail::from_prior(
+            prior,
+            bench_bars,
+            if is_etf { None } else { industry_bars },
+            is_etf,
+        );
 
         // Weekly MA tail state matching `causal_weekly_mas`
         let mut completed: Vec<f64> = Vec::with_capacity(m / 5 + 2);
@@ -478,11 +561,19 @@ impl LiveTailState {
             vol_ma20_prev,
             prev_high20_close,
             nearby_ma_sums,
+            active_support_tail,
+            strength_tail,
+            is_etf,
         }
     }
 
     #[inline]
-    fn eval_point(&self, quote: &Quote, today_week: Option<(i32, u32)>) -> EvalPoint {
+    fn eval_point(
+        &self,
+        quote: &Quote,
+        today_week: Option<(i32, u32)>,
+        above_vwap: Option<bool>,
+    ) -> EvalPoint {
         let close = quote.price;
         let open = if quote.open > 0.0 { quote.open } else { close };
         let high = if quote.high > 0.0 {
@@ -584,7 +675,21 @@ impl LiveTailState {
             }
         });
 
-        let bias20 = ma20.and_then(|m| (m > 0.0 && close.is_finite()).then_some(((close - m) / m) * 100.0));
+        let atr_pct = atr14
+            .filter(|&a| a.is_finite() && close > 0.0 && close.is_finite())
+            .map(|a| (a / close) * 100.0);
+        let z_bias20 = match (atr14, ma20) {
+            (Some(a), Some(m)) if a > 0.0 && a.is_finite() && close.is_finite() => {
+                Some((close - m) / a)
+            }
+            _ => None,
+        };
+        let ret20_pct = self.close_20_ago.and_then(|c20| {
+            (c20 > 0.0 && c20.is_finite() && close.is_finite()).then_some(((close / c20) - 1.0) * 100.0)
+        });
+        let active_support_ma = self
+            .active_support_tail
+            .eval_live(close, low, ma10, ma20, ma30, ma60);
 
         EvalPoint {
             open,
@@ -597,7 +702,6 @@ impl LiveTailState {
             ma5,
             ma10,
             ma20,
-            ma30,
             ma60,
             prev_ma10: self.prev_ma10,
             prev_ma20: self.prev_ma20,
@@ -605,6 +709,7 @@ impl LiveTailState {
             weekly_ma5,
             weekly_ma10,
             atr14,
+            atr_pct,
             rsi6,
             rsi14,
             macd_hist,
@@ -616,12 +721,17 @@ impl LiveTailState {
             vol_ma5_prev: self.vol_ma5_prev,
             vol_ma20_prev: self.vol_ma20_prev,
             prev_high20_close: self.prev_high20_close,
-            bias20,
+            z_bias20,
+            ret20_pct,
+            active_support_ma,
+            strength: StrengthPoint::default(),
+            is_etf: self.is_etf,
+            above_vwap,
         }
     }
 }
 
-/// Precomputed historical indicator tail state for O(1), allocation-free live signal
+/// Precomputed historical indicator & strength tail state for O(1), allocation-free live signal
 /// and nearby-MA evaluation on every incoming quote tick.
 #[derive(Debug, Clone)]
 pub struct PreparedLiveHistory {
@@ -629,16 +739,21 @@ pub struct PreparedLiveHistory {
     today_iso_week: Option<(i32, u32)>,
     last_close: f64,
     second_last_close: f64,
+    is_etf: bool,
     full: LiveTailState,
     trimmed: Option<LiveTailState>,
 }
 
 impl PreparedLiveHistory {
-    /// Precompute tail states for `historical` relative to `today_date` (`YYYY-MM-DD`).
-    ///
-    /// Computes both the full prior series and (when `len >= 2`) the trailing-trimmed variant
-    /// so weekend/pre-open `trim_stale_last_close` runs in O(1) without cloning bars.
-    pub fn from_historical(historical: &[KLineData], today_date: &str) -> Self {
+    /// Precompute tail states including optional benchmark & primary industry histories for O(1)
+    /// live relative strength + signal evaluation.
+    pub fn from_historical_with_context(
+        historical: &[KLineData],
+        bench_bars: Option<&[KLineData]>,
+        industry_bars: Option<&[KLineData]>,
+        is_etf: bool,
+        today_date: &str,
+    ) -> Self {
         let mut already_clean = true;
         let mut prev_day: Option<&str> = None;
         for b in historical {
@@ -674,17 +789,24 @@ impl PreparedLiveHistory {
         let m = prior.len();
         let last_close = if m >= 1 { prior[m - 1].close } else { 0.0 };
         let second_last_close = if m >= 2 { prior[m - 2].close } else { 0.0 };
-        let full = LiveTailState::from_prior(prior);
-        let trimmed = (m >= 2).then(|| LiveTailState::from_prior(&prior[..m - 1]));
+        let ind_bars = if is_etf { None } else { industry_bars };
+        let full = LiveTailState::from_prior(prior, bench_bars, ind_bars, is_etf);
+        let trimmed = (m >= 2).then(|| LiveTailState::from_prior(&prior[..m - 1], bench_bars, ind_bars, is_etf));
 
         Self {
             for_today: today_date.to_string(),
             today_iso_week: parse_iso_week(today_date),
             last_close,
             second_last_close,
+            is_etf,
             full,
             trimmed,
         }
+    }
+
+    /// Precompute tail states for `historical` relative to `today_date` (`YYYY-MM-DD`).
+    pub fn from_historical(historical: &[KLineData], today_date: &str) -> Self {
+        Self::from_historical_with_context(historical, None, None, false, today_date)
     }
 
     #[inline]
@@ -769,6 +891,26 @@ pub fn merge_live_daily_bars(
     prior
 }
 
+#[inline]
+fn resolve_eff_vol_ratio(
+    explicit_vr: Option<f64>,
+    quote_volume: u64,
+    vol_ma5_prev: Option<f64>,
+    vol_progress: f64,
+) -> Option<f64> {
+    explicit_vr
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .or_else(|| {
+            let base = vol_ma5_prev?;
+            if !vol_progress.is_finite() || vol_progress <= 0.0 || base <= 0.0 || quote_volume == 0 {
+                return None;
+            }
+            let vp = vol_progress.clamp(0.05, 1.0);
+            let vr = (quote_volume as f64) / (base * vp);
+            (vr.is_finite() && vr > 0.0).then_some(vr)
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn evaluate_live_signal_from_point(
     code: &str,
@@ -781,9 +923,13 @@ fn evaluate_live_signal_from_point(
     best_strategy: StrategyId,
     confidence: ConfidenceLevel,
     win_rate: f64,
+    shrunk_win_rate: f64,
     oos_win_rate: f64,
+    is_etf: bool,
     active_open_trade: Option<&ActiveOpenTradeSnapshot>,
     position: Option<&StockPosition>,
+    strength_context: Option<StrengthContext>,
+    eff_vol_ratio: Option<f64>,
     ctx: &IntradayContext,
     now_ts: i64,
 ) -> LiveSignal {
@@ -804,7 +950,8 @@ fn evaluate_live_signal_from_point(
                   position_pnl_pct: Option<f64>,
                   has_position: bool,
                   reason: String,
-                  badge_text: String| LiveSignal {
+                  badge_text: String,
+                  factors: Vec<FactorScore>| LiveSignal {
         code: code.to_string(),
         market: market.to_string(),
         name: name.to_string(),
@@ -813,19 +960,23 @@ fn evaluate_live_signal_from_point(
         strategy_name: best_strategy.display_name().to_string(),
         confidence,
         win_rate: round2(win_rate),
+        shrunk_win_rate: round2(shrunk_win_rate),
         oos_win_rate: round2(oos_win_rate),
+        is_etf,
         score,
         current_price: round4(quote.price),
         reference_price: reference_price.map(round4),
         stop_loss_price: stop_loss_price.map(round4),
         target_price: target_price.map(round4),
-        volume_ratio: ctx.volume_ratio.map(round2),
+        volume_ratio: eff_vol_ratio.map(round2),
         vwap_diff_pct,
         market_regime: effective_regime,
         position_pnl_pct: position_pnl_pct.map(round2),
         has_position,
         reason,
         badge_text,
+        strength_context: strength_context.clone(),
+        factors,
         updated_at: now_ts,
     };
 
@@ -840,6 +991,7 @@ fn evaluate_live_signal_from_point(
             position.is_some(),
             reason,
             "观望".to_string(),
+            Vec::new(),
         )
     };
 
@@ -850,28 +1002,28 @@ fn evaluate_live_signal_from_point(
         return base_neutral("历史日K样本不足，暂无法生成实时信号".to_string());
     }
 
-    let atr = pt.atr14.unwrap_or(quote.price * 0.025).max(quote.price * 0.012);
+    let atr_floor = if is_etf { 0.005 } else { 0.012 };
+    let atr = pt.atr14.unwrap_or(quote.price * 0.025).max(quote.price * atr_floor);
 
-    // ── 路径 A：用户已录入真实持仓，优先做持仓风控止损与止盈卖点评估 ──
+    // ── 路径 A：用户已录入真实持仓，全时段（含 Early）优先执行止损与止盈风控 ──
     if let Some(pos) = position {
         if pos.cost_price > 0.0 {
             let pnl_pct = ((quote.price - pos.cost_price) / pos.cost_price) * 100.0;
             let stop_price = match pos.stop_loss_pct.filter(|&p| p > 0.0) {
                 Some(pct) => pos.cost_price * (1.0 - pct / 100.0),
                 None if best_strategy == StrategyId::MaTrendSwing => {
-                    (pos.cost_price - 2.5 * atr).max(pos.cost_price * 0.90)
+                    (pos.cost_price - 2.6 * atr).max(pos.cost_price * if is_etf { 0.92 } else { 0.88 })
                 }
-                None => (pos.cost_price - 1.8 * atr).max(pos.cost_price * 0.93),
+                None => (pos.cost_price - 2.0 * atr).max(pos.cost_price * if is_etf { 0.94 } else { 0.91 }),
             };
             let target_price = match pos.take_profit_pct.filter(|&p| p > 0.0) {
                 Some(pct) => pos.cost_price * (1.0 + pct / 100.0),
                 None if best_strategy == StrategyId::MaTrendSwing => {
-                    (pos.cost_price + 4.5 * atr).max(pos.cost_price * 1.25)
+                    pos.cost_price + 5.0 * atr
                 }
-                None => (pos.cost_price + 2.5 * atr).max(pos.cost_price * 1.06),
+                None => (pos.cost_price + 2.8 * atr).max(pos.cost_price * if is_etf { 1.03 } else { 1.05 }),
             };
 
-            // 1. 跌破止损线 → 最高优先级 StopLoss
             if quote.price <= stop_price {
                 return finish(
                     SignalKind::StopLoss,
@@ -886,10 +1038,10 @@ fn evaluate_live_signal_from_point(
                         stop_price, pos.cost_price, pnl_pct
                     ),
                     "止损".to_string(),
+                    Vec::new(),
                 );
             }
 
-            // 2. 达标止盈或技术卖点（高位放量滞涨 / 跌破 MA20 等）
             if quote.price >= target_price {
                 return finish(
                     SignalKind::Sell,
@@ -904,10 +1056,10 @@ fn evaluate_live_signal_from_point(
                         target_price, pnl_pct
                     ),
                     "卖·止盈".to_string(),
+                    Vec::new(),
                 );
             }
 
-            // 构造虚拟持仓状态检查技术卖点（如放量滞涨、破 MA20）
             let entry_index = last_bar_index.saturating_sub(2);
             let virtual_state = OpenTradeState {
                 entry_index,
@@ -923,7 +1075,7 @@ fn evaluate_live_signal_from_point(
                 pt,
                 last_bar_index.saturating_sub(entry_index),
                 &virtual_state,
-                ctx.volume_ratio,
+                eff_vol_ratio,
             ) {
                 let is_stop = matches!(exit.reason, ExitReason::StopLoss);
                 return finish(
@@ -947,10 +1099,10 @@ fn evaluate_live_signal_from_point(
                             exit.reason.label().chars().take(2).collect::<String>()
                         )
                     },
+                    Vec::new(),
                 );
             }
 
-            // 未触发卖点 → 持仓跟踪态
             return finish(
                 SignalKind::Hold,
                 50,
@@ -964,11 +1116,12 @@ fn evaluate_live_signal_from_point(
                     pnl_pct, stop_price, target_price
                 ),
                 "持有".to_string(),
+                Vec::new(),
             );
         }
     }
 
-    // ── 路径 B：未录入持仓，但最近回测买点仍在跟踪期内 → 追踪技术卖点 ──
+    // ── 路径 B：未录入持仓，但最近回测买点仍在跟踪期内 → 全时段（含 Early）追踪卖点 ──
     if let Some(open) = active_open_trade {
         let entry_idx = last_bar_index.saturating_sub(open.holding_days.max(1));
         let state = OpenTradeState {
@@ -985,7 +1138,7 @@ fn evaluate_live_signal_from_point(
             pt,
             last_bar_index.saturating_sub(entry_idx),
             &state,
-            ctx.volume_ratio,
+            eff_vol_ratio,
         ) {
             let is_stop = matches!(exit.reason, ExitReason::StopLoss);
             return finish(
@@ -1006,13 +1159,14 @@ fn evaluate_live_signal_from_point(
                 } else {
                     "卖·止盈".to_string()
                 },
+                Vec::new(),
             );
         }
     }
 
     // ── 路径 C：检查买点 / 临近买点 ──
     if confidence == ConfidenceLevel::Low {
-        return base_neutral("近1年回测未达置信度门槛，不推荐买点".to_string());
+        return base_neutral("近2.5年回测未达置信度门槛，不推荐买点".to_string());
     }
 
     if let Some(eval) = evaluate_entry_point(
@@ -1021,23 +1175,39 @@ fn evaluate_live_signal_from_point(
         pt,
         last_bar_index,
         effective_regime,
-        ctx.volume_ratio,
+        eff_vol_ratio,
         true,
     ) {
-        // 盘中 VWAP 防追高过滤：现价远高于分时均价（> +3.5%）时将强买降级为临近观察
         let chasing_vwap = vwap_diff_pct.map(|d| d > 3.5).unwrap_or(false);
         let above_vwap_ok = vwap_diff_pct.map(|d| d >= -0.5 && d <= 2.5).unwrap_or(false);
+        let is_early = ctx.phase == RadarPhase::Early;
+        let is_sector_lag = ctx.allow_sector_lag
+            && strength_context.as_ref().and_then(|s| s.tag) == Some(StrengthTag::SectorLag);
 
         let (kind, badge, reason) = if eval.triggered && !chasing_vwap && !adj.headwind_downgrade {
-            let mut r = eval.reason;
-            if above_vwap_ok {
-                r.push_str("，站稳分时均价");
+            if is_early {
+                (
+                    SignalKind::WatchBuy,
+                    format!("临买·{}", best_strategy.short_tag()),
+                    format!("[盘初观察·待确认] {}", eval.reason),
+                )
+            } else if is_sector_lag {
+                (
+                    SignalKind::WatchBuy,
+                    format!("临买·{}", best_strategy.short_tag()),
+                    format!("所属行业走强但个股掉队，降级观察（{}）", eval.reason),
+                )
+            } else {
+                let mut r = eval.reason;
+                if above_vwap_ok {
+                    r.push_str("，站稳分时均价");
+                }
+                (
+                    SignalKind::Buy,
+                    format!("买·{}", best_strategy.short_tag()),
+                    r,
+                )
             }
-            (
-                SignalKind::Buy,
-                format!("买·{}", best_strategy.short_tag()),
-                r,
-            )
         } else if eval.triggered && chasing_vwap {
             (
                 SignalKind::WatchBuy,
@@ -1066,6 +1236,7 @@ fn evaluate_live_signal_from_point(
             false,
             reason,
             badge,
+            eval.factors,
         );
     }
 
@@ -1077,7 +1248,7 @@ fn evaluate_live_signal_from_point(
             pt,
             last_bar_index,
             MarketRegime::Neutral,
-            ctx.volume_ratio,
+            eff_vol_ratio,
             true,
         ) {
             if eval.triggered {
@@ -1091,6 +1262,7 @@ fn evaluate_live_signal_from_point(
                     false,
                     format!("大盘普跌冰点降级观察（原触发：{}）", eval.reason),
                     "逆风观望".to_string(),
+                    eval.factors,
                 );
             }
         }
@@ -1099,12 +1271,8 @@ fn evaluate_live_signal_from_point(
     base_neutral("当前处于常规波动区，耐心等待结构信号".to_string())
 }
 
-/// O(1) live signal evaluation using a precomputed `PreparedLiveHistory` (zero daily-bar clones
-/// and zero `IndicatorSeries` recomputation per quote tick).
-///
-/// Callers should rebuild `PreparedLiveHistory` when `today_date` rolls over (`!prepared.is_for_today`).
 #[allow(clippy::too_many_arguments)]
-pub fn evaluate_live_signal_from_base(
+fn evaluate_live_signal_from_base_inner(
     code: &str,
     market: &str,
     name: &str,
@@ -1113,7 +1281,9 @@ pub fn evaluate_live_signal_from_base(
     best_strategy: StrategyId,
     confidence: ConfidenceLevel,
     win_rate: f64,
+    shrunk_win_rate: f64,
     oos_win_rate: f64,
+    is_etf: bool,
     active_open_trade: Option<&ActiveOpenTradeSnapshot>,
     position: Option<&StockPosition>,
     ctx: &IntradayContext,
@@ -1132,9 +1302,13 @@ pub fn evaluate_live_signal_from_base(
             best_strategy,
             confidence,
             win_rate,
+            shrunk_win_rate,
             oos_win_rate,
+            is_etf,
             active_open_trade,
             position,
+            None,
+            ctx.volume_ratio,
             ctx,
             now_ts,
         );
@@ -1155,20 +1329,59 @@ pub fn evaluate_live_signal_from_base(
             best_strategy,
             confidence,
             win_rate,
+            shrunk_win_rate,
             oos_win_rate,
+            is_etf,
             active_open_trade,
             position,
+            None,
+            ctx.volume_ratio,
             ctx,
             now_ts,
         );
     }
 
+    let above_vwap = ctx
+        .vwap
+        .filter(|&v| v.is_finite() && v > 0.0)
+        .map(|v| quote.price >= v);
     let today_week = if prepared.is_for_today(&ctx.today_date) {
         prepared.today_iso_week
     } else {
         parse_iso_week(&ctx.today_date)
     };
-    let pt = tail.eval_point(quote, today_week);
+    let mut pt = tail.eval_point(quote, today_week, above_vwap);
+    pt.is_etf = is_etf;
+    let eff_vr = resolve_eff_vol_ratio(
+        ctx.volume_ratio,
+        quote.volume,
+        pt.vol_ma5_prev,
+        ctx.vol_progress,
+    );
+    let (strength_pt, strength_ctx) = tail.strength_tail.eval_live(
+        code,
+        quote,
+        pt.ma20,
+        pt.atr_pct,
+        eff_vr,
+        above_vwap,
+        ctx.benchmark_live_pct,
+        if is_etf {
+            None
+        } else {
+            ctx.industry_name.as_deref()
+        },
+        if is_etf { None } else { ctx.industry_live_pct },
+        if is_etf { None } else { ctx.industry_d5 },
+        if is_etf { None } else { ctx.industry_d20 },
+        ctx.phase,
+        ctx.allow_sector_lag,
+        ctx.market_up,
+        ctx.market_down,
+        ctx.previous_strength_tag,
+    );
+    pt.strength = strength_pt;
+
     evaluate_live_signal_from_point(
         code,
         market,
@@ -1180,7 +1393,49 @@ pub fn evaluate_live_signal_from_base(
         best_strategy,
         confidence,
         win_rate,
+        shrunk_win_rate,
         oos_win_rate,
+        is_etf,
+        active_open_trade,
+        position,
+        Some(strength_ctx),
+        eff_vr,
+        ctx,
+        now_ts,
+    )
+}
+
+/// O(1) live signal evaluation using a precomputed `PreparedLiveHistory` (zero daily-bar clones
+/// and zero `IndicatorSeries` recomputation per quote tick).
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_live_signal_from_base(
+    code: &str,
+    market: &str,
+    name: &str,
+    prepared: &PreparedLiveHistory,
+    quote: &Quote,
+    best_strategy: StrategyId,
+    confidence: ConfidenceLevel,
+    win_rate: f64,
+    oos_win_rate: f64,
+    active_open_trade: Option<&ActiveOpenTradeSnapshot>,
+    position: Option<&StockPosition>,
+    ctx: &IntradayContext,
+    now_ts: i64,
+) -> LiveSignal {
+    let is_etf = prepared.is_etf || is_cn_etf(code, market);
+    evaluate_live_signal_from_base_inner(
+        code,
+        market,
+        name,
+        prepared,
+        quote,
+        best_strategy,
+        confidence,
+        win_rate,
+        win_rate,
+        oos_win_rate,
+        is_etf,
         active_open_trade,
         position,
         ctx,
@@ -1188,17 +1443,21 @@ pub fn evaluate_live_signal_from_base(
     )
 }
 
-/// 计算单只 A 股当前时刻的原始（未防抖）实时信号。
+/// Full raw live signal evaluation with explicit benchmark/industry histories and shrunk win rate.
 #[allow(clippy::too_many_arguments)]
-pub fn evaluate_live_signal_raw(
+pub fn evaluate_live_signal_raw_with_context(
     code: &str,
     market: &str,
     name: &str,
     historical_bars: &[KLineData],
+    bench_bars: Option<&[KLineData]>,
+    industry_bars: Option<&[KLineData]>,
+    is_etf: bool,
     quote: &Quote,
     best_strategy: StrategyId,
     confidence: ConfidenceLevel,
     win_rate: f64,
+    shrunk_win_rate: f64,
     oos_win_rate: f64,
     active_open_trade: Option<&ActiveOpenTradeSnapshot>,
     position: Option<&StockPosition>,
@@ -1219,16 +1478,56 @@ pub fn evaluate_live_signal_raw(
             best_strategy,
             confidence,
             win_rate,
+            shrunk_win_rate,
             oos_win_rate,
+            is_etf,
             active_open_trade,
             position,
+            None,
+            ctx.volume_ratio,
             ctx,
             now_ts,
         );
     }
     let ind = IndicatorSeries::compute(&bars);
     let last = n - 1;
-    let pt = EvalPoint::from_series(&bars, &ind, last);
+    let above_vwap = ctx
+        .vwap
+        .filter(|&v| v.is_finite() && v > 0.0)
+        .map(|v| quote.price >= v);
+    let mut pt = EvalPoint::from_series(&bars, &ind, last, StrengthPoint::default(), is_etf, above_vwap);
+    let eff_vr = resolve_eff_vol_ratio(
+        ctx.volume_ratio,
+        quote.volume,
+        pt.vol_ma5_prev,
+        ctx.vol_progress,
+    );
+    let ind_bars = if is_etf { None } else { industry_bars };
+    let strength_tail = StrengthLiveTail::from_prior(&bars[..last], bench_bars, ind_bars, is_etf);
+    let (strength_pt, strength_ctx) = strength_tail.eval_live(
+        code,
+        quote,
+        pt.ma20,
+        pt.atr_pct,
+        eff_vr,
+        above_vwap,
+        ctx.benchmark_live_pct,
+        if is_etf {
+            None
+        } else {
+            ctx.industry_name.as_deref()
+        },
+        if is_etf { None } else { ctx.industry_live_pct },
+        if is_etf { None } else { ctx.industry_d5 },
+        if is_etf { None } else { ctx.industry_d20 },
+        ctx.phase,
+        ctx.allow_sector_lag,
+        ctx.market_up,
+        ctx.market_down,
+        ctx.previous_strength_tag,
+    );
+    pt.strength = strength_pt;
+
     evaluate_live_signal_from_point(
         code,
         market,
@@ -1240,6 +1539,49 @@ pub fn evaluate_live_signal_raw(
         best_strategy,
         confidence,
         win_rate,
+        shrunk_win_rate,
+        oos_win_rate,
+        is_etf,
+        active_open_trade,
+        position,
+        Some(strength_ctx),
+        eff_vr,
+        ctx,
+        now_ts,
+    )
+}
+
+/// 计算单只 A 股或场内 ETF 当前时刻的原始（未防抖）实时信号。
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_live_signal_raw(
+    code: &str,
+    market: &str,
+    name: &str,
+    historical_bars: &[KLineData],
+    quote: &Quote,
+    best_strategy: StrategyId,
+    confidence: ConfidenceLevel,
+    win_rate: f64,
+    oos_win_rate: f64,
+    active_open_trade: Option<&ActiveOpenTradeSnapshot>,
+    position: Option<&StockPosition>,
+    ctx: &IntradayContext,
+    now_ts: i64,
+) -> LiveSignal {
+    let is_etf = is_cn_etf(code, market);
+    evaluate_live_signal_raw_with_context(
+        code,
+        market,
+        name,
+        historical_bars,
+        None,
+        None,
+        is_etf,
+        quote,
+        best_strategy,
+        confidence,
+        win_rate,
+        win_rate,
         oos_win_rate,
         active_open_trade,
         position,
@@ -1249,21 +1591,27 @@ pub fn evaluate_live_signal_raw(
 }
 
 #[inline]
-fn profile_signal_params(
-    profile: Option<&StockStrategyProfile>,
+fn profile_signal_params<'a>(
+    code: &str,
+    market: &str,
+    profile: Option<&'a StockStrategyProfile>,
 ) -> (
     StrategyId,
     ConfidenceLevel,
     f64,
     f64,
-    Option<&ActiveOpenTradeSnapshot>,
+    f64,
+    bool,
+    Option<&'a ActiveOpenTradeSnapshot>,
 ) {
     match profile {
         Some(p) => (
             p.best_strategy,
             p.confidence,
             p.win_rate,
+            p.shrunk_win_rate,
             p.oos_win_rate,
+            p.is_etf || is_cn_etf(code, market),
             p.best_eval().and_then(|e| e.active_open_trade.as_ref()),
         ),
         None => (
@@ -1271,6 +1619,8 @@ fn profile_signal_params(
             ConfidenceLevel::Low,
             0.0,
             0.0,
+            0.0,
+            is_cn_etf(code, market),
             None,
         ),
     }
@@ -1293,9 +1643,9 @@ pub fn evaluate_symbol_signal_from_base(
     now_ts: i64,
     immediate: bool,
 ) -> LiveSignal {
-    let (best_strategy, confidence, win_rate, oos_win_rate, active_open) =
-        profile_signal_params(profile);
-    let raw = evaluate_live_signal_from_base(
+    let (best_strategy, confidence, win_rate, shrunk_win_rate, oos_win_rate, is_etf, active_open) =
+        profile_signal_params(code, market, profile);
+    let raw = evaluate_live_signal_from_base_inner(
         code,
         market,
         name,
@@ -1304,7 +1654,9 @@ pub fn evaluate_symbol_signal_from_base(
         best_strategy,
         confidence,
         win_rate,
+        shrunk_win_rate,
         oos_win_rate,
+        is_etf,
         active_open,
         position,
         ctx,
@@ -1334,17 +1686,21 @@ pub fn evaluate_symbol_signal_debounced(
     now_ts: i64,
     immediate: bool,
 ) -> LiveSignal {
-    let (best_strategy, confidence, win_rate, oos_win_rate, active_open) =
-        profile_signal_params(profile);
-    let raw = evaluate_live_signal_raw(
+    let (best_strategy, confidence, win_rate, shrunk_win_rate, oos_win_rate, is_etf, active_open) =
+        profile_signal_params(code, market, profile);
+    let raw = evaluate_live_signal_raw_with_context(
         code,
         market,
         name,
         bars,
+        None,
+        None,
+        is_etf,
         quote,
         best_strategy,
         confidence,
         win_rate,
+        shrunk_win_rate,
         oos_win_rate,
         active_open,
         position,
@@ -1451,6 +1807,7 @@ impl SignalDebouncer {
             held.position_pnl_pct = raw.position_pnl_pct;
             held.volume_ratio = raw.volume_ratio;
             held.vwap_diff_pct = raw.vwap_diff_pct;
+            held.strength_context = raw.strength_context;
             held.updated_at = raw.updated_at;
             entry.confirmed = held.clone();
             held
@@ -1476,7 +1833,14 @@ mod tests {
         assert_eq!(a.strategy_name, b.strategy_name, "{}: strategy_name", label);
         assert_eq!(a.confidence, b.confidence, "{}: confidence", label);
         assert_eq!(a.win_rate.to_bits(), b.win_rate.to_bits(), "{}: win_rate", label);
+        assert_eq!(
+            a.shrunk_win_rate.to_bits(),
+            b.shrunk_win_rate.to_bits(),
+            "{}: shrunk_win_rate",
+            label
+        );
         assert_eq!(a.oos_win_rate.to_bits(), b.oos_win_rate.to_bits(), "{}: oos_win_rate", label);
+        assert_eq!(a.is_etf, b.is_etf, "{}: is_etf", label);
         assert_eq!(a.score, b.score, "{}: score", label);
         assert_eq!(a.current_price.to_bits(), b.current_price.to_bits(), "{}: current_price", label);
         assert_eq!(
@@ -1519,6 +1883,8 @@ mod tests {
         assert_eq!(a.has_position, b.has_position, "{}: has_position", label);
         assert_eq!(a.reason, b.reason, "{}: reason", label);
         assert_eq!(a.badge_text, b.badge_text, "{}: badge_text", label);
+        assert_eq!(a.strength_context, b.strength_context, "{}: strength_context", label);
+        assert_eq!(a.factors, b.factors, "{}: factors", label);
         assert_eq!(a.updated_at, b.updated_at, "{}: updated_at", label);
     }
 
@@ -1581,7 +1947,9 @@ mod tests {
             strategy_name: "顺势回踩".to_string(),
             confidence: ConfidenceLevel::High,
             win_rate: 68.0,
+            shrunk_win_rate: 61.0,
             oos_win_rate: 60.0,
+            is_etf: false,
             score: 85,
             current_price: price,
             reference_price: Some(1500.0),
@@ -1594,6 +1962,8 @@ mod tests {
             has_position: false,
             reason: "test".to_string(),
             badge_text: "买·回踩".to_string(),
+            strength_context: None,
+            factors: vec![],
             updated_at: ts,
         }
     }
@@ -1667,6 +2037,7 @@ mod tests {
             market_down: 2000,
             volume_ratio: Some(1.5),
             vwap: Some(9.5),
+            ..IntradayContext::default()
         };
 
         let sig = evaluate_live_signal_raw(
@@ -1725,6 +2096,7 @@ mod tests {
             market_down: 1500,
             volume_ratio: Some(0.8),
             vwap: Some(13.95),
+            ..IntradayContext::default()
         };
         let sig = evaluate_live_signal_raw(
             "sh600519",
@@ -1847,6 +2219,7 @@ mod tests {
                 market_down: 1800,
                 volume_ratio: Some(1.55),
                 vwap: Some(last_c * 1.005),
+                ..IntradayContext::default()
             };
             scenarios.push(("week_rollover", bars_fri.clone(), "2026-12-21", q_norm.clone(), None, None, ConfidenceLevel::High, ctx_norm));
 
@@ -1864,6 +2237,7 @@ mod tests {
                 market_down: 2500,
                 volume_ratio: None,
                 vwap: None,
+                ..IntradayContext::default()
             };
             scenarios.push(("stale_trim", bars_fri.clone(), "2026-12-19", q_stale, None, None, ConfidenceLevel::High, ctx_stale));
 
@@ -1887,6 +2261,7 @@ mod tests {
                 market_down: 4300, // headwind downgrade
                 volume_ratio: Some(0.9),
                 vwap: Some(thu_c * 0.92), // chasing vwap (> +3.5%)
+                ..IntradayContext::default()
             };
             scenarios.push(("same_week_headwind_vwap", bars_thu, "2026-12-18", q_same_wk, None, None, ConfidenceLevel::Medium, ctx_same_wk));
 
@@ -1915,6 +2290,7 @@ mod tests {
                     market_down: 1500,
                     volume_ratio: Some(2.0),
                     vwap: None,
+                    ..IntradayContext::default()
                 },
             ));
 
@@ -1944,6 +2320,7 @@ mod tests {
                         market_down: 2200,
                         volume_ratio: Some(1.9),
                         vwap: Some(q_norm.price),
+                        ..IntradayContext::default()
                     },
                 ));
             }
@@ -1977,6 +2354,7 @@ mod tests {
                     market_down: 2500,
                     volume_ratio: Some(1.2),
                     vwap: None,
+                    ..IntradayContext::default()
                 },
             ));
 
@@ -1997,6 +2375,7 @@ mod tests {
                     market_down: 1000,
                     volume_ratio: Some(1.0),
                     vwap: None,
+                    ..IntradayContext::default()
                 },
             ));
             scenarios.push((
@@ -2014,6 +2393,7 @@ mod tests {
                     market_down: 1000,
                     volume_ratio: Some(1.0),
                     vwap: None,
+                    ..IntradayContext::default()
                 },
             ));
         }
@@ -2057,6 +2437,7 @@ mod tests {
                 market_down: 2000,
                 volume_ratio: Some(1.0),
                 vwap: None,
+                ..IntradayContext::default()
             },
         ));
 
@@ -2097,5 +2478,290 @@ mod tests {
                 assert_live_signal_eq(&raw, &fast, &format!("{}:{:?}", label, strat));
             }
         }
+    }
+
+    #[test]
+    fn early_phase_downgrades_buy_but_keeps_stop_loss_immediate() {
+        // Construct a clean TrendPullback setup that triggers Buy when Closed/Intraday
+        let bars = make_trading_bars(140, NaiveDate::from_ymd_opt(2026, 12, 18).unwrap(), 0);
+        let last_c = bars.last().unwrap().close;
+        let mut pt = {
+            let ind = IndicatorSeries::compute(&bars);
+            EvalPoint::from_series(&bars, &ind, bars.len() - 1, StrengthPoint::default(), false, Some(true))
+        };
+        let atr = last_c * 0.025;
+        pt.ma20 = Some(last_c * 1.01);
+        pt.ma60 = Some(last_c * 0.97);
+        pt.ma60_prev10 = Some(last_c * 0.95);
+        pt.atr14 = Some(atr);
+        pt.atr_pct = Some(2.5);
+        pt.rsi6 = Some(30.0);
+        pt.open = last_c * 0.995;
+        pt.low = last_c * 0.985;
+        pt.high = last_c * 1.01;
+        pt.close = last_c;
+        pt.prev_close = Some(last_c * 0.995);
+        pt.active_support_ma = Some((20, last_c * 1.01));
+        pt.z_bias20 = Some((last_c - last_c * 1.01) / atr);
+        pt.strength = StrengthPoint {
+            rs20_pct120: Some(0.8),
+            rs5_pct120: Some(0.75),
+            ..StrengthPoint::default()
+        };
+        pt.above_vwap = Some(true);
+
+        let quote = Quote {
+            code: "sh600519".into(),
+            market: "CN".into(),
+            name: "测试股".into(),
+            price: last_c,
+            change: last_c * 0.005,
+            change_pct: 0.5,
+            open: last_c * 0.995,
+            high: last_c * 1.01,
+            low: last_c * 0.985,
+            volume: 80_000,
+            turnover: 80_000.0 * last_c,
+            turnover_rate: None,
+            timestamp: 1_765_000_000,
+        };
+
+        let ctx_intraday = IntradayContext {
+            today_date: "2026-12-21".into(),
+            benchmark_regime: Some(MarketRegime::Bullish),
+            market_up: 3000,
+            market_down: 1800,
+            volume_ratio: Some(0.80),
+            vwap: Some(last_c * 0.995),
+            phase: RadarPhase::Intraday,
+            allow_sector_lag: true,
+            vol_progress: 0.5,
+            ..IntradayContext::default()
+        };
+        let sig_buy = evaluate_live_signal_from_point(
+            "sh600519",
+            "CN",
+            "测试股",
+            Some(&pt),
+            bars.len() - 1,
+            bars.len(),
+            &quote,
+            StrategyId::TrendPullback,
+            ConfidenceLevel::High,
+            68.0,
+            60.0,
+            62.0,
+            false,
+            None,
+            None,
+            None,
+            Some(0.80),
+            &ctx_intraday,
+            1_765_000_000,
+        );
+        assert_eq!(sig_buy.kind, SignalKind::Buy);
+        assert!(!sig_buy.factors.is_empty());
+
+        let ctx_early = IntradayContext {
+            phase: RadarPhase::Early,
+            ..ctx_intraday.clone()
+        };
+        let sig_early = evaluate_live_signal_from_point(
+            "sh600519",
+            "CN",
+            "测试股",
+            Some(&pt),
+            bars.len() - 1,
+            bars.len(),
+            &quote,
+            StrategyId::TrendPullback,
+            ConfidenceLevel::High,
+            68.0,
+            60.0,
+            62.0,
+            false,
+            None,
+            None,
+            None,
+            Some(0.80),
+            &ctx_early,
+            1_765_000_000,
+        );
+        assert_eq!(sig_early.kind, SignalKind::WatchBuy);
+        assert!(sig_early.reason.contains("[盘初观察·待确认]"));
+
+        // StopLoss executes immediately even during RadarPhase::Early!
+        let pos = StockPosition {
+            code: "sh600519".into(),
+            market: "CN".into(),
+            cost_price: last_c * 1.15,
+            quantity: Some(100.0),
+            stop_loss_pct: Some(5.0),
+            take_profit_pct: Some(15.0),
+            updated_at: "2026-12-21".into(),
+        };
+        let sig_stop = evaluate_live_signal_from_point(
+            "sh600519",
+            "CN",
+            "测试股",
+            Some(&pt),
+            bars.len() - 1,
+            bars.len(),
+            &quote,
+            StrategyId::TrendPullback,
+            ConfidenceLevel::Low,
+            40.0,
+            40.0,
+            30.0,
+            false,
+            None,
+            Some(&pos),
+            None,
+            Some(0.80),
+            &ctx_early,
+            1_765_000_000,
+        );
+        assert_eq!(sig_stop.kind, SignalKind::StopLoss);
+
+        // SectorLag downgrades Buy -> WatchBuy
+        let lag_ctx = StrengthContext {
+            tag: Some(StrengthTag::SectorLag),
+            label: "强板掉队".into(),
+            short_tag: "掉队".into(),
+            tone: "down".into(),
+            metric_text: "板+3.0%".into(),
+            industry_name: Some("白酒".into()),
+            alpha_d1: Some(-1.0),
+            rs5: Some(0.0),
+            rs20: Some(0.0),
+            rs20_pct: Some(50.0),
+            phase: RadarPhase::Intraday,
+            note: "lag".into(),
+        };
+        let sig_lag = evaluate_live_signal_from_point(
+            "sh600519",
+            "CN",
+            "测试股",
+            Some(&pt),
+            bars.len() - 1,
+            bars.len(),
+            &quote,
+            StrategyId::TrendPullback,
+            ConfidenceLevel::High,
+            68.0,
+            60.0,
+            62.0,
+            false,
+            None,
+            None,
+            Some(lag_ctx),
+            Some(0.80),
+            &ctx_intraday,
+            1_765_000_000,
+        );
+        assert_eq!(sig_lag.kind, SignalKind::WatchBuy);
+        assert!(sig_lag.reason.contains("掉队"));
+    }
+
+    #[test]
+    fn vol_progress_fallback_and_strength_context_with_bench_parity() {
+        assert_eq!(resolve_eff_vol_ratio(None, 50_000, Some(100_000.0), 0.25), Some(2.0));
+        assert_eq!(resolve_eff_vol_ratio(Some(1.3), 50_000, Some(100_000.0), 0.25), Some(1.3));
+        assert_eq!(resolve_eff_vol_ratio(None, 50_000, Some(100_000.0), 0.0), None);
+
+        let fri = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
+        let bars = make_trading_bars(130, fri, 0);
+        let bench: Vec<KLineData> = bars
+            .iter()
+            .enumerate()
+            .map(|(i, b)| KLineData {
+                date: b.date.clone(),
+                open: 3000.0 + i as f64,
+                high: 3015.0 + i as f64,
+                low: 2990.0 + i as f64,
+                close: 3005.0 + i as f64,
+                volume: 10_000_000,
+                turnover: 3e10,
+            })
+            .collect();
+        let last_c = bars.last().unwrap().close;
+        let quote = Quote {
+            code: "sh600519".into(),
+            market: "CN".into(),
+            name: "测试股".into(),
+            price: last_c * 1.01,
+            change: last_c * 0.01,
+            change_pct: 1.0,
+            open: last_c,
+            high: last_c * 1.02,
+            low: last_c * 0.99,
+            volume: 60_000,
+            turnover: 60_000.0 * last_c,
+            turnover_rate: None,
+            timestamp: 1_765_000_000,
+        };
+        let ctx = IntradayContext {
+            today_date: "2026-12-21".into(),
+            benchmark_regime: Some(MarketRegime::Bullish),
+            market_up: 3000,
+            market_down: 1800,
+            volume_ratio: None, // force vol_progress fallback
+            vwap: Some(last_c * 1.005),
+            phase: RadarPhase::Intraday,
+            allow_sector_lag: true,
+            vol_progress: 0.5,
+            benchmark_live_pct: Some(-1.5),
+            industry_name: Some("白酒".into()),
+            industry_live_pct: Some(-0.5),
+            industry_d5: Some(1.0),
+            industry_d20: Some(3.0),
+            previous_strength_tag: None,
+        };
+        let prepared = PreparedLiveHistory::from_historical_with_context(
+            &bars,
+            Some(&bench),
+            None,
+            false,
+            "2026-12-21",
+        );
+        let raw = evaluate_live_signal_raw_with_context(
+            "sh600519",
+            "CN",
+            "测试股",
+            &bars,
+            Some(&bench),
+            None,
+            false,
+            &quote,
+            StrategyId::TrendPullback,
+            ConfidenceLevel::Low,
+            50.0,
+            48.0,
+            45.0,
+            None,
+            None,
+            &ctx,
+            1_765_000_000,
+        );
+        let fast = evaluate_live_signal_from_base_inner(
+            "sh600519",
+            "CN",
+            "测试股",
+            &prepared,
+            &quote,
+            StrategyId::TrendPullback,
+            ConfidenceLevel::Low,
+            50.0,
+            48.0,
+            45.0,
+            false,
+            None,
+            None,
+            &ctx,
+            1_765_000_000,
+        );
+        assert_live_signal_eq(&raw, &fast, "strength_parity_low_conf");
+        assert!(fast.strength_context.is_some(), "strength_context must be attached even on Low/Neutral");
+        assert!(fast.volume_ratio.is_some(), "vol_progress fallback must populate volume_ratio");
     }
 }

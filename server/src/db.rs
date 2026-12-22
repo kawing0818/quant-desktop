@@ -554,6 +554,46 @@ impl ServerDb {
         tx.commit()?;
         Ok((new_version, positions))
     }
+
+    /// Atomically update a single setting inside `user_sync_state.payload_json`
+    /// and increment `version` so desktop auto-sync pulls mobile setting edits seamlessly.
+    pub fn mutate_user_setting(
+        &self,
+        user_id: i64,
+        key: &str,
+        value: &str,
+    ) -> SqliteResult<(i64, String)> {
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction()?;
+
+        let current: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT version, payload_json FROM user_sync_state WHERE user_id = ?1",
+                params![user_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+
+        let (current_version, mut payload) = match current {
+            Some((v, raw)) => {
+                let parsed = serde_json::from_str::<serde_json::Value>(&raw)
+                    .map(|val| SyncPayload::from_json_value_compat(&val))
+                    .unwrap_or_default();
+                (v, parsed)
+            }
+            None => (0, SyncPayload::default()),
+        };
+
+        payload
+            .settings
+            .insert(key.to_string(), value.to_string());
+        let payload_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+        let new_version = current_version + 1;
+        let _ = upsert_sync_state_tx(&tx, user_id, new_version, &payload_json)?;
+
+        tx.commit()?;
+        Ok((new_version, value.to_string()))
+    }
 }
 
 fn decode_archived_hist_minute(

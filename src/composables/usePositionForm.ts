@@ -1,7 +1,7 @@
 import { computed, ref, watch } from 'vue';
 import type { LiveSignal, StockPosition } from '@/types';
 import { getQuotePrecision } from '@/utils/format';
-import { calcPositionPnlPct, isEligibleAShare } from '@/utils/strategyFormat';
+import { calcPositionPnlPct, isStrategyEligible as checkStrategyEligible } from '@/utils/strategyFormat';
 
 export interface PositionFormTarget {
   code: string;
@@ -62,7 +62,7 @@ export function usePositionForm(options: {
 
   const isStrategyEligible = computed(() => {
     const t = options.target();
-    return t ? isEligibleAShare(t.code, t.market) : false;
+    return t ? checkStrategyEligible(t.code, t.market) : false;
   });
 
   watch(

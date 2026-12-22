@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { NSelect, useMessage } from 'naive-ui';
 import { ArrowLeft, BookOpen, ChevronDown, ChevronUp, RefreshCw, ShieldAlert, TrendingUp, Wallet } from '@lucide/vue';
-import type { DailyBarSelection, MainOverlayType, PeriodType, StrategyId, StrategyTradeRecord, SubIndicatorType } from '@/types';
+import type { DailyBarSelection, MainOverlayType, PeriodType, StrategyId, StrategyPreference, StrategyTradeRecord, SubIndicatorType } from '@/types';
 import { useStrategyStore } from '@/stores/strategy';
 import { useQuoteStore } from '@/stores/quote';
 import { useWatchlistStore } from '@/stores/watchlist';
@@ -13,6 +13,7 @@ import { cnCategory, formatCode, formatPrice, getQuotePrecision } from '@/utils/
 import {
   STRATEGY_BENCHMARKS,
   STRATEGY_FILTER_OPTIONS,
+  STRATEGY_PREFERENCE_OPTIONS,
   compareStrategyTableRows,
   confidenceLabel,
   defaultStrategyTableSortDir,
@@ -70,7 +71,7 @@ const TABLE_HEADERS: SortHeader[] = [
   { align: 'left', parts: [{ key: 'signal', label: '实时信号' }] },
   { align: 'left', parts: [{ key: 'strategy', label: '适配策略' }] },
   { align: 'left', parts: [{ key: 'confidence', label: '置信度' }] },
-  { align: 'right', parts: [{ key: 'win_rate', label: '1年胜率' }] },
+  { align: 'right', parts: [{ key: 'win_rate', label: '2.5年胜率' }] },
   { align: 'right', parts: [{ key: 'oos_win_rate', label: '样本外胜率' }] },
   { align: 'right', parts: [{ key: 'profit_factor', label: '盈亏比' }] },
   { align: 'right', parts: [{ key: 'expectancy', label: '期望收益' }] },
@@ -384,10 +385,15 @@ function resetChartToLatest() {
 async function handleRefreshAll() {
   try {
     await strategyStore.refreshAnalysis();
-    message.success('已触发 1 年前复权日 K 同步与 Walk-Forward 重算');
+    message.success('已触发 2.5 年前复权日 K 同步与 Walk-Forward 重算');
   } catch (e) {
     message.error(`刷新失败: ${String(e).slice(0, 80)}`);
   }
+}
+
+async function handleSelectPreference(pref: StrategyPreference) {
+  if (settingsStore.strategyPreference === pref) return;
+  await settingsStore.setStrategyPreference(pref);
 }
 
 async function handleRefreshSingle() {
@@ -423,8 +429,8 @@ function regimeClass(r: string): string {
           返回看盘
         </button>
         <div class="sp-title-group">
-          <h1 class="sp-title">A 股波段策略工作台</h1>
-          <span class="sp-subtitle">近 1 年前复权日 K · 无未来函数 · Walk-Forward 样本外验证 · 盘中量比/分时融合</span>
+          <h1 class="sp-title">波段策略工作台</h1>
+          <span class="sp-subtitle">2.5 年跨周期前复权日 K · A 股 + ETF · 贝叶斯收缩胜率 · 强弱与行业共振融合</span>
         </div>
       </div>
 
@@ -448,7 +454,7 @@ function regimeClass(r: string): string {
           @click="handleRefreshAll"
         >
           <RefreshCw :size="13" :class="{ 'is-spinning': strategyStore.analyzing }" aria-hidden="true" />
-          {{ strategyStore.analyzing ? '分析中…' : '重新分析 1 年数据' }}
+          {{ strategyStore.analyzing ? '分析中…' : '重新分析 2.5 年数据' }}
         </button>
       </div>
     </header>
@@ -456,13 +462,13 @@ function regimeClass(r: string): string {
     <!-- 紧凑单行统计 + 大盘基准状态条（释放纵向高度给排行表与宽屏图表） -->
     <section class="sp-summary-bar tabular-nums">
       <div class="summary-metrics">
-        <span class="metric-item" :title="`已自动排除 ${stats.skippedNonA} 只 ETF/LOF/指数`">
+        <span class="metric-item" :title="`已自动排除 ${stats.skippedNonA} 只指数/LOF/非CN标的`">
           <span class="metric-label">已分析</span>
           <strong>{{ stats.analyzed }}</strong>
-          <span class="metric-sub">A股 (排除 {{ stats.skippedNonA }} 非A股)</span>
+          <span class="metric-sub">A股+ETF (排除 {{ stats.skippedNonA }} 不适用)</span>
         </span>
         <span class="metric-div" aria-hidden="true" />
-        <span class="metric-item" title="高置信门槛：1年胜率≥60% · 盈亏比≥1.2 · 样本外胜率≥50%">
+        <span class="metric-item" title="基于 2.5 年 65%/35% Walk-Forward 样本外验证与经验贝叶斯胜率收缩">
           <span class="metric-label">模型</span>
           <strong>{{ stats.high }}</strong> 高置信 / <strong>{{ stats.medium }}</strong> 中置信
         </span>
@@ -510,17 +516,35 @@ function regimeClass(r: string): string {
         </button>
       </div>
 
-      <button
-        v-if="selectedRow"
-        type="button"
-        class="drawer-toggle-btn"
-        :title="detailOpen ? '收起下方详情，全屏查看排行表' : '展开下方单股图表与回测明细'"
-        @click="detailOpen = !detailOpen"
-      >
-        <ChevronDown v-if="detailOpen" :size="13" aria-hidden="true" />
-        <ChevronUp v-else :size="13" aria-hidden="true" />
-        {{ detailOpen ? '收起详情' : '展开详情' }}
-      </button>
+      <div class="sp-toolbar-right">
+        <div class="pref-segmented" role="radiogroup" aria-label="策略风格偏好">
+          <span class="pref-label">偏好：</span>
+          <button
+            v-for="opt in STRATEGY_PREFERENCE_OPTIONS"
+            :key="opt.value"
+            type="button"
+            role="radio"
+            class="pref-btn"
+            :class="{ active: settingsStore.strategyPreference === opt.value }"
+            :aria-checked="settingsStore.strategyPreference === opt.value"
+            @click="handleSelectPreference(opt.value)"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+
+        <button
+          v-if="selectedRow"
+          type="button"
+          class="drawer-toggle-btn"
+          :title="detailOpen ? '收起下方详情，全屏查看排行表' : '展开下方单股图表与回测明细'"
+          @click="detailOpen = !detailOpen"
+        >
+          <ChevronDown v-if="detailOpen" :size="13" aria-hidden="true" />
+          <ChevronUp v-else :size="13" aria-hidden="true" />
+          {{ detailOpen ? '收起详情' : '展开详情' }}
+        </button>
+      </div>
     </div>
 
     <!-- 上半区：100% 全宽自选策略排行表（所有列完整展示，绝不裁切） -->
@@ -528,10 +552,10 @@ function regimeClass(r: string): string {
       <div v-if="rows.length === 0" class="sp-empty">
         <TrendingUp :size="28" class="empty-icon" aria-hidden="true" />
         <p class="empty-title">
-          {{ strategyStore.analyzing ? '正在同步近 1 年前复权日 K 并运行 Walk-Forward 回测…' : '暂无符合条件的 A 股自选分析结果' }}
+          {{ strategyStore.analyzing ? '正在同步近 2.5 年前复权日 K 并运行 Walk-Forward 回测…' : '暂无符合条件的 A 股 / ETF 自选分析结果' }}
         </p>
         <p class="empty-desc">
-          仅对 A 股个股（主板 / 创业板 / 科创板 / 北交所）进行短线波段策略分析，ETF、LOF 与指数已自动排除。
+          覆盖 CN A 股个股（主板 / 创业板 / 科创板 / 北交所）与场内 ETF，指数、LOF 与 B 股已自动排除。
         </p>
       </div>
 
@@ -619,7 +643,15 @@ function regimeClass(r: string): string {
                 {{ confidenceLabel(r.profile.confidence) }}
               </span>
             </td>
-            <td class="num" :class="r.profile.win_rate >= 60 ? 'up' : ''">
+            <td
+              class="num"
+              :class="r.profile.win_rate >= 60 ? 'up' : ''"
+              :title="
+                r.profile.trade_count > 0
+                  ? `原始胜率 ${r.profile.win_rate.toFixed(1)}%${r.profile.shrunk_win_rate ? ` · 收缩胜率 ${r.profile.shrunk_win_rate.toFixed(1)}%` : ''}${r.profile.eval_days ? ` · 评估 ${r.profile.eval_days} 日` : ''}`
+                  : undefined
+              "
+            >
               {{ r.profile.trade_count > 0 ? `${r.profile.win_rate.toFixed(1)}%` : '--' }}
             </td>
             <td class="num" :class="r.profile.oos_trade_count > 0 && r.profile.oos_win_rate >= 50 ? 'up' : 'muted'">
@@ -709,7 +741,33 @@ function regimeClass(r: string): string {
         <!-- 左列：实时信号依据 + 4 套策略对比 + 历史逐笔交易明细 -->
         <div class="drawer-left">
           <div v-if="selectedRow.signal" class="live-card tabular-nums">
-            <p class="live-reason">{{ selectedRow.signal.reason }}</p>
+            <div class="live-reason-row">
+              <p class="live-reason">{{ selectedRow.signal.reason }}</p>
+              <span
+                v-if="selectedRow.signal.strength_context?.tag"
+                class="live-strength-chip"
+                :class="[
+                  `sc-${selectedRow.signal.strength_context.tone || 'weak'}`,
+                  { 'is-tentative': selectedRow.signal.strength_context.phase === 'early' },
+                ]"
+                :title="selectedRow.signal.strength_context.note"
+              >
+                {{ selectedRow.signal.strength_context.label }}
+                <span v-if="selectedRow.signal.strength_context.metric_text">{{ selectedRow.signal.strength_context.metric_text }}</span>
+              </span>
+            </div>
+            <p v-if="selectedRow.signal.strength_context?.tag && selectedRow.signal.strength_context.note" class="live-strength-note">
+              {{ selectedRow.signal.strength_context.note }}
+            </p>
+            <div v-if="selectedRow.signal.factors?.length" class="live-factors">
+              <span
+                v-for="f in selectedRow.signal.factors"
+                :key="f.label"
+                class="factor-pill"
+              >
+                {{ f.label }} {{ f.score }}/{{ f.max_score }}
+              </span>
+            </div>
             <div class="live-levels">
               <span v-if="selectedRow.signal.stop_loss_price != null">
                 参考止损 <strong>{{ selectedRow.signal.stop_loss_price.toFixed(2) }}</strong>
@@ -722,6 +780,19 @@ function regimeClass(r: string): string {
                 <template v-if="selectedRow.signal.position_pnl_pct != null">
                   （<span :class="selectedRow.signal.position_pnl_pct >= 0 ? 'up' : 'down'">{{ formatSignedPct(selectedRow.signal.position_pnl_pct, 2) }}</span>）
                 </template>
+              </span>
+            </div>
+            <div
+              v-if="selectedRow.profile.strength_stats?.length"
+              class="strength-stats-strip"
+            >
+              <span class="ss-title">历史5日验证：</span>
+              <span
+                v-for="st in selectedRow.profile.strength_stats"
+                :key="st.tag"
+                class="ss-item"
+              >
+                {{ st.label }} {{ st.win_rate_5d.toFixed(0) }}%({{ st.count }}次)
               </span>
             </div>
             <div v-if="selectedRow.profile.confidence === 'low'" class="low-conf-note">
@@ -796,7 +867,7 @@ function regimeClass(r: string): string {
               </button>
             </div>
             <div v-if="selectedTradesDesc.length === 0" class="no-trades">
-              近 1 年在严格风控过滤下暂无已平仓交易记录。
+              近 2.5 年在严格风控过滤下暂无已平仓交易记录。
             </div>
             <div v-else class="trades-scroll">
               <table class="mini-table tabular-nums">
@@ -855,7 +926,7 @@ function regimeClass(r: string): string {
           :live-signal="isViewingBestStrategy ? selectedRow.signal : null"
           :position-cost="selectedRow.position?.cost_price ?? null"
           signal-button="full"
-          signal-toggle-title="在日 K 主图叠加近 1 年历史 B/S 买卖点及参考止损/目标线（持仓成本线在各周期常驻）"
+          signal-toggle-title="在日 K 主图叠加近 2.5 年历史 B/S 买卖点及参考止损/目标线（持仓成本线在各周期常驻）"
           show-daily-hint
           show-reset-latest
           :reset-latest-active="focusedTradeDate !== null"
@@ -1109,6 +1180,42 @@ function regimeClass(r: string): string {
 .drawer-toggle-btn:hover {
   border-color: var(--color-accent);
   color: var(--color-accent);
+}
+.sp-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pref-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-1);
+  background: var(--color-surface-1);
+}
+.pref-label {
+  padding: 0 4px 0 6px;
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+}
+.pref-btn {
+  height: 20px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-family: var(--font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.pref-btn.active {
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  font-weight: var(--font-weight-semibold);
 }
 
 /* ── 上半区：全宽排行表 ── */
@@ -1455,11 +1562,71 @@ function regimeClass(r: string): string {
   background: var(--color-surface-0);
   flex-shrink: 0;
 }
+.live-reason-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
 .live-reason {
   margin: 0;
   font-size: 12px;
   line-height: 1.45;
   color: var(--color-text-primary);
+}
+.live-strength-chip {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+  font-size: 10.5px;
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+}
+.live-strength-chip.sc-up { background: var(--color-up-bg); color: var(--color-up); }
+.live-strength-chip.sc-down { background: var(--color-down-bg); color: var(--color-down); }
+.live-strength-chip.is-tentative {
+  border: 1px dashed currentColor;
+  opacity: 0.82;
+}
+.live-strength-note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  line-height: 1.4;
+}
+.live-factors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.factor-pill {
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+}
+.strength-stats-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--color-border-0);
+  font-size: 10.5px;
+  color: var(--color-text-secondary);
+}
+.ss-title {
+  color: var(--color-text-tertiary);
+}
+.ss-item {
+  font-family: var(--font-mono);
 }
 .live-levels {
   display: flex;

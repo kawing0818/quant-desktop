@@ -46,6 +46,7 @@ pub const SYNCABLE_SETTING_KEYS: &[&str] = &[
     keys::CHART_COMPARE_MARKET_MODE,
     keys::CHART_OVERLAY_MARKET,
     keys::TICKER_STRENGTH_RADAR,
+    keys::STRATEGY_PREFERENCE,
 ];
 
 /// Normalize and validate a sync server base URL (must be `http://` or `https://`).

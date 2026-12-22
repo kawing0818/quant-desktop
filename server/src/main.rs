@@ -70,10 +70,11 @@ pub fn build_router(state: AppState, static_dir: &Path) -> Router {
             "/api/market/benchmark-intraday",
             get(market_api::market_benchmark_intraday),
         )
-        // A-share Strategy Backtest, Live Signals & Positions
+        // A-share & ETF Strategy Backtest, Live Signals, Preference & Positions
         .route("/api/strategy/overview", get(strategy_api::strategy_overview))
         .route("/api/strategy/refresh", post(strategy_api::strategy_refresh))
         .route("/api/strategy/detail", get(strategy_api::strategy_detail))
+        .route("/api/strategy/preference", put(strategy_api::set_preference))
         .route(
             "/api/strategy/position",
             put(strategy_api::upsert_position).delete(strategy_api::delete_position),
@@ -694,7 +695,7 @@ mod tests {
         assert_eq!(del_res.status(), StatusCode::OK);
         assert_eq!(read_json(del_res).await["version"], 3);
 
-        // ETF position is supported (3-decimal cost) and returned by detail endpoint with null profile
+        // ETF position is supported (3-decimal cost); CN ETFs are now strategy-eligible
         let ok_etf = app
             .clone()
             .oneshot(
@@ -718,21 +719,167 @@ mod tests {
         assert_eq!(ok_etf.status(), StatusCode::OK);
         assert_eq!(read_json(ok_etf).await["version"], 4);
 
-        // ETF detail endpoint immediately returns null profile without hitting network, preserving saved position
-        let etf_detail = app
+        // LOF / HK / US remain position-capable non-strategy symbols returning null profile without network
+        let ok_lof = app
+            .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/api/strategy/detail?code=sh510300&market=CN")
+                    .method(Method::PUT)
+                    .uri("/api/strategy/position")
+                    .header("authorization", format!("Bearer {}", token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "code": "sz161725",
+                            "market": "CN",
+                            "cost_price": 1.125
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_lof.status(), StatusCode::OK);
+        assert_eq!(read_json(ok_lof).await["version"], 5);
+
+        let lof_detail = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/strategy/detail?code=sz161725&market=CN")
                     .header("authorization", format!("Bearer {}", token))
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(etf_detail.status(), StatusCode::OK);
-        let etf_json = read_json(etf_detail).await;
-        assert!(etf_json["profile"].is_null());
-        assert!(etf_json["signal"].is_null());
-        assert_eq!(etf_json["position"]["cost_price"], 3.852);
+        assert_eq!(lof_detail.status(), StatusCode::OK);
+        let lof_json = read_json(lof_detail).await;
+        assert!(lof_json["profile"].is_null());
+        assert!(lof_json["signal"].is_null());
+        assert_eq!(lof_json["position"]["cost_price"], 1.125);
+
+        for (code, market) in [("00700", "HK"), ("AAPL", "US")] {
+            let detail = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/strategy/detail?code={code}&market={market}"))
+                        .header("authorization", format!("Bearer {}", token))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(detail.status(), StatusCode::OK);
+            let json = read_json(detail).await;
+            assert!(json["profile"].is_null());
+            assert!(json["signal"].is_null());
+        }
+    }
+
+    #[tokio::test]
+    async fn strategy_preference_endpoint_updates_sync_snapshot_and_normalizes() {
+        let (app, _) = test_app(true);
+
+        let reg_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/auth/register")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"username": "eve", "password": "password123"})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let token = read_json(reg_res).await["access_token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Set win_rate preference
+        let r1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/strategy/preference")
+                    .header("authorization", format!("Bearer {}", token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"preference": "win_rate"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+        let j1 = read_json(r1).await;
+        assert_eq!(j1["version"], 1);
+        assert_eq!(j1["preference"], "win_rate");
+        assert_eq!(j1["overview"]["preference"], "win_rate");
+
+        // Verify persisted in sync snapshot
+        let snap = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/sync/snapshot")
+                    .header("authorization", format!("Bearer {}", token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read_json(snap).await["payload"]["settings"]["strategy_preference"], "win_rate");
+
+        // Set payoff preference
+        let r2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/strategy/preference")
+                    .header("authorization", format!("Bearer {}", token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"preference": "payoff"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), StatusCode::OK);
+        let j2 = read_json(r2).await;
+        assert_eq!(j2["version"], 2);
+        assert_eq!(j2["preference"], "payoff");
+        assert_eq!(j2["overview"]["preference"], "payoff");
+
+        // Invalid value normalizes to balanced
+        let r3 = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/strategy/preference")
+                    .header("authorization", format!("Bearer {}", token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"preference": "bogus"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r3.status(), StatusCode::OK);
+        let j3 = read_json(r3).await;
+        assert_eq!(j3["version"], 3);
+        assert_eq!(j3["preference"], "balanced");
+        assert_eq!(j3["overview"]["preference"], "balanced");
     }
 }

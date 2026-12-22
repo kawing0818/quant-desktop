@@ -4,6 +4,7 @@ import type {
   KLineData,
   MarketOverview,
   MinuteData,
+  StrategyPreference,
   VolumeCompareData,
 } from '@/types';
 import type {
@@ -11,6 +12,7 @@ import type {
   AuthRefreshResponse,
   AuthUser,
   MobilePositionMutateResponse,
+  MobilePreferenceMutateResponse,
   MobileStockStrategyDetail,
   MobileStrategyBundle,
   MobileTickerFeed,
@@ -512,6 +514,14 @@ export class MobileApiClient {
     const qs = new URLSearchParams({ code, market }).toString();
     return this.requestAuth<MobilePositionMutateResponse>(`/api/strategy/position?${qs}`, {
       method: 'DELETE',
+    });
+  }
+
+  setStrategyPreference(preference: StrategyPreference): Promise<MobilePreferenceMutateResponse> {
+    return this.requestAuth<MobilePreferenceMutateResponse>('/api/strategy/preference', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ preference }),
     });
   }
 

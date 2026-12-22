@@ -13,19 +13,13 @@ import { useTickerWindowHeight } from '@/composables/useTickerWindowHeight';
 import { useTickerOverview } from '@/composables/useTickerOverview';
 import { useTickerTurnoverDelta } from '@/composables/useTickerTurnoverDelta';
 import { useTickerNearbyMa } from '@/composables/useTickerNearbyMa';
-import { cnCategory, formatIndexCode, formatPrice, getQuotePrecision } from '@/utils/format';
-import type { StockStrengthRadar, WatchItem } from '@/types';
-import {
-  evaluateLiveStrengthRadar,
-  formatTickerRadarRow,
-  getCurrentRadarTiming,
-  RadarDebounceTracker,
-} from '@/utils/boardStrength';
+import { formatPrice, getQuotePrecision } from '@/utils/format';
+import type { WatchItem } from '@/types';
 import {
   formatSignalAlertBanner,
   formatTickerPositionDisplay,
   formatTickerSignal,
-  isEligibleAShare,
+  isStrategyEligible,
   sortItemsByPosition,
   sortItemsBySignal,
   summarizeGroupSignals,
@@ -58,7 +52,7 @@ import { SPARKLINE_CANVAS_HEIGHT, SPARKLINE_CANVAS_WIDTH } from '@/utils/tickerS
 import MarketOverviewStrip from '@/components/market/MarketOverviewStrip.vue';
 import TickerAlertBanner from './TickerAlertBanner.vue';
 import TickerItemRow from './TickerItemRow.vue';
-import type { TickerMaRowData, TickerRadarRowData } from './TickerSubRows.vue';
+import type { TickerMaRowData } from './TickerSubRows.vue';
 import TickerSparkline from './TickerSparkline.vue';
 
 const quoteStore = useQuoteStore();
@@ -644,7 +638,9 @@ const effectiveSignalMode = computed(() =>
 function getTickerSignal(item: TickerEntry): TickerSignalDisplay | null {
   if (item.kind !== 'stock' || effectiveSignalMode.value === 'off') return null;
   const sig = strategyStore.getSignal(item.code, item.market);
-  return formatTickerSignal(sig, effectiveSignalMode.value);
+  return formatTickerSignal(sig, effectiveSignalMode.value, {
+    showStrengthWhenNeutral: settings.tickerStrengthRadar,
+  });
 }
 
 function getTickerPosition(item: TickerEntry): TickerPositionDisplay | null {
@@ -653,104 +649,6 @@ function getTickerPosition(item: TickerEntry): TickerPositionDisplay | null {
   if (!pos) return null;
   const precision = getQuotePrecision(item.code, item.price ?? pos.cost_price);
   return formatTickerPositionDisplay(pos.cost_price, item.price, precision);
-}
-
-// ── 波段强弱状态雷达（仅开启时每 30s 批量拉取 CN 非指数标的） ──
-const radarEnabled = computed(
-  () =>
-    heightReady.value &&
-    !initFailed.value &&
-    !retryHintVisible.value &&
-    !openError.value &&
-    settings.tickerStrengthRadar,
-);
-const radarSymbols = computed(() =>
-  watchlist.items
-    .filter((w) => w.market.toUpperCase() === 'CN' && cnCategory(w.code) !== 'ZS')
-    .map((w) => ({ code: w.code, market: w.market })),
-);
-const radarMap = ref<Record<string, StockStrengthRadar>>({});
-const liveBenchmarkPctMap = computed<Record<string, number>>(() => {
-  const map: Record<string, number> = {};
-  for (const idx of quoteStore.indices) {
-    if (Number.isFinite(idx.change_pct)) {
-      map[formatIndexCode(idx.code)] = idx.change_pct;
-    }
-  }
-  return map;
-});
-const radarDebouncer = new RadarDebounceTracker();
-
-let radarTimer: ReturnType<typeof setInterval> | null = null;
-let radarEpoch = 0;
-
-function stopRadarPoll() {
-  if (radarTimer !== null) {
-    clearInterval(radarTimer);
-    radarTimer = null;
-  }
-}
-
-async function fetchStrengthRadars() {
-  if (!radarEnabled.value || radarSymbols.value.length === 0) return;
-  const epoch = ++radarEpoch;
-  try {
-    const res = await invoke<Record<string, StockStrengthRadar>>('get_strength_radars', {
-      symbols: radarSymbols.value,
-    });
-    if (epoch !== radarEpoch) return;
-    radarMap.value = res ?? {};
-  } catch (e) {
-    if (epoch !== radarEpoch) return;
-    console.warn('[TickerBar] get_strength_radars failed:', e);
-  }
-}
-
-watch(
-  () => [
-    radarEnabled.value,
-    radarSymbols.value.map((s) => `${s.market}:${s.code}`).join(','),
-    settings.chartCompareMarketMode,
-  ] as const,
-  ([enabled], prev) => {
-    stopRadarPoll();
-    if (!enabled || (prev && prev[2] !== settings.chartCompareMarketMode)) {
-      radarDebouncer.clear();
-    }
-    if (!enabled || radarSymbols.value.length === 0) {
-      radarEpoch += 1;
-      radarMap.value = {};
-      return;
-    }
-    void fetchStrengthRadars();
-    radarTimer = setInterval(() => {
-      void fetchStrengthRadars();
-    }, 30_000);
-  },
-  { immediate: true },
-);
-
-function radarRowOf(item: TickerEntry): TickerRadarRowData | null {
-  if (!radarEnabled.value || item.kind !== 'stock') return null;
-  if (item.market.toUpperCase() !== 'CN' || cnCategory(item.code) === 'ZS') return null;
-  const key = `${item.market.toUpperCase()}:${item.code}`;
-  const base =
-    radarMap.value[key] ??
-    radarMap.value[`${item.market}:${item.code}`] ??
-    radarMap.value[item.code];
-  const q = quoteStore.getQuote(item.code, item.market);
-  const candidate = evaluateLiveStrengthRadar(
-    base,
-    item.changePct,
-    settings.chartCompareMarketMode,
-    liveBenchmarkPctMap.value,
-    {
-      liveQuote: q ? { price: q.price, high: q.high, low: q.low, volume: q.volume } : null,
-      previousKind: radarDebouncer.confirmedKind(key),
-      timing: getCurrentRadarTiming(),
-    },
-  );
-  return formatTickerRadarRow(radarDebouncer.stabilize(key, candidate));
 }
 
 interface TickerRowViewModel {
@@ -762,7 +660,6 @@ interface TickerRowViewModel {
   deltaTone: 'up' | 'down' | 'flat' | '';
   ma: TickerMaRowData | null;
   signal: TickerSignalDisplay | null;
-  radar: TickerRadarRowData | null;
   position: TickerPositionDisplay | null;
   isNew: boolean;
   groupsTitle?: string;
@@ -772,7 +669,6 @@ function buildRowViewModel(item: TickerEntry, isStockRow: boolean): TickerRowVie
   const delta = showTurnoverDelta.value ? getDelta(item) : null;
   const maInfo = isStockRow ? getNearbyMa(item) : null;
   const signal = isStockRow ? getTickerSignal(item) : null;
-  const radar = isStockRow ? radarRowOf(item) : null;
   const position = isStockRow ? getTickerPosition(item) : null;
   const pct = item.changePct;
   return {
@@ -793,7 +689,6 @@ function buildRowViewModel(item: TickerEntry, isStockRow: boolean): TickerRowVie
         }
       : null,
     signal,
-    radar,
     position,
     isNew: isStockRow && isRecentAlertItem(item),
     groupsTitle: isStockRow ? stockGroupsTitle(item) : undefined,
@@ -842,7 +737,7 @@ function onRowContextMenu(item: TickerEntry, event?: MouseEvent) {
       groupId,
       hasPosition,
       supportsPosition: supportsPosition(item.code, item.market),
-      isEligibleAShare: isEligibleAShare(item.code, item.market),
+      isEligibleAShare: isStrategyEligible(item.code, item.market),
       canMoveTop: groupId !== null && memberIdx > 0 && sortMode.value === 'default',
       canRemoveFromGroup: groupId !== null && memberIdx >= 0,
       isOnlyGroup: belongGroups.length <= 1,
@@ -977,8 +872,6 @@ onMounted(() => {
 
 onUnmounted(() => {
   disposed = true;
-  radarEpoch += 1;
-  stopRadarPoll();
   clearHoverTimer();
   clearAlertAutoHide();
   stopMouseTracking?.();
@@ -1383,7 +1276,6 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
               :transparent="settings.tickerTransparent"
               :ma="row.ma"
               :signal="row.signal"
-              :radar="row.radar"
               :position="row.position"
               :is-new="row.isNew"
               :position-title="row.position ? `持仓成本 ${row.position.costText} · 点击编辑成本，右键更多操作` : undefined"

@@ -2,7 +2,7 @@
 // 桌面 220px 行情条与设置页预览共用的单行标的组件（指数 / 个股统一模板）：
 // 纯 props/emits，零 Pinia / naive-ui / Tauri 依赖，分时图通过 #chart 插槽注入。
 import type { TickerPositionDisplay, TickerSignalDisplay } from '@/utils/strategyFormat';
-import TickerSubRows, { type TickerMaRowData, type TickerRadarRowData } from './TickerSubRows.vue';
+import TickerSubRows, { type TickerMaRowData } from './TickerSubRows.vue';
 
 withDefaults(
   defineProps<{
@@ -21,7 +21,6 @@ withDefaults(
     tickerKey?: string;
     ma?: TickerMaRowData | null;
     signal?: TickerSignalDisplay | null;
-    radar?: TickerRadarRowData | null;
     position?: TickerPositionDisplay | null;
     isNew?: boolean;
     positionTitle?: string;
@@ -39,7 +38,6 @@ withDefaults(
     tickerKey: undefined,
     ma: null,
     signal: null,
-    radar: null,
     position: null,
     isNew: false,
     positionTitle: undefined,
@@ -60,7 +58,7 @@ const emit = defineEmits<{
     class="ticker-item"
     :class="{
       'with-chart': showChart,
-      'with-ma': Boolean(ma || signal || position || radar),
+      'with-ma': Boolean(ma || signal || position),
       'is-transparent': transparent,
     }"
     @mouseenter="emit('mouseenter', $event)"
@@ -104,7 +102,6 @@ const emit = defineEmits<{
     <TickerSubRows
       :ma="ma"
       :signal="signal"
-      :radar="radar"
       :position="position"
       :is-new="isNew"
       :position-title="positionTitle"

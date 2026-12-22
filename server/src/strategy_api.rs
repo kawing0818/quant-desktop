@@ -1,20 +1,24 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
-use quant_core::datasource::board_strength::RadarHistoryInputs;
-use quant_core::datasource::market_clock::{beijing_now_iso, beijing_today_dash, MarketSession};
-use quant_core::domain::{sym_key, KLineData, MinuteData, Quote, SyncPayload};
+use quant_core::datasource::board_strength::LiveStrengthQuote;
+use quant_core::datasource::market_clock::{
+    beijing_now_iso, beijing_today_dash, current_radar_timing, MarketSession,
+};
+use quant_core::domain::{sym_key, KLineData, MinuteData, Quote, RadarPhase, SyncPayload};
 use quant_core::strategy::{
-    compute_intraday_vwap, evaluate_symbol_signal_from_base, is_eligible_a_share,
+    benchmark_index_for, compute_intraday_vwap, evaluate_stock_profile_with_context,
+    evaluate_symbol_signal_from_base, is_cn_etf, is_eligible_a_share, is_strategy_eligible,
     supports_position, BenchmarkRegimeStore, IntradayContext, LiveSignal, MarketRegime,
-    PreparedLiveHistory, SignalDebouncer, StockPosition, StockStrategyProfile,
-    StrategyOverviewResponse, BENCHMARK_INDICES, MIN_BARS_FOR_BACKTEST, STRATEGY_ENGINE_VERSION,
+    PreparedLiveHistory, SignalDebouncer, StockEvalContext, StockPosition, StockStrategyProfile,
+    StrategyOverviewResponse, StrategyPreference, StrengthTag, BENCHMARK_INDICES,
+    MIN_BARS_FOR_BACKTEST, STRATEGY_ENGINE_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -24,8 +28,47 @@ use crate::db::ServerDb;
 use crate::market_api::{default_market, fetch_quotes_cached, SymbolQuery};
 use crate::state::AppState;
 
-const DAILY_BARS_FETCH_COUNT: u32 = 360;
+const DAILY_BARS_FETCH_COUNT: u32 = 750;
 const MAX_CONCURRENT_FETCHES: usize = 4;
+const LIVE_STRENGTH_TTL_TRADING: Duration = Duration::from_secs(30);
+const LIVE_STRENGTH_TTL_CLOSED: Duration = Duration::from_secs(120);
+const SETTING_STRATEGY_PREFERENCE: &str = "strategy_preference";
+const SETTING_CHART_COMPARE_MARKET_MODE: &str = "chart_compare_market_mode";
+
+pub(crate) fn normalize_strategy_preference(raw: &str) -> &'static str {
+    match raw.trim() {
+        "win_rate" => "win_rate",
+        "payoff" => "payoff",
+        _ => "balanced",
+    }
+}
+
+pub(crate) fn parse_strategy_preference(raw: &str) -> StrategyPreference {
+    match raw.trim() {
+        "win_rate" => StrategyPreference::WinRate,
+        "payoff" => StrategyPreference::Payoff,
+        _ => StrategyPreference::Balanced,
+    }
+}
+
+fn user_pref_from_payload(payload: &SyncPayload) -> StrategyPreference {
+    payload
+        .settings
+        .get(SETTING_STRATEGY_PREFERENCE)
+        .map(|s| parse_strategy_preference(s))
+        .unwrap_or_default()
+}
+
+fn user_market_mode_from_payload(payload: &SyncPayload) -> &'static str {
+    match payload
+        .settings
+        .get(SETTING_CHART_COMPARE_MARKET_MODE)
+        .map(String::as_str)
+    {
+        Some("weighted") => "weighted",
+        _ => "leading",
+    }
+}
 
 /// Check whether a cached strategy profile is still fresh for `today` (`YYYY-MM-DD`):
 /// updated today, built from at least `MIN_BARS_FOR_BACKTEST` bars, and matching the
@@ -43,30 +86,51 @@ fn normalize_symbol(code: &str, market: &str) -> (String, String) {
     (code, market)
 }
 
+struct UserSignalTracker {
+    debouncer: SignalDebouncer,
+    strength_tags: HashMap<String, StrengthTag>,
+}
+
+impl UserSignalTracker {
+    fn new() -> Self {
+        Self {
+            debouncer: SignalDebouncer::new(3, 45),
+            strength_tags: HashMap::new(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct SharedEngineInner {
     /// `"CN:sh600519"` -> `(bars, updated_day_bj)`
     daily_bars: HashMap<String, (Arc<Vec<KLineData>>, String)>,
+    /// `"CN:sh600519"` -> `(bk_code, industry_name)` (GP-A only)
+    industry_map: HashMap<String, (String, String)>,
+    /// `"BK0475"` -> `(bars, updated_day_bj)` (persisted under `market = "IND"`)
+    industry_bars: HashMap<String, (Arc<Vec<KLineData>>, String)>,
     /// `"CN:sh600519"` -> precomputed O(1) live indicator tail state
     live_histories: HashMap<String, Arc<PreparedLiveHistory>>,
-    /// `"CN:sh600519"` -> `(profile, updated_day_bj)`
+    /// `"CN:sh600519"` -> `(profile (Balanced), updated_day_bj)`
     profiles: HashMap<String, (Arc<StockStrategyProfile>, String)>,
     /// Shared benchmark index regimes (daily map + latest state)
     benchmarks: BenchmarkRegimeStore,
     /// `"sh000001"` -> `updated_day_bj`
     benchmark_updated_day: HashMap<String, String>,
+    /// `"CN:sh600519"` -> `(quote, market_mode, fetched_at)`
+    live_strength_quotes: HashMap<String, (LiveStrengthQuote, String, Instant)>,
 }
 
-/// Server-side shared A-share strategy backtest & real-time signal service.
+/// Server-side shared A-share & ETF strategy backtest & real-time signal service.
 ///
-/// Daily K-lines, precomputed `PreparedLiveHistory` states, and 1-year `StockStrategyProfile`s
-/// are symbol-scoped and shared behind a `RwLock` so concurrent readers evaluate in parallel.
-/// Positions and anti-flicker debouncers remain user-scoped with per-user locks.
+/// Daily K-lines, industry daily K-lines, precomputed `PreparedLiveHistory` states, and
+/// 2.5-year `StockStrategyProfile`s (stored under `Balanced`) are symbol-scoped and shared
+/// behind a `RwLock` so concurrent readers evaluate in parallel. Per-user strategy preference,
+/// positions, strength hysteresis tags, and anti-flicker debouncers remain user-scoped.
 pub struct ServerStrategyEngine {
     db: Arc<ServerDb>,
     shared: RwLock<SharedEngineInner>,
     in_flight: Mutex<HashSet<String>>,
-    debouncers: RwLock<HashMap<i64, Arc<Mutex<SignalDebouncer>>>>,
+    trackers: RwLock<HashMap<i64, Arc<Mutex<UserSignalTracker>>>>,
     fetch_sem: Arc<Semaphore>,
 }
 
@@ -76,27 +140,27 @@ impl ServerStrategyEngine {
             db,
             shared: RwLock::new(SharedEngineInner::default()),
             in_flight: Mutex::new(HashSet::new()),
-            debouncers: RwLock::new(HashMap::new()),
+            trackers: RwLock::new(HashMap::new()),
             fetch_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_FETCHES)),
         };
         engine.restore_from_db();
         engine
     }
 
-    fn debouncer_for_user(&self, user_id: i64) -> Arc<Mutex<SignalDebouncer>> {
-        if let Some(d) = self
-            .debouncers
+    fn tracker_for_user(&self, user_id: i64) -> Arc<Mutex<UserSignalTracker>> {
+        if let Some(t) = self
+            .trackers
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(&user_id)
         {
-            return Arc::clone(d);
+            return Arc::clone(t);
         }
-        let mut guard = self.debouncers.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.trackers.write().unwrap_or_else(|e| e.into_inner());
         Arc::clone(
             guard
                 .entry(user_id)
-                .or_insert_with(|| Arc::new(Mutex::new(SignalDebouncer::new(3, 45)))),
+                .or_insert_with(|| Arc::new(Mutex::new(UserSignalTracker::new()))),
         )
     }
 
@@ -106,21 +170,55 @@ impl ServerStrategyEngine {
         let profiles = self.db.get_all_strategy_profiles().unwrap_or_default();
 
         let mut st = self.shared.write().unwrap_or_else(|e| e.into_inner());
+        let mut deferred_eligible: Vec<(String, String, Arc<Vec<KLineData>>)> = Vec::new();
+
+        // Pass 1: benchmarks & industry boards (`market = "IND"`)
         for (code, market, bars, updated_day) in klines {
             let key = sym_key(&market, &code);
-            if BENCHMARK_INDICES.iter().any(|(c, _)| *c == code.as_str()) {
-                st.benchmarks.update(&code, &bars);
+            let bars_arc = Arc::new(bars);
+            if market == "IND" {
+                st.industry_bars.insert(code, (bars_arc, updated_day));
+            } else if BENCHMARK_INDICES.iter().any(|(c, _)| *c == code.as_str()) {
+                st.benchmarks.update(&code, &bars_arc);
                 st.benchmark_updated_day
-                    .insert(code.clone(), updated_day.clone());
-            } else if is_eligible_a_share(&code, &market) && !bars.is_empty() {
-                let lh = Arc::new(PreparedLiveHistory::from_historical(&bars, &today));
-                st.live_histories.insert(key.clone(), lh);
+                    .insert(code, updated_day.clone());
+                st.daily_bars.insert(key, (bars_arc, updated_day));
+            } else {
+                if is_strategy_eligible(&code, &market) && !bars_arc.is_empty() {
+                    deferred_eligible.push((code, market, Arc::clone(&bars_arc)));
+                }
+                st.daily_bars.insert(key, (bars_arc, updated_day));
             }
-            st.daily_bars.insert(key, (Arc::new(bars), updated_day));
         }
+
+        // Pass 2: build PreparedLiveHistory with benchmark context already populated
+        for (code, market, bars_arc) in deferred_eligible {
+            let key = sym_key(&market, &code);
+            let is_etf = is_cn_etf(&code, &market);
+            let bench_key = sym_key("CN", benchmark_index_for(&code));
+            let bench_bars = st
+                .daily_bars
+                .get(&bench_key)
+                .map(|(b, _)| b.as_slice());
+            let ind_bars = if is_etf {
+                None
+            } else {
+                st.industry_map
+                    .get(&key)
+                    .and_then(|(bk, _)| st.industry_bars.get(bk))
+                    .map(|(b, _)| b.as_slice())
+            };
+            let lh = Arc::new(PreparedLiveHistory::from_historical_with_context(
+                &bars_arc, bench_bars, ind_bars, is_etf, &today,
+            ));
+            st.live_histories.insert(key, lh);
+        }
+
         for (profile, updated_day) in profiles {
-            let key = sym_key(&profile.market, &profile.code);
-            st.profiles.insert(key, (Arc::new(profile), updated_day));
+            if is_strategy_eligible(&profile.code, &profile.market) {
+                let key = sym_key(&profile.market, &profile.code);
+                st.profiles.insert(key, (Arc::new(profile), updated_day));
+            }
         }
     }
 
@@ -135,7 +233,7 @@ impl ServerStrategyEngine {
             let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
             let mut missing = Vec::new();
             for (code, market, name) in entries {
-                if !is_eligible_a_share(&code, &market) {
+                if !is_strategy_eligible(&code, &market) {
                     continue;
                 }
                 let key = sym_key(&market, &code);
@@ -176,6 +274,7 @@ impl ServerStrategyEngine {
         let st_clone = state.clone();
         tokio::spawn(async move {
             engine.ensure_benchmarks(&st_clone, false).await;
+            engine.ensure_industries_for(&st_clone, &to_run, false).await;
             let mut handles = Vec::with_capacity(to_run.len());
             for (code, market, name) in to_run {
                 let eng = Arc::clone(&engine);
@@ -207,7 +306,7 @@ impl ServerStrategyEngine {
         {
             let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
             for (code, market, name) in entries {
-                if !is_eligible_a_share(code, market) {
+                if !is_strategy_eligible(code, market) {
                     continue;
                 }
                 let key = sym_key(market, code);
@@ -233,6 +332,8 @@ impl ServerStrategyEngine {
         if pending.is_empty() {
             return;
         }
+
+        self.ensure_industries_for(state, &pending, force).await;
 
         let mut handles = Vec::with_capacity(pending.len());
         for (code, market, name) in pending {
@@ -285,6 +386,151 @@ impl ServerStrategyEngine {
         }
     }
 
+    async fn ensure_industries_for(
+        &self,
+        state: &AppState,
+        entries: &[(String, String, String)],
+        force: bool,
+    ) {
+        let gp_a_pairs: Vec<(String, String)> = entries
+            .iter()
+            .filter(|(code, market, _)| is_eligible_a_share(code, market))
+            .map(|(code, market, _)| (code.clone(), market.clone()))
+            .collect();
+        if gp_a_pairs.is_empty() {
+            return;
+        }
+
+        let known = {
+            let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
+            st.industry_map.clone()
+        };
+        let (resolved, _) = state
+            .board_client
+            .resolve_primary_industries(&gp_a_pairs, &known)
+            .await;
+
+        let today = beijing_today_dash();
+        let mut unique_bks: HashSet<String> = HashSet::new();
+        {
+            let mut st = self.shared.write().unwrap_or_else(|e| e.into_inner());
+            for (k, pair) in resolved {
+                unique_bks.insert(pair.0.clone());
+                st.industry_map.insert(k, pair);
+            }
+        }
+
+        let missing_bks: Vec<String> = {
+            let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
+            unique_bks
+                .into_iter()
+                .filter(|bk| {
+                    force
+                        || st
+                            .industry_bars
+                            .get(bk)
+                            .map(|(b, day)| day != &today || b.len() < MIN_BARS_FOR_BACKTEST)
+                            .unwrap_or(true)
+                })
+                .collect()
+        };
+
+        if !missing_bks.is_empty() {
+            let fetched = state
+                .board_client
+                .fetch_industry_daily_history(&missing_bks, DAILY_BARS_FETCH_COUNT as usize)
+                .await;
+            let mut updates: Vec<(String, Arc<Vec<KLineData>>)> = Vec::with_capacity(fetched.len());
+            for (bk, bars) in fetched {
+                if !bars.is_empty() {
+                    let _ = self.db.upsert_strategy_daily_kline(&bk, "IND", &bars, &today);
+                    updates.push((bk, Arc::new(bars)));
+                }
+            }
+            if !updates.is_empty() {
+                let mut st = self.shared.write().unwrap_or_else(|e| e.into_inner());
+                for (bk, bars_arc) in updates {
+                    st.industry_bars.insert(bk, (bars_arc, today.clone()));
+                }
+            }
+        }
+    }
+
+    /// Cached lightweight live benchmark & primary industry quote fetcher (30s trading / 120s closed).
+    pub async fn get_fresh_live_strength_quotes(
+        &self,
+        state: &AppState,
+        items: &[(String, String)],
+        market_mode: &str,
+    ) -> HashMap<String, LiveStrengthQuote> {
+        let ttl = if MarketSession::current().is_trading() {
+            LIVE_STRENGTH_TTL_TRADING
+        } else {
+            LIVE_STRENGTH_TTL_CLOSED
+        };
+        let normalized_mode = if market_mode == "weighted" {
+            "weighted"
+        } else {
+            "leading"
+        };
+
+        let mut out: HashMap<String, LiveStrengthQuote> = HashMap::with_capacity(items.len());
+        let mut stale: Vec<(String, String)> = Vec::new();
+        let known_industries: HashMap<String, (String, String)>;
+        {
+            let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
+            known_industries = st.industry_map.clone();
+            let now = Instant::now();
+            for (code, market) in items {
+                if !is_strategy_eligible(code, market) {
+                    continue;
+                }
+                let key = sym_key(market, code);
+                if let Some((q, cached_mode, ts)) = st.live_strength_quotes.get(&key) {
+                    if cached_mode == normalized_mode && now.duration_since(*ts) < ttl {
+                        out.insert(key, q.clone());
+                        continue;
+                    }
+                }
+                stale.push((code.clone(), market.clone()));
+            }
+        }
+
+        if stale.is_empty() {
+            return out;
+        }
+
+        let (fetched, newly_discovered) = state
+            .board_client
+            .fetch_live_strength_quotes(
+                &stale,
+                &known_industries,
+                &state.leading_client,
+                normalized_mode,
+            )
+            .await;
+
+        if !fetched.is_empty() || !newly_discovered.is_empty() {
+            let now = Instant::now();
+            let mut st = self.shared.write().unwrap_or_else(|e| e.into_inner());
+            for (code, market, bk, name) in newly_discovered {
+                st.industry_map.insert(sym_key(&market, &code), (bk, name));
+            }
+            for (k, q) in fetched {
+                if let (Some(bk), Some(nm)) = (&q.industry_code, &q.industry_name) {
+                    st.industry_map
+                        .entry(k.clone())
+                        .or_insert_with(|| (bk.clone(), nm.clone()));
+                }
+                out.insert(k.clone(), q.clone());
+                st.live_strength_quotes
+                    .insert(k, (q, normalized_mode.to_string(), now));
+            }
+        }
+
+        out
+    }
+
     pub async fn analyze_single(
         &self,
         state: &AppState,
@@ -293,7 +539,7 @@ impl ServerStrategyEngine {
         name: &str,
         force: bool,
     ) -> Option<StockStrategyProfile> {
-        if !is_eligible_a_share(code, market) {
+        if !is_strategy_eligible(code, market) {
             return None;
         }
 
@@ -309,18 +555,21 @@ impl ServerStrategyEngine {
             }
         }
 
+        if is_eligible_a_share(code, market) {
+            let single = [(code.to_string(), market.to_string(), name.to_string())];
+            self.ensure_industries_for(state, &single, false).await;
+        }
+
         let _permit = self.fetch_sem.acquire().await;
         let fetched = fetch_daily_kline_with_fallback(state, code, market).await;
         let bars: Arc<Vec<KLineData>> = if fetched.len() >= 30 {
             let _ = self
                 .db
                 .upsert_strategy_daily_kline(code, market, &fetched, &today);
-            let lh = Arc::new(PreparedLiveHistory::from_historical(&fetched, &today));
             let bars_arc = Arc::new(fetched);
             let mut st = self.shared.write().unwrap_or_else(|e| e.into_inner());
             st.daily_bars
                 .insert(key.clone(), (Arc::clone(&bars_arc), today.clone()));
-            st.live_histories.insert(key.clone(), lh);
             bars_arc
         } else {
             let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
@@ -334,22 +583,52 @@ impl ServerStrategyEngine {
             return None;
         }
 
-        let bench_map = {
+        let is_etf = is_cn_etf(code, market);
+        let bench_key = sym_key("CN", benchmark_index_for(code));
+        let (bench_map, bench_bars, industry_name, industry_bars) = {
             let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-            st.benchmarks.regimes_for(code).cloned().unwrap_or_default()
+            let regimes = st.benchmarks.regimes_for(code).cloned().unwrap_or_default();
+            let b_bars = st.daily_bars.get(&bench_key).map(|(b, _)| Arc::clone(b));
+            let (i_name, i_bars) = if is_etf {
+                (None, None)
+            } else {
+                match st.industry_map.get(&key) {
+                    Some((bk, nm)) => (
+                        Some(nm.clone()),
+                        st.industry_bars.get(bk).map(|(b, _)| Arc::clone(b)),
+                    ),
+                    None => (None, None),
+                }
+            };
+            (regimes, b_bars, i_name, i_bars)
         };
 
-        let profile = quant_core::strategy::evaluate_stock_profile(
+        let ctx = StockEvalContext {
+            bench_bars: bench_bars.as_deref().map(Vec::as_slice),
+            bench_regimes: &bench_map,
+            industry_bars: industry_bars.as_deref().map(Vec::as_slice),
+            industry_name,
+            preference: StrategyPreference::Balanced,
+        };
+        let profile = evaluate_stock_profile_with_context(
             code,
             market,
             name,
             &bars,
-            &bench_map,
+            &ctx,
             beijing_now_iso(),
         );
+        let lh = Arc::new(PreparedLiveHistory::from_historical_with_context(
+            &bars,
+            bench_bars.as_deref().map(Vec::as_slice),
+            industry_bars.as_deref().map(Vec::as_slice),
+            is_etf,
+            &today,
+        ));
         let _ = self.db.upsert_strategy_profile(&profile, &today);
         let profile_arc = Arc::new(profile.clone());
         let mut st = self.shared.write().unwrap_or_else(|e| e.into_inner());
+        st.live_histories.insert(key.clone(), lh);
         st.profiles.insert(key, (profile_arc, today));
         Some(profile)
     }
@@ -364,31 +643,6 @@ impl ServerStrategyEngine {
     pub fn get_benchmark_regimes(&self) -> HashMap<String, MarketRegime> {
         let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
         st.benchmarks.all_latest()
-    }
-
-    /// Read-only snapshot of cached daily bars for the requested symbols + `BENCHMARK_INDICES`.
-    pub fn radar_daily_bars_snapshot(&self, symbols: &[(String, String)]) -> RadarHistoryInputs {
-        let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-        let mut stocks: HashMap<String, Vec<KLineData>> = HashMap::with_capacity(symbols.len());
-        for (code, market) in symbols {
-            let key = sym_key(market, code);
-            if let Some((bars, _)) = st.daily_bars.get(&key) {
-                if !bars.is_empty() {
-                    stocks.insert(key, (**bars).clone());
-                }
-            }
-        }
-        let mut benchmarks: HashMap<String, Vec<KLineData>> =
-            HashMap::with_capacity(BENCHMARK_INDICES.len());
-        for &(idx_code, _) in BENCHMARK_INDICES {
-            let key = sym_key("CN", idx_code);
-            if let Some((bars, _)) = st.daily_bars.get(&key) {
-                if !bars.is_empty() {
-                    benchmarks.insert(idx_code.to_string(), (**bars).clone());
-                }
-            }
-        }
-        RadarHistoryInputs { stocks, benchmarks }
     }
 
     /// Resolve precomputed nearby-MA prior sums for a batch of ticker items under one read lock.
@@ -423,7 +677,7 @@ impl ServerStrategyEngine {
         out
     }
 
-    /// Evaluate real-time signals for a user's eligible A-shares strictly in memory.
+    /// Evaluate real-time signals for a user's eligible A-shares & ETFs strictly in memory.
     ///
     /// Symbols with a manual position are evaluated even if the strategy profile is not yet warm,
     /// ensuring stop-loss / take-profit alerts are never dropped during initial warm-up.
@@ -438,17 +692,21 @@ impl ServerStrategyEngine {
         market_down: u32,
         volume_ratios: &HashMap<String, f64>,
         vwap_map: &HashMap<String, f64>,
+        user_pref: StrategyPreference,
+        live_strength_quotes: &HashMap<String, LiveStrengthQuote>,
+        phase_timing: (RadarPhase, bool, f64),
         immediate: bool,
     ) -> HashMap<String, LiveSignal> {
         let today = beijing_today_dash();
         let now_ts = Utc::now().timestamp();
+        let (phase, allow_sector_lag, vol_progress) = phase_timing;
 
         // Refresh only missing/stale PreparedLiveHistory entries (e.g. midnight rollover)
-        let stale_bars: Vec<(String, Arc<Vec<KLineData>>)> = {
+        let stale_keys: Vec<(String, String, String, Arc<Vec<KLineData>>)> = {
             let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
             let mut missing = Vec::new();
             for (code, market, _) in entries {
-                if !is_eligible_a_share(code, market) {
+                if !is_strategy_eligible(code, market) {
                     continue;
                 }
                 let key = sym_key(market, code);
@@ -465,47 +723,99 @@ impl ServerStrategyEngine {
                     .unwrap_or(true);
                 if needs_build {
                     if let Some((bars, _)) = st.daily_bars.get(&key) {
-                        missing.push((key, Arc::clone(bars)));
+                        missing.push((key, code.clone(), market.clone(), Arc::clone(bars)));
                     }
                 }
             }
             missing
         };
-        if !stale_bars.is_empty() {
-            let rebuilt: Vec<(String, Arc<PreparedLiveHistory>)> = stale_bars
-                .into_iter()
-                .map(|(k, bars)| (k, Arc::new(PreparedLiveHistory::from_historical(&bars, &today))))
-                .collect();
+        if !stale_keys.is_empty() {
+            let rebuilt: Vec<(String, Arc<PreparedLiveHistory>)> = {
+                let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
+                stale_keys
+                    .into_iter()
+                    .map(|(k, code, market, bars)| {
+                        let is_etf = is_cn_etf(&code, &market);
+                        let bench_key = sym_key("CN", benchmark_index_for(&code));
+                        let bench_bars = st
+                            .daily_bars
+                            .get(&bench_key)
+                            .map(|(b, _)| b.as_slice());
+                        let ind_bars = if is_etf {
+                            None
+                        } else {
+                            st.industry_map
+                                .get(&k)
+                                .and_then(|(bk, _)| st.industry_bars.get(bk))
+                                .map(|(b, _)| b.as_slice())
+                        };
+                        (
+                            k,
+                            Arc::new(PreparedLiveHistory::from_historical_with_context(
+                                &bars, bench_bars, ind_bars, is_etf, &today,
+                            )),
+                        )
+                    })
+                    .collect()
+            };
             let mut st = self.shared.write().unwrap_or_else(|e| e.into_inner());
             for (k, lh) in rebuilt {
                 st.live_histories.insert(k, lh);
             }
         }
 
-        // Lock ordering: fetch debouncer Arc first (releases debouncers map lock), then
-        // hold shared.read() + per-user debouncer lock for zero-clone parallel evaluation.
-        let debouncer_arc = self.debouncer_for_user(user_id);
+        // Lock ordering: fetch tracker Arc first (releases trackers map lock), then
+        // hold shared.read() + per-user tracker lock for parallel evaluation.
+        let tracker_arc = self.tracker_for_user(user_id);
         let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-        let mut debouncer = debouncer_arc.lock().unwrap_or_else(|e| e.into_inner());
+        let mut tracker = tracker_arc.lock().unwrap_or_else(|e| e.into_inner());
 
         let mut out = HashMap::with_capacity(entries.len());
         for (code, market, name) in entries {
-            if !is_eligible_a_share(code, market) {
+            if !is_strategy_eligible(code, market) {
                 continue;
             }
             let key = sym_key(market, code);
             let Some(quote) = quote_map.get(&key) else {
                 continue;
             };
-            let profile = st.profiles.get(&key).map(|(p, _)| p.as_ref());
+            let cached_profile = st.profiles.get(&key).map(|(p, _)| p.as_ref());
             let has_pos = positions_map.contains_key(&key);
-            if profile.is_none() && !has_pos {
+            if cached_profile.is_none() && !has_pos {
                 continue;
             }
             let Some(lh) = st.live_histories.get(&key) else {
                 continue;
             };
+
+            let adjusted_profile: Option<StockStrategyProfile> =
+                if user_pref != StrategyPreference::Balanced {
+                    cached_profile.map(|p| {
+                        let mut c = p.clone();
+                        c.apply_preference(user_pref);
+                        c
+                    })
+                } else {
+                    None
+                };
+            let profile_ref = adjusted_profile.as_ref().or(cached_profile);
+
+            let is_etf = is_cn_etf(code, market);
             let bench_regime = st.benchmarks.latest_for(code);
+            let lsq = live_strength_quotes.get(&key);
+            let (industry_name, industry_live_pct, industry_d5, industry_d20) = if is_etf {
+                (None, None, None, None)
+            } else {
+                (
+                    lsq.and_then(|q| q.industry_name.clone())
+                        .or_else(|| st.industry_map.get(&key).map(|(_, n)| n.clone())),
+                    lsq.and_then(|q| q.industry_d1),
+                    lsq.and_then(|q| q.industry_d5),
+                    lsq.and_then(|q| q.industry_d20),
+                )
+            };
+            let previous_strength_tag = tracker.strength_tags.get(&key).copied();
+
             let display_name = if quote.name.is_empty() {
                 name.as_str()
             } else {
@@ -519,21 +829,35 @@ impl ServerStrategyEngine {
                 market_down,
                 volume_ratio: volume_ratios.get(&key).copied(),
                 vwap: vwap_map.get(&key).copied(),
+                phase,
+                allow_sector_lag,
+                vol_progress,
+                benchmark_live_pct: lsq.and_then(|q| q.benchmark_d1),
+                industry_name,
+                industry_live_pct,
+                industry_d5,
+                industry_d20,
+                previous_strength_tag,
             };
             let stable = evaluate_symbol_signal_from_base(
-                &mut debouncer,
+                &mut tracker.debouncer,
                 &key,
                 code,
                 market,
                 display_name,
                 lh,
                 quote,
-                profile,
+                profile_ref,
                 pos,
                 &ctx,
                 now_ts,
                 immediate,
             );
+            if let Some(tag) = stable.strength_context.as_ref().and_then(|c| c.tag) {
+                tracker.strength_tags.insert(key.clone(), tag);
+            } else {
+                tracker.strength_tags.remove(&key);
+            }
             out.insert(key, stable);
         }
         out
@@ -637,6 +961,19 @@ pub struct UpsertPositionReq {
     pub take_profit_pct: Option<f64>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct SetPreferenceReq {
+    pub preference: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SetPreferenceResp {
+    pub version: i64,
+    pub preference: String,
+    #[serde(flatten)]
+    pub bundle: MobileStrategyBundle,
+}
+
 #[derive(Debug, Serialize)]
 pub struct PositionMutateResp {
     pub version: i64,
@@ -681,6 +1018,8 @@ async fn build_user_strategy_bundle(
     single_target: Option<(String, String)>,
 ) -> MobileStrategyBundle {
     let payload = load_user_sync_payload(state, user_id);
+    let user_pref = user_pref_from_payload(&payload);
+    let market_mode = user_market_mode_from_payload(&payload);
     let watch_items = &payload.watchlist.items;
     let positions = payload.positions.unwrap_or_default();
     let positions_map: HashMap<String, StockPosition> = positions
@@ -691,7 +1030,7 @@ async fn build_user_strategy_bundle(
     let mut eligible_entries: Vec<(String, String, String)> = Vec::new();
     let mut skipped_non_a_count = 0usize;
     for it in watch_items {
-        if is_eligible_a_share(&it.code, &it.market) {
+        if is_strategy_eligible(&it.code, &it.market) {
             eligible_entries.push((it.code.clone(), it.market.clone(), it.name.clone()));
         } else {
             skipped_non_a_count += 1;
@@ -709,7 +1048,7 @@ async fn build_user_strategy_bundle(
             .strategy_engine
             .analyze_single(state, c, m, &name, true)
             .await;
-    } else {
+    } else if !eligible_entries.is_empty() {
         state
             .strategy_engine
             .ensure_analyzed(state, &eligible_entries, force)
@@ -730,18 +1069,25 @@ async fn build_user_strategy_bundle(
             } else if p.name.is_empty() {
                 p.name = name.clone();
             }
+            p.apply_preference(user_pref);
             profiles.push(p);
         }
     }
 
     let today = beijing_today_dash();
-    let vwap_map = collect_cached_vwaps(
-        state,
-        eligible_entries
-            .iter()
-            .map(|(code, market, _)| (code.clone(), market.clone())),
-        &today,
-    );
+    let eligible_pairs: Vec<(String, String)> = eligible_entries
+        .iter()
+        .map(|(code, market, _)| (code.clone(), market.clone()))
+        .collect();
+    let vwap_map = collect_cached_vwaps(state, eligible_pairs.iter().cloned(), &today);
+    let live_strength_quotes = if !eligible_pairs.is_empty() {
+        state
+            .strategy_engine
+            .get_fresh_live_strength_quotes(state, &eligible_pairs, market_mode)
+            .await
+    } else {
+        HashMap::new()
+    };
 
     let signal_map = state.strategy_engine.evaluate_live_signals_for_user(
         user_id,
@@ -752,10 +1098,13 @@ async fn build_user_strategy_bundle(
         down,
         &HashMap::new(),
         &vwap_map,
+        user_pref,
+        &live_strength_quotes,
+        current_radar_timing(),
         true,
     );
 
-    let overview = StrategyOverviewResponse::build(
+    let overview = StrategyOverviewResponse::build_with_preference(
         profiles,
         eligible_entries.len(),
         skipped_non_a_count,
@@ -763,6 +1112,7 @@ async fn build_user_strategy_bundle(
         false,
         eligible_entries.len(),
         eligible_entries.len(),
+        user_pref,
     );
 
     MobileStrategyBundle {
@@ -770,6 +1120,36 @@ async fn build_user_strategy_bundle(
         signals: signal_map.into_values().collect(),
         positions,
     }
+}
+
+pub async fn set_preference(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(req): Json<SetPreferenceReq>,
+) -> Response {
+    let normalized = normalize_strategy_preference(&req.preference);
+    let (version, _) = match state.db.mutate_user_setting(
+        user.user_id,
+        SETTING_STRATEGY_PREFERENCE,
+        normalized,
+    ) {
+        Ok(res) => res,
+        Err(e) => {
+            tracing::error!("set_preference db error: {}", e);
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "保存策略偏好失败");
+        }
+    };
+
+    let bundle = build_user_strategy_bundle(&state, user.user_id, false, None).await;
+    (
+        StatusCode::OK,
+        Json(SetPreferenceResp {
+            version,
+            preference: normalized.to_string(),
+            bundle,
+        }),
+    )
+        .into_response()
 }
 
 pub async fn strategy_overview(State(state): State<AppState>, user: AuthUser) -> Response {
@@ -797,6 +1177,8 @@ pub async fn strategy_detail(
 ) -> Response {
     let (code, market) = normalize_symbol(&q.code, &q.market);
     let payload = load_user_sync_payload(&state, user.user_id);
+    let user_pref = user_pref_from_payload(&payload);
+    let market_mode = user_market_mode_from_payload(&payload);
     let positions = payload.positions.unwrap_or_default();
     let pos_key = sym_key(&market, &code);
     let position = positions
@@ -804,7 +1186,7 @@ pub async fn strategy_detail(
         .find(|p| sym_key(&p.market, &p.code) == pos_key)
         .cloned();
 
-    if !is_eligible_a_share(&code, &market) {
+    if !is_strategy_eligible(&code, &market) {
         return (
             StatusCode::OK,
             Json(MobileStockStrategyDetail {
@@ -829,11 +1211,23 @@ pub async fn strategy_detail(
     let profile = state
         .strategy_engine
         .analyze_single(&state, &code, &market, &display_name, false)
-        .await;
+        .await
+        .map(|mut p| {
+            p.apply_preference(user_pref);
+            p
+        });
 
-    let signal =
-        recompute_single_signal(&state, user.user_id, &code, &market, &display_name, position.as_ref())
-            .await;
+    let signal = recompute_single_signal(
+        &state,
+        user.user_id,
+        &code,
+        &market,
+        &display_name,
+        position.as_ref(),
+        user_pref,
+        market_mode,
+    )
+    .await;
 
     (
         StatusCode::OK,
@@ -881,8 +1275,20 @@ pub async fn upsert_position(
         }
     };
 
-    let signal =
-        recompute_single_signal(&state, user.user_id, &code, &market, &code, Some(&position)).await;
+    let payload = load_user_sync_payload(&state, user.user_id);
+    let user_pref = user_pref_from_payload(&payload);
+    let market_mode = user_market_mode_from_payload(&payload);
+    let signal = recompute_single_signal(
+        &state,
+        user.user_id,
+        &code,
+        &market,
+        &code,
+        Some(&position),
+        user_pref,
+        market_mode,
+    )
+    .await;
 
     (
         StatusCode::OK,
@@ -913,7 +1319,20 @@ pub async fn delete_position(
         }
     };
 
-    let signal = recompute_single_signal(&state, user.user_id, &code, &market, &code, None).await;
+    let payload = load_user_sync_payload(&state, user.user_id);
+    let user_pref = user_pref_from_payload(&payload);
+    let market_mode = user_market_mode_from_payload(&payload);
+    let signal = recompute_single_signal(
+        &state,
+        user.user_id,
+        &code,
+        &market,
+        &code,
+        None,
+        user_pref,
+        market_mode,
+    )
+    .await;
 
     (
         StatusCode::OK,
@@ -926,6 +1345,7 @@ pub async fn delete_position(
         .into_response()
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn recompute_single_signal(
     state: &AppState,
     user_id: i64,
@@ -933,8 +1353,10 @@ async fn recompute_single_signal(
     market: &str,
     display_name: &str,
     pos: Option<&StockPosition>,
+    user_pref: StrategyPreference,
+    market_mode: &str,
 ) -> Option<LiveSignal> {
-    if !is_eligible_a_share(code, market) {
+    if !is_strategy_eligible(code, market) {
         return None;
     }
     let key = sym_key(market, code);
@@ -943,7 +1365,12 @@ async fn recompute_single_signal(
     let quote_map = fetch_quotes_for_entries(state, &entry, session).await;
     let (up, down) = read_cached_breadth(state, session);
     let today = beijing_today_dash();
-    let vwap_map = collect_cached_vwaps(state, [(code.to_string(), market.to_string())], &today);
+    let pair = vec![(code.to_string(), market.to_string())];
+    let vwap_map = collect_cached_vwaps(state, pair.clone(), &today);
+    let live_strength_quotes = state
+        .strategy_engine
+        .get_fresh_live_strength_quotes(state, &pair, market_mode)
+        .await;
     let mut positions_map = HashMap::new();
     if let Some(p) = pos {
         positions_map.insert(key.clone(), p.clone());
@@ -957,6 +1384,9 @@ async fn recompute_single_signal(
         down,
         &HashMap::new(),
         &vwap_map,
+        user_pref,
+        &live_strength_quotes,
+        current_radar_timing(),
         true,
     );
     map.get(&key).cloned()
@@ -977,6 +1407,7 @@ mod tests {
             best_strategy_name: "顺势回踩".to_string(),
             confidence: ConfidenceLevel::High,
             win_rate: 65.0,
+            shrunk_win_rate: 58.0,
             oos_win_rate: 60.0,
             profit_factor: 1.8,
             expectancy_pct: 2.0,
@@ -985,10 +1416,14 @@ mod tests {
             trade_count: 8,
             oos_trade_count: 3,
             avg_holding_days: 5.0,
+            eval_days: 625,
             bar_count,
             last_bar_date: "2026-12-19".to_string(),
             updated_at: updated_at.to_string(),
             engine_version,
+            is_etf: false,
+            industry_name: None,
+            strength_stats: vec![],
             trend_summary: None,
             all_strategies: vec![],
         }

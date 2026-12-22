@@ -6,12 +6,10 @@ import {
   h,
   inject,
   onMounted,
-  onUnmounted,
   ref,
   watch,
   type Component,
 } from 'vue';
-import { invoke } from '@tauri-apps/api/core';
 import { NButton, NDataTable, NDropdown, useMessage } from 'naive-ui';
 import type { DataTableColumns, DataTableSortState, DropdownOption } from 'naive-ui';
 import { useWatchlistStore } from '@/stores/watchlist';
@@ -19,7 +17,7 @@ import { useQuoteStore } from '@/stores/quote';
 import { useMarketStore } from '@/stores/market';
 import { useSettingsStore } from '@/stores/settings';
 import { useStrategyStore } from '@/stores/strategy';
-import type { StockStrengthRadar, WatchItem } from '@/types';
+import type { WatchItem } from '@/types';
 import {
   ArrowDown,
   ArrowUp,
@@ -35,26 +33,22 @@ import {
   Wallet,
   Zap,
 } from '@lucide/vue';
-import { formatAmount, formatPrice, formatVolume, formatCode, formatIndexCode, cnCategory, getQuotePrecision } from '@/utils/format';
+import { formatAmount, formatPrice, formatVolume, formatCode, cnCategory, getQuotePrecision } from '@/utils/format';
 import { columnLabel, type ColumnKey } from '@/utils/prefs';
-import {
-  evaluateLiveStrengthRadar,
-  getCurrentRadarTiming,
-  RadarDebounceTracker,
-  radarSortScore,
-} from '@/utils/boardStrength';
 import { reorderByDrop, useDragReorder } from '@/composables/useDragReorder';
 import {
   calcPositionPnlPct,
+  effectiveWinRate,
+  formatFactorsText,
   formatSignedPct,
   isActionableSignal,
-  isEligibleAShare,
-  signalSortRank,
+  isStrategyEligible,
   signalTone,
   sortItemsByPosition,
   sortItemsBySignal,
   summarizeGroupSignals,
   supportsPosition,
+  unifiedSignalSortScore,
 } from '@/utils/strategyFormat';
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue';
 import AddStockDialog from './AddStockDialog.vue';
@@ -214,109 +208,13 @@ const COLUMN_WIDTHS: Record<ColumnKey, number> = {
   name: 190,
   price: 100,
   change_pct: 100,
-  strength_radar: 118,
   change: 90,
   volume: 90,
   turnover: 100,
   turnover_rate: 80,
-  signal: 136,
+  signal: 168,
   position: 118,
 };
-
-// ── 波段强弱状态雷达按需轮询（仅在展示 strength_radar 列时激活） ──
-const radarMap = ref<Record<string, StockStrengthRadar>>({});
-const hasRadarColumn = computed(() => settings.watchlistColumns.includes('strength_radar'));
-const radarSymbols = computed(() =>
-  watchlist.items
-    .filter((w) => w.market.toUpperCase() === 'CN' && cnCategory(w.code) !== 'ZS')
-    .map((w) => ({ code: w.code, market: w.market })),
-);
-const liveBenchmarkPctMap = computed<Record<string, number>>(() => {
-  const map: Record<string, number> = {};
-  for (const idx of quoteStore.indices) {
-    if (Number.isFinite(idx.change_pct)) {
-      map[formatIndexCode(idx.code)] = idx.change_pct;
-    }
-  }
-  return map;
-});
-const radarDebouncer = new RadarDebounceTracker();
-
-let radarTimer: ReturnType<typeof setInterval> | null = null;
-let radarEpoch = 0;
-
-function stopRadarPoll() {
-  if (radarTimer !== null) {
-    clearInterval(radarTimer);
-    radarTimer = null;
-  }
-}
-
-async function fetchStrengthRadars() {
-  if (!hasRadarColumn.value || radarSymbols.value.length === 0) return;
-  const epoch = ++radarEpoch;
-  try {
-    const res = await invoke<Record<string, StockStrengthRadar>>('get_strength_radars', {
-      symbols: radarSymbols.value,
-    });
-    if (epoch !== radarEpoch) return;
-    radarMap.value = res ?? {};
-  } catch (e) {
-    if (epoch !== radarEpoch) return;
-    console.warn('[WatchlistTable] get_strength_radars failed:', e);
-  }
-}
-
-function syncRadarPolling() {
-  stopRadarPoll();
-  if (!hasRadarColumn.value || radarSymbols.value.length === 0) return;
-  void fetchStrengthRadars();
-  radarTimer = setInterval(() => {
-    void fetchStrengthRadars();
-  }, 30_000);
-}
-
-watch(
-  () => [
-    hasRadarColumn.value,
-    radarSymbols.value.map((s) => `${s.market}:${s.code}`).join(','),
-    settings.chartCompareMarketMode,
-  ] as const,
-  (_next, prev) => {
-    if (!hasRadarColumn.value || (prev && prev[2] !== settings.chartCompareMarketMode)) {
-      radarDebouncer.clear();
-    }
-    syncRadarPolling();
-  },
-  { immediate: true },
-);
-
-onUnmounted(() => {
-  radarEpoch += 1;
-  stopRadarPoll();
-});
-
-function liveRadarOf(row: WatchItem): StockStrengthRadar | null {
-  if (row.market.toUpperCase() !== 'CN' || cnCategory(row.code) === 'ZS') return null;
-  const q = quoteStore.getQuote(row.code, row.market);
-  const key = `${row.market.toUpperCase()}:${row.code}`;
-  const base =
-    radarMap.value[key] ??
-    radarMap.value[`${row.market}:${row.code}`] ??
-    radarMap.value[row.code];
-  const candidate = evaluateLiveStrengthRadar(
-    base,
-    q?.change_pct,
-    settings.chartCompareMarketMode,
-    liveBenchmarkPctMap.value,
-    {
-      liveQuote: q ? { price: q.price, high: q.high, low: q.low, volume: q.volume } : null,
-      previousKind: radarDebouncer.confirmedKind(key),
-      timing: getCurrentRadarTiming(),
-    },
-  );
-  return radarDebouncer.stabilize(key, candidate);
-}
 
 /** 涨跌色列。统一走 .pct-col 的 up/down 类，配色方案切换时无需改这里。 */
 function coloredPct(row: WatchItem, text: string) {
@@ -370,8 +268,8 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
               );
             }
           }
-          // 老用户若在已保存列配置里未勾选「买卖信号」列，仍对强信号在名称右侧附一颗紧凑徽章，避免漏看
-          if (!settings.watchlistColumns.includes('signal') && isEligibleAShare(row.code, row.market)) {
+          // 老用户若在已保存列配置里未勾选「策略信号」列，仍对强信号在名称右侧附一颗紧凑徽章，避免漏看
+          if (!settings.watchlistColumns.includes('signal') && isStrategyEligible(row.code, row.market)) {
             const sig = strategyStore.getSignal(row.code, row.market);
             if (sig && isActionableSignal(sig.kind)) {
               children.push(
@@ -405,37 +303,6 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
           const q = quoteStore.getQuote(row.code, row.market);
           if (!q) return '--';
           return coloredPct(row, `${q.change_pct >= 0 ? '+' : ''}${q.change_pct.toFixed(2)}%`);
-        },
-      };
-    case 'strength_radar':
-      return {
-        title,
-        key,
-        width,
-        sorter: (a: WatchItem, b: WatchItem) =>
-          radarSortScore(liveRadarOf(a)) - radarSortScore(liveRadarOf(b)),
-        render: (row) => {
-          const live = liveRadarOf(row);
-          if (!live || !live.kind) {
-            return h('span', { class: 'sig-muted' }, '--');
-          }
-          return h(
-            'div',
-            {
-              class: [
-                'radar-cell',
-                `tone-${live.tone}`,
-                { 'is-tentative': live.phase === 'early' },
-              ],
-              title: live.reason,
-            },
-            [
-              h('span', { class: 'radar-pill' }, live.label),
-              live.metric_text
-                ? h('span', { class: 'radar-metric tabular-nums' }, live.metric_text)
-                : null,
-            ],
-          );
         },
       };
     case 'change':
@@ -481,33 +348,74 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
         key,
         width,
         sorter: (a: WatchItem, b: WatchItem) => {
-          const sa = isEligibleAShare(a.code, a.market) ? strategyStore.getSignal(a.code, a.market) : undefined;
-          const sb = isEligibleAShare(b.code, b.market) ? strategyStore.getSignal(b.code, b.market) : undefined;
-          const ra = sa ? signalSortRank(sa.kind) : -1;
-          const rb = sb ? signalSortRank(sb.kind) : -1;
+          const sa = isStrategyEligible(a.code, a.market) ? strategyStore.getSignal(a.code, a.market) : undefined;
+          const sb = isStrategyEligible(b.code, b.market) ? strategyStore.getSignal(b.code, b.market) : undefined;
+          const ra = unifiedSignalSortScore(sa);
+          const rb = unifiedSignalSortScore(sb);
           if (ra !== rb) return ra - rb;
-          return (sa?.win_rate ?? 0) - (sb?.win_rate ?? 0);
+          return (sa ? effectiveWinRate(sa) : 0) - (sb ? effectiveWinRate(sb) : 0);
         },
         render: (row) => {
-          if (!isEligibleAShare(row.code, row.market)) {
-            return h('span', { class: 'sig-muted', title: 'ETF/指数不纳入个股波段策略' }, '--');
+          if (!isStrategyEligible(row.code, row.market)) {
+            return h('span', { class: 'sig-muted', title: '仅支持 A 股个股与场内 ETF' }, '--');
           }
           const sig = strategyStore.getSignal(row.code, row.market);
           if (!sig) {
             return h('span', { class: 'sig-muted' }, '分析中');
           }
+          const sc = sig.strength_context ?? null;
+          const hasStrength = Boolean(sc && sc.tag);
+          const factorsText = formatFactorsText(sig.factors);
+          const tooltipParts = [
+            `${sig.strategy_name} | ${sig.reason}`,
+            sig.stop_loss_price ? `止损 ${sig.stop_loss_price.toFixed(2)}` : '',
+            hasStrength && sc?.note ? `强弱：${sc.note}` : '',
+            factorsText ? `因子：${factorsText}` : '',
+          ].filter(Boolean);
+          const tooltip = tooltipParts.join(' | ');
+
+          if (sig.kind === 'neutral' && hasStrength && sc) {
+            const sTone = sc.tone || 'weak';
+            return h(
+              'div',
+              {
+                class: [
+                  'sig-cell',
+                  `sig-strength-${sTone}`,
+                  'is-strength-only',
+                  { 'is-tentative': sc.phase === 'early' },
+                ],
+                title: tooltip,
+              },
+              [
+                h('span', { class: 'sig-pill' }, sc.label),
+                sc.metric_text ? h('span', { class: 'sig-wr tabular-nums' }, sc.metric_text) : null,
+              ],
+            );
+          }
+
           const tone = signalTone(sig.kind);
-          const winText = sig.win_rate > 0 ? `${sig.win_rate.toFixed(0)}%` : '';
+          const displayWr = effectiveWinRate(sig);
+          const winText = displayWr > 0 ? `${displayWr.toFixed(0)}%` : '';
           const isNew = recentAlertKeys.value.has(`${row.market}:${row.code}`);
           return h(
             'div',
             {
               class: `sig-cell sig-${tone}`,
-              title: `${sig.strategy_name} | ${sig.reason}${sig.stop_loss_price ? ` | 止损 ${sig.stop_loss_price.toFixed(2)}` : ''}`,
+              title: tooltip,
             },
             [
               isNew ? h('span', { class: 'sig-new-tag' }, '新') : null,
               h('span', { class: 'sig-pill' }, sig.badge_text),
+              hasStrength && sc?.short_tag
+                ? h(
+                    'span',
+                    {
+                      class: ['sig-strength-chip', `sc-${sc.tone || 'weak'}`, { 'is-tentative': sc.phase === 'early' }],
+                    },
+                    sc.short_tag,
+                  )
+                : null,
               winText ? h('span', { class: 'sig-wr tabular-nums' }, winText) : null,
             ],
           );
@@ -655,7 +563,7 @@ const groupOptions = computed<DropdownOption[]>(() => {
 });
 
 const ctxEligible = computed(() =>
-  ctxItem.value ? isEligibleAShare(ctxItem.value.code, ctxItem.value.market) : false,
+  ctxItem.value ? isStrategyEligible(ctxItem.value.code, ctxItem.value.market) : false,
 );
 const ctxSupportsPosition = computed(() =>
   ctxItem.value ? supportsPosition(ctxItem.value.code, ctxItem.value.market) : false,
@@ -1287,6 +1195,53 @@ defineExpose({
   --sig-color: var(--color-accent);
   --sig-bg: var(--color-accent-dim);
 }
+:deep(.sig-cell.sig-strength-up) {
+  --sig-color: var(--color-up);
+  --sig-bg: var(--color-up-bg);
+}
+:deep(.sig-cell.sig-strength-down) {
+  --sig-color: var(--color-down);
+  --sig-bg: var(--color-down-bg);
+}
+:deep(.sig-cell.sig-strength-weak) {
+  --sig-color: var(--color-text-secondary);
+  --sig-bg: var(--color-surface-2);
+}
+:deep(.sig-cell.is-strength-only .sig-pill) {
+  font-weight: var(--font-weight-medium);
+}
+:deep(.sig-cell.is-tentative .sig-pill) {
+  border: 1px dashed color-mix(in srgb, var(--sig-color) 45%, transparent);
+  opacity: 0.82;
+}
+:deep(.sig-strength-chip) {
+  --sc-color: var(--color-text-secondary);
+  --sc-bg: var(--color-surface-2);
+  flex-shrink: 0;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--sc-bg);
+  color: var(--sc-color);
+  font-size: 9.5px;
+  font-weight: var(--font-weight-medium);
+  line-height: 15px;
+}
+:deep(.sig-strength-chip.sc-up) {
+  --sc-color: var(--color-up);
+  --sc-bg: var(--color-up-bg);
+}
+:deep(.sig-strength-chip.sc-down) {
+  --sc-color: var(--color-down);
+  --sc-bg: var(--color-down-bg);
+}
+:deep(.sig-strength-chip.sc-weak) {
+  --sc-color: var(--color-text-secondary);
+  --sc-bg: var(--color-surface-2);
+}
+:deep(.sig-strength-chip.is-tentative) {
+  border: 1px dashed color-mix(in srgb, var(--sc-color) 45%, transparent);
+  opacity: 0.82;
+}
 :deep(.sig-pill) {
   display: inline-flex;
   align-items: center;
@@ -1370,62 +1325,5 @@ defineExpose({
 :deep(.pos-cost) {
   font-size: 10.5px;
   color: var(--color-text-tertiary);
-}
-:deep(.radar-cell) {
-  --radar-color: var(--color-text-secondary);
-  --radar-bg: var(--color-surface-2);
-  --radar-border: transparent;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 100%;
-  white-space: nowrap;
-}
-:deep(.radar-cell.tone-up) {
-  --radar-color: var(--color-up);
-  --radar-bg: var(--color-up-bg);
-}
-:deep(.radar-cell.tone-opportunity) {
-  --radar-color: var(--color-warning);
-  --radar-bg: var(--color-warning-bg);
-}
-:deep(.radar-cell.tone-down) {
-  --radar-color: var(--color-down);
-  --radar-bg: var(--color-down-bg);
-}
-:deep(.radar-cell.tone-neutral) {
-  --radar-color: var(--color-text-secondary);
-  --radar-bg: var(--color-surface-2);
-  --radar-border: var(--color-border-1);
-}
-:deep(.radar-cell.tone-weak) {
-  --radar-color: var(--color-down);
-  --radar-bg: var(--color-surface-2);
-  --radar-border: var(--color-border-0);
-}
-:deep(.radar-cell.is-tentative .radar-pill) {
-  border-style: dashed;
-  border-color: color-mix(in srgb, var(--radar-color) 45%, transparent);
-  opacity: 0.82;
-}
-:deep(.radar-pill) {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 5px;
-  border: 1px solid var(--radar-border);
-  border-radius: var(--radius-sm);
-  background: var(--radar-bg);
-  color: var(--radar-color);
-  font-size: 11px;
-  font-weight: var(--font-weight-semibold);
-  line-height: 1.35;
-  flex-shrink: 0;
-}
-:deep(.radar-metric) {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--color-text-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 </style>

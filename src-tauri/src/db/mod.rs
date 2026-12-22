@@ -86,8 +86,10 @@ pub mod keys {
     pub const CHART_COMPARE_MARKET_MODE: &str = "chart_compare_market_mode";
     /// 分时图是否叠加指数对照曲线（默认 "0"）。
     pub const CHART_OVERLAY_MARKET: &str = "chart_overlay_market";
-    /// 行情条是否显示波段强弱雷达提示（默认 "1"）。
+    /// 行情条是否显示波段强弱雷达提示（现用于中性态下是否显示客观强弱异动，默认 "1"）。
     pub const TICKER_STRENGTH_RADAR: &str = "ticker_strength_radar";
+    /// 策略优选偏好：balanced（均衡）/ win_rate（胜率优先）/ payoff（盈亏比优先）。默认 "balanced"。
+    pub const STRATEGY_PREFERENCE: &str = "strategy_preference";
     /// 老板键(全局快捷键,按下即隐藏主窗口)。空串表示不设 —— 见 `crate::hotkey`。
     pub const BOSS_KEY: &str = "boss_key";
 
@@ -136,7 +138,7 @@ const DEFAULT_INDEX_CODES_JSON: &str =
 /// 自选表默认展示的列(JSON 数组,顺序即列顺序)。
 /// 不含 `ticker_enabled` —— 行情条播报开关已收归设置页,不再是表格列。
 const DEFAULT_WATCHLIST_COLUMNS_JSON: &str =
-    r#"["code","name","price","change_pct","strength_radar","signal","position","change","volume","turnover","turnover_rate"]"#;
+    r#"["code","name","price","change_pct","signal","position","change","volume","turnover","turnover_rate"]"#;
 
 pub struct Database {
     conn: Mutex<Connection>,
@@ -499,6 +501,7 @@ impl Database {
         (keys::CHART_COMPARE_MARKET_MODE, "leading"),
         (keys::CHART_OVERLAY_MARKET, "0"),
         (keys::TICKER_STRENGTH_RADAR, "1"),
+        (keys::STRATEGY_PREFERENCE, "balanced"),
         // 通用。默认不占用任何全局热键:注册一个用户没要的组合键会去抢别的软件
         // 已经在用的键,而失败的提示用户根本看不到(设置页没开)。空串 = 不注册。
         (keys::BOSS_KEY, ""),
@@ -1142,19 +1145,19 @@ impl Database {
                 ])?;
             }
         }
-        // 只保留最近 420 根已完成日 K（足够覆盖 1 年 242 交易日 + 120 根指标预热）
+        // 只保留最近 850 根已完成日 K（足够覆盖 2.5 年 625 交易日 + 125 根指标预热与增量缓冲）
         let count: i64 = tx.query_row(
             "SELECT COUNT(*) FROM daily_kline_cache WHERE code = ?1 AND market = ?2",
             params![code, market],
             |r| r.get(0),
         )?;
-        if count > 420 {
+        if count > 850 {
             tx.execute(
                 "DELETE FROM daily_kline_cache
                  WHERE code = ?1 AND market = ?2 AND date < (
                      SELECT date FROM daily_kline_cache
                      WHERE code = ?1 AND market = ?2
-                     ORDER BY date DESC LIMIT 1 OFFSET 419
+                     ORDER BY date DESC LIMIT 1 OFFSET 849
                  )",
                 params![code, market],
             )?;
@@ -1220,7 +1223,7 @@ impl Database {
                 cur_code.push_str(code_str);
                 cur_market.clear();
                 cur_market.push_str(market_str);
-                cur_bars.reserve(360);
+                cur_bars.reserve(750);
                 has_current = true;
             }
 
@@ -2175,6 +2178,7 @@ mod tests {
                 "chart_compare_market_mode",
                 "chart_overlay_market",
                 "ticker_strength_radar",
+                "strategy_preference",
                 "boss_key",
             ]
         );
@@ -2333,6 +2337,11 @@ mod tests {
             !parsed.iter().any(|c| c == "ticker_enabled"),
             "行情条播报开关已收归设置页，不应再是表格列"
         );
+        assert!(
+            !parsed.iter().any(|c| c == "strength_radar"),
+            "波段强弱提示已合并进统一 signal 列，不应再单独作为默认列"
+        );
+        assert!(parsed.contains(&"signal".to_string()));
         assert!(parsed.contains(&"code".to_string()));
         assert!(parsed.contains(&"name".to_string()));
     }
@@ -2454,9 +2463,9 @@ mod tests {
         assert_eq!(snap.groups[0].watch_ids.len(), 1);
         assert_eq!(snap.groups[1].watch_ids.len(), 1);
 
-        // 4. Daily klines > 420 bars trim + batch + freshness queries
+        // 4. Daily klines > 850 bars trim + batch + freshness queries
         let base_date = chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
-        let bars_450: Vec<crate::domain::KLineData> = (0..450)
+        let bars_880: Vec<crate::domain::KLineData> = (0..880)
             .map(|i| {
                 let d = base_date + chrono::Duration::days(i);
                 let p = 10.0 + i as f64 * 0.1;
@@ -2471,22 +2480,24 @@ mod tests {
                 }
             })
             .collect();
-        db.upsert_daily_klines("sh600519", "CN", &bars_450).unwrap();
-        let expected_first = bars_450[30].date.clone();
-        let expected_last = bars_450[449].date.clone();
+        db.upsert_daily_klines("sh600519", "CN", &bars_880).unwrap();
+        let expected_first = bars_880[30].date.clone();
+        let expected_last = bars_880[879].date.clone();
 
-        let small_bars = &bars_450[440..];
+        let small_bars = &bars_880[870..];
         db.upsert_daily_klines("sz000001", "CN", small_bars).unwrap();
+        db.upsert_daily_klines("BK0475", "IND", small_bars).unwrap();
 
         let loaded = db.get_daily_klines("sh600519", "CN").unwrap();
-        assert_eq!(loaded.len(), 420, "应仅保留最新 420 根日 K");
+        assert_eq!(loaded.len(), 850, "应仅保留最新 850 根日 K");
         assert_eq!(loaded.first().unwrap().date, expected_first);
         assert_eq!(loaded.last().unwrap().date, expected_last);
 
         let all = db.get_all_daily_klines().unwrap();
-        assert_eq!(all.len(), 2);
-        assert_eq!(all.get("CN:sh600519").unwrap().len(), 420);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all.get("CN:sh600519").unwrap().len(), 850);
         assert_eq!(all.get("CN:sz000001").unwrap().len(), 10);
+        assert_eq!(all.get("IND:BK0475").unwrap().len(), 10);
         assert_eq!(
             all.get("CN:sh600519").unwrap().first().unwrap().date,
             expected_first
@@ -2495,16 +2506,20 @@ mod tests {
         let freshness = db.get_daily_kline_freshness().unwrap();
         assert_eq!(
             freshness.get("CN:sh600519"),
-            Some(&(420usize, expected_last.clone()))
+            Some(&(850usize, expected_last.clone()))
         );
         assert_eq!(
             freshness.get("CN:sz000001"),
             Some(&(10usize, expected_last.clone()))
         );
+        assert_eq!(
+            freshness.get("IND:BK0475"),
+            Some(&(10usize, expected_last.clone()))
+        );
 
         assert_eq!(
             db.get_daily_kline_freshness_one("sh600519", "CN").unwrap(),
-            (420usize, Some(expected_last))
+            (850usize, Some(expected_last))
         );
         assert_eq!(
             db.get_daily_kline_freshness_one("sh699999", "CN").unwrap(),

@@ -7,33 +7,47 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use crate::cache::QuoteCache;
+use crate::datasource::board_strength::{LiveStrengthQuote, StockBoardClient};
+use crate::datasource::leading::IndexLeadingClient;
 use crate::datasource::market::MarketOverviewClient;
-use crate::datasource::market_clock::{beijing_now, beijing_now_iso, beijing_today_dash, MarketSession};
+use crate::datasource::market_clock::{
+    beijing_now, beijing_now_iso, beijing_today_dash, current_radar_timing, MarketSession,
+};
 use crate::datasource::volume_compare::VolumeCompareClient;
 use crate::datasource::DataSourceManager;
-use crate::db::Database;
+use crate::db::{keys, Database};
 use crate::domain::{sym_key, KLineData, Quote};
 use crate::events::emit_or_warn;
 
-use quant_core::datasource::board_strength::RadarHistoryInputs;
 use quant_core::strategy::{
-    benchmark_index_for, compute_intraday_vwap, day_key, evaluate_stock_profile,
-    evaluate_symbol_signal_from_base, is_eligible_a_share, supports_position,
-    BenchmarkRegimeStore, IntradayContext, LiveSignal, PreparedLiveHistory, SignalDebouncer,
-    SignalKind, StockPosition, StockStrategyProfile, StrategyOverviewResponse, BENCHMARK_INDICES,
-    MIN_BARS_FOR_BACKTEST, STRATEGY_ENGINE_VERSION,
+    benchmark_index_for, compute_intraday_vwap, day_key, evaluate_stock_profile_with_context,
+    evaluate_symbol_signal_from_base, is_cn_etf, is_eligible_a_share, is_strategy_eligible,
+    supports_position, BenchmarkRegimeStore, IntradayContext, LiveSignal, PreparedLiveHistory,
+    SignalDebouncer, SignalKind, StockEvalContext, StockPosition, StockStrategyProfile,
+    StrategyOverviewResponse, StrategyPreference, BENCHMARK_INDICES, MIN_BARS_FOR_BACKTEST,
+    STRATEGY_ENGINE_VERSION,
 };
 
-/// 每次同步前复权日 K 拉取根数：覆盖近 1 年（~242 交易日）+ 120 根指标预热期。
-const DAILY_FETCH_COUNT: u32 = 360;
+/// 每次同步前复权日 K 拉取根数：覆盖近 2.5 年（~625 交易日）+ 125 根指标预热期。
+const DAILY_FETCH_COUNT: u32 = 750;
 /// 缓存内至少达到该根数且最新日期不过期时，无需重复拉取历史日 K。
-const DAILY_FRESH_MIN_BARS: usize = 240;
+const DAILY_FRESH_MIN_BARS: usize = 450;
+/// 个股主行业映射本地缓存有效期（7 天）。
+const INDUSTRY_MAP_MAX_AGE_SECS: i64 = 86_400 * 7;
 /// 后台批量同步并发上限（保护上游行情接口，防止限流）。
 const SYNC_CONCURRENCY: usize = 3;
-/// 盘中辅助上下文（量比/市场宽度/候选股 VWAP）刷新周期。
+/// 盘中辅助上下文（量比/市场宽度/候选股 VWAP/行业相对强弱）刷新周期。
 const INTRADAY_AUX_INTERVAL_SECS: u64 = 30;
 /// 每轮最多抽检当日分时 VWAP 的候选标的数量（仅针对买/临买/卖候选股，杜绝全自选分时风暴）。
 const MAX_VWAP_CANDIDATES_PER_TICK: usize = 6;
+
+pub(crate) fn parse_strategy_preference(raw: &str) -> StrategyPreference {
+    match raw.trim() {
+        "win_rate" => StrategyPreference::WinRate,
+        "payoff" => StrategyPreference::Payoff,
+        _ => StrategyPreference::Balanced,
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct StrategyProgressEvent {
@@ -115,6 +129,9 @@ impl IntradayAlertTracker {
 
 struct EngineState {
     daily_bars: HashMap<String, Vec<KLineData>>,
+    benchmark_bars: HashMap<String, Vec<KLineData>>,
+    industry_map: HashMap<String, (String, String)>,
+    industry_bars: HashMap<String, Vec<KLineData>>,
     live_histories: HashMap<String, PreparedLiveHistory>,
     watchlist_cache: Vec<crate::domain::WatchItem>,
     watchlist_loaded: bool,
@@ -126,6 +143,9 @@ struct EngineState {
     alert_tracker: IntradayAlertTracker,
     volume_ratios: HashMap<String, (f64, Instant)>,
     vwap_cache: HashMap<String, (f64, Instant)>,
+    live_strength_quotes: HashMap<String, (LiveStrengthQuote, Instant)>,
+    preference: StrategyPreference,
+    market_mode: String,
     market_breadth: (u32, u32),
     analyzing: bool,
     progress_done: usize,
@@ -136,6 +156,9 @@ impl EngineState {
     fn new() -> Self {
         Self {
             daily_bars: HashMap::new(),
+            benchmark_bars: HashMap::new(),
+            industry_map: HashMap::new(),
+            industry_bars: HashMap::new(),
             live_histories: HashMap::new(),
             watchlist_cache: Vec::new(),
             watchlist_loaded: false,
@@ -147,6 +170,9 @@ impl EngineState {
             alert_tracker: IntradayAlertTracker::default(),
             volume_ratios: HashMap::new(),
             vwap_cache: HashMap::new(),
+            live_strength_quotes: HashMap::new(),
+            preference: StrategyPreference::Balanced,
+            market_mode: "leading".to_string(),
             market_breadth: (0, 0),
             analyzing: false,
             progress_done: 0,
@@ -155,24 +181,29 @@ impl EngineState {
     }
 }
 
-/// 跨窗口统一的 A 股短线波段回测与盘中实时买卖点引擎。
+/// 跨窗口统一的 A 股与场内 ETF 波段回测与盘中实时买卖点引擎。
 pub struct StrategyEngine {
     db: Arc<Database>,
     ds_manager: Arc<DataSourceManager>,
     quote_cache: Arc<QuoteCache>,
     market_client: Arc<MarketOverviewClient>,
     volume_client: Arc<VolumeCompareClient>,
+    board_client: Arc<StockBoardClient>,
+    leading_client: Arc<IndexLeadingClient>,
     state: Mutex<EngineState>,
     sync_lock: tokio::sync::Mutex<()>,
 }
 
 impl StrategyEngine {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         db: Arc<Database>,
         ds_manager: Arc<DataSourceManager>,
         quote_cache: Arc<QuoteCache>,
         market_client: Arc<MarketOverviewClient>,
         volume_client: Arc<VolumeCompareClient>,
+        board_client: Arc<StockBoardClient>,
+        leading_client: Arc<IndexLeadingClient>,
     ) -> Self {
         Self {
             db,
@@ -180,6 +211,8 @@ impl StrategyEngine {
             quote_cache,
             market_client,
             volume_client,
+            board_client,
+            leading_client,
             state: Mutex::new(EngineState::new()),
             sync_lock: tokio::sync::Mutex::new(()),
         }
@@ -194,17 +227,41 @@ impl StrategyEngine {
         d.format("%Y-%m-%d").to_string()
     }
 
-    /// 启动时从 SQLite 恢复缓存的日 K、策略画像与持仓，零网络等待即刻产出初始信号。
+    /// 启动时从 SQLite 恢复缓存的日 K、行业日 K、策略画像、偏好与持仓，零网络等待即刻产出初始信号。
     pub fn restore_from_db(&self) {
         let watchlist = self.db.get_watchlist().unwrap_or_default();
         let profiles = self.db.get_all_strategy_profiles().unwrap_or_default();
         let positions = self.db.get_all_positions().unwrap_or_default();
+        let industry_map = self
+            .db
+            .get_stock_industry_map(INDUSTRY_MAP_MAX_AGE_SECS)
+            .unwrap_or_default();
+        let preference = self
+            .db
+            .get_setting(keys::STRATEGY_PREFERENCE)
+            .ok()
+            .flatten()
+            .as_deref()
+            .map(parse_strategy_preference)
+            .unwrap_or_default();
+        let market_mode = self
+            .db
+            .get_setting(keys::CHART_COMPARE_MARKET_MODE)
+            .ok()
+            .flatten()
+            .map(|m| if m == "weighted" { "weighted" } else { "leading" }.to_string())
+            .unwrap_or_else(|| "leading".to_string());
         let mut all_klines = self.db.get_all_daily_klines().unwrap_or_default();
         let today = beijing_today_dash();
 
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        for p in profiles {
-            if is_eligible_a_share(&p.code, &p.market) {
+        st.preference = preference;
+        st.market_mode = market_mode;
+        st.industry_map = industry_map;
+
+        for mut p in profiles {
+            if is_strategy_eligible(&p.code, &p.market) {
+                p.apply_preference(preference);
                 st.profiles.insert(sym_key(&p.market, &p.code), p);
             }
         }
@@ -214,21 +271,50 @@ impl StrategyEngine {
             }
         }
         for &(idx_code, _) in BENCHMARK_INDICES {
-            if let Some(bars) = all_klines.get(&sym_key("CN", idx_code)) {
+            if let Some(bars) = all_klines.remove(&sym_key("CN", idx_code)) {
                 if !bars.is_empty() {
-                    st.benchmarks.update(idx_code, bars);
+                    st.benchmarks.update(idx_code, &bars);
+                    st.benchmark_bars.insert(idx_code.to_string(), bars);
+                }
+            }
+        }
+        let ind_keys: Vec<String> = all_klines
+            .keys()
+            .filter(|k| k.starts_with("IND:"))
+            .cloned()
+            .collect();
+        for ik in ind_keys {
+            if let Some(bars) = all_klines.remove(&ik) {
+                if !bars.is_empty() {
+                    let bk = ik.strip_prefix("IND:").unwrap_or(&ik).to_string();
+                    st.industry_bars.insert(bk, bars);
                 }
             }
         }
         for item in &watchlist {
-            if !is_eligible_a_share(&item.code, &item.market) {
+            if !is_strategy_eligible(&item.code, &item.market) {
                 continue;
             }
             let key = sym_key(&item.market, &item.code);
             if let Some(bars) = all_klines.remove(&key) {
                 if !bars.is_empty() {
-                    st.live_histories
-                        .insert(key.clone(), PreparedLiveHistory::from_historical(&bars, &today));
+                    let is_etf = is_cn_etf(&item.code, &item.market);
+                    let bench_bars = st
+                        .benchmark_bars
+                        .get(benchmark_index_for(&item.code))
+                        .map(Vec::as_slice);
+                    let ind_bars = if is_etf {
+                        None
+                    } else {
+                        st.industry_map
+                            .get(&key)
+                            .and_then(|(bk, _)| st.industry_bars.get(bk))
+                            .map(Vec::as_slice)
+                    };
+                    let prepared = PreparedLiveHistory::from_historical_with_context(
+                        &bars, bench_bars, ind_bars, is_etf, &today,
+                    );
+                    st.live_histories.insert(key.clone(), prepared);
                     st.daily_bars.insert(key, bars);
                 }
             }
@@ -241,7 +327,7 @@ impl StrategyEngine {
         self.evaluate_all_in_memory(true, false);
     }
 
-    /// 启动后台任务：延迟 1.5s 增量补齐缺失的 1 年日 K 并完成回测，随后运行盘中辅助上下文刷新循环。
+    /// 启动后台任务：延迟 1.5s 增量补齐缺失的 2.5 年日 K 并完成回测，随后运行盘中辅助上下文刷新循环。
     pub fn spawn_background_tasks(self: &Arc<Self>, app_handle: AppHandle) {
         let engine = self.clone();
         let app_for_init = app_handle.clone();
@@ -256,7 +342,7 @@ impl StrategyEngine {
             tokio::time::sleep(Duration::from_secs(6)).await;
             loop {
                 if MarketSession::current().is_trading() {
-                    engine_aux.refresh_intraday_aux(&app_handle).await;
+                    engine_aux.refresh_intraday_aux(&app_handle, false).await;
                 }
                 tokio::time::sleep(Duration::from_secs(INTRADAY_AUX_INTERVAL_SECS)).await;
             }
@@ -274,14 +360,14 @@ impl StrategyEngine {
         }
     }
 
-    /// 响应自选列表增删：清理已删除标的的信号，并为新增 A 股在后台补齐 1 年日 K 与回测画像。
+    /// 响应自选列表增删：清理已删除标的的信号，并为新增 A 股/ETF 在后台补齐日 K 与回测画像。
     pub fn on_watchlist_changed(self: &Arc<Self>, app_handle: AppHandle) {
         let engine = self.clone();
         tauri::async_runtime::spawn(async move {
             let watchlist = engine.db.get_watchlist().unwrap_or_default();
             let alive: HashSet<String> = watchlist
                 .iter()
-                .filter(|w| is_eligible_a_share(&w.code, &w.market))
+                .filter(|w| is_strategy_eligible(&w.code, &w.market))
                 .map(|w| sym_key(&w.market, &w.code))
                 .collect();
 
@@ -302,9 +388,10 @@ impl StrategyEngine {
                     st.alert_tracker.remove(&k);
                     st.daily_bars.remove(&k);
                     st.live_histories.remove(&k);
+                    st.live_strength_quotes.remove(&k);
                 }
                 for item in &watchlist {
-                    if !is_eligible_a_share(&item.code, &item.market) {
+                    if !is_strategy_eligible(&item.code, &item.market) {
                         continue;
                     }
                     let key = sym_key(&item.market, &item.code);
@@ -330,33 +417,14 @@ impl StrategyEngine {
         });
     }
 
-    /// 同步基准大盘指数 + 自选 A 股（严格过滤排除 ETF/LOF/指数）近 1 年前复权日 K 并运行 Walk-Forward 回测。
-    pub async fn sync_and_analyze_watchlist(
-        self: &Arc<Self>,
-        app_handle: &AppHandle,
+    async fn ensure_benchmarks_and_industries(
+        &self,
+        eligible: &[(String, String, String)],
+        freshness: &HashMap<String, (usize, String)>,
+        cutoff: &str,
         force_fetch: bool,
     ) {
-        let _guard = self.sync_lock.lock().await;
-
-        let watchlist = self.db.get_watchlist().unwrap_or_default();
-        {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.watchlist_cache = watchlist.clone();
-            st.watchlist_loaded = true;
-        }
-        let eligible: Vec<(String, String, String)> = watchlist
-            .into_iter()
-            .filter(|w| is_eligible_a_share(&w.code, &w.market))
-            .map(|w| (w.code, w.market, w.name))
-            .collect();
-
-        let total = eligible.len();
-        self.set_progress(app_handle, true, 0, total);
-
-        let cutoff = Self::recent_trading_cutoff_date();
-        let freshness = self.db.get_daily_kline_freshness().unwrap_or_default();
-
-        // 1. 确保基准指数近 1 年日 K 就绪
+        // 1. 确保基准指数近 2.5 年（750 根）日 K 就绪
         let needed_benchmarks: HashSet<&'static str> = eligible
             .iter()
             .map(|(code, _, _)| benchmark_index_for(code))
@@ -364,50 +432,218 @@ impl StrategyEngine {
         for &bench_code in &needed_benchmarks {
             let bench_key = sym_key("CN", bench_code);
             let need_fetch = force_fetch
-                || Self::needs_daily_refresh_from_freshness(freshness.get(&bench_key), &cutoff);
+                || Self::needs_daily_refresh_from_freshness(
+                    freshness.get(&bench_key),
+                    None,
+                    cutoff,
+                );
             if need_fetch {
                 if let Some(bars) = self.fetch_daily_kline_with_fallback(bench_code, "CN").await {
                     let completed = Self::strip_today_incomplete_if_trading(&bars);
-                    if !completed.is_empty() {
+                    let effective = if !completed.is_empty() {
                         let _ = self.db.upsert_daily_klines(bench_code, "CN", &completed);
-                    }
-                    let effective = if !completed.is_empty() { completed } else { bars };
+                        completed
+                    } else {
+                        bars
+                    };
                     let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.benchmarks.update(bench_code, &effective);
+                    st.benchmark_bars.insert(bench_code.to_string(), effective);
+                }
+            } else {
+                let has_mem = {
+                    let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.benchmark_bars
+                        .get(bench_code)
+                        .map(|b| !b.is_empty())
+                        .unwrap_or(false)
+                };
+                if !has_mem {
+                    if let Ok(bars) = self.db.get_daily_klines(bench_code, "CN") {
+                        if !bars.is_empty() {
+                            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                            st.benchmarks.update(bench_code, &bars);
+                            st.benchmark_bars.insert(bench_code.to_string(), bars);
+                        }
+                    }
                 }
             }
         }
 
-        // 2. 限流并发拉取自选 A 股近 1 年前复权日 K 并运行回测画像
-        let done_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let sem = Arc::new(tokio::sync::Semaphore::new(SYNC_CONCURRENCY));
-        let mut join_set = tokio::task::JoinSet::new();
-        for (code, market, name) in eligible {
-            let engine = Arc::clone(self);
-            let sem = sem.clone();
-            let done_counter = done_counter.clone();
-            let app = app_handle.clone();
-            let key = sym_key(&market, &code);
-            let need_fetch = force_fetch
-                || Self::needs_daily_refresh_from_freshness(freshness.get(&key), &cutoff);
-            join_set.spawn(async move {
-                let _permit = sem.acquire().await.ok();
-                engine
-                    .analyze_one_inner(&code, &market, &name, need_fetch)
-                    .await;
-                let done = done_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                engine.set_progress(&app, true, done, total);
-                // 温和节流，防止短时大量日 K 请求触发上游限频
-                tokio::time::sleep(Duration::from_millis(60)).await;
-            });
+        // 2. 仅为 A 股个股（GP-A）解析主行业并拉取缺失/过期的 750 根行业日 K（ETF 跳过行业查询）
+        let gp_a_pairs: Vec<(String, String)> = eligible
+            .iter()
+            .filter(|(code, market, _)| is_eligible_a_share(code, market))
+            .map(|(code, market, _)| (code.clone(), market.clone()))
+            .collect();
+        if gp_a_pairs.is_empty() {
+            return;
         }
-        while join_set.join_next().await.is_some() {}
 
-        self.set_progress(app_handle, false, total, total);
-        emit_or_warn(app_handle, "strategy-profiles-updated", ());
-        if let (Some(signals), _) = self.evaluate_all_in_memory(true, false) {
-            emit_or_warn(app_handle, "signals-updated", &signals);
+        let mut known_industries = self
+            .db
+            .get_stock_industry_map(INDUSTRY_MAP_MAX_AGE_SECS)
+            .unwrap_or_default();
+        {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            for (k, v) in &st.industry_map {
+                known_industries.entry(k.clone()).or_insert_with(|| v.clone());
+            }
         }
+
+        let (resolved, newly_discovered) = self
+            .board_client
+            .resolve_primary_industries(&gp_a_pairs, &known_industries)
+            .await;
+
+        if !newly_discovered.is_empty() {
+            if let Err(e) = self.db.upsert_stock_industry_batch(&newly_discovered) {
+                log::warn!("[strategy] failed to persist stock_industry_cache: {}", e);
+            }
+        }
+
+        let mut unique_bks: HashSet<String> = HashSet::new();
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            for (k, pair) in resolved {
+                unique_bks.insert(pair.0.clone());
+                st.industry_map.insert(k, pair);
+            }
+        }
+
+        let mut missing_bks: Vec<String> = Vec::new();
+        for bk in &unique_bks {
+            let ind_key = sym_key("IND", bk);
+            if force_fetch
+                || Self::needs_daily_refresh_from_freshness(
+                    freshness.get(&ind_key),
+                    None,
+                    cutoff,
+                )
+            {
+                missing_bks.push(bk.clone());
+            } else {
+                let has_mem = {
+                    let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.industry_bars
+                        .get(bk)
+                        .map(|b| !b.is_empty())
+                        .unwrap_or(false)
+                };
+                if !has_mem {
+                    if let Ok(bars) = self.db.get_daily_klines(bk, "IND") {
+                        if !bars.is_empty() {
+                            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                            st.industry_bars.insert(bk.clone(), bars);
+                        }
+                    }
+                }
+            }
+        }
+
+        if !missing_bks.is_empty() {
+            let fetched_ind = self
+                .board_client
+                .fetch_industry_daily_history(&missing_bks, DAILY_FETCH_COUNT as usize)
+                .await;
+            let mut to_insert = Vec::with_capacity(fetched_ind.len());
+            for (bk, raw_bars) in fetched_ind {
+                if raw_bars.is_empty() {
+                    continue;
+                }
+                let completed = Self::strip_today_incomplete_if_trading(&raw_bars);
+                let to_store = if !completed.is_empty() {
+                    completed
+                } else {
+                    raw_bars
+                };
+                let _ = self.db.upsert_daily_klines(&bk, "IND", &to_store);
+                let effective = self.db.get_daily_klines(&bk, "IND").unwrap_or(to_store);
+                to_insert.push((bk, effective));
+            }
+            if !to_insert.is_empty() {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                for (bk, bars) in to_insert {
+                    st.industry_bars.insert(bk, bars);
+                }
+            }
+        }
+    }
+
+    /// 同步基准大盘指数 + 行业日 K + 自选 A 股/场内 ETF 近 2.5 年前复权日 K 并运行 Walk-Forward 回测。
+    pub async fn sync_and_analyze_watchlist(
+        self: &Arc<Self>,
+        app_handle: &AppHandle,
+        force_fetch: bool,
+    ) {
+        {
+            let _guard = self.sync_lock.lock().await;
+
+            let watchlist = self.db.get_watchlist().unwrap_or_default();
+            {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.watchlist_cache = watchlist.clone();
+                st.watchlist_loaded = true;
+            }
+            let eligible: Vec<(String, String, String)> = watchlist
+                .into_iter()
+                .filter(|w| is_strategy_eligible(&w.code, &w.market))
+                .map(|w| (w.code, w.market, w.name))
+                .collect();
+
+            let total = eligible.len();
+            self.set_progress(app_handle, true, 0, total);
+
+            let cutoff = Self::recent_trading_cutoff_date();
+            let freshness = self.db.get_daily_kline_freshness().unwrap_or_default();
+
+            // 1 & 2. 确保基准指数与 A 股主行业 750 根日 K 就绪
+            self.ensure_benchmarks_and_industries(&eligible, &freshness, &cutoff, force_fetch)
+                .await;
+
+            let cached_profiles: HashMap<String, StockStrategyProfile> = {
+                let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.profiles.clone()
+            };
+
+            // 3. 限流并发拉取自选 A 股/ETF 近 2.5 年前复权日 K 并运行回测画像
+            let done_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let sem = Arc::new(tokio::sync::Semaphore::new(SYNC_CONCURRENCY));
+            let mut join_set = tokio::task::JoinSet::new();
+            for (code, market, name) in eligible {
+                let engine = Arc::clone(self);
+                let sem = sem.clone();
+                let done_counter = done_counter.clone();
+                let app = app_handle.clone();
+                let key = sym_key(&market, &code);
+                let need_fetch = force_fetch
+                    || Self::needs_daily_refresh_from_freshness(
+                        freshness.get(&key),
+                        cached_profiles.get(&key),
+                        &cutoff,
+                    );
+                join_set.spawn(async move {
+                    let _permit = sem.acquire().await.ok();
+                    engine
+                        .analyze_one_inner(&code, &market, &name, need_fetch)
+                        .await;
+                    let done = done_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    engine.set_progress(&app, true, done, total);
+                    // 温和节流，防止短时大量日 K 请求触发上游限频
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                });
+            }
+            while join_set.join_next().await.is_some() {}
+
+            self.set_progress(app_handle, false, total, total);
+            emit_or_warn(app_handle, "strategy-profiles-updated", ());
+            if let (Some(signals), _) = self.evaluate_all_in_memory(true, false) {
+                emit_or_warn(app_handle, "signals-updated", &signals);
+            }
+        }
+
+        // 同步完成后立即刷新一次辅助上下文（含行业/大盘实时强弱），保证盘后/盘前也具备完整上下文
+        self.refresh_intraday_aux(app_handle, true).await;
     }
 
     async fn analyze_one_inner(
@@ -417,7 +653,7 @@ impl StrategyEngine {
         name: &str,
         need_fetch: bool,
     ) {
-        if !is_eligible_a_share(code, market) {
+        if !is_strategy_eligible(code, market) {
             return;
         }
         let key = sym_key(market, code);
@@ -450,13 +686,33 @@ impl StrategyEngine {
             return;
         }
 
-        let bench_regimes = {
+        let is_etf = is_cn_etf(code, market);
+        let bench_code = benchmark_index_for(code);
+        let (bench_regimes, bench_bars, industry_name, industry_bars, preference) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.benchmarks.regimes_for(code).cloned().unwrap_or_default()
+            let regimes = st.benchmarks.regimes_for(code).cloned().unwrap_or_default();
+            let b_bars = st.benchmark_bars.get(bench_code).cloned();
+            let (i_name, i_bars) = if is_etf {
+                (None, None)
+            } else {
+                match st.industry_map.get(&key) {
+                    Some((bk, nm)) => (Some(nm.clone()), st.industry_bars.get(bk).cloned()),
+                    None => (None, None),
+                }
+            };
+            (regimes, b_bars, i_name, i_bars, st.preference)
         };
 
+        let ctx = StockEvalContext {
+            bench_bars: bench_bars.as_deref(),
+            bench_regimes: &bench_regimes,
+            industry_bars: industry_bars.as_deref(),
+            industry_name,
+            preference,
+        };
         let updated_at = beijing_now_iso();
-        let profile = evaluate_stock_profile(code, market, name, &bars, &bench_regimes, updated_at);
+        let profile =
+            evaluate_stock_profile_with_context(code, market, name, &bars, &ctx, updated_at);
         if let Err(e) = self.db.upsert_strategy_profile(&profile) {
             log::warn!(
                 "[strategy] failed to persist profile for {}:{}: {}",
@@ -464,15 +720,21 @@ impl StrategyEngine {
             );
         }
 
-        let prepared = PreparedLiveHistory::from_historical(&bars, &beijing_today_dash());
+        let prepared = PreparedLiveHistory::from_historical_with_context(
+            &bars,
+            bench_bars.as_deref(),
+            industry_bars.as_deref(),
+            is_etf,
+            &beijing_today_dash(),
+        );
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.daily_bars.insert(key.clone(), bars);
         st.live_histories.insert(key.clone(), prepared);
         st.profiles.insert(key, profile);
     }
 
-    /// 交易时段每 30 秒低频刷新盘中辅助上下文（市场宽度、个股量比、候选股 VWAP）。
-    async fn refresh_intraday_aux(&self, app_handle: &AppHandle) {
+    /// 交易时段每 30 秒（及同步完成后）低频刷新盘中辅助上下文（市场宽度、个股量比、候选股 VWAP、行业/基准实时强弱）。
+    async fn refresh_intraday_aux(&self, app_handle: &AppHandle, silent: bool) {
         // 1. 市场涨跌家数（优先复用 MarketOverviewClient 缓存，零重复网络开销）
         let breadth = if let Some(sum) = self
             .market_client
@@ -487,23 +749,64 @@ impl StrategyEngine {
                 .map(|(u, d, _)| (u, d))
         };
 
-        // 2. 自选 A 股同分钟量比（复用 VolumeCompareClient 内部缓存与并发限流）
+        // 2. 自选 A 股与 ETF 同分钟量比（复用 VolumeCompareClient 内部缓存与并发限流）
         let eligible_pairs: Vec<(String, String)> = self
             .db
             .get_watchlist()
             .unwrap_or_default()
             .into_iter()
-            .filter(|w| is_eligible_a_share(&w.code, &w.market))
+            .filter(|w| is_strategy_eligible(&w.code, &w.market))
             .map(|w| (w.code, w.market))
             .collect();
 
         let deltas = if !eligible_pairs.is_empty() {
-            self.volume_client.fetch_ticker_deltas(eligible_pairs).await
+            self.volume_client
+                .fetch_ticker_deltas(eligible_pairs.clone())
+                .await
         } else {
             HashMap::new()
         };
 
-        // 3. 挑出当前处于 Buy/WatchBuy/Sell/StopLoss 候选态的极少数标的抽检当日分时 VWAP
+        // 3. 刷新大盘基准与主行业实时相对强弱行情（A 股附带行业 d1/d5/d20，ETF 仅基准）
+        let market_mode = self
+            .db
+            .get_setting(keys::CHART_COMPARE_MARKET_MODE)
+            .ok()
+            .flatten()
+            .map(|m| if m == "weighted" { "weighted" } else { "leading" }.to_string())
+            .unwrap_or_else(|| "leading".to_string());
+
+        let mut known_industries = self
+            .db
+            .get_stock_industry_map(INDUSTRY_MAP_MAX_AGE_SECS)
+            .unwrap_or_default();
+        {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            for (k, v) in &st.industry_map {
+                known_industries.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+
+        let (live_strength, newly_discovered) = if !eligible_pairs.is_empty() {
+            self.board_client
+                .fetch_live_strength_quotes(
+                    &eligible_pairs,
+                    &known_industries,
+                    &self.leading_client,
+                    &market_mode,
+                )
+                .await
+        } else {
+            (HashMap::new(), Vec::new())
+        };
+
+        if !newly_discovered.is_empty() {
+            if let Err(e) = self.db.upsert_stock_industry_batch(&newly_discovered) {
+                log::warn!("[strategy] failed to persist stock_industry_cache: {}", e);
+            }
+        }
+
+        // 4. 挑出当前处于 Buy/WatchBuy/Sell/StopLoss 候选态或持仓态的极少数标的抽检当日分时 VWAP
         let vwap_candidates: Vec<(String, String)> = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let mut list: Vec<(String, String)> = st
@@ -527,6 +830,7 @@ impl StrategyEngine {
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let now = Instant::now();
+            st.market_mode = market_mode;
             if let Some(b) = breadth {
                 st.market_breadth = b;
             }
@@ -535,12 +839,23 @@ impl StrategyEngine {
                     st.volume_ratios.insert(k, (vr, now));
                 }
             }
+            for (code, market, bk, name) in newly_discovered {
+                st.industry_map.insert(sym_key(&market, &code), (bk, name));
+            }
+            for (k, lsq) in live_strength {
+                if let (Some(bk), Some(nm)) = (&lsq.industry_code, &lsq.industry_name) {
+                    st.industry_map
+                        .entry(k.clone())
+                        .or_insert_with(|| (bk.clone(), nm.clone()));
+                }
+                st.live_strength_quotes.insert(k, (lsq, now));
+            }
             for (k, v) in fresh_vwaps {
                 st.vwap_cache.insert(k, (v, now));
             }
         }
 
-        let (signals, alerts) = self.evaluate_all_in_memory(false, true);
+        let (signals, alerts) = self.evaluate_all_in_memory(silent, !silent);
         if let Some(updated) = signals {
             emit_or_warn(app_handle, "signals-updated", &updated);
         }
@@ -559,17 +874,20 @@ impl StrategyEngine {
 
     fn needs_daily_refresh_from_freshness(
         entry: Option<&(usize, String)>,
+        profile: Option<&StockStrategyProfile>,
         cutoff: &str,
     ) -> bool {
         match entry {
             Some((count, last)) if *count >= DAILY_FRESH_MIN_BARS => day_key(last) < cutoff,
-            _ => true,
-        }
-    }
-
-    fn needs_daily_refresh(&self, code: &str, market: &str, cutoff: &str) -> bool {
-        match self.db.get_daily_kline_freshness_one(code, market) {
-            Ok((count, Some(last))) if count >= DAILY_FRESH_MIN_BARS => day_key(&last) < cutoff,
+            Some((count, last)) if *count >= MIN_BARS_FOR_BACKTEST && day_key(last) >= cutoff => {
+                match profile {
+                    Some(p) => {
+                        p.engine_version != STRATEGY_ENGINE_VERSION
+                            || day_key(&p.last_bar_date) < cutoff
+                    }
+                    None => true,
+                }
+            }
             _ => true,
         }
     }
@@ -643,7 +961,7 @@ impl StrategyEngine {
         });
     }
 
-    /// 纯内存重算全部自选 A 股实时信号；返回有更新时的最新信号列表及盘中新触发的提醒事件。
+    /// 纯内存重算全部自选 A 股/ETF 实时信号；返回有更新时的最新信号列表及盘中新触发的提醒事件。
     fn evaluate_all_in_memory(
         &self,
         immediate: bool,
@@ -660,11 +978,27 @@ impl StrategyEngine {
             .into_iter()
             .map(|q| (sym_key(&q.market, &q.code), q))
             .collect();
+        let live_index_pcts: HashMap<String, f64> = self
+            .quote_cache
+            .get_indices()
+            .into_iter()
+            .filter(|idx| idx.change_pct.is_finite())
+            .map(|idx| {
+                let code = idx
+                    .code
+                    .strip_prefix("s_")
+                    .unwrap_or(&idx.code)
+                    .to_string();
+                (code, idx.change_pct)
+            })
+            .collect();
 
         let today = beijing_today_dash();
         let now_ts = chrono::Utc::now().timestamp();
         let now_inst = Instant::now();
-        let emit_alerts = allow_alerts && !immediate && Self::is_trading_session();
+        let is_trading = Self::is_trading_session();
+        let emit_alerts = allow_alerts && !immediate && is_trading;
+        let (phase, allow_sector_lag, vol_progress) = current_radar_timing();
 
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let st = &mut *guard;
@@ -681,7 +1015,7 @@ impl StrategyEngine {
         let mut alerts: Vec<SignalAlertEvent> = Vec::new();
 
         for item in &st.watchlist_cache {
-            if !is_eligible_a_share(&item.code, &item.market) {
+            if !is_strategy_eligible(&item.code, &item.market) {
                 continue;
             }
             let key = sym_key(&item.market, &item.code);
@@ -691,6 +1025,8 @@ impl StrategyEngine {
             let Some(hist_bars) = st.daily_bars.get(&key) else {
                 continue;
             };
+            let is_etf = is_cn_etf(&item.code, &item.market);
+            let bench_code = benchmark_index_for(&item.code);
 
             let needs_prepare = st
                 .live_histories
@@ -698,10 +1034,19 @@ impl StrategyEngine {
                 .map(|h| !h.is_for_today(&today))
                 .unwrap_or(true);
             if needs_prepare {
-                st.live_histories.insert(
-                    key.clone(),
-                    PreparedLiveHistory::from_historical(hist_bars, &today),
+                let bench_bars = st.benchmark_bars.get(bench_code).map(Vec::as_slice);
+                let ind_bars = if is_etf {
+                    None
+                } else {
+                    st.industry_map
+                        .get(&key)
+                        .and_then(|(bk, _)| st.industry_bars.get(bk))
+                        .map(Vec::as_slice)
+                };
+                let prepared = PreparedLiveHistory::from_historical_with_context(
+                    hist_bars, bench_bars, ind_bars, is_etf, &today,
                 );
+                st.live_histories.insert(key.clone(), prepared);
             }
             let prepared = st.live_histories.get(&key).unwrap();
 
@@ -717,6 +1062,35 @@ impl StrategyEngine {
                 .filter(|(_, ts)| now_inst.duration_since(*ts) < Duration::from_secs(120))
                 .map(|(v, _)| *v);
 
+            let lsq = st
+                .live_strength_quotes
+                .get(&key)
+                .filter(|(_, ts)| !is_trading || now_inst.duration_since(*ts) < Duration::from_secs(120))
+                .map(|(q, _)| q);
+            let cached_index_pct = live_index_pcts.get(bench_code).copied();
+            let benchmark_live_pct = if st.market_mode == "weighted" {
+                cached_index_pct.or_else(|| lsq.and_then(|q| q.benchmark_d1))
+            } else {
+                lsq.and_then(|q| q.benchmark_d1).or(cached_index_pct)
+            };
+            let (industry_name, industry_live_pct, industry_d5, industry_d20) = if is_etf {
+                (None, None, None, None)
+            } else {
+                (
+                    lsq.and_then(|q| q.industry_name.clone())
+                        .or_else(|| st.industry_map.get(&key).map(|(_, n)| n.clone())),
+                    lsq.and_then(|q| q.industry_d1),
+                    lsq.and_then(|q| q.industry_d5),
+                    lsq.and_then(|q| q.industry_d20),
+                )
+            };
+
+            let prev_sig = st.live_signals.get(&key);
+            let prev_kind = prev_sig.map(|s| s.kind);
+            let previous_strength_tag = prev_sig
+                .and_then(|s| s.strength_context.as_ref())
+                .and_then(|c| c.tag);
+
             let ctx = IntradayContext {
                 today_date: today.clone(),
                 benchmark_regime: bench_regime,
@@ -724,9 +1098,17 @@ impl StrategyEngine {
                 market_down: m_down,
                 volume_ratio: vol_ratio,
                 vwap,
+                phase,
+                allow_sector_lag,
+                vol_progress,
+                benchmark_live_pct,
+                industry_name,
+                industry_live_pct,
+                industry_d5,
+                industry_d20,
+                previous_strength_tag,
             };
 
-            let prev_kind = st.live_signals.get(&key).map(|s| s.kind);
             let confirmed = evaluate_symbol_signal_from_base(
                 &mut st.debouncer,
                 &key,
@@ -758,9 +1140,14 @@ impl StrategyEngine {
                     prev.kind != confirmed.kind
                         || prev.badge_text != confirmed.badge_text
                         || prev.reason != confirmed.reason
+                        || prev.score != confirmed.score
                         || prev.has_position != confirmed.has_position
                         || (prev.current_price - confirmed.current_price).abs() > 0.0005
                         || prev.position_pnl_pct != confirmed.position_pnl_pct
+                        || prev.strength_context.as_ref().and_then(|c| c.tag)
+                            != confirmed.strength_context.as_ref().and_then(|c| c.tag)
+                        || prev.strength_context.as_ref().map(|c| &c.metric_text)
+                            != confirmed.strength_context.as_ref().map(|c| &c.metric_text)
                 }
                 None => true,
             };
@@ -790,7 +1177,7 @@ impl StrategyEngine {
         let mut eligible_keys: Vec<(String, String, String)> = Vec::new();
         let mut skipped_non_a_count = 0usize;
         for w in watchlist {
-            if is_eligible_a_share(&w.code, &w.market) {
+            if is_strategy_eligible(&w.code, &w.market) {
                 eligible_keys.push((sym_key(&w.market, &w.code), w.code, w.market));
             } else {
                 skipped_non_a_count += 1;
@@ -803,7 +1190,7 @@ impl StrategyEngine {
             .filter_map(|(key, _, _)| st.profiles.get(key).cloned())
             .collect();
 
-        StrategyOverviewResponse::build(
+        StrategyOverviewResponse::build_with_preference(
             profiles,
             eligible_keys.len(),
             skipped_non_a_count,
@@ -811,6 +1198,7 @@ impl StrategyEngine {
             st.analyzing,
             st.progress_done,
             st.progress_total,
+            st.preference,
         )
     }
 
@@ -820,7 +1208,7 @@ impl StrategyEngine {
     }
 
     pub fn get_stock_detail(&self, code: &str, market: &str) -> Option<StockStrategyProfile> {
-        if !is_eligible_a_share(code, market) {
+        if !is_strategy_eligible(code, market) {
             return None;
         }
         let key = sym_key(market, code);
@@ -833,72 +1221,37 @@ impl StrategyEngine {
         st.positions.values().cloned().collect()
     }
 
-    /// Read-only snapshot for the Swing Strength Radar: cached completed daily bars
-    /// (with SQLite fallback for benchmarks and symbols not yet in memory), fresh
-    /// volume ratios, fresh VWAPs, and cached market breadth.
-    pub fn radar_context_snapshot(
-        &self,
-        symbols: &[(String, String)],
-    ) -> (
-        RadarHistoryInputs,
-        HashMap<String, f64>,
-        HashMap<String, f64>,
-        (u32, u32),
-    ) {
-        let now_inst = Instant::now();
-        let mut stocks: HashMap<String, Vec<KLineData>> = HashMap::with_capacity(symbols.len());
-        let mut missing_stocks: Vec<(String, String, String)> = Vec::new();
-        let (volume_ratios, vwaps, market_breadth) = {
-            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            for (code, market) in symbols {
-                let key = sym_key(market, code);
-                if let Some(bars) = st.daily_bars.get(&key) {
-                    if !bars.is_empty() {
-                        stocks.insert(key, bars.clone());
-                        continue;
-                    }
-                }
-                missing_stocks.push((key, code.clone(), market.clone()));
-            }
-            let vrs: HashMap<String, f64> = st
-                .volume_ratios
-                .iter()
-                .filter(|(_, (_, ts))| now_inst.duration_since(*ts) < Duration::from_secs(120))
-                .map(|(k, (v, _))| (k.clone(), *v))
-                .collect();
-            let vws: HashMap<String, f64> = st
-                .vwap_cache
-                .iter()
-                .filter(|(_, (_, ts))| now_inst.duration_since(*ts) < Duration::from_secs(120))
-                .map(|(k, (v, _))| (k.clone(), *v))
-                .collect();
-            (vrs, vws, st.market_breadth)
-        };
-
-        for (key, code, market) in missing_stocks {
-            if let Ok(bars) = self.db.get_daily_klines(&code, &market) {
-                if !bars.is_empty() {
-                    stocks.insert(key, bars);
-                }
+    /// 0ms 本地切换策略偏好口径并立即刷新缓存画像与实时信号（无需网络重拉）。
+    pub fn apply_preference(&self, app_handle: &AppHandle, raw_pref: &str) {
+        let pref = parse_strategy_preference(raw_pref);
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.preference = pref;
+            for profile in st.profiles.values_mut() {
+                profile.apply_preference(pref);
             }
         }
-
-        let mut benchmarks: HashMap<String, Vec<KLineData>> =
-            HashMap::with_capacity(BENCHMARK_INDICES.len());
-        for &(idx_code, _) in BENCHMARK_INDICES {
-            if let Ok(bars) = self.db.get_daily_klines(idx_code, "CN") {
-                if !bars.is_empty() {
-                    benchmarks.insert(idx_code.to_string(), bars);
-                }
-            }
+        emit_or_warn(app_handle, "strategy-profiles-updated", ());
+        if let (Some(signals), _) = self.evaluate_all_in_memory(true, false) {
+            emit_or_warn(app_handle, "signals-updated", &signals);
         }
+    }
 
-        (
-            RadarHistoryInputs { stocks, benchmarks },
-            volume_ratios,
-            vwaps,
-            market_breadth,
-        )
+    /// 更新缓存的大盘对照模式（`leading` / `weighted`）并立即重算实时信号。
+    pub fn apply_market_mode(&self, app_handle: &AppHandle, raw_mode: &str) {
+        let mode = if raw_mode == "weighted" {
+            "weighted"
+        } else {
+            "leading"
+        }
+        .to_string();
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.market_mode = mode;
+        }
+        if let (Some(signals), _) = self.evaluate_all_in_memory(true, false) {
+            emit_or_warn(app_handle, "signals-updated", &signals);
+        }
     }
 
     pub fn upsert_position(
@@ -958,14 +1311,14 @@ impl StrategyEngine {
         Ok(())
     }
 
-    /// 供单独刷新某一只 A 股 1 年日 K 与回测画像使用。
+    /// 供单独刷新某一只 A 股或场内 ETF 2.5 年日 K 与回测画像使用。
     pub async fn refresh_single_stock(
         &self,
         app_handle: &AppHandle,
         code: &str,
         market: &str,
     ) -> Result<Option<StockStrategyProfile>, String> {
-        if !is_eligible_a_share(code, market) {
+        if !is_strategy_eligible(code, market) {
             return Ok(None);
         }
         let _guard = self.sync_lock.lock().await;
@@ -979,20 +1332,10 @@ impl StrategyEngine {
             .unwrap_or_else(|| code.to_string());
 
         let cutoff = Self::recent_trading_cutoff_date();
-        let bench_code = benchmark_index_for(code);
-        if self.needs_daily_refresh(bench_code, "CN", &cutoff) {
-            if let Some(bars) = self.fetch_daily_kline_with_fallback(bench_code, "CN").await {
-                let completed = Self::strip_today_incomplete_if_trading(&bars);
-                let effective = if !completed.is_empty() {
-                    let _ = self.db.upsert_daily_klines(bench_code, "CN", &completed);
-                    completed
-                } else {
-                    bars
-                };
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.benchmarks.update(bench_code, &effective);
-            }
-        }
+        let freshness = self.db.get_daily_kline_freshness().unwrap_or_default();
+        let eligible = vec![(code.to_string(), market.to_string(), name.clone())];
+        self.ensure_benchmarks_and_industries(&eligible, &freshness, &cutoff, false)
+            .await;
 
         self.analyze_one_inner(code, market, &name, true)
             .await;
@@ -1035,6 +1378,20 @@ pub fn notify_positions_reloaded(app_handle: &AppHandle) {
     }
 }
 
+/// 供设置变更或云同步拉取后 0ms 切换策略偏好口径的安全通知入口。
+pub fn notify_preference_changed(app_handle: &AppHandle, raw_pref: &str) {
+    if let Some(engine) = app_handle.try_state::<Arc<StrategyEngine>>() {
+        engine.inner().apply_preference(app_handle, raw_pref);
+    }
+}
+
+/// 供设置变更或云同步拉取后即时更新大盘对照基准模式的安全通知入口。
+pub fn notify_market_mode_changed(app_handle: &AppHandle, raw_mode: &str) {
+    if let Some(engine) = app_handle.try_state::<Arc<StrategyEngine>>() {
+        engine.inner().apply_market_mode(app_handle, raw_mode);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1050,7 +1407,9 @@ mod tests {
             strategy_name: "顺势回踩".to_string(),
             confidence: ConfidenceLevel::High,
             win_rate,
+            shrunk_win_rate: win_rate,
             oos_win_rate: 60.0,
+            is_etf: false,
             score: 85,
             current_price: 100.0,
             reference_price: Some(99.5),
@@ -1063,6 +1422,8 @@ mod tests {
             has_position: false,
             reason: "测试触发".to_string(),
             badge_text: "买·回踩".to_string(),
+            strength_context: None,
+            factors: Vec::new(),
             updated_at: 1_700_000_000,
         }
     }

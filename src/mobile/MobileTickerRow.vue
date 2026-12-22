@@ -28,7 +28,6 @@ import {
   pctToneClass,
   supportsPosition,
 } from '@/utils/strategyFormat';
-import { formatTickerRadarRow } from '@/utils/boardStrength';
 import TickerSubRows, { type TickerMaRowData } from '@/components/ticker/TickerSubRows.vue';
 import { getCachedSparkline, loadSparkline } from './sparklineCache';
 import type { MarketSession, MobileTickerItem } from './types';
@@ -106,14 +105,10 @@ const turnoverDeltaClass = computed(() => {
 
 const signalDisplay = computed(() => {
   if (props.item.kind !== 'stock') return null;
-  return formatTickerSignal(props.item.signal, props.signalMode ?? 'active');
+  return formatTickerSignal(props.item.signal, props.signalMode ?? 'active', {
+    showStrengthWhenNeutral: props.showStrengthRadar,
+  });
 });
-
-const radarRow = computed(() =>
-  props.showStrengthRadar && props.item.kind === 'stock'
-    ? formatTickerRadarRow(props.item.radar)
-    : null,
-);
 
 const positionDisplay = computed(() => {
   if (props.item.kind !== 'stock' || !props.item.position) return null;
@@ -291,7 +286,6 @@ watch(
     :class="{
       'with-ma': Boolean(nearbyMa),
       'with-signal': Boolean(signalDisplay),
-      'with-radar': Boolean(radarRow),
       'with-pos': Boolean(positionDisplay),
       'with-chart': showSparkline,
       'with-delta': showTurnoverDelta,
@@ -369,7 +363,6 @@ watch(
       density="mobile"
       :ma="nearbyMa"
       :signal="signalDisplay"
-      :radar="radarRow"
       :position="positionDisplay"
       :is-new="isNew"
       :position-aria-label="positionDisplay ? `编辑 ${item.name} 持仓成本 ${positionDisplay.costText}` : undefined"

@@ -647,6 +647,7 @@ fn main() {
                 market_down: 0,
                 volume_ratio: None,
                 vwap: None,
+                ..Default::default()
             };
             let sig = evaluate_symbol_signal_from_base(
                 &mut debouncer,
@@ -683,6 +684,7 @@ fn main() {
                 market_down: 0,
                 volume_ratio: None,
                 vwap: None,
+                ..Default::default()
             };
             let sig = evaluate_symbol_signal_from_base(
                 &mut debouncer,

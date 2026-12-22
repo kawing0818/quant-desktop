@@ -11,6 +11,7 @@ import {
   parseDefaultSort,
   parseJsonArray,
   parseMarketCompareMode,
+  parseStrategyPreference,
   parseThemeMode,
   parseTickerChartEnabled,
   parseTickerChartStyle,
@@ -33,7 +34,7 @@ import {
   type TickerSignalMode,
   type TickerSignalAlertMode,
 } from '@/utils/prefs';
-import type { MarketCompareMode } from '@/types';
+import type { MarketCompareMode, StrategyPreference } from '@/types';
 import { resolveTheme, systemPrefersDark, watchSystemTheme, type ResolvedTheme } from '@/utils/theme';
 import { parseTickerSortMode, type TickerSortMode } from '@/utils/tickerSort';
 import {
@@ -227,8 +228,12 @@ export const useSettingsStore = defineStore('settings', () => {
   /** 主图是否叠加市场大盘对照曲线。默认关。 */
   const chartOverlayMarket = boolPref('chart_overlay_market', false);
 
-  /** 行情条波段强弱状态雷达副行。默认开（无异动时保持隐身）。 */
+  /** 行情条无买卖点时在同一信号槽位提示客观强弱异动。默认开。 */
   const tickerStrengthRadar = boolPref('ticker_strength_radar', true);
+
+  /** 策略偏好风格：balanced / win_rate / payoff。默认 balanced。 */
+  const strategyPreference = computed<StrategyPreference>(() =>
+    parseStrategyPreference(settings.value['strategy_preference']));
 
   /** 老板键；空串表示未设置（见 utils/prefs 的 parseAccelerator）。 */
   const bossKey = computed(() => parseAccelerator(settings.value['boss_key']));
@@ -381,6 +386,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const setChartCompareMarketMode = strSetter<MarketCompareMode>('chart_compare_market_mode');
   const setChartOverlayMarket = boolSetter('chart_overlay_market');
   const setTickerStrengthRadar = boolSetter('ticker_strength_radar');
+  const setStrategyPreference = strSetter<StrategyPreference>('strategy_preference');
 
   /**
    * 老板键。走 IPC 命令而不是 `setSetting` —— 改热键要真的去操作系统注册，
@@ -522,7 +528,7 @@ export const useSettingsStore = defineStore('settings', () => {
     tickerNearbyMaMode, tickerNearbyMaThreshold, tickerSignalMode, tickerSignalAlertMode,
     tickerSortMode,
     colorScheme, minuteShowNearbyMa, minuteShowCompareAvg5, bossKey,
-    chartCompareMarketMode, chartOverlayMarket, tickerStrengthRadar,
+    chartCompareMarketMode, chartOverlayMarket, tickerStrengthRadar, strategyPreference,
     // 动作
     fetchSettings, setSetting, switchDatasource, setThemeMode, toggleAutoLaunch,
     applyColorScheme, applyRemoteSetting,
@@ -534,6 +540,6 @@ export const useSettingsStore = defineStore('settings', () => {
     setTickerSortMode,
     setWatchlistColumns,
     setWatchlistDefaultSort, setColorScheme, setMinuteShowNearbyMa, setMinuteShowCompareAvg5, setBossKey,
-    setChartCompareMarketMode, setChartOverlayMarket, setTickerStrengthRadar,
+    setChartCompareMarketMode, setChartOverlayMarket, setTickerStrengthRadar, setStrategyPreference,
   };
 });

@@ -23,7 +23,7 @@ import {
   formatSignalAlertBanner,
   formatSignedPct,
   isActionableSignal,
-  isEligibleAShare,
+  isStrategyEligible,
   matchesSignalAlertMode,
   pctToneClass,
   sortItemsByPosition,
@@ -138,7 +138,7 @@ const actionSheetIsEligible = computed(() =>
   Boolean(
     actionSheetItem.value &&
       actionSheetItem.value.kind === 'stock' &&
-      isEligibleAShare(actionSheetItem.value.code, actionSheetItem.value.market),
+      isStrategyEligible(actionSheetItem.value.code, actionSheetItem.value.market),
   ),
 );
 

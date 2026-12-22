@@ -3,8 +3,8 @@ import type {
   MarketCompareMode,
   StockPosition,
   StockStrategyProfile,
-  StockStrengthRadar,
   StrategyOverviewResponse,
+  StrategyPreference,
 } from '@/types';
 import type { TickerSignalAlertMode, TickerSignalMode } from '@/utils/prefs';
 
@@ -40,7 +40,6 @@ export interface MobileTickerItem {
   nearby_ma?: MobileNearbyMa | null;
   signal?: LiveSignal | null;
   position?: StockPosition | null;
-  radar?: StockStrengthRadar | null;
 }
 
 export interface MobileTickerSettings {
@@ -60,6 +59,7 @@ export interface MobileTickerSettings {
   chart_compare_market_mode?: MarketCompareMode;
   chart_overlay_market?: boolean;
   ticker_strength_radar?: boolean;
+  strategy_preference?: StrategyPreference;
 }
 
 export interface MobileOverview {
@@ -118,4 +118,9 @@ export interface MobilePositionMutateResponse {
   version: number;
   position: StockPosition | null;
   signal: LiveSignal | null;
+}
+
+export interface MobilePreferenceMutateResponse extends MobileStrategyBundle {
+  version: number;
+  preference: StrategyPreference;
 }

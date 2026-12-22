@@ -537,6 +537,7 @@ fn main() {
             market_down: 2100,
             volume_ratio: Some(if i % 4 == 2 { 1.85 } else { 0.92 }),
             vwap: Some(f.quote.price * (1.0 + if i % 7 == 0 { -0.04 } else { -0.005 })),
+            ..IntradayContext::default()
         })
         .collect();
 
@@ -1379,7 +1380,12 @@ fn main() {
         assert_eq!(sig.strategy_name, sig_base.strategy_name);
         assert_eq!(sig.confidence, sig_base.confidence);
         assert_eq!(sig.win_rate.to_bits(), sig_base.win_rate.to_bits());
+        assert_eq!(
+            sig.shrunk_win_rate.to_bits(),
+            sig_base.shrunk_win_rate.to_bits()
+        );
         assert_eq!(sig.oos_win_rate.to_bits(), sig_base.oos_win_rate.to_bits());
+        assert_eq!(sig.is_etf, sig_base.is_etf);
         assert_eq!(sig.score, sig_base.score);
         assert_eq!(sig.current_price.to_bits(), sig_base.current_price.to_bits());
         assert_eq!(
@@ -1410,6 +1416,8 @@ fn main() {
         assert_eq!(sig.has_position, sig_base.has_position);
         assert_eq!(sig.reason, sig_base.reason);
         assert_eq!(sig.badge_text, sig_base.badge_text);
+        assert_eq!(sig.strength_context, sig_base.strength_context);
+        assert_eq!(sig.factors, sig_base.factors);
         assert_eq!(sig.updated_at, sig_base.updated_at);
 
         let k_code = signal_kind_code(sig.kind);

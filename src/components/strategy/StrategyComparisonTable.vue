@@ -26,7 +26,8 @@ const emit = defineEmits<{
       <tr>
         <th>策略</th>
         <th class="num">笔数</th>
-        <th class="num">{{ density === 'mobile' ? '胜率' : '1年胜率' }}</th>
+        <th class="num">{{ density === 'mobile' ? '胜率' : '2.5年胜率' }}</th>
+        <th v-if="density === 'desktop'" class="num">收缩</th>
         <th class="num">样本外</th>
         <th class="num">盈亏比</th>
         <th v-if="density === 'desktop'" class="num">期望</th>
@@ -55,6 +56,9 @@ const emit = defineEmits<{
         <td class="num">{{ cand.trade_count }}</td>
         <td class="num">
           {{ cand.trade_count > 0 ? `${cand.win_rate.toFixed(density === 'mobile' ? 0 : 1)}%` : '--' }}
+        </td>
+        <td v-if="density === 'desktop'" class="num" :title="cand.eval_days ? `评估 ${cand.eval_days} 日（经验贝叶斯收缩）` : '经验贝叶斯收缩胜率'">
+          {{ cand.trade_count > 0 && cand.shrunk_win_rate != null ? `${cand.shrunk_win_rate.toFixed(1)}%` : '--' }}
         </td>
         <td class="num">
           <template v-if="cand.oos_trade_count > 0">

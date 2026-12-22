@@ -44,6 +44,16 @@ function toggleExpand() {
       @click="toggleExpand"
     >
       <span class="ds-badge">{{ strip.badge }}</span>
+      <span
+        v-if="strip.strengthChip"
+        class="ds-strength-chip"
+        :class="[`sc-${strip.strengthChip.tone}`, { 'is-tentative': strip.strengthChip.tentative }]"
+        :title="strip.strengthChip.note"
+      >
+        <span class="sc-dot" aria-hidden="true" />
+        <span class="sc-label">{{ strip.strengthChip.label }}</span>
+        <span v-if="density !== 'mobile' && strip.strengthChip.metric" class="sc-metric">{{ strip.strengthChip.metric }}</span>
+      </span>
       <span v-if="density === 'mobile'" class="ds-reason">
         {{ strip.reason ? `${strip.compactMeta} · ${strip.reason}` : strip.compactMeta }}
       </span>
@@ -81,7 +91,9 @@ function toggleExpand() {
     </component>
 
     <div v-if="expandable && expanded" class="ds-expand-note tabular-nums">
-      {{ strip.fullTitle }}
+      <div>{{ strip.fullTitle }}</div>
+      <div v-if="strip.factorsText" class="ds-expand-factors">评分因子：{{ strip.factorsText }}</div>
+      <div v-if="strip.strengthChip?.note" class="ds-expand-strength">强弱状态：{{ strip.strengthChip.note }}</div>
     </div>
   </div>
 </template>
@@ -159,6 +171,63 @@ button.detail-signal-strip {
   font-weight: var(--font-weight-semibold);
 }
 
+.ds-strength-chip {
+  --sc-color: var(--color-text-secondary);
+  --sc-bg: var(--color-surface-2);
+  --sc-border: transparent;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border: 1px solid var(--sc-border);
+  border-radius: var(--radius-full);
+  background: var(--sc-bg);
+  color: var(--sc-color);
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.ds-strength-chip.sc-up {
+  --sc-color: var(--color-up);
+  --sc-bg: var(--color-up-bg);
+}
+
+.ds-strength-chip.sc-down {
+  --sc-color: var(--color-down);
+  --sc-bg: var(--color-down-bg);
+}
+
+.ds-strength-chip.sc-weak {
+  --sc-color: var(--color-text-secondary);
+  --sc-bg: var(--color-surface-2);
+  --sc-border: var(--color-border-0);
+}
+
+.ds-strength-chip.is-tentative {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--sc-color) 45%, transparent);
+  opacity: 0.82;
+}
+
+.sc-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--sc-color);
+  flex-shrink: 0;
+}
+
+.sc-label {
+  font-weight: var(--font-weight-medium);
+}
+
+.sc-metric {
+  font-family: var(--font-mono);
+  opacity: 0.88;
+}
+
 .density-mobile .sig-buy .ds-badge { background: var(--color-up); color: #ffffff; }
 .density-mobile .sig-sell .ds-badge,
 .density-mobile .sig-stop .ds-badge { background: var(--color-down); color: #ffffff; }
@@ -222,6 +291,9 @@ button.detail-signal-strip {
 }
 
 .ds-expand-note {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
   padding: 5px 8px;
   border-radius: var(--radius-sm);
   background: var(--color-surface-2);
@@ -229,5 +301,11 @@ button.detail-signal-strip {
   font-size: 11px;
   line-height: 1.45;
   word-break: break-word;
+}
+
+.ds-expand-factors,
+.ds-expand-strength {
+  font-size: 10.5px;
+  color: var(--color-text-tertiary);
 }
 </style>
