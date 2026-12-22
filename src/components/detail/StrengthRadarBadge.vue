@@ -23,7 +23,7 @@ const emit = defineEmits<{
     v-if="radar && radar.kind && density === 'mobile'"
     type="button"
     class="strength-radar-badge is-mobile tabular-nums"
-    :class="`tone-${radar.tone}`"
+    :class="[`tone-${radar.tone}`, { 'is-tentative': radar.phase === 'early' }]"
     :title="radar.reason"
     @click.stop="emit('click')"
   >
@@ -33,7 +33,10 @@ const emit = defineEmits<{
   <span
     v-else-if="radar && radar.kind"
     class="strength-radar-badge tabular-nums"
-    :class="[`tone-${radar.tone}`, { 'is-compact': density === 'compact' }]"
+    :class="[
+      `tone-${radar.tone}`,
+      { 'is-compact': density === 'compact', 'is-tentative': radar.phase === 'early' },
+    ]"
     :title="radar.reason"
   >
     <span class="srb-dot" aria-hidden="true" />
@@ -94,11 +97,23 @@ const emit = defineEmits<{
   --srb-bg: var(--color-down-bg);
 }
 
+.strength-radar-badge.tone-neutral {
+  --srb-color: var(--color-text-secondary);
+  --srb-bg: var(--color-surface-2);
+  --srb-border: var(--color-border-1);
+}
+
 .strength-radar-badge.tone-weak {
   --srb-color: var(--color-down);
   --srb-bg: var(--color-surface-2);
   --srb-border: var(--color-border-0);
   opacity: 0.85;
+}
+
+.strength-radar-badge.is-tentative {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--srb-color) 45%, transparent);
+  opacity: 0.82;
 }
 
 .srb-dot {

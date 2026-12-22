@@ -1,4 +1,5 @@
-use chrono::{DateTime, Datelike, FixedOffset, NaiveTime, TimeZone, Utc, Weekday};
+use chrono::{DateTime, Datelike, FixedOffset, NaiveTime, TimeZone, Timelike, Utc, Weekday};
+use crate::domain::RadarPhase;
 
 const CST_OFFSET_SECS: i32 = 8 * 3600;
 
@@ -145,6 +146,75 @@ impl MarketSession {
     }
 }
 
+/// Empirical A-share cumulative intraday volume progress curve knots
+/// `(minutes_elapsed_since_0930_excluding_lunch, cumulative_share_of_full_day_volume)`.
+const EMPIRICAL_VOL_PROGRESS_KNOTS: &[(u32, f64)] = &[
+    (0, 0.05),
+    (15, 0.253),
+    (30, 0.374),
+    (45, 0.458),
+    (60, 0.524),
+    (90, 0.615),
+    (120, 0.688),
+    (135, 0.736),
+    (150, 0.774),
+    (180, 0.839),
+    (210, 0.899),
+    (225, 0.937),
+    (240, 1.0),
+];
+
+/// Piecewise-linear empirical A-share cumulative volume progress curve (0..=240 trading minutes).
+pub fn empirical_volume_progress(minutes_elapsed: u32) -> f64 {
+    if minutes_elapsed == 0 {
+        return EMPIRICAL_VOL_PROGRESS_KNOTS[0].1;
+    }
+    if minutes_elapsed >= 240 {
+        return 1.0;
+    }
+    for win in EMPIRICAL_VOL_PROGRESS_KNOTS.windows(2) {
+        let (x0, y0) = win[0];
+        let (x1, y1) = win[1];
+        if minutes_elapsed >= x0 && minutes_elapsed <= x1 {
+            let t = (minutes_elapsed - x0) as f64 / (x1 - x0) as f64;
+            return y0 + (y1 - y0) * t;
+        }
+    }
+    1.0
+}
+
+/// Classify a Beijing wall-clock time into `(RadarPhase, allow_sector_lag, vol_progress)`.
+pub fn radar_phase_at(weekday: Weekday, hour: u32, minute: u32) -> (RadarPhase, bool, f64) {
+    if matches!(weekday, Weekday::Sat | Weekday::Sun) {
+        return (RadarPhase::Closed, true, 1.0);
+    }
+    let hm = hour * 60 + minute;
+    if hm < 9 * 60 + 30 || hm >= 15 * 60 {
+        (RadarPhase::Closed, true, 1.0)
+    } else if hm < 10 * 60 {
+        let elapsed = hm - (9 * 60 + 30);
+        (RadarPhase::Early, false, empirical_volume_progress(elapsed))
+    } else if hm < 11 * 60 + 30 {
+        let elapsed = hm - (9 * 60 + 30);
+        let allow_lag = hm >= 10 * 60 + 30;
+        (RadarPhase::Intraday, allow_lag, empirical_volume_progress(elapsed))
+    } else if hm < 13 * 60 {
+        (RadarPhase::Intraday, true, empirical_volume_progress(120))
+    } else if hm < 14 * 60 + 30 {
+        let elapsed = 120 + (hm - 13 * 60);
+        (RadarPhase::Intraday, true, empirical_volume_progress(elapsed))
+    } else {
+        let elapsed = 120 + (hm - 13 * 60);
+        (RadarPhase::Late, true, empirical_volume_progress(elapsed))
+    }
+}
+
+/// Current Swing Strength Radar session timing in Beijing time (UTC+8).
+pub fn current_radar_timing() -> (RadarPhase, bool, f64) {
+    let now = beijing_now();
+    radar_phase_at(now.weekday(), now.hour(), now.minute())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,5 +268,44 @@ mod tests {
         assert_eq!(iso.len(), 19);
         assert!(iso.starts_with(&dash));
         assert_eq!(iso.as_bytes()[10], b'T');
+    }
+
+    #[test]
+    fn radar_phase_and_volume_progress_follow_beijing_session_schedule() {
+        assert_eq!(radar_phase_at(Weekday::Mon, 9, 20), (RadarPhase::Closed, true, 1.0));
+
+        let (p_early, lag_early, vp_early) = radar_phase_at(Weekday::Mon, 9, 40);
+        assert_eq!(p_early, RadarPhase::Early);
+        assert!(!lag_early);
+        assert!((vp_early - (0.05 + (10.0 / 15.0) * (0.253 - 0.05))).abs() < 1e-9);
+
+        let (p_intra1, lag_intra1, vp_intra1) = radar_phase_at(Weekday::Tue, 10, 15);
+        assert_eq!(p_intra1, RadarPhase::Intraday);
+        assert!(!lag_intra1);
+        assert!((vp_intra1 - 0.458).abs() < 1e-9);
+
+        let (p_intra2, lag_intra2, vp_intra2) = radar_phase_at(Weekday::Wed, 10, 35);
+        assert_eq!(p_intra2, RadarPhase::Intraday);
+        assert!(lag_intra2);
+        assert!((vp_intra2 - (0.524 + (5.0 / 30.0) * (0.615 - 0.524))).abs() < 1e-9);
+
+        let (p_lunch, lag_lunch, vp_lunch) = radar_phase_at(Weekday::Thu, 12, 0);
+        assert_eq!(p_lunch, RadarPhase::Intraday);
+        assert!(lag_lunch);
+        assert!((vp_lunch - 0.688).abs() < 1e-9);
+
+        let (p_late, lag_late, vp_late) = radar_phase_at(Weekday::Fri, 14, 40);
+        assert_eq!(p_late, RadarPhase::Late);
+        assert!(lag_late);
+        assert!((vp_late - (0.899 + (10.0 / 15.0) * (0.937 - 0.899))).abs() < 1e-9);
+
+        assert_eq!(radar_phase_at(Weekday::Fri, 15, 5), (RadarPhase::Closed, true, 1.0));
+        assert_eq!(radar_phase_at(Weekday::Sat, 10, 30), (RadarPhase::Closed, true, 1.0));
+        assert_eq!(radar_phase_at(Weekday::Sun, 14, 0), (RadarPhase::Closed, true, 1.0));
+
+        assert!((empirical_volume_progress(0) - 0.05).abs() < 1e-9);
+        assert!((empirical_volume_progress(120) - 0.688).abs() < 1e-9);
+        assert!((empirical_volume_progress(240) - 1.0).abs() < 1e-9);
+        assert!((empirical_volume_progress(300) - 1.0).abs() < 1e-9);
     }
 }

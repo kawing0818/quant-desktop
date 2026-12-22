@@ -196,11 +196,83 @@ pub struct SymbolTurnoverDelta {
 
 // ── Swing Strength Radar & Market Benchmark Curve ──
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RadarPhase {
+    Early,
+    Intraday,
+    Late,
+    #[default]
+    Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RadarBaseline {
+    pub sample_days: u16,
+    pub sigma_stock: f64,
+    pub sigma_market: f64,
+    pub beta: f64,
+    pub sigma_alpha: f64,
+    pub atr_pct: f64,
+    #[serde(default)]
+    pub prev_close: Option<f64>,
+    #[serde(default)]
+    pub ma5: Option<f64>,
+    #[serde(default)]
+    pub ma10: Option<f64>,
+    #[serde(default)]
+    pub ma20: Option<f64>,
+    #[serde(default)]
+    pub ma20_slope_pct: Option<f64>,
+    #[serde(default)]
+    pub vol_ma5: Option<f64>,
+    #[serde(default)]
+    pub rs20_p75: Option<f64>,
+    #[serde(default)]
+    pub rs20_p20: Option<f64>,
+    #[serde(default)]
+    pub rs5_p78: Option<f64>,
+    #[serde(default)]
+    pub ind_corr: Option<f64>,
+    #[serde(default)]
+    pub sigma_industry: Option<f64>,
+    #[serde(default)]
+    pub sigma_ex_industry: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RadarLiveContext {
+    #[serde(default)]
+    pub phase: RadarPhase,
+    #[serde(default)]
+    pub allow_sector_lag: bool,
+    #[serde(default)]
+    pub vol_progress: f64,
+    #[serde(default)]
+    pub volume_ratio: Option<f64>,
+    #[serde(default)]
+    pub vwap: Option<f64>,
+    #[serde(default)]
+    pub bar_pos: Option<f64>,
+    #[serde(default)]
+    pub price: Option<f64>,
+    #[serde(default)]
+    pub high: Option<f64>,
+    #[serde(default)]
+    pub low: Option<f64>,
+    #[serde(default)]
+    pub volume: Option<f64>,
+    #[serde(default)]
+    pub market_up: u32,
+    #[serde(default)]
+    pub market_down: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StrengthRadarKind {
     CounterStrong,  // 逆势抗跌
-    StrongPullback, // 强势回踩
+    StrongPullback, // 回踩企稳 / 回调观察
     SectorLag,      // 强板掉队
     SectorLead,     // 主线共振
     SustainedWeak,  // 持续偏弱
@@ -212,17 +284,17 @@ pub struct StockStrengthRadar {
     pub market: String,
     /// `None` 表示当前随大流/无明显异动，界面保持安静不打扰
     pub kind: Option<StrengthRadarKind>,
-    /// 状态文案：逆势抗跌 / 强势回踩 / 强板掉队 / 主线共振 / 持续偏弱 / ""
+    /// 状态文案：逆势抗跌 / 回踩企稳 / 回调观察 / 强板掉队 / 主线共振 / 持续偏弱 / ""
     pub label: String,
-    /// 视觉语义色：up / opportunity / down / weak / ""
+    /// 视觉语义色：up / opportunity / neutral / down / weak / ""
     pub tone: String,
-    /// 副行左侧简短上下文标签（如 "领先" / "加权" / "电池"）
+    /// 副行左侧简短上下文标签（如 "领先" / "加权" / "创业板" / "电池"）
     pub short_tag: String,
-    /// 副行右侧单一核心支撑指标（如 "超额+1.8%" / "20日+9.2%" / "板+3.1%" / "20日-6.8%"）
+    /// 副行右侧单一核心支撑指标（如 "α+1.8%" / "20日+9.2%" / "板+3.1%" / "20日-6.8%"）
     pub metric_text: String,
     /// 一句话交易依据（供悬浮或轻点查看）
     pub reason: String,
-    /// 排序优先级：5=逆势抗跌, 4=强势回踩, 3=强板掉队, 2=主线共振, 1=持续偏弱, 0=无
+    /// 排序优先级：6=逆势抗跌, 5=回踩企稳, 4=强板掉队, 3=主线共振, 2=回调观察, 1=持续偏弱, 0=无
     pub priority: u8,
     /// 原始多周期与基准数值，供前端结合 2s 实时报价在本地重算今日状态与 tooltip
     pub industry_name: Option<String>,
@@ -236,6 +308,20 @@ pub struct StockStrengthRadar {
     pub stock_d1: Option<f64>,
     pub stock_d5: Option<f64>,
     pub stock_d20: Option<f64>,
+    #[serde(default)]
+    pub phase: RadarPhase,
+    #[serde(default)]
+    pub benchmark_code: String,
+    #[serde(default)]
+    pub benchmark_name: String,
+    #[serde(default)]
+    pub baseline: Option<RadarBaseline>,
+    #[serde(default)]
+    pub live_ctx: Option<RadarLiveContext>,
+    #[serde(default)]
+    pub volume_ratio: Option<f64>,
+    #[serde(default)]
+    pub alpha_d1: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

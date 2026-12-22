@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
+use quant_core::datasource::board_strength::RadarHistoryInputs;
 use quant_core::datasource::market_clock::{beijing_now_iso, beijing_today_dash, MarketSession};
 use quant_core::domain::{sym_key, KLineData, MinuteData, Quote, SyncPayload};
 use quant_core::strategy::{
@@ -363,6 +364,31 @@ impl ServerStrategyEngine {
     pub fn get_benchmark_regimes(&self) -> HashMap<String, MarketRegime> {
         let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
         st.benchmarks.all_latest()
+    }
+
+    /// Read-only snapshot of cached daily bars for the requested symbols + `BENCHMARK_INDICES`.
+    pub fn radar_daily_bars_snapshot(&self, symbols: &[(String, String)]) -> RadarHistoryInputs {
+        let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
+        let mut stocks: HashMap<String, Vec<KLineData>> = HashMap::with_capacity(symbols.len());
+        for (code, market) in symbols {
+            let key = sym_key(market, code);
+            if let Some((bars, _)) = st.daily_bars.get(&key) {
+                if !bars.is_empty() {
+                    stocks.insert(key, (**bars).clone());
+                }
+            }
+        }
+        let mut benchmarks: HashMap<String, Vec<KLineData>> =
+            HashMap::with_capacity(BENCHMARK_INDICES.len());
+        for &(idx_code, _) in BENCHMARK_INDICES {
+            let key = sym_key("CN", idx_code);
+            if let Some((bars, _)) = st.daily_bars.get(&key) {
+                if !bars.is_empty() {
+                    benchmarks.insert(idx_code.to_string(), (**bars).clone());
+                }
+            }
+        }
+        RadarHistoryInputs { stocks, benchmarks }
     }
 
     /// Resolve precomputed nearby-MA prior sums for a batch of ticker items under one read lock.

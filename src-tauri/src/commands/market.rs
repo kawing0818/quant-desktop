@@ -3,14 +3,17 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, State};
 use crate::cache::QuoteCache;
-use crate::datasource::board_strength::StockBoardClient;
+use crate::datasource::board_strength::{
+    RadarMarketContext, RadarSymbolInput, StockBoardClient,
+};
 use crate::datasource::leading::IndexLeadingClient;
 use crate::datasource::market::MarketOverviewClient;
-use crate::datasource::market_clock::MarketSession;
+use crate::datasource::market_clock::{beijing_today_dash, current_radar_timing, MarketSession};
 use crate::db::Database;
 use crate::domain::{
-    sym_key, BenchmarkIntradayCurve, MarketOverview, MarketSummary, StockStrengthRadar,
+    sym_key, BenchmarkIntradayCurve, MarketOverview, MarketSummary, Quote, StockStrengthRadar,
 };
+use crate::strategy::StrategyEngine;
 
 /// 轻量汇总缓存有效期：主窗口拉完完整概览后，行情条在这段时间内复用结果，
 /// 不重复打同一批 HTTP 接口。
@@ -80,7 +83,7 @@ pub async fn get_market_summary(
     Ok(summary)
 }
 
-/// 批量获取自选列表的波段强弱雷达（逆势抗跌 / 强势回踩 / 强板掉队 / 主线共振 / 持续偏弱）。
+/// 批量获取自选列表的波段强弱雷达（逆势抗跌 / 回踩企稳 / 强板掉队 / 主线共振 / 回调观察 / 持续偏弱）。
 #[tauri::command]
 pub async fn get_strength_radars(
     symbols: Vec<crate::commands::quote::SymbolReq>,
@@ -88,6 +91,8 @@ pub async fn get_strength_radars(
     db: State<'_, Arc<Database>>,
     board_client: State<'_, Arc<StockBoardClient>>,
     leading_client: State<'_, Arc<IndexLeadingClient>>,
+    strategy_engine: State<'_, Arc<StrategyEngine>>,
+    market_client: State<'_, Arc<MarketOverviewClient>>,
 ) -> Result<HashMap<String, StockStrengthRadar>, String> {
     let known_industries = db.get_stock_industry_map(86_400).unwrap_or_default();
     let market_mode = db
@@ -96,22 +101,67 @@ pub async fn get_strength_radars(
         .flatten()
         .unwrap_or_else(|| "leading".to_string());
 
-    let quote_pcts: HashMap<String, f64> = cache
+    let sym_pairs: Vec<(String, String)> = symbols
+        .iter()
+        .map(|s| (s.code.clone(), s.market.clone()))
+        .collect();
+    let (history, volume_ratios, vwaps, engine_breadth) =
+        strategy_engine.radar_context_snapshot(&sym_pairs);
+
+    let (market_up, market_down) = if engine_breadth.0 + engine_breadth.1 > 0 {
+        engine_breadth
+    } else {
+        market_client
+            .cached_summary(Duration::from_secs(120))
+            .map(|s| (s.up, s.down))
+            .unwrap_or((0, 0))
+    };
+
+    let (phase, allow_sector_lag, vol_progress) = current_radar_timing();
+    let market_ctx = RadarMarketContext {
+        phase,
+        allow_sector_lag,
+        vol_progress,
+        today_bj: beijing_today_dash(),
+        market_up,
+        market_down,
+    };
+
+    let quotes: HashMap<String, Quote> = cache
         .get_all_quotes()
         .into_iter()
-        .map(|q| (sym_key(&q.market, &q.code), q.change_pct))
+        .map(|q| (sym_key(&q.market, &q.code), q))
         .collect();
 
-    let items: Vec<(String, String, Option<f64>)> = symbols
+    let items: Vec<RadarSymbolInput> = symbols
         .into_iter()
         .map(|s| {
-            let live_pct = quote_pcts.get(&sym_key(&s.market, &s.code)).copied();
-            (s.code, s.market, live_pct)
+            let key = sym_key(&s.market, &s.code);
+            let q = quotes.get(&key);
+            RadarSymbolInput {
+                code: s.code,
+                market: s.market,
+                live_pct: q.map(|x| x.change_pct),
+                price: q.map(|x| x.price),
+                high: q.map(|x| x.high),
+                low: q.map(|x| x.low),
+                volume: q.map(|x| x.volume as f64),
+                volume_ratio: volume_ratios.get(&key).copied(),
+                vwap: vwaps.get(&key).copied(),
+                previous_kind: None,
+            }
         })
         .collect();
 
     let (summaries, newly_discovered) = board_client
-        .fetch_strength_radars(&items, &known_industries, &leading_client, &market_mode)
+        .fetch_strength_radars(
+            &items,
+            &known_industries,
+            &history,
+            &market_ctx,
+            &leading_client,
+            &market_mode,
+        )
         .await;
 
     if !newly_discovered.is_empty() {

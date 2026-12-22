@@ -28,7 +28,11 @@ import {
 import { useEscapeKey } from '@/composables/useEscapeKey';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import { useMarketRhythmOverlay } from '@/composables/useMarketRhythmOverlay';
-import { evaluateLiveStrengthRadar } from '@/utils/boardStrength';
+import {
+  evaluateLiveStrengthRadar,
+  getCurrentRadarTiming,
+  RadarDebounceTracker,
+} from '@/utils/boardStrength';
 import { buildNaiveThemeOverrides } from '@/utils/naiveTheme';
 import {
   cnCategory,
@@ -95,10 +99,16 @@ const { canOverlayMarket, intradayBenchmarks } = useMarketRhythmOverlay({
 });
 
 const baseRadar = ref<StockStrengthRadar | null>(null);
-const liveMarketWeightedPct = computed<number | null>(() => {
-  const idx = quoteStore.indices.find((i) => formatIndexCode(i.code) === 'sh000001');
-  return idx && Number.isFinite(idx.change_pct) ? idx.change_pct : null;
+const liveBenchmarkPctMap = computed<Record<string, number>>(() => {
+  const map: Record<string, number> = {};
+  for (const idx of quoteStore.indices) {
+    if (Number.isFinite(idx.change_pct)) {
+      map[formatIndexCode(idx.code)] = idx.change_pct;
+    }
+  }
+  return map;
 });
+const radarDebouncer = new RadarDebounceTracker();
 
 let radarTimer: ReturnType<typeof setInterval> | null = null;
 let radarEpoch = 0;
@@ -131,6 +141,7 @@ watch(
   () => [target.value?.code, target.value?.market, visible.value, isRadarStock.value, settings.chartCompareMarketMode] as const,
   ([code, market, isVis, eligible]) => {
     stopRadarPoll();
+    radarDebouncer.clear();
     radarEpoch += 1;
     const gen = radarEpoch;
     if (!isVis || !eligible || !code || !market) {
@@ -204,16 +215,31 @@ const displayCode = computed(() => {
 
 const isUp = computed(() => (liveInfo.value?.changePct ?? 0) >= 0);
 
-const liveRadar = computed<StockStrengthRadar | null>(() =>
-  isRadarStock.value
-    ? evaluateLiveStrengthRadar(
-        baseRadar.value,
-        liveInfo.value?.changePct,
-        settings.chartCompareMarketMode,
-        liveMarketWeightedPct.value,
-      )
-    : null,
-);
+const liveRadar = computed<StockStrengthRadar | null>(() => {
+  const t = target.value;
+  if (!isRadarStock.value || !t) return null;
+  const key = `${t.market.toUpperCase()}:${t.code}`;
+  const q = liveInfo.value?.klineQuote;
+  const candidate = evaluateLiveStrengthRadar(
+    baseRadar.value,
+    liveInfo.value?.changePct,
+    settings.chartCompareMarketMode,
+    liveBenchmarkPctMap.value,
+    {
+      liveQuote: q
+        ? {
+            price: q.price,
+            high: 'high' in q ? q.high : null,
+            low: 'low' in q ? q.low : null,
+            volume: q.volume,
+          }
+        : null,
+      previousKind: radarDebouncer.confirmedKind(key),
+      timing: getCurrentRadarTiming(),
+    },
+  );
+  return radarDebouncer.stabilize(key, candidate);
+});
 
 const hoverSignal = computed(() => {
   const t = target.value;

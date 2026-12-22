@@ -11,8 +11,11 @@ use quant_core::datasource::hist_minute::{
     attach_historical_volume_compare, fetch_historical_minute, is_hist_minute_complete,
     is_trade_date_closed, should_archive_hist_minute, should_prefer_refetched_hist_minute,
 };
+use quant_core::datasource::board_strength::{RadarMarketContext, RadarSymbolInput};
 use quant_core::datasource::market::clamp_top_n;
-use quant_core::datasource::market_clock::{beijing_now, beijing_today_dash, MarketSession};
+use quant_core::datasource::market_clock::{
+    beijing_now, beijing_today_dash, current_radar_timing, MarketSession,
+};
 use quant_core::datasource::{cn_category, DEFAULT_INDEX_CODES, INDEX_POOL_NAMES};
 use quant_core::domain::{
     sym_key, BenchmarkIntradayCurve, HistoricalMinuteData, IndexQuote, KLineData, MarketOverview,
@@ -889,39 +892,39 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
         .map(|it| (it.code.clone(), it.market.clone(), it.name.clone()))
         .collect();
 
+    let (market_up, market_down) = overview
+        .as_ref()
+        .map(|o| (o.up, o.down))
+        .or_else(|| {
+            state
+                .overview_client
+                .cached_summary(Duration::from_secs(session.overview_interval().max(60)))
+                .map(|s| (s.up, s.down))
+        })
+        .unwrap_or((0, 0));
+
+    let mut volume_ratios: HashMap<String, f64> = HashMap::new();
+    for it in &items {
+        if it.kind != "stock" {
+            continue;
+        }
+        if let Some(vr) = it.volume_ratio {
+            volume_ratios.insert(sym_key(&it.market, &it.code), vr);
+        }
+    }
+    let vwap_map = collect_cached_vwaps(
+        &state,
+        items
+            .iter()
+            .filter(|it| it.kind == "stock")
+            .map(|it| (it.code.clone(), it.market.clone())),
+        &today_bj,
+    );
+
     if !a_share_entries.is_empty() {
         state
             .strategy_engine
             .ensure_warmup_background(&state, a_share_entries.clone());
-
-        let (market_up, market_down) = overview
-            .as_ref()
-            .map(|o| (o.up, o.down))
-            .or_else(|| {
-                state
-                    .overview_client
-                    .cached_summary(Duration::from_secs(session.overview_interval().max(60)))
-                    .map(|s| (s.up, s.down))
-            })
-            .unwrap_or((0, 0));
-
-        let mut volume_ratios: HashMap<String, f64> = HashMap::new();
-        for it in &items {
-            if it.kind != "stock" {
-                continue;
-            }
-            if let Some(vr) = it.volume_ratio {
-                volume_ratios.insert(sym_key(&it.market, &it.code), vr);
-            }
-        }
-        let vwap_map = collect_cached_vwaps(
-            &state,
-            items
-                .iter()
-                .filter(|it| it.kind == "stock")
-                .map(|it| (it.code.clone(), it.market.clone())),
-            &today_bj,
-        );
 
         let live_signals = state.strategy_engine.evaluate_live_signals_for_user(
             user.user_id,
@@ -954,19 +957,51 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
         it.position = positions_map.get(&sk).cloned();
     }
 
-    // Attach Swing Strength Radar for stock/ETF items (1 batched ulist.np + cached leading).
-    let radar_items: Vec<(String, String, Option<f64>)> = items
+    // Attach Swing Strength Radar for stock/ETF items (batched ulist.np + cached baselines + per-board leading).
+    let radar_pairs: Vec<(String, String)> = items
         .iter()
         .filter(|it| it.kind == "stock")
-        .map(|it| (it.code.clone(), it.market.clone(), it.change_pct))
+        .map(|it| (it.code.clone(), it.market.clone()))
         .collect();
-    if !radar_items.is_empty() {
+    if !radar_pairs.is_empty() {
+        let history = state.strategy_engine.radar_daily_bars_snapshot(&radar_pairs);
+        let (phase, allow_sector_lag, vol_progress) = current_radar_timing();
+        let market_ctx = RadarMarketContext {
+            phase,
+            allow_sector_lag,
+            vol_progress,
+            today_bj: today_bj.clone(),
+            market_up,
+            market_down,
+        };
+        let radar_items: Vec<RadarSymbolInput> = items
+            .iter()
+            .filter(|it| it.kind == "stock")
+            .map(|it| {
+                let sk = sym_key(&it.market, &it.code);
+                let q = quote_map.get(&sk);
+                RadarSymbolInput {
+                    code: it.code.clone(),
+                    market: it.market.clone(),
+                    live_pct: it.change_pct,
+                    price: q.map(|x| x.price).or(it.price),
+                    high: q.map(|x| x.high),
+                    low: q.map(|x| x.low),
+                    volume: q.map(|x| x.volume as f64),
+                    volume_ratio: volume_ratios.get(&sk).copied(),
+                    vwap: vwap_map.get(&sk).copied(),
+                    previous_kind: None,
+                }
+            })
+            .collect();
         let empty_industries: HashMap<String, (String, String)> = HashMap::new();
         let (mut radars, _) = state
             .board_client
             .fetch_strength_radars(
                 &radar_items,
                 &empty_industries,
+                &history,
+                &market_ctx,
                 &state.leading_client,
                 &prefs.settings.chart_compare_market_mode,
             )

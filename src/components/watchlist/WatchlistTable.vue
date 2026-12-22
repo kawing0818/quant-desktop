@@ -39,6 +39,8 @@ import { formatAmount, formatPrice, formatVolume, formatCode, formatIndexCode, c
 import { columnLabel, type ColumnKey } from '@/utils/prefs';
 import {
   evaluateLiveStrengthRadar,
+  getCurrentRadarTiming,
+  RadarDebounceTracker,
   radarSortScore,
 } from '@/utils/boardStrength';
 import { reorderByDrop, useDragReorder } from '@/composables/useDragReorder';
@@ -229,10 +231,16 @@ const radarSymbols = computed(() =>
     .filter((w) => w.market.toUpperCase() === 'CN' && cnCategory(w.code) !== 'ZS')
     .map((w) => ({ code: w.code, market: w.market })),
 );
-const liveMarketWeightedPct = computed<number | null>(() => {
-  const idx = quoteStore.indices.find((i) => formatIndexCode(i.code) === 'sh000001');
-  return idx && Number.isFinite(idx.change_pct) ? idx.change_pct : null;
+const liveBenchmarkPctMap = computed<Record<string, number>>(() => {
+  const map: Record<string, number> = {};
+  for (const idx of quoteStore.indices) {
+    if (Number.isFinite(idx.change_pct)) {
+      map[formatIndexCode(idx.code)] = idx.change_pct;
+    }
+  }
+  return map;
 });
+const radarDebouncer = new RadarDebounceTracker();
 
 let radarTimer: ReturnType<typeof setInterval> | null = null;
 let radarEpoch = 0;
@@ -274,7 +282,10 @@ watch(
     radarSymbols.value.map((s) => `${s.market}:${s.code}`).join(','),
     settings.chartCompareMarketMode,
   ] as const,
-  () => {
+  (_next, prev) => {
+    if (!hasRadarColumn.value || (prev && prev[2] !== settings.chartCompareMarketMode)) {
+      radarDebouncer.clear();
+    }
     syncRadarPolling();
   },
   { immediate: true },
@@ -288,16 +299,23 @@ onUnmounted(() => {
 function liveRadarOf(row: WatchItem): StockStrengthRadar | null {
   if (row.market.toUpperCase() !== 'CN' || cnCategory(row.code) === 'ZS') return null;
   const q = quoteStore.getQuote(row.code, row.market);
+  const key = `${row.market.toUpperCase()}:${row.code}`;
   const base =
-    radarMap.value[`${row.market.toUpperCase()}:${row.code}`] ??
+    radarMap.value[key] ??
     radarMap.value[`${row.market}:${row.code}`] ??
     radarMap.value[row.code];
-  return evaluateLiveStrengthRadar(
+  const candidate = evaluateLiveStrengthRadar(
     base,
     q?.change_pct,
     settings.chartCompareMarketMode,
-    liveMarketWeightedPct.value,
+    liveBenchmarkPctMap.value,
+    {
+      liveQuote: q ? { price: q.price, high: q.high, low: q.low, volume: q.volume } : null,
+      previousKind: radarDebouncer.confirmedKind(key),
+      timing: getCurrentRadarTiming(),
+    },
   );
+  return radarDebouncer.stabilize(key, candidate);
 }
 
 /** 涨跌色列。统一走 .pct-col 的 up/down 类，配色方案切换时无需改这里。 */
@@ -403,7 +421,14 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
           }
           return h(
             'div',
-            { class: `radar-cell tone-${live.tone}`, title: live.reason },
+            {
+              class: [
+                'radar-cell',
+                `tone-${live.tone}`,
+                { 'is-tentative': live.phase === 'early' },
+              ],
+              title: live.reason,
+            },
             [
               h('span', { class: 'radar-pill' }, live.label),
               live.metric_text
@@ -1368,10 +1393,20 @@ defineExpose({
   --radar-color: var(--color-down);
   --radar-bg: var(--color-down-bg);
 }
+:deep(.radar-cell.tone-neutral) {
+  --radar-color: var(--color-text-secondary);
+  --radar-bg: var(--color-surface-2);
+  --radar-border: var(--color-border-1);
+}
 :deep(.radar-cell.tone-weak) {
   --radar-color: var(--color-down);
   --radar-bg: var(--color-surface-2);
   --radar-border: var(--color-border-0);
+}
+:deep(.radar-cell.is-tentative .radar-pill) {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--radar-color) 45%, transparent);
+  opacity: 0.82;
 }
 :deep(.radar-pill) {
   display: inline-flex;

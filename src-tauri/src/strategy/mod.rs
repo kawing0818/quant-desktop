@@ -15,6 +15,7 @@ use crate::db::Database;
 use crate::domain::{sym_key, KLineData, Quote};
 use crate::events::emit_or_warn;
 
+use quant_core::datasource::board_strength::RadarHistoryInputs;
 use quant_core::strategy::{
     benchmark_index_for, compute_intraday_vwap, day_key, evaluate_stock_profile,
     evaluate_symbol_signal_from_base, is_eligible_a_share, supports_position,
@@ -830,6 +831,74 @@ impl StrategyEngine {
     pub fn get_positions(&self) -> Vec<StockPosition> {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.positions.values().cloned().collect()
+    }
+
+    /// Read-only snapshot for the Swing Strength Radar: cached completed daily bars
+    /// (with SQLite fallback for benchmarks and symbols not yet in memory), fresh
+    /// volume ratios, fresh VWAPs, and cached market breadth.
+    pub fn radar_context_snapshot(
+        &self,
+        symbols: &[(String, String)],
+    ) -> (
+        RadarHistoryInputs,
+        HashMap<String, f64>,
+        HashMap<String, f64>,
+        (u32, u32),
+    ) {
+        let now_inst = Instant::now();
+        let mut stocks: HashMap<String, Vec<KLineData>> = HashMap::with_capacity(symbols.len());
+        let mut missing_stocks: Vec<(String, String, String)> = Vec::new();
+        let (volume_ratios, vwaps, market_breadth) = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            for (code, market) in symbols {
+                let key = sym_key(market, code);
+                if let Some(bars) = st.daily_bars.get(&key) {
+                    if !bars.is_empty() {
+                        stocks.insert(key, bars.clone());
+                        continue;
+                    }
+                }
+                missing_stocks.push((key, code.clone(), market.clone()));
+            }
+            let vrs: HashMap<String, f64> = st
+                .volume_ratios
+                .iter()
+                .filter(|(_, (_, ts))| now_inst.duration_since(*ts) < Duration::from_secs(120))
+                .map(|(k, (v, _))| (k.clone(), *v))
+                .collect();
+            let vws: HashMap<String, f64> = st
+                .vwap_cache
+                .iter()
+                .filter(|(_, (_, ts))| now_inst.duration_since(*ts) < Duration::from_secs(120))
+                .map(|(k, (v, _))| (k.clone(), *v))
+                .collect();
+            (vrs, vws, st.market_breadth)
+        };
+
+        for (key, code, market) in missing_stocks {
+            if let Ok(bars) = self.db.get_daily_klines(&code, &market) {
+                if !bars.is_empty() {
+                    stocks.insert(key, bars);
+                }
+            }
+        }
+
+        let mut benchmarks: HashMap<String, Vec<KLineData>> =
+            HashMap::with_capacity(BENCHMARK_INDICES.len());
+        for &(idx_code, _) in BENCHMARK_INDICES {
+            if let Ok(bars) = self.db.get_daily_klines(idx_code, "CN") {
+                if !bars.is_empty() {
+                    benchmarks.insert(idx_code.to_string(), bars);
+                }
+            }
+        }
+
+        (
+            RadarHistoryInputs { stocks, benchmarks },
+            volume_ratios,
+            vwaps,
+            market_breadth,
+        )
     }
 
     pub fn upsert_position(

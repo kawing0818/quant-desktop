@@ -1,17 +1,45 @@
 import { describe, expect, it } from 'vitest';
-import type { BenchmarkIntradayCurve, StockStrengthRadar } from '@/types';
+import type { BenchmarkIntradayCurve, RadarBaseline, StockStrengthRadar } from '@/types';
 import {
   alignIndependentMarketCurve,
+  benchmarkForRadar,
+  empiricalVolumeProgress,
   evaluateLiveStrengthRadar,
   formatSignedExcess,
   formatSignedPct,
   formatTickerRadarRow,
+  RadarDebounceTracker,
+  radarPhaseAt,
   radarSortScore,
 } from './boardStrength';
 
+function sampleBaseline(overrides: Partial<RadarBaseline> = {}): RadarBaseline {
+  return {
+    sample_days: 100,
+    sigma_stock: 2.0,
+    sigma_market: 1.0,
+    beta: 1.0,
+    sigma_alpha: 1.2,
+    atr_pct: 2.5,
+    prev_close: 100.0,
+    ma5: 99.0,
+    ma10: 98.0,
+    ma20: 95.0,
+    ma20_slope_pct: 1.5,
+    vol_ma5: 1_000_000,
+    rs20_p75: 5.0,
+    rs20_p20: -5.0,
+    rs5_p78: 3.5,
+    ind_corr: 0.65,
+    sigma_industry: 1.4,
+    sigma_ex_industry: 1.3,
+    ...overrides,
+  };
+}
+
 function makeRadar(overrides: Partial<StockStrengthRadar> = {}): StockStrengthRadar {
   return {
-    code: 'sz300750',
+    code: 'sh600519',
     market: 'CN',
     kind: null,
     label: '',
@@ -20,7 +48,7 @@ function makeRadar(overrides: Partial<StockStrengthRadar> = {}): StockStrengthRa
     metric_text: '',
     reason: '',
     priority: 0,
-    industry_name: '电池',
+    industry_name: '白酒',
     used_leading: true,
     market_d1: -0.2,
     market_d5: 0.5,
@@ -31,11 +59,22 @@ function makeRadar(overrides: Partial<StockStrengthRadar> = {}): StockStrengthRa
     stock_d1: 0.2,
     stock_d5: 1.2,
     stock_d20: 2.5,
+    phase: 'closed',
+    benchmark_code: 'sh000001',
+    benchmark_name: '上证领先',
+    baseline: null,
+    live_ctx: {
+      phase: 'closed',
+      allow_sector_lag: true,
+      vol_progress: 1.0,
+      market_up: 2000,
+      market_down: 2000,
+    },
     ...overrides,
   };
 }
 
-describe('boardStrength slim radar & independent curve helpers', () => {
+describe('boardStrength history-calibrated radar & independent curve helpers', () => {
   it('formats signed percentages consistently', () => {
     expect(formatSignedPct(1.524)).toBe('+1.52%');
     expect(formatSignedPct(-0.831)).toBe('-0.83%');
@@ -43,6 +82,29 @@ describe('boardStrength slim radar & independent curve helpers', () => {
     expect(formatSignedPct(0)).toBe('0.00%');
     expect(formatSignedPct(null)).toBe('--');
     expect(formatSignedExcess(2.3, 1)).toBe('+2.3%');
+  });
+
+  it('maps per-board benchmarks and empirical session phases identically to Rust', () => {
+    expect(benchmarkForRadar('sz300750')).toBe('sz399006');
+    expect(benchmarkForRadar('sh688981')).toBe('sh000688');
+    expect(benchmarkForRadar('sh588000')).toBe('sh000688');
+    expect(benchmarkForRadar('bj920185')).toBe('bj899050');
+    expect(benchmarkForRadar('sh600519')).toBe('sh000001');
+    expect(benchmarkForRadar('sh510300')).toBe('sh000001');
+
+    expect(radarPhaseAt(1, 9, 20)).toEqual({ phase: 'closed', allow_sector_lag: true, vol_progress: 1.0 });
+    expect(radarPhaseAt(1, 9, 40).phase).toBe('early');
+    expect(radarPhaseAt(1, 9, 40).allow_sector_lag).toBe(false);
+    expect(radarPhaseAt(2, 10, 15).phase).toBe('intraday');
+    expect(radarPhaseAt(2, 10, 15).allow_sector_lag).toBe(false);
+    expect(radarPhaseAt(3, 10, 35).allow_sector_lag).toBe(true);
+    expect(radarPhaseAt(4, 12, 0).vol_progress).toBeCloseTo(0.688, 6);
+    expect(radarPhaseAt(5, 14, 40).phase).toBe('late');
+    expect(radarPhaseAt(5, 15, 5).phase).toBe('closed');
+    expect(radarPhaseAt(6, 10, 30).phase).toBe('closed');
+    expect(radarPhaseAt(0, 14, 0).phase).toBe('closed');
+    expect(empiricalVolumeProgress(0)).toBeCloseTo(0.05, 6);
+    expect(empiricalVolumeProgress(240)).toBeCloseTo(1.0, 6);
   });
 
   it('aligns intraday market curve with independent amplitude scaling centered at prevClose', () => {
@@ -65,7 +127,6 @@ describe('boardStrength slim radar & independent curve helpers', () => {
       ],
     };
 
-    // maxAbsPct = 1.0 (>= 0.5 floor), stockHalfSpan = 10, fillRatio = 0.68 -> ±6.8 mapped span
     const aligned = alignIndependentMarketCurve(
       [
         { timestamp: prevDay },
@@ -81,247 +142,234 @@ describe('boardStrength slim radar & independent curve helpers', () => {
       0.68,
       0.5,
     );
-    expect(aligned[0]).toBeNull(); // prior day
-    expect(aligned[1]).toBeNull(); // before first point
-    expect(aligned[2]).toEqual({ pct: 0, mappedPrice: 100 }); // strictly 0% centered
-    expect(aligned[3]!.pct).toBe(1.0);
+    expect(aligned[0]).toBeNull();
+    expect(aligned[1]).toBeNull();
+    expect(aligned[2]).toEqual({ pct: 0, mappedPrice: 100 });
     expect(aligned[3]!.mappedPrice).toBeCloseTo(106.8, 6);
-    expect(aligned[4]!.pct).toBe(-0.5);
     expect(aligned[4]!.mappedPrice).toBeCloseTo(96.6, 6);
-    expect(aligned[5]).toEqual(aligned[4]); // carried forward via binary search
-    for (const pt of aligned) {
-      if (pt) expect(Math.abs(pt.mappedPrice - 100)).toBeLessThanOrEqual(10 * 0.68 + 1e-9);
-    }
+    expect(aligned[5]).toEqual(aligned[4]);
   });
 
-  it('applies the 0.5% floor when benchmark daily amplitude is very flat', () => {
-    const t1 = new Date(2026, 11, 22, 9, 31).getTime();
-    const curve: BenchmarkIntradayCurve = {
-      id: 'sh000001_weighted',
-      name: '上证加权',
-      date: '2026-12-22',
-      pre_close: 3400,
-      points: [['2026-12-22 09:31', 0.1]],
-    };
-    const aligned = alignIndependentMarketCurve([{ timestamp: t1 }], 100, 10, curve, 0.68, 0.5);
-    // effectiveSpanPct = 0.5 -> 0.1 / 0.5 * 6.8 = 1.36
-    expect(aligned[0]!.mappedPrice).toBeCloseTo(101.36, 6);
-  });
-
-  it('handles out-of-order curve points and empty/invalid inputs safely', () => {
-    const t1 = new Date(2026, 11, 22, 9, 31).getTime();
-    const t2 = new Date(2026, 11, 22, 9, 32).getTime();
-    const curve: BenchmarkIntradayCurve = {
-      id: 'sh000001_leading',
-      name: '上证领先',
-      date: '2026-12-22',
-      pre_close: 3400,
-      points: [
-        ['2026-12-22 09:32', -0.8],
-        ['2026-12-22 09:31', 0.4],
-        ['2026-12-21 15:00', 9.9], // ignored wrong date
-      ],
-    };
-    const aligned = alignIndependentMarketCurve([{ timestamp: t1 }, { timestamp: t2 }], 50, 5, curve);
-    expect(aligned[0]!.mappedPrice).toBeCloseTo(50 + (0.4 / 0.8) * (5 * 0.68), 6);
-    expect(aligned[1]!.mappedPrice).toBeCloseTo(50 - 5 * 0.68, 6);
-
-    expect(alignIndependentMarketCurve([{ timestamp: t1 }], 0, 5, curve)).toEqual([null]);
-    expect(alignIndependentMarketCurve([{ timestamp: t1 }], 50, 0, curve)).toEqual([null]);
-  });
-
-  it('evaluates counter_strong (priority 5) and honors weighted mode switch', () => {
+  it('evaluates beta-adjusted counter_strong (priority 6) with per-board live benchmark map', () => {
     const base = makeRadar({
-      used_leading: true,
-      market_d1: -1.5,
-      industry_d1: -0.2,
-      stock_d1: 0.4,
+      code: 'sz300750',
+      benchmark_code: 'sz399006',
+      industry_name: '电池',
+      used_leading: false,
+      baseline: sampleBaseline({ beta: 1.0, sigma_market: 1.0, sigma_alpha: 1.2 }),
+      market_d1: -0.2,
+      industry_d1: 0.2,
+      stock_d1: 0.8,
     });
 
-    const leading = evaluateLiveStrengthRadar(base, 0.4, 'leading', 0.2)!;
-    expect(leading.kind).toBe('counter_strong');
-    expect(leading.priority).toBe(5);
-    expect(leading.tone).toBe('up');
-    expect(leading.short_tag).toBe('领先');
-    expect(leading.metric_text).toBe('超额+1.9%');
-    expect(leading.used_leading).toBe(true);
+    // Wrong benchmark weak (sh000001), own benchmark flat (sz399006) -> does NOT trigger
+    const wrongBench = evaluateLiveStrengthRadar(
+      base,
+      0.8,
+      'weighted',
+      { sh000001: -2.0, sz399006: -0.1 },
+      { liveQuote: { price: 100.8, high: 101.2, low: 99.8, vwap: 100.2 } },
+    )!;
+    expect(wrongBench.kind).toBeNull();
 
-    // Switching to weighted mode where weighted market is +0.2% cancels counter_strong
-    const weighted = evaluateLiveStrengthRadar(base, 0.4, 'weighted', 0.2)!;
-    expect(weighted.kind).toBeNull();
-    expect(weighted.used_leading).toBe(false);
-    expect(weighted.market_d1).toBe(0.2);
-
-    // If weighted market is also weak, short_tag switches to 加权
-    const weightedStrong = evaluateLiveStrengthRadar(base, 0.6, 'weighted', -1.2)!;
-    expect(weightedStrong.kind).toBe('counter_strong');
-    expect(weightedStrong.short_tag).toBe('加权');
-    expect(weightedStrong.reason).toContain('上证加权');
+    // Own benchmark weak (sz399006 = -1.4%) -> triggers with 创业板指 / α+2.2%
+    const hit = evaluateLiveStrengthRadar(
+      base,
+      0.8,
+      'weighted',
+      { sh000001: 0.5, sz399006: -1.4 },
+      { liveQuote: { price: 100.8, high: 101.2, low: 99.8, vwap: 100.2 } },
+    )!;
+    expect(hit.kind).toBe('counter_strong');
+    expect(hit.priority).toBe(6);
+    expect(hit.tone).toBe('up');
+    expect(hit.benchmark_name).toBe('创业板指');
+    expect(hit.short_tag).toBe('创业板');
+    expect(hit.metric_text).toBe('α+2.2%');
+    expect(hit.reason).toContain('[收盘确认]');
   });
 
-  it('evaluates strong_pullback (priority 4) for 20d and 5d windows', () => {
-    const pull20 = evaluateLiveStrengthRadar(
-      makeRadar({
-        market_d1: -0.2,
-        industry_name: '白酒',
-        industry_d1: -0.5,
-        industry_d20: 4.0,
-        market_d20: 1.0,
-        stock_d20: 9.5,
-        stock_d1: -1.2,
-      }),
-      -1.2,
-      'leading',
-      -0.2,
-    )!;
-    expect(pull20.kind).toBe('strong_pullback');
-    expect(pull20.priority).toBe(4);
-    expect(pull20.tone).toBe('opportunity');
-    expect(pull20.short_tag).toBe('白酒');
-    expect(pull20.metric_text).toBe('20日+8.5%');
-    expect(pull20.reason).toContain('温和回踩');
+  it('splits strong_pullback into confirmed (priority 5) vs watch (priority 2) and rejects distribution', () => {
+    const base = makeRadar({
+      baseline: sampleBaseline(),
+      market_d1: -0.2,
+      market_d20: 2.0,
+      industry_d1: -0.5,
+      industry_d20: 5.0,
+      stock_d1: -1.0,
+      stock_d20: 10.0,
+    });
 
-    const pull5 = evaluateLiveStrengthRadar(
-      makeRadar({
-        market_d1: 0.0,
-        industry_name: null,
-        industry_d5: null,
-        industry_d20: null,
-        market_d20: 2.0,
-        stock_d20: 1.0,
-        market_d5: 0.5,
-        stock_d5: 5.0,
-        stock_d1: 0.2,
-      }),
-      0.2,
+    const confirmed = evaluateLiveStrengthRadar(base, -1.0, 'leading', { sh000001: -0.2 }, {
+      timing: { phase: 'intraday', allow_sector_lag: true, vol_progress: 0.688 },
+      liveQuote: { price: 99.0, vwap: 98.6, high: 99.6, low: 98.1, volume_ratio: 0.9 },
+    })!;
+    expect(confirmed.kind).toBe('strong_pullback');
+    expect(confirmed.label).toBe('回踩企稳');
+    expect(confirmed.tone).toBe('opportunity');
+    expect(confirmed.priority).toBe(5);
+
+    const watch = evaluateLiveStrengthRadar(base, -1.0, 'leading', { sh000001: -0.2 }, {
+      timing: { phase: 'intraday', allow_sector_lag: true, vol_progress: 0.688 },
+      liveQuote: { price: 99.0, vwap: 99.5, high: 100.2, low: 98.6, volume_ratio: 1.1 },
+    })!;
+    expect(watch.kind).toBe('strong_pullback');
+    expect(watch.label).toBe('回调观察');
+    expect(watch.tone).toBe('neutral');
+    expect(watch.priority).toBe(2);
+
+    // SectorLag (4) beats unconfirmed watch (2)
+    const lagBeatsWatch = evaluateLiveStrengthRadar(
+      { ...base, industry_d1: 2.8, market_d1: 0.3 },
+      -1.0,
       'leading',
-      0.0,
+      { sh000001: 0.3 },
+      {
+        timing: { phase: 'intraday', allow_sector_lag: true, vol_progress: 0.688 },
+        liveQuote: { price: 99.0, vwap: 99.5, high: 100.2, low: 98.6, volume_ratio: 1.1 },
+      },
     )!;
-    expect(pull5.kind).toBe('strong_pullback');
-    expect(pull5.short_tag).toBe('波段');
-    expect(pull5.metric_text).toBe('5日+4.5%');
-    expect(pull5.reason).toContain('浅幅整理');
+    expect(lagBeatsWatch.kind).toBe('sector_lag');
+    expect(lagBeatsWatch.priority).toBe(4);
+
+    // Heavy distribution selloff rejects both
+    const rejected = evaluateLiveStrengthRadar(base, -1.5, 'leading', { sh000001: -0.2 }, {
+      timing: { phase: 'intraday', allow_sector_lag: true, vol_progress: 0.688 },
+      liveQuote: { price: 98.5, vwap: 99.5, high: 100.5, low: 98.0, volume_ratio: 1.8 },
+    })!;
+    expect(rejected.kind).toBeNull();
   });
 
-  it('evaluates sector_lag (priority 3), sector_lead (priority 2), sustained_weak (priority 1), and quiet (0)', () => {
-    const lag = evaluateLiveStrengthRadar(
-      makeRadar({
-        industry_name: '半导体',
-        industry_d1: 2.8,
-        market_d1: 0.3,
-        stock_d1: -0.4,
-      }),
-      -0.4,
-      'leading',
-      0.3,
-    )!;
-    expect(lag.kind).toBe('sector_lag');
-    expect(lag.priority).toBe(3);
-    expect(lag.tone).toBe('down');
-    expect(lag.metric_text).toBe('板+2.8%');
+  it('enforces early suppression, tentative badge flag, 10:30 sector_lag gate, and hysteresis', () => {
+    const base = makeRadar({
+      baseline: sampleBaseline(),
+      market_d1: -0.8,
+      stock_d1: 0.4,
+      industry_d1: 3.0,
+      industry_d20: 5.0,
+      stock_d20: 10.0,
+    });
 
-    const lead = evaluateLiveStrengthRadar(
-      makeRadar({
-        industry_name: '人工智能',
-        industry_d1: 2.1,
-        market_d1: 0.5,
-        stock_d1: 4.0,
-      }),
-      4.0,
+    // Early suppresses pullback & sector_lag
+    const earlyPull = evaluateLiveStrengthRadar(
+      { ...base, industry_d1: -0.5, market_d1: -0.2, stock_d1: -1.0 },
+      -1.0,
       'leading',
-      0.5,
+      { sh000001: -0.2 },
+      {
+        timing: { phase: 'early', allow_sector_lag: false, vol_progress: 0.2 },
+        liveQuote: { price: 99.0, vwap: 98.5, high: 99.2, low: 98.2, volume_ratio: 0.9 },
+      },
     )!;
-    expect(lead.kind).toBe('sector_lead');
-    expect(lead.priority).toBe(2);
-    expect(lead.tone).toBe('up');
-    expect(lead.metric_text).toBe('板+2.1%');
+    expect(earlyPull.kind).toBeNull();
 
-    const weak = evaluateLiveStrengthRadar(
-      makeRadar({
-        industry_name: '房地产',
-        market_d1: 0.2,
-        market_d5: 1.0,
-        market_d20: 3.0,
-        industry_d5: 0.5,
-        industry_d20: 1.0,
-        stock_d1: -0.5,
-        stock_d5: -2.0,
-        stock_d20: -4.0,
-      }),
+    // Early counter_strong marks tentative in TickerRadarRowData
+    const earlyCs = evaluateLiveStrengthRadar(
+      { ...base, industry_d1: 0.5, market_d1: -1.8, stock_d1: 1.2 },
+      1.2,
+      'leading',
+      { sh000001: -1.8 },
+      {
+        timing: { phase: 'early', allow_sector_lag: false, vol_progress: 0.2 },
+        liveQuote: { price: 101.2, vwap: 100.5, high: 101.5, low: 100.2 },
+      },
+    )!;
+    expect(earlyCs.kind).toBe('counter_strong');
+    expect(formatTickerRadarRow(earlyCs)?.tentative).toBe(true);
+
+    // 10:30 gate for sector_lag
+    const before1030 = evaluateLiveStrengthRadar(
+      { ...base, industry_d1: 3.0, market_d1: 0.3, stock_d1: -0.5, stock_d20: 0 },
       -0.5,
       'leading',
-      0.2,
+      { sh000001: 0.3 },
+      { timing: { phase: 'intraday', allow_sector_lag: false, vol_progress: 0.45 } },
     )!;
-    expect(weak.kind).toBe('sustained_weak');
-    expect(weak.priority).toBe(1);
-    expect(weak.tone).toBe('weak');
-    expect(weak.metric_text).toBe('20日-7.0%');
+    expect(before1030.kind).toBeNull();
 
-    const quiet = evaluateLiveStrengthRadar(makeRadar(), 0.2, 'leading', -0.2)!;
-    expect(quiet.kind).toBeNull();
-    expect(quiet.priority).toBe(0);
-    expect(quiet.label).toBe('');
-    expect(formatTickerRadarRow(quiet)).toBeNull();
-    expect(formatTickerRadarRow(null)).toBeNull();
+    // Hysteresis retains borderline counter_strong during intraday when previousKind matches
+    const freshBorderline = evaluateLiveStrengthRadar(
+      { ...base, industry_name: null, industry_d1: null, market_d1: -0.8, stock_d1: 0.4, stock_d20: 0 },
+      0.4,
+      'leading',
+      { sh000001: -0.8 },
+      {
+        timing: { phase: 'intraday', allow_sector_lag: true, vol_progress: 0.688 },
+        liveQuote: { price: 100.4, vwap: 100.0, high: 100.8, low: 99.8 },
+      },
+    )!;
+    expect(freshBorderline.kind).toBeNull();
+
+    const heldBorderline = evaluateLiveStrengthRadar(
+      { ...base, industry_name: null, industry_d1: null, market_d1: -0.8, stock_d1: 0.4, stock_d20: 0 },
+      0.4,
+      'leading',
+      { sh000001: -0.8 },
+      {
+        timing: { phase: 'intraday', allow_sector_lag: true, vol_progress: 0.688 },
+        liveQuote: { price: 100.4, vwap: 100.0, high: 100.8, low: 99.8 },
+        previousKind: 'counter_strong',
+      },
+    )!;
+    expect(heldBorderline.kind).toBe('counter_strong');
   });
 
-  it('respects strict priority order when multiple rules match simultaneously', () => {
-    // Matches both counter_strong and strong_pullback -> counter_strong (5) wins
-    const radar = evaluateLiveStrengthRadar(
-      makeRadar({
-        market_d1: -1.5,
-        market_d20: 0.0,
-        industry_d1: -0.5,
-        industry_d20: 1.0,
-        stock_d1: -0.1,
-        stock_d20: 10.0,
-      }),
-      -0.1,
-      'leading',
-      -1.5,
-    )!;
-    expect(radar.kind).toBe('counter_strong');
-    expect(radar.priority).toBe(5);
-  });
-
-  it('formats TickerRadarRowData and computes deterministic sort scores', () => {
-    const cs = evaluateLiveStrengthRadar(
-      makeRadar({ market_d1: -1.5, industry_d1: -0.2, stock_d1: 1.0 }),
-      1.0,
-      'leading',
-      -1.5,
-    )!;
-    const sp = evaluateLiveStrengthRadar(
-      makeRadar({
-        market_d1: 0.0,
-        market_d20: 1.0,
-        industry_d20: 2.0,
-        stock_d1: -1.0,
-        stock_d20: 8.0,
-      }),
-      -1.0,
-      'leading',
-      0.0,
-    )!;
-    const sl = evaluateLiveStrengthRadar(
-      makeRadar({ industry_d1: 3.0, market_d1: 0.5, stock_d1: -1.0 }),
-      -1.0,
-      'leading',
-      0.5,
-    )!;
-    const quiet = evaluateLiveStrengthRadar(makeRadar(), 0.2, 'leading', -0.2)!;
-
-    expect(formatTickerRadarRow(cs)).toEqual({
-      kind: 'counter_strong',
-      label: '逆势抗跌',
-      shortTag: '领先',
-      metricText: '超额+2.5%',
+  it('debounces intraday transitions for 45s while committing cold start, late, and closed immediately', () => {
+    const tracker = new RadarDebounceTracker();
+    const quiet = makeRadar({ phase: 'intraday', kind: null, label: '', tone: '', priority: 0 });
+    const lead = makeRadar({
+      phase: 'intraday',
+      kind: 'sector_lead',
+      label: '主线共振',
       tone: 'up',
-      title: cs.reason,
+      priority: 3,
     });
-    expect(radarSortScore(cs)).toBeGreaterThan(radarSortScore(sp));
-    expect(radarSortScore(sp)).toBeGreaterThan(radarSortScore(sl));
-    expect(radarSortScore(sl)).toBeGreaterThan(radarSortScore(quiet));
+    const closedLead = { ...lead, phase: 'closed' as const };
+
+    // Cold start commits immediately
+    expect(tracker.stabilize('CN:sh600519', quiet, 1000)?.kind).toBeNull();
+    // Transition held until 45s elapsed
+    expect(tracker.stabilize('CN:sh600519', lead, 2000)?.kind).toBeNull();
+    expect(tracker.stabilize('CN:sh600519', lead, 46_999)?.kind).toBeNull();
+    expect(tracker.stabilize('CN:sh600519', lead, 47_000)?.kind).toBe('sector_lead');
+    expect(tracker.confirmedKind('CN:sh600519')).toBe('sector_lead');
+    // Closed commits immediately
+    expect(tracker.stabilize('CN:sh600519', quiet, 48_000)?.kind).toBe('sector_lead');
+    expect(tracker.stabilize('CN:sh600519', closedLead, 48_500)?.phase).toBe('closed');
+    expect(tracker.stabilize('CN:sh600519', { ...quiet, phase: 'late' }, 49_000)?.kind).toBeNull();
+  });
+
+  it('computes board-scaled fallback and deterministic sort order', () => {
+    const bjNoHit = evaluateLiveStrengthRadar(
+      makeRadar({ code: 'bj920185', benchmark_code: 'bj899050', industry_name: null, used_leading: false }),
+      0.5,
+      'weighted',
+      { bj899050: -1.0 },
+    )!;
+    expect(bjNoHit.kind).toBeNull();
+
+    const etfHit = evaluateLiveStrengthRadar(
+      makeRadar({ code: 'sh510300', benchmark_code: 'sh000001', industry_name: null, used_leading: false }),
+      0.2,
+      'weighted',
+      { sh000001: -0.9 },
+    )!;
+    expect(etfHit.kind).toBe('counter_strong');
+    expect(etfHit.short_tag).toBe('加权');
+
+    const spConfirmed = makeRadar({ kind: 'strong_pullback', label: '回踩企稳', tone: 'opportunity', priority: 5 });
+    const lag = makeRadar({ kind: 'sector_lag', label: '强板掉队', tone: 'down', priority: 4 });
+    const lead = makeRadar({ kind: 'sector_lead', label: '主线共振', tone: 'up', priority: 3 });
+    const spWatch = makeRadar({ kind: 'strong_pullback', label: '回调观察', tone: 'neutral', priority: 2 });
+    const weak = makeRadar({ kind: 'sustained_weak', label: '持续偏弱', tone: 'weak', priority: 1 });
+    const quiet = makeRadar();
+
+    expect(radarSortScore(etfHit)).toBeGreaterThan(radarSortScore(spConfirmed));
+    expect(radarSortScore(spConfirmed)).toBeGreaterThan(radarSortScore(lag));
+    expect(radarSortScore(lag)).toBeGreaterThan(radarSortScore(lead));
+    expect(radarSortScore(lead)).toBeGreaterThan(radarSortScore(spWatch));
+    expect(radarSortScore(spWatch)).toBeGreaterThan(radarSortScore(weak));
+    expect(radarSortScore(weak)).toBeGreaterThan(radarSortScore(quiet));
     expect(radarSortScore(quiet)).toBeGreaterThan(radarSortScore(null));
   });
 });

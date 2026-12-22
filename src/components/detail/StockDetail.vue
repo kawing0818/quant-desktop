@@ -15,7 +15,11 @@ import { useSettingsStore } from '@/stores/settings';
 import { useEscapeKey } from '@/composables/useEscapeKey';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import { useMarketRhythmOverlay } from '@/composables/useMarketRhythmOverlay';
-import { evaluateLiveStrengthRadar } from '@/utils/boardStrength';
+import {
+  evaluateLiveStrengthRadar,
+  getCurrentRadarTiming,
+  RadarDebounceTracker,
+} from '@/utils/boardStrength';
 import { formatCode, formatIndexCode, cnCategory, getQuotePrecision } from '@/utils/format';
 import {
   bestStrategyTrades,
@@ -99,20 +103,33 @@ const { canOverlayMarket, intradayBenchmarks } = useMarketRhythmOverlay({
 });
 
 const baseRadar = ref<StockStrengthRadar | null>(null);
-const liveMarketWeightedPct = computed<number | null>(() => {
-  const idx = quoteStore.indices.find((i) => formatIndexCode(i.code) === 'sh000001');
-  return idx && Number.isFinite(idx.change_pct) ? idx.change_pct : null;
+const liveBenchmarkPctMap = computed<Record<string, number>>(() => {
+  const map: Record<string, number> = {};
+  for (const idx of quoteStore.indices) {
+    if (Number.isFinite(idx.change_pct)) {
+      map[formatIndexCode(idx.code)] = idx.change_pct;
+    }
+  }
+  return map;
 });
-const liveRadar = computed<StockStrengthRadar | null>(() =>
-  isRadarEligible.value
-    ? evaluateLiveStrengthRadar(
-        baseRadar.value,
-        quote.value?.change_pct,
-        settings.chartCompareMarketMode,
-        liveMarketWeightedPct.value,
-      )
-    : null,
-);
+const radarDebouncer = new RadarDebounceTracker();
+const liveRadar = computed<StockStrengthRadar | null>(() => {
+  if (!isRadarEligible.value) return null;
+  const key = `${props.item.market.toUpperCase()}:${props.item.code}`;
+  const q = quote.value;
+  const candidate = evaluateLiveStrengthRadar(
+    baseRadar.value,
+    q?.change_pct,
+    settings.chartCompareMarketMode,
+    liveBenchmarkPctMap.value,
+    {
+      liveQuote: q ? { price: q.price, high: q.high, low: q.low, volume: q.volume } : null,
+      previousKind: radarDebouncer.confirmedKind(key),
+      timing: getCurrentRadarTiming(),
+    },
+  );
+  return radarDebouncer.stabilize(key, candidate);
+});
 
 let radarTimer: ReturnType<typeof setInterval> | null = null;
 let radarEpoch = 0;
@@ -145,6 +162,7 @@ watch(
   () => [props.item.code, props.item.market, settings.chartCompareMarketMode] as const,
   ([code, market]) => {
     stopRadarPoll();
+    radarDebouncer.clear();
     radarEpoch += 1;
     const gen = radarEpoch;
     if (market.toUpperCase() !== 'CN' || cnCategory(code) === 'ZS') {

@@ -18,6 +18,8 @@ import type { StockStrengthRadar, WatchItem } from '@/types';
 import {
   evaluateLiveStrengthRadar,
   formatTickerRadarRow,
+  getCurrentRadarTiming,
+  RadarDebounceTracker,
 } from '@/utils/boardStrength';
 import {
   formatSignalAlertBanner,
@@ -668,10 +670,16 @@ const radarSymbols = computed(() =>
     .map((w) => ({ code: w.code, market: w.market })),
 );
 const radarMap = ref<Record<string, StockStrengthRadar>>({});
-const liveMarketWeightedPct = computed<number | null>(() => {
-  const idx = quoteStore.indices.find((i) => formatIndexCode(i.code) === 'sh000001');
-  return idx && Number.isFinite(idx.change_pct) ? idx.change_pct : null;
+const liveBenchmarkPctMap = computed<Record<string, number>>(() => {
+  const map: Record<string, number> = {};
+  for (const idx of quoteStore.indices) {
+    if (Number.isFinite(idx.change_pct)) {
+      map[formatIndexCode(idx.code)] = idx.change_pct;
+    }
+  }
+  return map;
 });
+const radarDebouncer = new RadarDebounceTracker();
 
 let radarTimer: ReturnType<typeof setInterval> | null = null;
 let radarEpoch = 0;
@@ -704,8 +712,11 @@ watch(
     radarSymbols.value.map((s) => `${s.market}:${s.code}`).join(','),
     settings.chartCompareMarketMode,
   ] as const,
-  ([enabled]) => {
+  ([enabled], prev) => {
     stopRadarPoll();
+    if (!enabled || (prev && prev[2] !== settings.chartCompareMarketMode)) {
+      radarDebouncer.clear();
+    }
     if (!enabled || radarSymbols.value.length === 0) {
       radarEpoch += 1;
       radarMap.value = {};
@@ -722,17 +733,24 @@ watch(
 function radarRowOf(item: TickerEntry): TickerRadarRowData | null {
   if (!radarEnabled.value || item.kind !== 'stock') return null;
   if (item.market.toUpperCase() !== 'CN' || cnCategory(item.code) === 'ZS') return null;
+  const key = `${item.market.toUpperCase()}:${item.code}`;
   const base =
-    radarMap.value[`${item.market.toUpperCase()}:${item.code}`] ??
+    radarMap.value[key] ??
     radarMap.value[`${item.market}:${item.code}`] ??
     radarMap.value[item.code];
-  const evaluated = evaluateLiveStrengthRadar(
+  const q = quoteStore.getQuote(item.code, item.market);
+  const candidate = evaluateLiveStrengthRadar(
     base,
     item.changePct,
     settings.chartCompareMarketMode,
-    liveMarketWeightedPct.value,
+    liveBenchmarkPctMap.value,
+    {
+      liveQuote: q ? { price: q.price, high: q.high, low: q.low, volume: q.volume } : null,
+      previousKind: radarDebouncer.confirmedKind(key),
+      timing: getCurrentRadarTiming(),
+    },
   );
-  return formatTickerRadarRow(evaluated);
+  return formatTickerRadarRow(radarDebouncer.stabilize(key, candidate));
 }
 
 interface TickerRowViewModel {

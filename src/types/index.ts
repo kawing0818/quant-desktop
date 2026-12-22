@@ -415,6 +415,44 @@ export interface SignalAlertEvent {
 
 export type MarketCompareMode = 'leading' | 'weighted';
 
+export type RadarPhase = 'early' | 'intraday' | 'late' | 'closed';
+
+export interface RadarBaseline {
+  sample_days: number;
+  sigma_stock: number;
+  sigma_market: number;
+  beta: number;
+  sigma_alpha: number;
+  atr_pct: number;
+  prev_close?: number | null;
+  ma5?: number | null;
+  ma10?: number | null;
+  ma20?: number | null;
+  ma20_slope_pct?: number | null;
+  vol_ma5?: number | null;
+  rs20_p75?: number | null;
+  rs20_p20?: number | null;
+  rs5_p78?: number | null;
+  ind_corr?: number | null;
+  sigma_industry?: number | null;
+  sigma_ex_industry?: number | null;
+}
+
+export interface RadarLiveContext {
+  phase: RadarPhase;
+  allow_sector_lag: boolean;
+  vol_progress: number;
+  volume_ratio?: number | null;
+  vwap?: number | null;
+  bar_pos?: number | null;
+  price?: number | null;
+  high?: number | null;
+  low?: number | null;
+  volume?: number | null;
+  market_up?: number;
+  market_down?: number;
+}
+
 export type StrengthRadarKind =
   | 'counter_strong'
   | 'strong_pullback'
@@ -422,7 +460,7 @@ export type StrengthRadarKind =
   | 'sector_lead'
   | 'sustained_weak';
 
-export type StrengthRadarTone = 'up' | 'opportunity' | 'down' | 'weak' | '';
+export type StrengthRadarTone = 'up' | 'opportunity' | 'neutral' | 'down' | 'weak' | '';
 
 export interface StockStrengthRadar {
   code: string;
@@ -445,6 +483,13 @@ export interface StockStrengthRadar {
   stock_d1: number | null;
   stock_d5: number | null;
   stock_d20: number | null;
+  phase?: RadarPhase;
+  benchmark_code?: string;
+  benchmark_name?: string;
+  baseline?: RadarBaseline | null;
+  live_ctx?: RadarLiveContext | null;
+  volume_ratio?: number | null;
+  alpha_d1?: number | null;
 }
 
 export interface BenchmarkIntradayCurve {

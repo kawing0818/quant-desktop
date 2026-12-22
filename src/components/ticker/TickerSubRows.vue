@@ -97,7 +97,7 @@ function onPositionClick() {
     <div
       v-if="radar"
       class="ticker-radar-row tabular-nums"
-      :class="`radar-${radar.tone}`"
+      :class="[`radar-${radar.tone}`, { 'is-tentative': radar.tentative }]"
       :title="radar.title"
     >
       <span class="radar-left">
@@ -362,8 +362,13 @@ function onPositionClick() {
 }
 .ticker-radar-row.radar-up { --radar-color: var(--color-up); }
 .ticker-radar-row.radar-opportunity { --radar-color: var(--color-warning); }
+.ticker-radar-row.radar-neutral { --radar-color: var(--color-text-secondary); }
 .ticker-radar-row.radar-down { --radar-color: var(--color-down); }
 .ticker-radar-row.radar-weak { --radar-color: var(--color-text-tertiary); }
+.ticker-radar-row.is-tentative {
+  opacity: 0.8;
+  border-bottom: 1px dashed color-mix(in srgb, var(--radar-color) 35%, transparent);
+}
 
 .radar-left {
   display: inline-flex;
