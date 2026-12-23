@@ -17,7 +17,7 @@ use quant_core::strategy::{
     evaluate_symbol_signal_from_base, is_cn_etf, is_eligible_a_share, is_strategy_eligible,
     supports_position, BenchmarkRegimeStore, IntradayContext, IntradayPatternSnapshot, LiveSignal,
     MarketRegime, PreparedLiveHistory, SignalDebouncer, StockEvalContext, StockPosition,
-    StockStage, StockStrategyProfile, StrategyOverviewResponse, StrategyPreference, StrengthTag,
+    StockStrategyProfile, StrategyOverviewResponse, StrategyPreference, StrengthTag,
     BENCHMARK_INDICES, MIN_BARS_FOR_BACKTEST, STRATEGY_ENGINE_VERSION,
 };
 use serde::{Deserialize, Serialize};
@@ -640,14 +640,6 @@ impl ServerStrategyEngine {
         st.benchmarks.all_latest()
     }
 
-    pub fn get_stage_for(&self, code: &str, market: &str) -> StockStage {
-        let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-        st.profiles
-            .get(&sym_key(market, code))
-            .map(|(p, _)| p.stage())
-            .unwrap_or(StockStage::TrendBroken)
-    }
-
     pub fn get_cached_intraday(&self, key: &str) -> Option<IntradayPatternSnapshot> {
         let ttl = if MarketSession::current().is_trading() {
             INTRADAY_TTL_TRADING
@@ -940,9 +932,8 @@ impl ServerStrategyEngine {
                 quote.name.as_str()
             };
             let pos = positions_map.get(&key);
-            let intraday = intraday_map.get(&key).cloned().or_else(|| {
-                st.intraday_snapshots.get(&key).map(|(s, _)| s.clone())
-            });
+            // collect_intraday_snapshots has already checked TTL and today's bars.
+            let intraday = intraday_map.get(&key).cloned();
             let vwap = intraday.as_ref().and_then(|s| s.vwap);
             let ctx = IntradayContext {
                 today_date: today.clone(),
@@ -1115,6 +1106,12 @@ pub struct UpsertPositionReq {
     pub take_profit_pct: Option<f64>,
     #[serde(default)]
     pub stop_loss_price: Option<f64>,
+    #[serde(default)]
+    pub entry_date: Option<String>,
+    #[serde(default)]
+    pub auto_stop_price: Option<f64>,
+    #[serde(default)]
+    pub partial_tp_done: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1406,7 +1403,7 @@ pub async fn upsert_position(
         return json_error(StatusCode::BAD_REQUEST, "指数不支持设置持仓成本");
     }
 
-    let position = match StockPosition::validated_new(
+    let mut position = match StockPosition::validated_new(
         code.clone(),
         market.clone(),
         req.cost_price,
@@ -1415,10 +1412,19 @@ pub async fn upsert_position(
         req.take_profit_pct,
         req.stop_loss_price,
         beijing_now_iso(),
-    ) {
+    )
+    .and_then(|p| p.with_tracking(req.entry_date, req.auto_stop_price, req.partial_tp_done))
+    {
         Ok(p) => p,
         Err(msg) => return json_error(StatusCode::BAD_REQUEST, msg),
     };
+
+    {
+        let st = state.strategy_engine.shared.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(history) = st.live_histories.get(&sym_key(&market, &code)) {
+            position.freeze_entry_low(history);
+        }
+    }
 
     let version = match state
         .db

@@ -495,6 +495,9 @@ export class MobileApiClient {
     stopLossPct?: number | null;
     takeProfitPct?: number | null;
     stopLossPrice?: number | null;
+    entryDate?: string | null;
+    autoStopPrice?: number | null;
+    partialTpDone?: boolean;
   }): Promise<MobilePositionMutateResponse> {
     return this.requestAuth<MobilePositionMutateResponse>('/api/strategy/position', {
       method: 'PUT',
@@ -507,6 +510,9 @@ export class MobileApiClient {
         stop_loss_pct: payload.stopLossPct ?? null,
         take_profit_pct: payload.takeProfitPct ?? null,
         stop_loss_price: payload.stopLossPrice ?? null,
+        entry_date: payload.entryDate ?? null,
+        auto_stop_price: payload.autoStopPrice ?? null,
+        partial_tp_done: payload.partialTpDone ?? false,
       }),
     });
   }

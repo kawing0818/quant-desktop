@@ -16,6 +16,7 @@ import {
   pctToneClass,
   regimeLabel,
   resolveRowStage,
+  resolveStopPrice,
   signalKindLabel,
   signalSortRank,
   signalTone,
@@ -157,7 +158,7 @@ const rows = computed<MobileStrategyRow[]>(() => {
       pullbackDepthPct: signal?.pullback_depth_pct ?? ts?.pullback_depth_pct ?? 0,
       supportMaPeriod: ts?.support_ma_period ?? null,
       supportMaPrice: ts?.support_ma_price ?? null,
-      nStopPrice: position?.stop_loss_price ?? signal?.stop_loss_price ?? signal?.n_stop_price ?? ts?.n_stop_price ?? null,
+      nStopPrice: resolveStopPrice(position, signal, ts),
       price: ticker?.price ?? signal?.current_price ?? null,
       changePct: ticker?.change_pct ?? null,
     };
@@ -169,6 +170,10 @@ const rows = computed<MobileStrategyRow[]>(() => {
     const sa = stageSortRank(a.stage);
     const sb = stageSortRank(b.stage);
     if (sb !== sa) return sb - sa;
+    if (a.stage === 'pullback_ready' && !a.position && !b.position) {
+      const setup = (b.signal?.score ?? 0) - (a.signal?.score ?? 0);
+      if (setup) return setup;
+    }
     return b.profile.profit_factor - a.profile.profit_factor;
   });
   return out;
@@ -391,13 +396,13 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
             </span>
           </div>
           <div class="m-cell">
-            <span class="m-lbl">N字止损</span>
+            <span class="m-lbl">止损价</span>
             <span class="m-val" :class="{ 'is-custom': Boolean(row.position?.stop_loss_price) }">
               {{ fmtPrice(row, row.nStopPrice) }}
             </span>
           </div>
           <div class="m-cell">
-            <span class="m-lbl">2.5年参考</span>
+            <span class="m-lbl">日线模拟</span>
             <span class="m-val">
               {{ row.profile.trade_count > 0 ? `${formatProfitFactor(row.profile.profit_factor)} / ${row.profile.win_rate.toFixed(0)}%` : '--' }}
             </span>
@@ -427,27 +432,27 @@ function fmtPrice(row: MobileStrategyRow, v: number | null | undefined): string 
 
         <div v-if="expandedKey === row.symKey" class="expand-box">
           <div class="rule-summary tabular-nums">
-            <p v-if="row.profile.trend_summary?.stage_note" class="stage-note">
-              {{ row.profile.trend_summary.stage_note }}
+            <p v-if="row.signal?.reason || row.profile.trend_summary?.stage_note" class="stage-note">
+              {{ row.signal?.reason || row.profile.trend_summary?.stage_note }}
             </p>
             <div class="rule-meta">
               <span>日K：{{ row.profile.trend_summary?.daily_bullish ? '多头' : '未共振' }}</span>
               <span>周K：{{ row.profile.trend_summary?.weekly_bullish ? '多头' : '未共振' }}</span>
               <span>样本：{{ row.profile.trade_count }} 笔</span>
-              <span v-if="row.profile.trend_summary?.b_wave_ready" class="bwave-tag">B浪到位</span>
+              <span v-if="row.stage === 'pullback_ready' && row.profile.trend_summary?.b_wave_ready" class="bwave-tag">B浪到位</span>
             </div>
             <p v-if="activeEval(row)?.active_open_trade" class="open-line">
-              在途模拟：{{ activeEval(row)!.active_open_trade!.holding_days }}日
+              日线持仓模拟 · {{ activeEval(row)!.active_open_trade!.holding_days }}日
               <strong :class="pctToneClass(activeEval(row)!.active_open_trade!.unrealized_pnl_pct)">
                 {{ formatSignedPct(activeEval(row)!.active_open_trade!.unrealized_pnl_pct ?? 0, 1) }}
               </strong>
-              · N止损 {{ fmtPrice(row, activeEval(row)!.active_open_trade!.stop_loss) }}
+              · 防守 {{ fmtPrice(row, activeEval(row)!.active_open_trade!.stop_loss) }}
             </p>
           </div>
 
           <div class="trades-list">
             <div class="trades-hd">
-              近 2.5 年模拟逐笔（{{ activeEval(row)?.trades.length ?? 0 }} 笔）
+              近 2.5 年日线模拟逐笔（{{ activeEval(row)?.trades.length ?? 0 }} 笔）
             </div>
             <div v-if="!activeEval(row)?.trades.length" class="trades-empty">近 2.5 年未触发该策略买点</div>
             <div

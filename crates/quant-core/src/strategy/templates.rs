@@ -98,11 +98,21 @@ pub(crate) struct DeepPullbackState {
     pub a_trough: f64,
     pub a_rebound_done: bool,
     pub a_peak: f64,
+    pub second_low: Option<f64>,
+    pub retested: bool,
     pub b_wave_ready: bool,
     pub bars_since_trigger: u16,
 }
 
 impl DeepPullbackState {
+    pub(crate) fn structure_low(&self, ordinary: Option<f64>) -> Option<f64> {
+        if self.active {
+            self.second_low.filter(|_| self.retested)
+        } else {
+            ordinary
+        }
+    }
+
     #[inline]
     pub fn reset(&mut self) {
         *self = Self::default();
@@ -140,11 +150,10 @@ impl DeepPullbackState {
         }
 
         if low < self.a_trough {
+            self.reset();
+            self.active = true;
             self.a_trough = low;
-            self.a_rebound_done = false;
             self.a_peak = high.max(close);
-            self.b_wave_ready = false;
-            self.bars_since_trigger = 0;
             return;
         }
 
@@ -154,12 +163,18 @@ impl DeepPullbackState {
                 self.a_peak = high.max(close);
             }
         } else {
-            let h = high.max(close);
-            if h > self.a_peak {
-                self.a_peak = h;
-            }
-            if close <= self.a_peak * 0.95 && low >= self.a_trough * 0.99 {
-                self.b_wave_ready = true;
+            // A higher rebound peak invalidates an earlier retest. The high and
+            // low of one daily candle have no known order, so start on the next bar.
+            if high.max(close) > self.a_peak {
+                self.a_peak = high.max(close);
+                self.second_low = None;
+                self.retested = false;
+                self.b_wave_ready = false;
+            } else {
+                let held = self.second_low.is_some_and(|l| low >= l);
+                self.second_low = Some(self.second_low.unwrap_or(low).min(low));
+                self.b_wave_ready = self.retested && held && ma5.is_some_and(|m| close > m);
+                self.retested |= close <= self.a_peak * 0.95;
             }
         }
 
@@ -210,10 +225,10 @@ impl ExitReason {
     pub fn label(self) -> &'static str {
         match self {
             ExitReason::StopLoss => "破N止损",
-            ExitReason::TrailingStop => "破MA10止盈",
+            ExitReason::TrailingStop => "破MA10退出",
             ExitReason::TakeProfit => "达标止盈",
             ExitReason::VolumeStall => "放量滞涨",
-            ExitReason::TimeStop => "时间退出",
+            ExitReason::TimeStop => "未启动退出",
         }
     }
 }
@@ -237,6 +252,7 @@ pub struct OpenTradeState {
 
 #[derive(Debug, Clone)]
 pub struct ExitDecision {
+    pub price: f64,
     pub reason: ExitReason,
     pub note: String,
 }
@@ -256,8 +272,6 @@ pub(crate) struct EvalPoint {
     pub ma60: Option<f64>,
     pub prev_ma5: Option<f64>,
     pub prev_ma10: Option<f64>,
-    pub prev_cross_down_ma5: bool,
-    pub prev_cross_down_ma10: bool,
     pub ma60_prev10: Option<f64>,
     pub weekly_ma5: Option<f64>,
     pub weekly_ma10: Option<f64>,
@@ -285,18 +299,9 @@ impl EvalPoint {
     ) -> Self {
         let b = &bars[i];
         let prev_idx = i.checked_sub(1);
-        let prev2_idx = i.checked_sub(2);
         let prev_close = prev_idx.map(|p| bars[p].close);
         let prev_ma5 = prev_idx.and_then(|p| ind.ma5[p]);
         let prev_ma10 = prev_idx.and_then(|p| ind.ma10[p]);
-        let prev_cross_down_ma5 = prev2_idx
-            .and_then(|p2| ind.ma5[p2].map(|m2| bars[p2].close >= m2))
-            .unwrap_or(false)
-            && prev_close.zip(prev_ma5).is_some_and(|(pc, pm5)| pc < pm5);
-        let prev_cross_down_ma10 = prev2_idx
-            .and_then(|p2| ind.ma10[p2].map(|m2| bars[p2].close >= m2))
-            .unwrap_or(false)
-            && prev_close.zip(prev_ma10).is_some_and(|(pc, pm10)| pc < pm10);
         Self {
             open: b.open,
             high: b.high,
@@ -310,8 +315,6 @@ impl EvalPoint {
             ma60: ind.ma60[i],
             prev_ma5,
             prev_ma10,
-            prev_cross_down_ma5,
-            prev_cross_down_ma10,
             ma60_prev10: ind.ma60[i.saturating_sub(10)],
             weekly_ma5: ind.weekly_ma5[i],
             weekly_ma10: ind.weekly_ma10[i],
@@ -386,9 +389,33 @@ impl EvalPoint {
         let Some((_, sp)) = self.resolved_support_ma() else {
             return false;
         };
-        sp > 0.0
-            && ((self.low <= sp * 1.018 && self.close >= sp * 0.968)
-                || ((self.close - sp) / sp).abs() <= 0.030)
+        sp > 0.0 && self.close >= sp * 0.97 && self.close <= sp * 1.03
+    }
+
+    pub(crate) fn partial_target(&self) -> f64 {
+        let floor = if self.is_etf { 0.005 } else { 0.010 };
+        let atr = self.atr14.unwrap_or(self.close * 0.025).max(self.close * floor);
+        compute_partial_tp1_price(self.close, atr, self.is_etf)
+    }
+
+    pub(crate) fn reclaimed_ma5(&self) -> bool {
+        self.prev_close.zip(self.prev_ma5).is_some_and(|(c, m)| c < m)
+            && self.ma5.is_some_and(|m| self.close > m)
+    }
+
+    pub(crate) fn structure_low(&self, deep: DeepPullbackState) -> Option<f64> {
+        deep.structure_low(self.n_low)
+    }
+
+    fn in_pullback_zone(&self, deep: DeepPullbackState) -> bool {
+        let days = if deep.active {
+            deep.b_wave_ready && self.pullback_days <= 25
+        } else {
+            (4..=20).contains(&self.pullback_days)
+        };
+        days && self.pullback_depth_pct >= 4.0
+            && self.near_support_ma()
+            && self.structure_low(deep).is_some_and(|low| low > 0.0 && low < self.close)
     }
 }
 
@@ -401,12 +428,7 @@ pub(crate) fn diagnose_stage(pt: &EvalPoint, deep: DeepPullbackState) -> StageDi
     let support_ma_price = support.map(|(_, v)| round4_local(v));
     let near_sup = pt.near_support_ma();
 
-    let n_stop_price = if deep.active && deep.a_trough.is_finite() && deep.a_trough > 0.0 {
-        let base = pt.n_low.unwrap_or(deep.a_trough);
-        Some(round4_local(base.min(deep.a_trough)))
-    } else {
-        pt.n_low.map(round4_local)
-    };
+    let n_stop_price = pt.structure_low(deep).map(round4_local);
 
     let pb_days = pt.pullback_days;
     let dd = round2_local(pt.pullback_depth_pct);
@@ -416,17 +438,12 @@ pub(crate) fn diagnose_stage(pt: &EvalPoint, deep: DeepPullbackState) -> StageDi
 
     let stage = if !(daily_bullish && weekly_bullish) {
         StockStage::TrendBroken
-    } else if deep.active && !deep.b_wave_ready {
-        StockStage::WaitBWave
     } else if overextended {
         StockStage::WaitPullback
-    } else if deep.b_wave_ready && pb_days <= 25 {
+    } else if pt.in_pullback_zone(deep) {
         StockStage::PullbackReady
-    } else if !stale_pb
-        && (((4..=20).contains(&pb_days) && dd >= 5.0)
-            || (pb_days >= 4 && dd >= 4.0 && near_sup))
-    {
-        StockStage::PullbackReady
+    } else if deep.active {
+        StockStage::WaitBWave
     } else {
         StockStage::WaitPullback
     };
@@ -452,10 +469,20 @@ pub(crate) fn diagnose_stage(pt: &EvalPoint, deep: DeepPullbackState) -> StageDi
             )
         }
         StockStage::WaitBWave => {
-            format!(
-                "日周双多头 · 急杀/深调{}天(-{:.1}%)，等A浪反弹后B浪二探",
-                pb_days, dd
-            )
+            let status = if !deep.a_rebound_done {
+                "等A浪反弹"
+            } else if !deep.retested {
+                "反弹中，等二探"
+            } else if !near_sup && support_ma_price.is_some_and(|price| pt.close > price) {
+                "反弹后仍高于支撑区，等回踩"
+            } else if !near_sup {
+                "二探仍低于支撑区，等收复"
+            } else if !deep.b_wave_ready {
+                "二探观察，等低点守稳并收复MA5"
+            } else {
+                "等待新的回调结构"
+            };
+            format!("等B浪 · {} · 回调{}天(-{:.1}%)", status, pb_days, dd)
         }
         StockStage::WaitPullback if overextended => {
             format!(
@@ -469,11 +496,16 @@ pub(crate) fn diagnose_stage(pt: &EvalPoint, deep: DeepPullbackState) -> StageDi
                 pb_days, dd
             )
         }
+        StockStage::WaitPullback if pb_days >= 4 && dd >= 4.0 && !near_sup => {
+            let status = if support_ma_price.is_some_and(|price| pt.close < price) {
+                "跌破支撑区，等止跌"
+            } else {
+                "高于支撑区，等回踩"
+            };
+            format!("回调中 · {} · 回调{}天(-{:.1}%)", status, pb_days, dd)
+        }
         StockStage::WaitPullback => {
-            format!(
-                "日周双多头 · 回调{}天(-{:.1}%)，等4~10天黄金回调区",
-                pb_days, dd
-            )
+            format!("日周双多头 · 回调{}天(-{:.1}%)，等待支撑企稳", pb_days, dd)
         }
         StockStage::TrendBroken => match (daily_bullish, weekly_bullish) {
             (false, false) => "日K与周K均未形成多头趋势".to_string(),
@@ -555,13 +587,12 @@ pub fn is_limit_down_locked(code: &str, bars: &[KLineData], i: usize) -> bool {
 /// Requires:
 /// - `bar_index >= 60`
 /// - Daily + Weekly dual-uptrend
-/// - Pullback `>= 5%` (or `>= 4%` near support MA) inside the 4~20 day digestion window
+/// - Pullback >= 4% within 3% of active support
 /// - Not in unconfirmed deep-pullback/knife (`WaitBWave`)
 /// - Not overextended vs MA60 (`bias60 > 30%`) and not chasing (`day_ret > 5%`)
 /// - Bullish candle (`close > open`)
 /// - Not limit-up locked & not daily rally-vol trap (`vr5 >= 1.35 && upper_wick >= 0.42 && bar_pos < 0.48`)
-/// - Either right-side rebound confirmation (prev close < prev MA5, solid green close > MA5)
-///   OR shrink-vol hold near support MA.
+/// - A fresh MA5 reclaim. Intraday VWAP cannot be inferred from daily OHLC.
 pub(crate) fn evaluate_entry_point(
     _strategy: StrategyId,
     code: &str,
@@ -585,29 +616,14 @@ pub(crate) fn evaluate_entry_point(
     if pt.bias60_pct().is_some_and(|b| b > 30.0) {
         return None;
     }
-    // Time×Depth deep pullback must wait for B-wave confirmation
-    if deep.active && !deep.b_wave_ready {
+    if !pt.in_pullback_zone(deep)
+        || !pt.reclaimed_ma5()
+        || pt.close <= pt.open
+        || pt.day_ret_pct().is_some_and(|r| r > 5.0)
+    {
         return None;
     }
-    if deep.b_wave_ready {
-        if pt.pullback_days > 25 {
-            return None;
-        }
-    } else if pt.pullback_days < 4 || pt.pullback_days > 20 {
-        return None;
-    }
-    if !(pt.close > pt.open) {
-        return None;
-    }
-    if pt.day_ret_pct().is_some_and(|r| r > 5.0) {
-        return None;
-    }
-    let near_sup = pt.near_support_ma();
     let dd = pt.pullback_depth_pct;
-    if dd < 5.0 && !(dd >= 4.0 && near_sup) {
-        return None;
-    }
-
     let vr5 = override_vol_ratio.or_else(|| pt.vol_ratio5()).unwrap_or(1.0);
     let range = (pt.high - pt.low).max(1e-6);
     let upper_wick = ((pt.high - pt.open.max(pt.close)) / range).clamp(0.0, 1.0);
@@ -618,60 +634,22 @@ pub(crate) fn evaluate_entry_point(
         return None;
     }
 
-    let right_side_rebound = match (pt.prev_close, pt.prev_ma5, pt.ma5) {
-        (Some(pc), Some(pm5), Some(m5)) => {
-            pc < pm5 && pt.close > pt.open && pt.close > m5 && vr5 <= 2.2
-        }
-        _ => false,
-    };
-    let shrink_vol_support = near_sup
-        && vr5 <= 0.95
-        && pt.close > pt.open
-        && bar_pos >= 0.50
-        && pt.resolved_support_ma()
-            .is_some_and(|(_, sp)| pt.close >= sp * 0.985);
-
-    if !right_side_rebound && !shrink_vol_support {
+    if vr5 > 2.2 {
         return None;
     }
 
-    let n_low_raw = if deep.active && deep.a_trough > 0.0 {
-        pt.n_low.unwrap_or(deep.a_trough).min(deep.a_trough)
-    } else {
-        pt.n_low.unwrap_or(pt.low)
-    };
-    let stop_loss = (n_low_raw * 0.99).max(pt.close * 0.90).min(pt.close * 0.975);
-    let atr_floor = if pt.is_etf { 0.005 } else { 0.010 };
-    let atr = pt.atr14.unwrap_or(pt.close * 0.025).max(pt.close * atr_floor);
-    let target_price = compute_partial_tp1_price(pt.close, atr, pt.is_etf);
+    let stop_loss = pt.structure_low(deep)?;
+    let target_price = pt.partial_target();
     let (sup_p, ref_price) = pt
         .resolved_support_ma()
         .unwrap_or((20, pt.ma20.unwrap_or(pt.close)));
 
-    let reason = if deep.b_wave_ready {
-        format!(
-            "B浪二探企稳回调{}天(-{:.1}%)，N字止损 {:.2}",
-            pt.pullback_days, dd, stop_loss
-        )
-    } else if right_side_rebound {
-        format!(
-            "日周双多头回调{}天(-{:.1}%)反抽站上MA5，近MA{}",
-            pt.pullback_days, dd, sup_p
-        )
-    } else {
-        format!(
-            "日周双多头缩量回踩MA{}企稳（量比{:.2}x）",
-            sup_p, vr5
-        )
-    };
-
-    let score = if right_side_rebound && deep.b_wave_ready {
-        90
-    } else if right_side_rebound {
-        84
-    } else {
-        76
-    };
+    let setup = if deep.b_wave_ready { "B浪二探企稳" } else { "日周双多头" };
+    let reason = format!(
+        "{}回调{}天(-{:.1}%)，近MA{}收复MA5，N字止损 {:.2}（日线模拟）",
+        setup, pt.pullback_days, dd, sup_p, stop_loss
+    );
+    let score = if deep.b_wave_ready { 90 } else { 84 };
 
     Some(EntryEvaluation {
         triggered: true,
@@ -694,7 +672,7 @@ pub fn evaluate_entry(
     regime: MarketRegime,
     override_vol_ratio: Option<f64>,
 ) -> Option<EntryEvaluation> {
-    if i < 60 || i >= bars.len() {
+    if i < 60 || i >= bars.len() || i >= ind.ma5.len() {
         return None;
     }
     let pt = EvalPoint::from_series(
@@ -711,9 +689,23 @@ pub fn evaluate_entry(
         &pt,
         i,
         regime,
-        DeepPullbackState::default(),
+        super::backtest::replay_deep_pullback_state(&bars[..=i], ind),
         override_vol_ratio,
     )
+}
+
+pub(crate) fn arm_ma10(held: usize, cost: f64, peak_close: f64, close: f64, ma10: Option<f64>) -> bool {
+    held > 0 && ma10.is_some_and(|m| close >= m * 1.005) && (peak_close >= cost * 1.02 || held >= 3)
+}
+
+pub(crate) fn weak_entry_exit(
+    held: usize,
+    cost: f64,
+    peak_close: f64,
+    close: f64,
+    ma10: Option<f64>,
+) -> bool {
+    held >= 5 && peak_close < cost * 1.02 && close < cost && ma10.is_some_and(|m| close < m)
 }
 
 /// Unified daily exit evaluation for backtest (strict T+1, N-structure stop + MA10 2-day break).
@@ -729,11 +721,28 @@ pub(crate) fn evaluate_exit_point(
     }
     let gain_pct = ((pt.close - trade.entry_price) / trade.entry_price) * 100.0;
 
-    // 1. Hard N-structure stop loss or extreme gap cap (-10%)
-    if pt.close < trade.stop_loss || pt.close <= trade.entry_price * 0.90 {
+    // Keep the entry structure fixed. A gap can fill below it. The separate
+    // post-TP cost guard is a close rule and must not retroactively use today's low.
+    if pt.low <= trade.stop_loss {
+        let price = if pt.open > 0.0 { pt.open.min(trade.stop_loss) } else { trade.stop_loss };
         return Some(ExitDecision {
+            price,
             reason: ExitReason::StopLoss,
-            note: format!("破N字结构低点止损（防守 {:.2}，{:+.1}%）", trade.stop_loss, gain_pct),
+            note: format!("触及N字低点 {:.2}，模拟成交 {:.2}", trade.stop_loss, price),
+        });
+    }
+    if trade.partial_tp_done && pt.close < trade.entry_price * 0.985 {
+        return Some(ExitDecision {
+            price: pt.close,
+            reason: ExitReason::StopLoss,
+            note: "收盘跌破余仓保护位".to_string(),
+        });
+    }
+    if weak_entry_exit(holding_days, trade.entry_price, trade.peak_close, pt.close, pt.ma10) {
+        return Some(ExitDecision {
+            price: pt.close,
+            reason: ExitReason::TimeStop,
+            note: format!("持仓{}日，收盘浮盈未达2%，收于成本和MA10下方（{:+.1}%）", holding_days, gain_pct),
         });
     }
 
@@ -742,8 +751,9 @@ pub(crate) fn evaluate_exit_point(
         if let Some(m10) = pt.ma10 {
             if pt.close < m10 {
                 return Some(ExitDecision {
+                    price: pt.close,
                     reason: ExitReason::TrailingStop,
-                    note: format!("破MA10({:.2})次日未能站回止盈（{:+.1}%）", m10, gain_pct),
+                    note: format!("破MA10({:.2})次日未能站回，退出（{:+.1}%）", m10, gain_pct),
                 });
             }
         }
@@ -789,9 +799,20 @@ mod tests {
         assert!(st.a_rebound_done);
         assert!(!st.b_wave_ready);
 
-        // B-wave pullback >= 5% from peak (95 * 0.95 = 90.25) holding above trough (87 * 0.99 = 86.13)
+        // A retest alone is not a reversal. Confirm on a later MA5 reclaim.
         st.step(9, 10.0, 89.5, 91.5, 88.8, Some(91.0));
+        assert!(st.retested && !st.b_wave_ready);
+        st.step(10, 8.0, 92.0, 93.0, 89.0, Some(91.0));
         assert!(st.b_wave_ready);
+        assert_eq!(st.structure_low(Some(85.0)), Some(88.8));
+        st.step(11, 6.0, 94.0, 96.0, 92.0, Some(92.0));
+        assert!(!st.retested && !st.b_wave_ready);
+        assert_eq!(st.structure_low(Some(85.0)), None);
+
+        // Breaking the first trough restarts the pattern, even with a strong close.
+        st.step(12, 13.0, 88.0, 90.0, 86.0, Some(87.0));
+        assert!(st.active && !st.a_rebound_done && !st.retested);
+        assert_eq!(st.a_trough, 86.0);
 
         // New 25d high resets state
         st.step(0, 0.0, 102.0, 102.5, 99.0, Some(96.0));
@@ -814,8 +835,6 @@ mod tests {
             ma60: Some(90.0),
             prev_ma5: Some(94.8),
             prev_ma10: Some(96.2),
-            prev_cross_down_ma5: false,
-            prev_cross_down_ma10: false,
             ma60_prev10: Some(88.5),
             weekly_ma5: Some(94.0),
             weekly_ma10: Some(91.0),
@@ -872,8 +891,6 @@ mod tests {
             ma60: Some(90.0),
             prev_ma5: Some(95.1),
             prev_ma10: Some(96.2),
-            prev_cross_down_ma5: false,
-            prev_cross_down_ma10: false,
             ma60_prev10: Some(88.5),
             weekly_ma5: Some(94.0),
             weekly_ma10: Some(91.0),
@@ -889,6 +906,40 @@ mod tests {
             is_etf: false,
             above_vwap: None,
         }
+    }
+
+    #[test]
+    fn buy_requires_nearby_support_and_a_new_cross_even_when_volume_shrinks() {
+        let accepts = |pt: EvalPoint| {
+            evaluate_entry_point(
+                StrategyId::TrendPullback,
+                "sh600519",
+                &pt,
+                80,
+                MarketRegime::Neutral,
+                DeepPullbackState::default(),
+                Some(0.6),
+            )
+            .is_some()
+        };
+        let mut pt = ready_entry_pt();
+        assert!(accepts(pt));
+        for price in [80.0, 110.0] {
+            pt.active_support_ma = Some((20, price));
+            assert!(!accepts(pt));
+        }
+        let mut above = ready_entry_pt();
+        above.prev_ma5 = Some(93.0);
+        assert!(!accepts(above));
+    }
+
+    #[test]
+    fn weak_entry_requires_five_sessions_no_launch_and_both_breaks() {
+        assert!(!weak_entry_exit(4, 100.0, 101.0, 99.0, Some(100.0)));
+        assert!(weak_entry_exit(5, 100.0, 101.0, 99.0, Some(100.0)));
+        assert!(!weak_entry_exit(5, 100.0, 102.0, 99.0, Some(100.0)));
+        assert!(!weak_entry_exit(5, 100.0, 101.0, 99.0, Some(98.0)));
+        assert!(!weak_entry_exit(5, 100.0, 101.0, 100.0, Some(101.0)));
     }
 
     #[test]

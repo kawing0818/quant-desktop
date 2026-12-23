@@ -123,11 +123,10 @@ export function formatMarketThermometer(
 /** 统一策略信号列排序分：可操作信号优先（止损 > 买 > 卖 > 临买 > 持仓），中性态按阶段与强弱排位。 */
 export function unifiedSignalSortScore(signal: LiveSignal | null | undefined): number {
   if (!signal) return 0;
-  const base = signalSortRank(signal.kind) * 100;
-  if (signal.kind === 'neutral') {
-    return base + stageSortRank(signal.stage) * 10 + strengthTagPriority(signal.strength_context?.tag);
-  }
-  return base + strengthTagPriority(signal.strength_context?.tag);
+  const base = signalSortRank(signal.kind) * 10_000;
+  const stage = signal.kind === 'neutral' ? stageSortRank(signal.stage) * 1_000 : 0;
+  const setup = signal.stage === 'pullback_ready' && !signal.has_position ? signal.score * 5 : 0;
+  return base + stage + setup + strengthTagPriority(signal.strength_context?.tag);
 }
 
 /** 是否支持录入持仓成本与展示图表成本线（仅排除指数）。 */
@@ -246,7 +245,7 @@ export function signalKindLabel(kind: SignalKind): string {
     case 'buy':
       return '推荐买点';
     case 'watch_buy':
-      return '试错观察';
+      return '企稳观察';
     case 'sell':
       return '卖出减仓';
     case 'stop_loss':
@@ -305,6 +304,22 @@ export function formatPullbackShort(days?: number, depthPct?: number): string {
   return `${days}天-${Math.round(depthPct)}%`;
 }
 
+/** Holdings never inherit today's moving structure from a watchlist profile. */
+export function resolveStopPrice(
+  position: StockPosition | null | undefined,
+  signal: LiveSignal | null | undefined,
+  summary: TrendContextSummary | null | undefined,
+): number | null {
+  if (position) {
+    const manual = position.stop_loss_price ?? (position.stop_loss_pct
+      ? position.cost_price * (1 - position.stop_loss_pct / 100) : null);
+    const stop = manual ?? position.auto_stop_price ?? (signal?.has_position
+      ? signal.stop_loss_price ?? signal.n_stop_price : null);
+    return position.partial_tp_done ? Math.max(stop ?? 0, position.cost_price * 0.985) : stop ?? null;
+  }
+  return signal ? signal.stop_loss_price ?? signal.n_stop_price ?? null : summary?.n_stop_price ?? null;
+}
+
 export function exitReasonLabel(reason: ExitReason): string {
   switch (reason) {
     case 'stop_loss':
@@ -312,11 +327,11 @@ export function exitReasonLabel(reason: ExitReason): string {
     case 'take_profit':
       return '达标止盈';
     case 'trailing_stop':
-      return '破MA10止盈';
+      return '破MA10退出';
     case 'volume_stall':
       return '放量滞涨';
     case 'time_stop':
-      return '时间退出';
+      return '未启动退出';
   }
 }
 
@@ -382,7 +397,8 @@ export function formatTickerSignal(
         title: sc.note || signal.reason,
       };
     }
-    if (mode === 'active') return null;
+    const riskWatch = signal.kind === 'hold' && ['破5预警', '触止·T+1', '待确认减仓'].includes(signal.badge_text);
+    if (mode === 'active' && !riskWatch) return null;
   }
 
   const tone = signalTone(signal.kind);
@@ -548,7 +564,7 @@ export function formatDetailSignalStrip(
         }
       : null;
 
-  const stopVal = signal.stop_loss_price ?? signal.n_stop_price ?? ts?.n_stop_price ?? null;
+  const stopVal = resolveStopPrice(null, signal, ts);
   const stopLossText = stopVal != null && stopVal > 0 ? stopVal.toFixed(precision) : '';
   const targetText =
     signal.target_price != null && signal.target_price > 0
@@ -612,13 +628,13 @@ export const STRATEGY_LOGIC_DOCS: readonly StrategyLogicDoc[] = [
     name: '趋势分时回调',
     tag: '日周双多头 · 分时微观雷达',
     holding: '波段持有（分批止盈 / 破N止损 / 破MA10退出）',
-    summary: '只做日K+周K双多头标的，按「时间×幅度」过滤急杀接飞刀与高位超涨；4~20 天黄金回调到位后用 1 分钟分时微观形态择时买入，以 10 日 N 字低点止损，达一目标先「止盈减4成」锁利，余仓「持·守10」骑主升。',
-    scene: '适用于趋势明确、波段回调的 A 股个股与场内 ETF；用中证1000大盘温度计控制整体仓位风险。',
-    premise: '日线 MA20 ≥ MA60×0.99 且收盘 ≥ MA60×0.97；滚动周线 MA5 ≥ MA10×0.995 且周 MA10 走平向上；过滤距 MA60 乖离 >30% 的高位派发，当日涨幅须 ≤5%；急杀(1~4天跌≥10%)或深调(≥16%)必须等待 A 浪反弹与 B 浪二探完成。',
-    entry: '主买点「买·1h均」：4~20 天黄金回调窗口内、分时连续 60 分钟站稳上涨均价线且不追高（当日涨幅≤5%、盘中涨幅≤5%）；若放量(>1.3x)，等回踩均价线企稳 10 分钟以上触发「买·放量踩」。',
-    near: '左侧试错「试·稳2次」：回踩支撑均线分时两次稳住(间隔≥25分钟)且低点抬高、大盘未跌超1%，可轻仓试错；「等踩均价」提示放量拉升不追高。',
-    stopLoss: '10 日 N 字结构止损：跌破手动填写的「N字止损价」（未填时按止损百分比或近 10 日低点×0.99），止损幅度隔离在 -2.5%~-10% 以防毛刺扫损，全时段零延迟警示。',
-    takeProfit: '分批止盈锁利：达一目标 2.2×ATR（个股 +5%~+12% / ETF +3.5%~+8%）提示「止盈减4成」，余仓防守上移至成本附近；余仓 6 成「持·守10」用 MA10 持续 1h 走弱骑主升。昨破 MA5 且持续 1h 走弱提示「破5减」；盈利且双多头时冲高偏离均价线跌破触发「反T高抛」。',
+    summary: '日周双多头回调至支撑区后先观察。收复 MA5 并通过分时确认才提示买入。N 字低点按入场时的结构固定。',
+    scene: '适用于 A 股和场内 ETF。中证1000 温度计仅辅助观察市场环境。',
+    premise: '日线 MA20 ≥ MA60×0.99，价格 ≥ MA60×0.97，周均线保持多头，距 MA60 不超过 +30%。1~4 天回撤 ≥10% 或总回撤 ≥16% 时等 B 浪。反弹后再回落，守住前低且收复 MA5 才算企稳。',
+    entry: '距支撑均线不超过 3%，昨日低于 MA5，今日收阳并收复 MA5，涨幅不超过 5%。分时约 1 小时站稳上升的均价线，提示「买·1h均」。量比超过 1.3 倍时等回踩企稳至少 10 分钟，超过 2.2 倍不追。',
+    near: '分时两次回踩稳住、低点持平或抬高时提示「观·稳2次」，只供观察。缺少分时确认时不发正式买点。',
+    stopLoss: '手动 N字止损价优先，其次为百分比止损。自动止损采用本段高点后至入场的最低价，B 浪采用二探低点。持满 5 个交易日后，若最高收盘浮盈未达 2% 且收盘低于成本和 MA10，提示未启动退出。',
+    takeProfit: '首个目标为 2.2×ATR（个股 +5%~+12%，ETF +3.5%~+8%），提示「止盈减4成」。实际减仓后在持仓中勾选确认，余仓增加成本下方 1.5% 的收盘保护。启动后破 MA5 只预警，昨收低于 MA10 且今日分时持续走弱约 1 小时才提示趋势退出。',
   },
 ] as const;
 
@@ -688,7 +704,7 @@ export function summarizeGroupSignals(
   if (stopCount > 0) parts.push(`${stopCount} 破N止损`);
   if (buyCount > 0) parts.push(`${buyCount} 买点`);
   if (sellCount > 0) parts.push(`${sellCount} 卖出/反T`);
-  if (watchCount > 0) parts.push(`${watchCount} 试错/等踩`);
+  if (watchCount > 0) parts.push(`${watchCount} 观察/等踩`);
 
   return {
     strongCount,
@@ -799,7 +815,7 @@ function alertBadgeText(signal: LiveSignal): string {
     case 'sell':
       return '卖出';
     case 'watch_buy':
-      return '试错';
+      return '观察';
     default:
       return '信号';
   }
@@ -953,6 +969,7 @@ export interface StrategyTableSortInput {
   price: number | null;
   changePct: number | null;
   signalKind: SignalKind | null;
+  setupScore?: number;
   recentAlert: boolean;
   stage: StockStage;
   pullbackDepthPct: number;
@@ -1014,6 +1031,8 @@ export function compareStrategyTableRows(
         (row.recentAlert ? 1_000 : 0) + signalSortRank(row.signalKind) * 10 + stageSortRank(row.stage);
       const primary = cmpOptional(score(a), score(b), dir);
       if (primary) return primary;
+      const setup = cmpOptional(a.setupScore ?? 0, b.setupScore ?? 0, dir);
+      if (setup) return setup;
       return numThenName(
         sampleOrNull(a.tradeCount > 0, a.profitFactor),
         sampleOrNull(b.tradeCount > 0, b.profitFactor),
@@ -1067,22 +1086,23 @@ export const STRATEGY_ENGINE_DOCS: readonly StrategyEngineDocSection[] = [
   {
     title: '2. 时间×幅度回调分期与 1 分钟微观雷达',
     items: [
-      { lead: '4~20 天黄金回调窗口', body: '回调到位要求 4~20 天消化，并过滤距 MA60 乖离 >30% 的高位超涨与当日涨幅 >5% 的追高；1~4 天急杀 ≥10% 或总回调 ≥16% 的标的自动归入「等B浪」，必须完成 A 浪反弹与 B 浪二探企稳后才开放买点雷达。' },
+      { lead: '回调到位仅供观察', body: '普通回调 4~20 天、深度至少 4%，价格距支撑均线不超过 3%。同类优先看 5~10 天、缩量或低点抬高。止损距离超过第一目标空间时降低排序。急跌或深调需先反弹至少 6% 站上 MA5，再从反弹高点回落至少 5%，后续守住低点并收复 MA5。反弹创新高重新等二探。' },
+      { lead: '正式买点', body: STRATEGY_LOGIC_DOCS[0].entry },
       { lead: '双端后台自动扫描', leadTone: 'up', body: '桌面端与云端在交易时段每 30 秒自动为「持仓 + 回调到位」标的抓取 1 分钟分时，计算 1h 均价线、回踩企稳、套牢陷阱、尾盘新低与反T状态。' },
     ],
   },
   {
-    title: '3. 10 日 N 字止损与分批止盈锁利',
+    title: '3. 结构止损与持仓阶段',
     items: [
-      { lead: '10 日 N 字结构止损', body: '以近 10 日低点作为 N 字防守位，止损幅度隔离在 -2.5%~-10%；支持在持仓设置中直接填入「N字止损价」（可一键填入系统识别的低点），优先级高于百分比止损与自动低点×0.99。' },
-      { lead: '达一目标止盈减4成', leadTone: 'up', body: '浮盈达到 2.2×ATR 一目标（个股 +5%~+12% / ETF +3.5%~+8%）时提示「止盈减4成」锁利，并将余仓防守上移至成本附近；余仓 6 成「持·守10」，结合 MA10 持续 1h 走弱骑主升，减少瞬间毛刺被洗出局。' },
+      { lead: '入场低点与未启动退出', body: STRATEGY_LOGIC_DOCS[0].stopLoss },
+      { lead: '止盈减4成与余仓保护', leadTone: 'up', body: STRATEGY_LOGIC_DOCS[0].takeProfit },
     ],
   },
   {
-    title: '4. 2.5 年 T+1 历史回测参考',
+    title: '4. 近 2.5 年日线模拟',
     items: [
-      { lead: '真实摩擦成本', body: '回测窗口覆盖近 750 根前复权日 K（约 2.5 年），严格遵守 T+1、涨停不可买、跌停顺延卖出；个股双边成本 0.30%，ETF 0.15%。' },
-      { lead: '盈亏比优先口径', body: '回测结果仅作历史结构参考，不再以黑盒评分或胜率百分比干扰盘中信号判断；交易决策以阶段、分时形态与 N 字风控为准。' },
+      { lead: '成交假设', body: '最多读取 750 根前复权日 K，最近最多 625 根用于回测。按 T+1，日内触及 N 字低点按止损价模拟，跳空低开取开盘价，一字跌停顺延。往返成本按个股 0.30%、ETF 0.15% 估算。' },
+      { lead: '日线与实盘的区别', body: '日线模拟用收复 MA5 代替分时确认，连续两日收在 MA10 下方模拟已启动后的趋势退出。除结构止损外按收盘价模拟，含首次止盈的 40% 仓位。历史胜率不代表真实分时成交结果。' },
     ],
   },
 ];

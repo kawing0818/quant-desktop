@@ -432,6 +432,9 @@ export interface StockPosition {
   stop_loss_pct?: number | null;
   take_profit_pct?: number | null;
   stop_loss_price?: number | null;
+  entry_date?: string | null;
+  auto_stop_price?: number | null;
+  partial_tp_done?: boolean;
   updated_at: string;
 }
 

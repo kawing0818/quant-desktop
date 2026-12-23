@@ -165,37 +165,18 @@ fn eval_sustained_drop_below_ma(
         return (false, weak_mins);
     }
 
-    let mut triggered = false;
-    for t in 59..n {
-        let t0 = t - 59;
-        let px_t = prices[t];
-        if px_t >= live_ma(px_t) || px_t > vwaps[t] * 1.001 {
-            continue;
-        }
-        let early_max = prices[t0..t0 + 10]
-            .iter()
-            .copied()
-            .fold(f64::NEG_INFINITY, f64::max);
-        if px_t > early_max * 0.990 {
-            continue;
-        }
-        let avg1: f64 = prices[t0..t0 + 30].iter().sum::<f64>() / 30.0;
-        let avg2: f64 = prices[t0 + 30..=t].iter().sum::<f64>() / 30.0;
-        if avg2 >= avg1 * 0.997 {
-            continue;
-        }
-        let below_vwap_count = (t0..=t)
-            .filter(|&k| prices[k] <= vwaps[k] * 1.002)
-            .count();
-        if below_vwap_count < 42 {
-            continue;
-        }
-        let final30_below_ma = (t - 29..=t).all(|k| prices[k] < live_ma(prices[k]));
-        if final30_below_ma {
-            triggered = true;
-            break;
-        }
-    }
+    // Only the latest hour can confirm an exit. A recovered morning selloff
+    // cannot authorize a fresh exit on one weak tick in the afternoon.
+    let start = n - 60;
+    let early_max = prices[start..start + 10].iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let avg1 = prices[start..start + 30].iter().sum::<f64>() / 30.0;
+    let avg2 = prices[start + 30..].iter().sum::<f64>() / 30.0;
+    let below_vwap_count = (start..n).filter(|&k| prices[k] <= vwaps[k] * 1.002).count();
+    let triggered = latest_px <= vwaps[n - 1] * 1.001
+        && latest_px <= early_max * 0.990
+        && avg2 < avg1 * 0.997
+        && below_vwap_count >= 42
+        && prices[n - 30..].iter().all(|&p| p < live_ma(p));
 
     (triggered, weak_mins)
 }
@@ -629,6 +610,14 @@ mod tests {
         assert!(snap.sustained_drop_1h_below_ma10);
         assert!(snap.weak_below_ma5_mins >= 60);
         assert!(snap.weak_below_ma10_mins >= 60);
+
+        let mut recovered = bars;
+        recovered.extend((70..130).map(|i| mk_bar(i, 10.3, 1_000)));
+        recovered.push(mk_bar(130, 9.9, 1_000));
+        let snap =
+            analyze_intraday_patterns(&recovered, "2026-12-22", 10.2, None, &prev_ma5, &prev_ma10, Some(1.0));
+        assert!(!snap.sustained_drop_1h_below_ma5);
+        assert!(!snap.sustained_drop_1h_below_ma10);
     }
 
     #[test]

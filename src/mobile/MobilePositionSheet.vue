@@ -132,6 +132,17 @@ function parseInput(e: Event): number | null {
           </label>
         </div>
 
+        <div v-if="form.isStrategyEligible.value" class="pos-grid">
+          <label class="pos-field">
+            <span class="pos-label">买入日期（可选）</span>
+            <input v-model="form.entryDate.value" type="date" :max="form.today.value" class="pos-input tabular-nums" />
+          </label>
+          <label class="pos-confirm">
+            <input v-model="form.partialTpDone.value" type="checkbox" />
+            已止盈减仓 4 成
+          </label>
+        </div>
+
         <div class="pos-field">
           <div class="pos-label-row">
             <span class="pos-label">N字止损价（元，优先于百分比止损）</span>
@@ -150,7 +161,7 @@ function parseInput(e: Event): number | null {
             inputmode="decimal"
             step="any"
             min="0.001"
-            :placeholder="form.autoNStopPrice.value !== null ? `留空按自动 ${form.autoNStopPrice.value.toFixed(form.precision.value)}` : '留空自动识别近期N低点'"
+            :placeholder="form.autoNStopPrice.value !== null ? `留空按自动 ${form.autoNStopPrice.value.toFixed(form.precision.value)}` : '留空按买入日计算'"
             class="pos-input tabular-nums"
             @input="form.stopLossPrice.value = parseInput($event)"
           />
@@ -196,7 +207,7 @@ function parseInput(e: Event): number | null {
 
         <p class="pos-hint">
           <template v-if="form.isStrategyEligible.value">
-            保存后实时同步桌面端，止损优先使用显式「N字止损价」，否则按止损百分比或自动 N 低点×0.99 防下影扫损。
+            手动止损价优先，其次为止损百分比。自动止损固定在买入时的结构低点，补录用买入日日线。无低点时按成本回撤 10%（ETF 6%）提示。缺买入日期时暂停 5 日和均线退出判断。
           </template>
           <template v-else>
             保存后会实时写入云端并同步到桌面端，行情条与分时 / 全周期 K 线图将自动展示浮盈亏与成本线。
@@ -267,8 +278,11 @@ function parseInput(e: Event): number | null {
   color: var(--color-error);
   font-size: 12px;
 }
+.pos-confirm { display: flex; align-items: center; gap: 5px; font-size: 12px; cursor: pointer; }
+.pos-confirm input { accent-color: var(--color-accent); }
 .pos-form { display: flex; flex-direction: column; gap: 10px; }
-.pos-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pos-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.pos-grid .pos-input { box-sizing: border-box; min-width: 0; width: 100%; }
 .pos-field { display: flex; flex-direction: column; gap: 4px; }
 .pos-label { font-size: 12px; color: var(--color-text-secondary); }
 .pos-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

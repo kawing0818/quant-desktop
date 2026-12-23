@@ -273,6 +273,7 @@ pub(crate) fn backtest_strategy_with_context(
     }
 
     let mut trades: Vec<TradeRecord> = Vec::new();
+    let mut pending_stop = false;
     let mut open_trade: Option<(OpenTradeState, String, String, bool)> = None;
 
     for i in eval_start..n {
@@ -297,16 +298,18 @@ pub(crate) fn backtest_strategy_with_context(
                 trade.peak_close = bars[i].close;
             }
             let held = i.saturating_sub(trade.entry_index);
-            if held > 0
-                && pt.ma10.is_some_and(|m10| pt.close >= m10 * 1.005)
-                && (trade.peak_close >= trade.entry_price * 1.02 || held >= 3)
-            {
-                trade.armed_ma10 = true;
-            }
+            trade.armed_ma10 |=
+                super::templates::arm_ma10(held, trade.entry_price, trade.peak_close, pt.close, pt.ma10);
 
             let can_act = held > 0 && !is_limit_down_locked(code, bars, i);
-            let stopped_first = can_act
-                && (pt.close < trade.stop_loss || pt.close <= trade.entry_price * 0.90);
+            if held > 0
+                && !can_act
+                && (pt.low <= trade.stop_loss
+                    || (trade.partial_tp_done && pt.close < trade.entry_price * 0.985))
+            {
+                pending_stop = true;
+            }
+            let stopped_first = pending_stop || pt.low <= trade.stop_loss;
             if can_act && !stopped_first && !trade.partial_tp_done && pt.close >= trade.target_price
             {
                 let tp_ret =
@@ -314,10 +317,16 @@ pub(crate) fn backtest_strategy_with_context(
                 trade.partial_tp_done = true;
                 trade.partial_tp_price = Some(pt.close);
                 trade.partial_tp_ret_pct = Some(tp_ret);
-                trade.stop_loss = trade.stop_loss.max(trade.entry_price * 0.985);
             }
 
-            let exit = if can_act {
+            let exit = if can_act && pending_stop {
+                pending_stop = false;
+                Some(super::templates::ExitDecision {
+                    price: pt.open,
+                    reason: ExitReason::StopLoss,
+                    note: "止损遇一字跌停，顺延至首个可交易日开盘".to_string(),
+                })
+            } else if can_act {
                 evaluate_exit_point(strategy, &pt, held, &trade, None)
             } else {
                 None
@@ -325,7 +334,7 @@ pub(crate) fn backtest_strategy_with_context(
 
             if let Some(decision) = exit {
                 let final_ret_pct =
-                    ((bars[i].close - trade.entry_price) / trade.entry_price - cost_rate) * 100.0;
+                    ((decision.price - trade.entry_price) / trade.entry_price - cost_rate) * 100.0;
                 let (return_pct, exit_reason, exit_note) = if let (Some(tp_px), Some(tp_ret)) =
                     (trade.partial_tp_price, trade.partial_tp_ret_pct)
                 {
@@ -335,17 +344,9 @@ pub(crate) fn backtest_strategy_with_context(
                     } else {
                         decision.reason
                     };
-                    let note = if decision.reason == ExitReason::StopLoss {
-                        format!(
-                            "先止盈40%@{:.2}，余仓触保护止损（综合{:+.1}%）",
-                            tp_px, blended
-                        )
-                    } else {
-                        format!(
-                            "先止盈40%@{:.2}，余仓破MA10止盈（综合{:+.1}%）",
-                            tp_px, blended
-                        )
-                    };
+                    let note = format!(
+                        "先止盈40%@{:.2}，余仓{}（综合{:+.1}%）", tp_px, decision.note, blended
+                    );
                     (blended, reason, note)
                 } else {
                     (final_ret_pct, decision.reason, decision.note)
@@ -355,7 +356,7 @@ pub(crate) fn backtest_strategy_with_context(
                     entry_date,
                     entry_price: trade.entry_price,
                     exit_date: day.to_string(),
-                    exit_price: bars[i].close,
+                    exit_price: decision.price,
                     holding_days: held,
                     return_pct: round2(return_pct),
                     exit_reason,
@@ -391,6 +392,7 @@ pub(crate) fn backtest_strategy_with_context(
                     partial_tp_price: None,
                     partial_tp_ret_pct: None,
                 };
+                // A filled B-wave setup cannot be reused for the next entry.
                 if deep.b_wave_ready {
                     deep.reset();
                 }
@@ -415,7 +417,11 @@ pub(crate) fn backtest_strategy_with_context(
             strategy,
             entry_date,
             entry_price: round4(t.entry_price),
-            stop_loss: round4(t.stop_loss),
+            stop_loss: round4(if t.partial_tp_done {
+                t.stop_loss.max(t.entry_price * 0.985)
+            } else {
+                t.stop_loss
+            }),
             target_price: round4(t.target_price),
             breakout_level: t.breakout_level.map(round4),
             peak_high: round4(t.peak_high),
@@ -1089,7 +1095,8 @@ mod tests {
         assert!(summary.daily_bullish);
         assert!(summary.weekly_bullish);
         assert!(!summary.stage_note.is_empty());
-        assert!(summary.n_stop_price.is_some());
+        assert_eq!(summary.pullback_days, 0);
+        assert_eq!(summary.n_stop_price, None, "a fresh high has no post-peak low");
     }
 
     fn push_bar(bars: &mut Vec<KLineData>, i: usize, open: f64, high: f64, low: f64, close: f64, volume: u64) {
@@ -1152,6 +1159,47 @@ mod tests {
             95_000,
         );
         bars
+    }
+
+    #[test]
+    fn fixed_entry_stop_precedes_recovery_and_gaps_fill_at_open() {
+        let bars = make_v5_entry_prefix(150, 8);
+        let i = bars.len();
+        let cost = bars[i - 1].close;
+        let ind = IndicatorSeries::compute(&bars);
+        let stop = ind.n_low[i - 1].unwrap();
+        let replay = |stock: &[KLineData]| {
+            backtest_strategy(
+                "sh600519",
+                stock,
+                &IndicatorSeries::compute(stock),
+                &HashMap::new(),
+                StrategyId::TrendPullback,
+            )
+        };
+        let open = replay(&bars).active_open_trade.unwrap();
+        assert_eq!(open.holding_days, 0);
+        for (price, fill) in [(cost, stop), (stop * 0.98, stop * 0.98)] {
+            let mut stock = bars.clone();
+            push_bar(&mut stock, i, price, cost * 1.09, fill * 0.995, cost * 1.08, 100_000);
+            let result = replay(&stock);
+            let trade = result.trades.last().unwrap();
+            assert_eq!(trade.exit_reason, ExitReason::StopLoss);
+            assert_eq!(trade.holding_days, 1);
+            assert_eq!(trade.exit_price, fill);
+            assert!(!trade.exit_note.contains("先止盈"));
+        }
+
+        let mut locked = bars;
+        let limit = cost * 0.9;
+        push_bar(&mut locked, i, limit, limit, limit, limit, 2_000);
+        assert!(replay(&locked).active_open_trade.is_some());
+        push_bar(&mut locked, i + 1, limit, cost, limit, cost, 100_000);
+        let result = replay(&locked);
+        let trade = result.trades.last().unwrap();
+        assert_eq!(trade.holding_days, 2);
+        assert_eq!(trade.exit_price, limit);
+        assert!(trade.exit_note.contains("一字跌停"));
     }
 
     #[test]

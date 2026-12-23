@@ -293,6 +293,9 @@ impl Database {
                 stop_loss_pct   REAL,
                 take_profit_pct REAL,
                 stop_loss_price REAL,
+                entry_date TEXT,
+                auto_stop_price REAL,
+                partial_tp_done INTEGER NOT NULL DEFAULT 0,
                 updated_at      TEXT NOT NULL,
                 PRIMARY KEY (code, market)
             );
@@ -305,9 +308,16 @@ impl Database {
                 PRIMARY KEY (code, market)
             );"
         )?;
-        // Idempotent migration for existing databases missing `positions.stop_loss_price`.
-        if !Self::column_exists(conn, "positions", "stop_loss_price")? {
-            conn.execute("ALTER TABLE positions ADD COLUMN stop_loss_price REAL", [])?;
+        // Existing dates remain unknown until the user supplies an entry date.
+        for (name, ty) in [
+            ("stop_loss_price", "REAL"),
+            ("entry_date", "TEXT"),
+            ("auto_stop_price", "REAL"),
+            ("partial_tp_done", "INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            if !Self::column_exists(conn, "positions", name)? {
+                conn.execute(&format!("ALTER TABLE positions ADD COLUMN {name} {ty}"), [])?;
+            }
         }
         Ok(())
     }
@@ -1590,8 +1600,8 @@ impl Database {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "INSERT OR REPLACE INTO positions
-             (code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, stop_loss_price, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             (code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, stop_loss_price, updated_at, entry_date, auto_stop_price, partial_tp_done)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 pos.code,
                 pos.market,
@@ -1601,6 +1611,9 @@ impl Database {
                 pos.take_profit_pct,
                 pos.stop_loss_price,
                 pos.updated_at,
+                pos.entry_date,
+                pos.auto_stop_price,
+                pos.partial_tp_done,
             ],
         )?;
         Ok(())
@@ -1609,7 +1622,7 @@ impl Database {
     pub fn get_all_positions(&self) -> SqliteResult<Vec<quant_core::strategy::StockPosition>> {
         let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare_cached(
-            "SELECT code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, stop_loss_price, updated_at
+            "SELECT code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, stop_loss_price, updated_at, entry_date, auto_stop_price, partial_tp_done
              FROM positions ORDER BY updated_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -1622,6 +1635,9 @@ impl Database {
                 take_profit_pct: row.get(5)?,
                 stop_loss_price: row.get(6)?,
                 updated_at: row.get(7)?,
+                entry_date: row.get(8)?,
+                auto_stop_price: row.get(9)?,
+                partial_tp_done: row.get(10)?,
             })
         })?;
         rows.collect()
@@ -1867,6 +1883,34 @@ mod tests {
 
         drop(db);
         std::fs::remove_dir_all(&dir).expect("临时测试目录应可清理");
+    }
+
+    #[test]
+    fn legacy_positions_keep_manual_stop_without_guessing_entry_date() {
+        let dir = temp_app_dir("positions-v5");
+        let conn = Connection::open(dir.join("quant-desktop.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE positions (
+                code TEXT, market TEXT, cost_price REAL, quantity REAL, stop_loss_pct REAL,
+                take_profit_pct REAL, stop_loss_price REAL, updated_at TEXT,
+                PRIMARY KEY (code, market)
+            );
+            INSERT INTO positions VALUES
+              ('sh600519', 'CN', 1500, 100, NULL, NULL, 1430, '2026-12-21T15:00:00');",
+        )
+        .unwrap();
+        drop(conn);
+        for _ in 0..2 {
+            let db = Database::open(dir.clone()).unwrap();
+            let positions = db.get_all_positions().unwrap();
+            assert_eq!(positions.len(), 1);
+            let pos = &positions[0];
+            assert_eq!(pos.stop_loss_price, Some(1430.0));
+            assert_eq!(pos.entry_date, None);
+            assert_eq!(pos.auto_stop_price, None);
+            assert!(!pos.partial_tp_done);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2656,13 +2700,16 @@ mod tests {
             stop_loss_pct: Some(5.0),
             take_profit_pct: Some(15.0),
             stop_loss_price: Some(1388.0),
+            entry_date: Some("2025-12-01".into()),
+            auto_stop_price: Some(1400.0),
+            partial_tp_done: true,
             updated_at: "2026-01-03T10:00:00".to_string(),
         };
         db.upsert_position(&pos).unwrap();
         let all_pos = db.get_all_positions().unwrap();
         assert_eq!(all_pos.len(), 1);
         assert!((all_pos[0].cost_price - 1450.5).abs() < 1e-6);
-        assert_eq!(all_pos[0].stop_loss_price, Some(1388.0));
+        assert_eq!(all_pos[0], pos);
         db.delete_position("sh600519", "CN").unwrap();
         assert!(db.get_all_positions().unwrap().is_empty());
 

@@ -56,6 +56,9 @@ describe('useStrategyStore', () => {
             stopLossPct: 5,
             takeProfitPct: 12,
             stopLossPrice: 1420,
+            entryDate: '2026-12-01',
+            autoStopPrice: 1390,
+            partialTpDone: true,
           });
           return {
             code: 'sh600519',
@@ -65,6 +68,9 @@ describe('useStrategyStore', () => {
             stop_loss_pct: 5,
             take_profit_pct: 12,
             stop_loss_price: 1420,
+            entry_date: '2026-12-01',
+            auto_stop_price: 1390,
+            partial_tp_done: true,
             updated_at: '2026-12-14T10:00:00',
           };
         case 'delete_position':
@@ -204,6 +210,9 @@ describe('useStrategyStore', () => {
       stopLossPct: 5,
       takeProfitPct: 12,
       stopLossPrice: 1420,
+      entryDate: '2026-12-01',
+      autoStopPrice: 1390,
+      partialTpDone: true,
     });
     expect(store.getPosition('sh600519', 'CN')?.cost_price).toBe(1480.5);
     expect(store.getPosition('sh600519', 'CN')?.stop_loss_price).toBe(1420);

@@ -961,30 +961,6 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
             .strategy_engine
             .ensure_warmup_background(&state, strategy_entries.clone());
 
-        if session.is_trading() {
-            let mut intraday_targets: Vec<(String, String, Option<f64>)> = strategy_entries
-                .iter()
-                .filter_map(|(code, market, _)| {
-                    let sk = sym_key(market, code);
-                    let has_pos = positions_map.contains_key(&sk);
-                    let ready =
-                        state.strategy_engine.get_stage_for(code, market) == StockStage::PullbackReady;
-                    if has_pos || ready {
-                        Some((code.clone(), market.clone(), volume_ratios.get(&sk).copied()))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            intraday_targets.sort_by_key(|(c, m, _)| {
-                let sk = sym_key(m, c);
-                !positions_map.contains_key(&sk)
-            });
-            state
-                .strategy_engine
-                .refresh_intraday_background(&state, intraday_targets);
-        }
-
         let live_signals = state.strategy_engine.evaluate_live_signals_for_user(
             user.user_id,
             &strategy_entries,
@@ -999,6 +975,21 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
             current_radar_timing(),
             false,
         );
+
+        if session.is_trading() {
+            let mut intraday_targets: Vec<(String, String, Option<f64>)> = strategy_entries
+                .iter()
+                .filter_map(|(code, market, _)| {
+                    let sk = sym_key(market, code);
+                    let has_pos = positions_map.contains_key(&sk);
+                    let ready = live_signals.get(&sk).is_some_and(|s| s.stage == StockStage::PullbackReady);
+                    (has_pos || ready)
+                        .then(|| (code.clone(), market.clone(), volume_ratios.get(&sk).copied()))
+                })
+                .collect();
+            intraday_targets.sort_by_key(|(c, m, _)| !positions_map.contains_key(&sym_key(m, c)));
+            state.strategy_engine.refresh_intraday_background(&state, intraday_targets);
+        }
 
         for it in &mut items {
             if it.kind != "stock" {

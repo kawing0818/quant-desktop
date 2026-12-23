@@ -146,7 +146,7 @@ pub fn export_sync_payload(db: &Database) -> Result<SyncPayload, String> {
 
         let positions: Vec<StockPosition> = {
             let mut stmt = conn.prepare(
-                "SELECT code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, stop_loss_price, updated_at
+                "SELECT code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, stop_loss_price, updated_at, entry_date, auto_stop_price, partial_tp_done
                  FROM positions ORDER BY market ASC, code ASC",
             )?;
             let rows = stmt.query_map([], |row| {
@@ -159,6 +159,9 @@ pub fn export_sync_payload(db: &Database) -> Result<SyncPayload, String> {
                     take_profit_pct: row.get(5)?,
                     stop_loss_price: row.get(6)?,
                     updated_at: row.get(7)?,
+                    entry_date: row.get(8)?,
+                    auto_stop_price: row.get(9)?,
+                    partial_tp_done: row.get(10)?,
                 })
             })?;
             let mut out = Vec::new();
@@ -314,8 +317,8 @@ pub fn apply_sync_payload(
                 };
                 tx.execute(
                     "INSERT OR REPLACE INTO positions
-                     (code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, stop_loss_price, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                     (code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, stop_loss_price, updated_at, entry_date, auto_stop_price, partial_tp_done)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                     params![
                         code,
                         market,
@@ -325,6 +328,9 @@ pub fn apply_sync_payload(
                         pos.take_profit_pct,
                         pos.stop_loss_price,
                         updated,
+                        pos.entry_date,
+                        pos.auto_stop_price,
+                        pos.partial_tp_done,
                     ],
                 )?;
             }
@@ -753,6 +759,9 @@ mod tests {
                 stop_loss_pct: Some(5.0),
                 take_profit_pct: Some(12.0),
                 stop_loss_price: Some(1410.0),
+                entry_date: Some("2025-12-01".into()),
+                auto_stop_price: Some(1400.0),
+                partial_tp_done: true,
                 updated_at: "2026-12-14T15:00:00".to_string(),
             })
             .unwrap();
@@ -825,6 +834,10 @@ mod tests {
         assert_eq!(dst_positions[0].code, "sh600519");
         assert!((dst_positions[0].cost_price - 1480.5).abs() < 1e-6);
         assert_eq!(dst_positions[0].stop_loss_pct, Some(5.0));
+
+        assert_eq!(dst_positions[0].entry_date.as_deref(), Some("2025-12-01"));
+        assert_eq!(dst_positions[0].auto_stop_price, Some(1400.0));
+        assert!(dst_positions[0].partial_tp_done);
 
         // Legacy snapshot without `positions` key preserves local positions
         let mut legacy = payload.clone();

@@ -502,6 +502,9 @@ async fn main() {
                 stop_loss_pct: Some(6.0),
                 take_profit_pct: Some(12.0),
                 stop_loss_price: None,
+                entry_date: None,
+                auto_stop_price: None,
+                partial_tp_done: false,
                 updated_at: updated_iso.clone(),
             });
         }

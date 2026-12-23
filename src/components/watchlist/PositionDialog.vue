@@ -88,6 +88,17 @@ async function onClearClick() {
       </div>
 
       <div class="pos-form">
+        <div v-if="form.isStrategyEligible.value" class="pos-row-2">
+          <label class="pos-field">
+            <span class="pos-label">买入日期（可选）</span>
+            <input v-model="form.entryDate.value" type="date" :max="form.today.value" class="pos-date tabular-nums" />
+          </label>
+          <label class="pos-confirm">
+            <input v-model="form.partialTpDone.value" type="checkbox" />
+            已止盈减仓 4 成
+          </label>
+        </div>
+
         <div class="pos-field">
           <label class="pos-label">持仓成本价（元）<span class="req">*</span></label>
           <NInputNumber
@@ -132,7 +143,7 @@ async function onClearClick() {
               :min="0.001"
               :step="form.priceStep.value"
               :precision="form.precision.value"
-              :placeholder="form.autoNStopPrice.value !== null ? `自动 ${form.autoNStopPrice.value.toFixed(form.precision.value)}` : '留空自动算低点'"
+              :placeholder="form.autoNStopPrice.value !== null ? `自动 ${form.autoNStopPrice.value.toFixed(form.precision.value)}` : '留空按买入日计算'"
               size="small"
               clearable
               style="width: 100%"
@@ -180,7 +191,7 @@ async function onClearClick() {
 
         <p class="pos-note">
           <template v-if="form.isStrategyEligible.value">
-            止损优先级：显式「N字止损价」&gt; 止损百分比 &gt; 自动识别的近期 N 字低点×0.99；同时融合 MA5/MA10 持续 1 小时走弱与反 T 高抛提醒。
+            手动止损价优先，其次为止损百分比。自动止损固定在买入时的结构低点，补录用买入日日线。无低点时按成本回撤 10%（ETF 6%）提示。缺买入日期时暂停 5 日和均线退出判断。
           </template>
           <template v-else>
             录入持仓后，将在行情条、自选表及分时 / 全周期 K 线图中自动跟踪浮盈亏并叠加成本线。
@@ -240,6 +251,9 @@ async function onClearClick() {
 .pos-quote-bar strong.up { color: var(--color-up); }
 .pos-quote-bar strong.down { color: var(--color-down); }
 .pos-hint-chip { margin-left: auto; color: var(--color-text-tertiary); font-family: var(--font-mono); }
+.pos-confirm { display: flex; align-items: center; gap: 5px; font-size: 12px; cursor: pointer; }
+.pos-confirm input { accent-color: var(--color-accent); }
+.pos-date { box-sizing: border-box; min-width: 0; width: 100%; height: 28px; background: transparent; color: inherit; font: inherit; border: 1px solid var(--color-border-1); border-radius: 4px; padding: 0 6px; }
 .pos-form { display: flex; flex-direction: column; gap: 10px; }
 .pos-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .pos-field { display: flex; flex-direction: column; gap: 4px; }

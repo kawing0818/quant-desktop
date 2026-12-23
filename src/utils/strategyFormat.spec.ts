@@ -23,6 +23,8 @@ import {
   isStrongSignal,
   matchesSignalAlertMode,
   resolveTickerItemStage,
+  resolveStopPrice,
+  exitReasonLabel,
   signalSortRank,
   sortItemsByPosition,
   sortItemsBySignal,
@@ -219,13 +221,13 @@ describe('formatTickerSignal', () => {
     const watch = formatTickerSignal(
       sampleSignal({
         kind: 'watch_buy',
-        badge_text: '试·稳2次',
+        badge_text: '观·稳2次',
         current_price: 10.05,
         reference_price: 10.0,
       }),
       'active',
     );
-    expect(watch!.badge).toBe('试·稳2次');
+    expect(watch!.badge).toBe('观·稳2次');
     expect(watch!.rightText).toBe('距+0.5%');
     expect(watch!.strong).toBe(false);
 
@@ -422,7 +424,7 @@ describe('summarizeGroupSignals / sortItemsBySignal / formatSignalAlertBanner', 
     expect(sum1.strongCount).toBe(2);
     expect(sum1.actionableCount).toBe(3);
     expect(sum1.topTone).toBe('buy');
-    expect(sum1.tooltip).toBe('2 买点 · 1 试错/等踩');
+    expect(sum1.tooltip).toBe('2 买点 · 1 观察/等踩');
 
     const sum2 = summarizeGroupSignals(
       [
@@ -435,7 +437,7 @@ describe('summarizeGroupSignals / sortItemsBySignal / formatSignalAlertBanner', 
     expect(sum2.strongCount).toBe(2);
   });
 
-  it('跨分组排序优先置顶刚触发的新信号，再按止损 > 买点 > 卖点 > 试错排序', () => {
+  it('跨分组排序优先置顶刚触发的新信号，再按止损 > 买点 > 卖点 > 观察排序', () => {
     const signals = new Map<string, LiveSignal>([
       ['CN:sh600519', sampleSignal({ code: 'sh600519', kind: 'buy' })],
       ['CN:sz300750', sampleSignal({ code: 'sz300750', kind: 'stop_loss' })],
@@ -647,7 +649,30 @@ function order(
   return [...rows].sort((a, b) => compareStrategyTableRows(a, b, key, dir)).map((r) => r.name);
 }
 
+describe('持仓和回测文案', () => {
+  it('持仓止损不跟随当前波段下移，手工价和余仓保护按优先级展示', () => {
+    const signal = sampleSignal({ has_position: true, n_stop_price: 90, stop_loss_price: 90 });
+    const pos = { code: signal.code, market: signal.market, cost_price: 100, updated_at: '', auto_stop_price: 96 };
+    expect(resolveStopPrice(pos, signal, null)).toBe(96);
+    expect(resolveStopPrice({ ...pos, stop_loss_pct: 3 }, signal, null)).toBe(97);
+    expect(resolveStopPrice({ ...pos, stop_loss_price: 95, stop_loss_pct: 3 }, signal, null)).toBe(95);
+    expect(resolveStopPrice({ ...pos, partial_tp_done: true }, signal, null)).toBe(98.5);
+    expect(resolveStopPrice({ ...pos, auto_stop_price: null }, sampleSignal(), null)).toBeNull();
+    expect(exitReasonLabel('trailing_stop')).toBe('破MA10退出');
+    expect(exitReasonLabel('time_stop')).toBe('未启动退出');
+  });
+
+  it('行情条在只看信号时保留 MA5 预警，但不当成强制卖出', () => {
+    const signal = sampleSignal({ has_position: true, kind: 'hold', badge_text: '破5预警' });
+    expect(formatTickerSignal(signal, 'active')).toMatchObject({ badge: '破5预警', strong: false });
+  });
+});
+
 describe('compareStrategyTableRows & unifiedSignalSortScore', () => {
+  it('同类候选按引擎给出的回调质量和止损距离分排序', () => {
+    expect(unifiedSignalSortScore(sampleSignal({ score: 88 })))
+      .toBeGreaterThan(unifiedSignalSortScore(sampleSignal({ score: 78 })));
+  });
   it('默认排序方向正确', () => {
     expect(defaultStrategyTableSortDir('name')).toBe('asc');
     expect(defaultStrategyTableSortDir('signal')).toBe('desc');

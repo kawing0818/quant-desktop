@@ -24,6 +24,7 @@ import {
   isActionableSignal,
   regimeLabel,
   resolveRowStage,
+  resolveStopPrice,
   signalTone,
   stageLabel,
   type StrategyFilterMode,
@@ -194,7 +195,7 @@ const allRows = computed(() => {
     const ts = profile.trend_summary ?? null;
     const pullbackDays = signal?.pullback_days ?? ts?.pullback_days ?? 0;
     const pullbackDepthPct = signal?.pullback_depth_pct ?? ts?.pullback_depth_pct ?? 0;
-    const nStopPrice = position?.stop_loss_price ?? signal?.stop_loss_price ?? signal?.n_stop_price ?? ts?.n_stop_price ?? null;
+    const nStopPrice = resolveStopPrice(position, signal, ts);
     const supportMaPeriod = ts?.support_ma_period ?? null;
     const supportMaPrice = ts?.support_ma_price ?? null;
     return {
@@ -284,6 +285,7 @@ function toSortInput(
     price: row.quote?.price ?? null,
     changePct: row.quote?.change_pct ?? null,
     signalKind: row.signal?.kind ?? null,
+    setupScore: row.stage === 'pullback_ready' && !row.position ? row.signal?.score : undefined,
     recentAlert: recent.has(row.key),
     stage: row.stage,
     pullbackDepthPct: row.pullbackDepthPct,
@@ -439,7 +441,7 @@ function fmtPrice(code: string, value: number | null | undefined, refPrice?: num
         </button>
         <div class="sp-title-group">
           <h1 class="sp-title">趋势分时回调工作台</h1>
-          <span class="sp-subtitle">日周双多头 · 时间×幅度分期 · 1分钟分时微观雷达 · N字止损 · 动态1h破均线退出</span>
+          <span class="sp-subtitle">支撑附近观察 · 收复 MA5 后等分时确认 · 历史统计为日线模拟</span>
         </div>
       </div>
 
@@ -779,8 +781,8 @@ function fmtPrice(code: string, value: number | null | undefined, refPrice?: num
               <span class="sub-title">趋势分时回调 · 规则拆解</span>
               <span v-if="selectedRow.profile.trend_summary?.b_wave_ready" class="bwave-badge">B浪已到位</span>
             </div>
-            <p v-if="selectedRow.profile.trend_summary?.stage_note" class="stage-note">
-              {{ selectedRow.profile.trend_summary.stage_note }}
+            <p v-if="selectedRow.signal?.reason || selectedRow.profile.trend_summary?.stage_note" class="stage-note">
+              {{ selectedRow.signal?.reason || selectedRow.profile.trend_summary?.stage_note }}
             </p>
             <div class="rule-grid">
               <div class="rule-item">
@@ -808,25 +810,25 @@ function fmtPrice(code: string, value: number | null | undefined, refPrice?: num
                 </span>
               </div>
               <div class="rule-item">
-                <span class="r-lbl">N字低点</span>
+                <span class="r-lbl">止损价</span>
                 <span class="r-val">
-                  {{ selectedRow.profile.trend_summary?.n_stop_price ? fmtPrice(selectedRow.profile.code, selectedRow.profile.trend_summary.n_stop_price, selectedRow.quote?.price) : '--' }}
+                  {{ selectedRow.nStopPrice ? fmtPrice(selectedRow.profile.code, selectedRow.nStopPrice, selectedRow.quote?.price) : '--' }}
                 </span>
               </div>
               <div class="rule-item">
-                <span class="r-lbl">2.5年参考</span>
+                <span class="r-lbl">日线模拟</span>
                 <span class="r-val">
                   {{ selectedRow.profile.trade_count > 0 ? `盈亏比${formatProfitFactor(selectedRow.profile.profit_factor)} · 胜${selectedRow.profile.win_rate.toFixed(0)}%` : '暂无样本' }}
                 </span>
               </div>
             </div>
             <div v-if="activeStrategyEval?.active_open_trade" class="open-wave-line">
-              在途模拟：{{ activeStrategyEval.active_open_trade.entry_date }} 买入 · {{ activeStrategyEval.active_open_trade.holding_days }}日
+              日线持仓模拟 · {{ activeStrategyEval.active_open_trade.entry_date }} 买入 · {{ activeStrategyEval.active_open_trade.holding_days }}日
               <strong :class="(activeStrategyEval.active_open_trade.unrealized_pnl_pct ?? 0) >= 0 ? 'up' : 'down'">
                 {{ formatSignedPct(activeStrategyEval.active_open_trade.unrealized_pnl_pct ?? 0, 1) }}
               </strong>
               <span v-if="activeStrategyEval.active_open_trade.stop_loss > 0">
-                （N止损 {{ fmtPrice(selectedRow.profile.code, activeStrategyEval.active_open_trade.stop_loss, selectedRow.quote?.price) }}）
+                （防守 {{ fmtPrice(selectedRow.profile.code, activeStrategyEval.active_open_trade.stop_loss, selectedRow.quote?.price) }}）
               </span>
             </div>
           </div>
@@ -834,7 +836,7 @@ function fmtPrice(code: string, value: number | null | undefined, refPrice?: num
           <div class="sub-section trades-section">
             <div class="sub-title-row">
               <h2 class="sub-title">
-                历史模拟逐笔（{{ selectedTradesDesc.length }} 笔，单击居中定位日 K · 双击看分时）
+                日线模拟逐笔（{{ selectedTradesDesc.length }} 笔，单击居中定位日 K · 双击看分时）
               </h2>
             </div>
             <div v-if="selectedTradesDesc.length === 0" class="no-trades">
@@ -873,7 +875,7 @@ function fmtPrice(code: string, value: number | null | undefined, refPrice?: num
                     <td class="num" :class="t.return_pct >= 0 ? 'up' : 'down'">
                       {{ formatSignedPct(t.return_pct, 2) }}
                     </td>
-                    <td>{{ exitReasonLabel(t.exit_reason) }}</td>
+                    <td :title="t.exit_note">{{ exitReasonLabel(t.exit_reason) }}</td>
                   </tr>
                 </tbody>
               </table>

@@ -1208,8 +1208,10 @@ impl StrategyEngine {
                         || (prev.current_price - confirmed.current_price).abs() > 0.0005
                         || prev.position_pnl_pct != confirmed.position_pnl_pct
                         || prev.stage != confirmed.stage
-                    || prev.intraday_tag != confirmed.intraday_tag
-                    || prev.n_stop_price != confirmed.n_stop_price
+                        || prev.intraday_tag != confirmed.intraday_tag
+                        || prev.n_stop_price != confirmed.n_stop_price
+                        || prev.stop_loss_price != confirmed.stop_loss_price
+                        || prev.target_price != confirmed.target_price
                     || prev.strength_context.as_ref().and_then(|c| c.tag)
                             != confirmed.strength_context.as_ref().and_then(|c| c.tag)
                         || prev.strength_context.as_ref().map(|c| &c.metric_text)
@@ -1313,11 +1315,14 @@ impl StrategyEngine {
         stop_loss_pct: Option<f64>,
         take_profit_pct: Option<f64>,
         stop_loss_price: Option<f64>,
+        entry_date: Option<String>,
+        auto_stop_price: Option<f64>,
+        partial_tp_done: Option<bool>,
     ) -> Result<StockPosition, String> {
         if !supports_position(&code, &market) {
             return Err("指数不支持设置持仓成本".to_string());
         }
-        let pos = StockPosition::validated_new(
+        let mut pos = StockPosition::validated_new(
             code.clone(),
             market.clone(),
             cost_price,
@@ -1326,7 +1331,14 @@ impl StrategyEngine {
             take_profit_pct,
             stop_loss_price,
             beijing_now_iso(),
-        )?;
+        )?
+        .with_tracking(entry_date, auto_stop_price, partial_tp_done.unwrap_or(false))?;
+        {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(history) = st.live_histories.get(&sym_key(&market, &code)) {
+                pos.freeze_entry_low(history);
+            }
+        }
         self.db
             .upsert_position(&pos)
             .map_err(|e| format!("保存持仓失败: {}", e))?;

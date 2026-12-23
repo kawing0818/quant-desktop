@@ -21,7 +21,7 @@ pub struct IndicatorSeries {
     pub pullback_days: Vec<u16>,
     /// 相对过去 25 日最高点（含当日高点）的回撤幅度百分比 `[0, 100]`
     pub pullback_depth_pct: Vec<f64>,
-    /// 近 10 日（`[i-9..=i]`）最低价，作为基础 N 字结构防守位（对齐 5~10 日回调周期）
+    /// 本段高点之后至当日的最低价，创新高时暂无回调低点
     pub n_low: Vec<Option<f64>>,
     pub atr14: Vec<Option<f64>>,
     pub rsi6: Vec<Option<f64>>,
@@ -872,7 +872,7 @@ pub fn causal_weekly_mas_ext(
 /// - `high25[i]`: max high over prior 25 bars `[i.saturating_sub(25)..i]` (excludes `i`)
 /// - `pullback_days[i]`: trading bars since that peak (`0` when bar `i` reaches/exceeds `high25`)
 /// - `pullback_depth_pct[i]`: `max(0, (1 - close / max(high25, high[i])) * 100)`
-/// - `n_low[i]`: lowest low over `[i.saturating_sub(9)..=i]` (10-bar N-structure window)
+/// - `n_low[i]`: lowest low strictly after the latest peak, absent on a new high
 pub fn compute_pullback_metrics(
     bars: &[KLineData],
 ) -> (Vec<Option<f64>>, Vec<u16>, Vec<f64>, Vec<Option<f64>>) {
@@ -883,17 +883,6 @@ pub fn compute_pullback_metrics(
     let mut n_low = vec![None; n];
 
     for i in 0..n {
-        let low_start = i.saturating_sub(9);
-        let mut min_l = f64::INFINITY;
-        for b in &bars[low_start..=i] {
-            if b.low.is_finite() && b.low > 0.0 && b.low < min_l {
-                min_l = b.low;
-            }
-        }
-        if min_l.is_finite() {
-            n_low[i] = Some(min_l);
-        }
-
         if i == 0 {
             continue;
         }
@@ -916,6 +905,11 @@ pub fn compute_pullback_metrics(
                 pb_depth[i] = if dd.is_finite() && dd > 0.0 { dd } else { 0.0 };
             } else {
                 pb_days[i] = (i - peak_idx) as u16;
+                n_low[i] = bars[peak_idx + 1..=i]
+                    .iter()
+                    .map(|b| b.low)
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .reduce(f64::min);
                 let dd = (1.0 - bars[i].close / peak_h) * 100.0;
                 pb_depth[i] = if dd.is_finite() && dd > 0.0 { dd } else { 0.0 };
             }
@@ -1125,6 +1119,26 @@ mod tests {
     use super::*;
     use chrono::{Datelike, Duration, NaiveDate};
     use super::super::regime::day_key;
+
+    #[test]
+    fn structure_low_excludes_peak_bar_and_retains_early_pullback_low() {
+        let mut bars = synthetic_bars(17);
+        for b in &mut bars {
+            b.high = 102.0;
+            b.low = 98.0;
+            b.close = 100.0;
+        }
+        bars[0].low = 70.0;
+        bars[1].high = 110.0;
+        bars[1].low = 80.0;
+        bars[2].low = 90.0;
+        bars[16].high = 110.0;
+        let (_, days, _, lows) = compute_pullback_metrics(&bars);
+        assert_eq!(lows[1], None);
+        assert_eq!(days[15], 14);
+        assert_eq!(lows[15], Some(90.0));
+        assert_eq!(lows[16], None);
+    }
 
     fn synthetic_bars(n: usize) -> Vec<KLineData> {
         (0..n)
