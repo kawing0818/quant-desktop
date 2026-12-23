@@ -7,5 +7,3 @@ export interface OpenStrategyTarget {
   code: string;
   market: string;
 }
-
-export const OPEN_STRATEGY_PAGE_KEY = Symbol('openStrategyPage');

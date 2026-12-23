@@ -117,6 +117,7 @@ pub(crate) struct StrengthPoint {
     pub alpha_d1: Option<f64>,
     pub rs5: Option<f64>,
     pub rs20: Option<f64>,
+    #[allow(dead_code)]
     pub rs5_pct120: Option<f64>,
     pub rs20_pct120: Option<f64>,
     pub ind_corr: Option<f64>,
@@ -686,6 +687,7 @@ impl StrengthSeries {
         self.points.get(i).and_then(|p| p.tag)
     }
 
+    #[allow(dead_code)]
     #[inline]
     pub(crate) fn point(&self, i: usize) -> StrengthPoint {
         self.points.get(i).copied().unwrap_or_default()

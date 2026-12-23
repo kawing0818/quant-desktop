@@ -1,8 +1,11 @@
 // src/utils/strategyFormat.ts — 统一「趋势分时回调」策略与实时买卖点信号格式化工具
 //
-// 桌面行情条（220px）、自选表、悬停浮窗、主策略工作台与手机端共用同一套口径，
+// 桌面行情条（220px）、自选表、悬停浮窗、个股详情与手机端共用同一套口径，
 // 确保文案、阶段分队、优先级与配色语义完全一致。
 import type {
+  AttentionTier,
+  RadarStatus,
+  RadarSetup,
   ConfidenceLevel,
   ExitReason,
   LiveSignal,
@@ -20,12 +23,135 @@ import type {
 import type { TickerSignalAlertMode, TickerSignalMode } from './prefs';
 import { cnCategory, formatIndexCode } from './format';
 
-/** 提取统一策略的历史模拟逐笔交易记录（供日 K 标注与策略工作台共用）。 */
+/** 提取统一策略的历史模拟逐笔交易记录（供日 K 标注与个股回测共用）。 */
 export function bestStrategyTrades(profile: StockStrategyProfile | null | undefined): StrategyTradeRecord[] {
   if (!profile) return [];
   const best = profile.all_strategies.find((s) => s.strategy === profile.best_strategy)
     ?? profile.all_strategies[0];
   return best?.trades ?? [];
+}
+
+type Signal = LiveSignal | null | undefined;
+
+export function resolveAttentionTier(sig: Signal): AttentionTier {
+  if (sig?.attention_tier) return sig.attention_tier;
+  switch (sig?.kind) {
+    case 'stop_loss':
+    case 'sell': return 'position_alert';
+    case 'buy': return 'buy_triggered';
+    case 'watch_buy': return 'buy_approaching';
+    default: return 'quiet';
+  }
+}
+
+export function isFocusSignal(sig: Signal): boolean {
+  return resolveAttentionTier(sig) !== 'quiet';
+}
+
+const tiers = { position_alert: 3, buy_triggered: 2, buy_approaching: 1, quiet: 0 };
+type BadgeTone = 'risk' | 'buy' | 'alt' | 'near' | 'quiet';
+const radarStyles: Record<RadarStatus, [BadgeTone, number]> = {
+  stop_loss_hit: ['risk', 4], near_stop_loss: ['risk', 3],
+  intraday_fade_trim: ['alt', 2], trailing_take_profit: ['alt', 1],
+  buy_breakout: ['buy', 3], buy_pullback_ma20: ['buy', 2], buy_deep_rebound: ['alt', 1],
+  near_breakout: ['near', 3], near_ma20: ['near', 3],
+  early_watch: ['near', 2], afternoon_caution: ['near', 2], deep_watch: ['near', 1],
+  holding_safe: ['quiet', 5], watch_quiet: ['quiet', 4], overheated: ['quiet', 3],
+  defense_blocked: ['quiet', 2], weak_excluded: ['quiet', 1],
+};
+
+export function radarBadgeTone(sig: Signal): BadgeTone {
+  if (sig?.radar_status) return radarStyles[sig.radar_status][0];
+  switch (resolveAttentionTier(sig)) {
+    case 'position_alert': return sig?.kind === 'sell' ? 'alt' : 'risk';
+    case 'buy_triggered': return 'buy';
+    case 'buy_approaching': return 'near';
+    default: return 'quiet';
+  }
+}
+
+export function focusSortScore(sig: Signal): number {
+  return tiers[resolveAttentionTier(sig)] * 10 + (sig?.radar_status ? radarStyles[sig.radar_status][1] : 0);
+}
+
+export interface CompactTickerBadge {
+  text: string;
+  tone: Exclude<BadgeTone, 'quiet'>;
+  title?: string;
+}
+
+const compactLabels: Partial<Record<RadarStatus, string>> = {
+  stop_loss_hit: '破位', near_stop_loss: '破位近', intraday_fade_trim: '减仓',
+  trailing_take_profit: '止盈', buy_breakout: '突破', buy_pullback_ma20: '回踩',
+  buy_deep_rebound: '反包', near_ma20: '近MA20', near_breakout: '近突破',
+  deep_watch: '深调', early_watch: '早盘', afternoon_caution: '午后',
+};
+
+export function formatCompactTickerBadge(sig: Signal): Required<CompactTickerBadge> | null {
+  if (!sig || !isFocusSignal(sig)) return null;
+  const tone = radarBadgeTone(sig);
+  const text = sig.radar_status && compactLabels[sig.radar_status];
+  const limit = sig.invalidation_price == null ? ''
+    : ` · ${sig.has_position ? '止损' : '失效'} ${sig.invalidation_price}`;
+  return {
+    text: text || sig.badge_text.slice(0, 4),
+    tone: tone === 'quiet' ? 'near' : tone,
+    title: `${sig.badge_text} · ${sig.reason}${limit}`,
+  };
+}
+
+export function formatCompositeRegime(regime: MarketRegime | null | undefined) {
+  switch (regime) {
+    case 'bullish': return { label: '大盘顺风', shortLabel: '顺风', guidance: '容许趋势持有', tone: 'bull' } as const;
+    case 'bearish': return { label: '逆风防守', shortLabel: '防守', guidance: '暂停新开仓', tone: 'bear' } as const;
+    default: return { label: '震荡分化', shortLabel: '震荡', guidance: '短线快打为主', tone: 'neutral' } as const;
+  }
+}
+
+export function radarSetupLabel(setup: RadarSetup | null | undefined): string {
+  switch (setup) {
+    case 'breakout_a2': return '平台突破';
+    case 'pullback_ma20_a1': return '回踩MA20';
+    case 'deep_rebound_b1': return '深调反包';
+    default: return '';
+  }
+}
+
+export function formatHistorySummaryChip(sig: Signal, profile: StockStrategyProfile | null | undefined) {
+  const tradeCount = profile?.trade_count ?? sig?.backtest_trade_count;
+  if (tradeCount == null) return null;
+  const rate = profile?.win_rate ?? sig?.backtest_win_rate;
+  const suffix = !tradeCount ? '' : tradeCount < 4 ? ' · 样本偏少'
+    : rate == null ? '' : ` · 胜${Math.round(rate)}%`;
+  return { text: `历史 ${tradeCount}笔${suffix}`, sampleLow: tradeCount < 4, tradeCount };
+}
+
+export function formatBacktestPanelData(profile: StockStrategyProfile | null | undefined, precision: number) {
+  const tradeCount = profile?.trade_count ?? 0;
+  const avg = profile?.expectancy_pct ?? 0;
+  return {
+    tradeCount,
+    sampleLow: tradeCount < 4,
+    winRateText: profile && tradeCount ? `${profile.win_rate.toFixed(1)}%` : '--',
+    profitFactorText: profile && tradeCount ? profile.profit_factor.toFixed(2) : '--',
+    avgReturnText: tradeCount ? formatSignedPct(avg) : '--',
+    avgReturnTone: avg > 0 ? 'up' : avg < 0 ? 'down' : 'neutral',
+    rows: [...bestStrategyTrades(profile)]
+      .sort((a, b) => b.entry_date.localeCompare(a.entry_date))
+      .map(trade => ({
+        trade,
+        entryDate: trade.entry_date,
+        exitDate: trade.exit_date,
+        setupLabel: radarSetupLabel(trade.setup),
+        regimeLabel: trade.regime === 'bearish' ? '逆风' : formatCompositeRegime(trade.regime).shortLabel,
+        entryPriceText: trade.entry_price.toFixed(precision),
+        exitPriceText: trade.exit_price.toFixed(precision),
+        returnPct: trade.return_pct,
+        returnText: formatSignedPct(trade.return_pct),
+        holdingDays: trade.holding_days,
+        exitNote: trade.exit_note || exitReasonLabel(trade.exit_reason),
+      })),
+  };
 }
 
 /** 是否仅 A 股个股（GP-A；保留供行业属性/兼容参考）。 */
@@ -91,38 +217,20 @@ export interface MarketThermometerDisplay {
   tone: 'bull' | 'neutral' | 'bear';
 }
 
-/** 中证1000 大盘温度计文案与仓位指引（双端行情条与工作台共用）。 */
 export function formatMarketThermometer(
   regime: MarketRegime | null | undefined,
 ): MarketThermometerDisplay {
   switch (regime) {
-    case 'bullish':
-      return {
-        label: '多头顺风',
-        guidance: '正常仓',
-        compact: '多头顺风 · 正常仓',
-        tone: 'bull',
-      };
-    case 'bearish':
-      return {
-        label: '弱势期',
-        guidance: '仅逆势双多头',
-        compact: '弱势期 · 仅逆势双多头',
-        tone: 'bear',
-      };
-    default:
-      return {
-        label: '震荡模糊',
-        guidance: '减半仓/仅1h均价',
-        compact: '震荡模糊 · 减半仓/仅1h均价',
-        tone: 'neutral',
-      };
+    case 'bullish': return { label: '顺风', guidance: '容许趋势持有', compact: '顺风 · 趋势持有', tone: 'bull' };
+    case 'bearish': return { label: '防守', guidance: '暂停新开仓', compact: '防守 · 暂停开仓', tone: 'bear' };
+    default: return { label: '震荡', guidance: '短线快打', compact: '震荡 · 短线快打', tone: 'neutral' };
   }
 }
 
-/** 统一策略信号列排序分：可操作信号优先（止损 > 买 > 卖 > 临买 > 持仓），中性态按阶段与强弱排位。 */
+/** 新版按盯盘层级排序，旧数据沿用阶段与强弱排位。 */
 export function unifiedSignalSortScore(signal: LiveSignal | null | undefined): number {
   if (!signal) return 0;
+  if (signal.attention_tier || signal.radar_status) return focusSortScore(signal);
   const base = signalSortRank(signal.kind) * 10_000;
   const stage = signal.kind === 'neutral' ? stageSortRank(signal.stage) * 1_000 : 0;
   const setup = signal.stage === 'pullback_ready' && !signal.has_position ? signal.score * 5 : 0;
@@ -1132,66 +1240,6 @@ export const STRATEGY_FILTER_OPTIONS: ReadonlyArray<{ value: StrategyFilterMode;
   { value: 'trend_broken', label: '趋势破' },
   { value: 'position', label: '持仓' },
 ];
-
-export interface TickerStageTabSpec {
-  stage: StockStage;
-  shortLabel: string;
-  label: string;
-  desc: string;
-}
-
-/** 双端行情条「策略分队」固定顺序（固定 4 档保证肌肉记忆）。 */
-export const TICKER_STAGE_TABS: readonly TickerStageTabSpec[] = [
-  { stage: 'pullback_ready', shortLabel: '盯买', label: '今日盯买', desc: '日周双多头回调到位，重点盯分时买点' },
-  { stage: 'wait_b_wave', shortLabel: '等B浪', label: '等B浪', desc: '急杀或深调，等A浪反弹后B浪二探' },
-  { stage: 'wait_pullback', shortLabel: '等回调', label: '等回调', desc: '日周双多头趋势中，等待回调机会' },
-  { stage: 'trend_broken', shortLabel: '趋势破', label: '趋势破', desc: '日K或周K趋势暂未共振' },
-] as const;
-
-/** 解析行情条标的当前所属策略阶段：实时信号优先，其次回退画像趋势摘要。 */
-export function resolveTickerItemStage(
-  signal?: LiveSignal | null,
-  profile?: StockStrategyProfile | null,
-): StockStage | null {
-  return signal?.stage ?? profile?.trend_summary?.stage ?? null;
-}
-
-/** 按策略阶段过滤、去重并排序（最近提醒置顶 → 统一信号排序分降序 → 原顺序）。 */
-export function sortItemsByStage<T extends { code: string; market: string }>(
-  items: readonly T[],
-  stage: StockStage,
-  getStage: (code: string, market?: string) => StockStage | null | undefined,
-  getSignal?: (code: string, market?: string) => LiveSignal | null | undefined,
-  recentKeys?: ReadonlySet<string>,
-): T[] {
-  const seen = new Set<string>();
-  const matched: { item: T; recent: boolean; score: number; order: number }[] = [];
-
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    if (!isStrategyEligible(item.code, item.market)) continue;
-    const key = `${item.market}:${item.code}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-
-    if (getStage(item.code, item.market) !== stage) continue;
-    const sig = getSignal?.(item.code, item.market);
-    matched.push({
-      item,
-      recent: Boolean(recentKeys?.has(key)),
-      score: unifiedSignalSortScore(sig),
-      order: i,
-    });
-  }
-
-  matched.sort((a, b) => {
-    if (a.recent !== b.recent) return a.recent ? -1 : 1;
-    if (a.score !== b.score) return b.score - a.score;
-    return a.order - b.order;
-  });
-
-  return matched.map((m) => m.item);
-}
 
 export function resolveRowStage(
   profile: StockStrategyProfile,

@@ -10,16 +10,14 @@ export interface TickerMaRowData {
 </script>
 
 <script setup lang="ts">
-// 三端共用行情副行（最近均线警示 + 统一策略信号/强弱异动 + 持仓成本与盈亏）：
+// 三端共用行情副行（最近均线警示 + 持仓成本与盈亏）：
 // 单一模板与样式来源，纯 props/emits，零 Pinia / naive-ui / Tauri 依赖。
-import type { TickerPositionDisplay, TickerSignalDisplay } from '@/utils/strategyFormat';
+import type { TickerPositionDisplay } from '@/utils/strategyFormat';
 
 const props = withDefaults(
   defineProps<{
     ma?: TickerMaRowData | null;
-    signal?: TickerSignalDisplay | null;
     position?: TickerPositionDisplay | null;
-    isNew?: boolean;
     density?: 'ticker' | 'mobile';
     positionTitle?: string;
     positionAriaLabel?: string;
@@ -27,9 +25,7 @@ const props = withDefaults(
   }>(),
   {
     ma: null,
-    signal: null,
     position: null,
-    isNew: false,
     density: 'ticker',
     positionTitle: undefined,
     positionAriaLabel: undefined,
@@ -55,7 +51,7 @@ function onPositionClick() {
 
 <template>
   <div
-    v-if="ma || signal || position"
+    v-if="ma || position"
     class="ticker-sub-rows"
     :class="{ 'is-mobile': density === 'mobile' }"
   >
@@ -72,29 +68,6 @@ function onPositionClick() {
       <span class="ma-pill">
         <span class="ma-dist">{{ ma.distanceText }}</span>
       </span>
-    </div>
-
-    <div
-      v-if="signal"
-      class="ticker-signal-row tabular-nums"
-      :class="[
-        `sig-${signal.tone}`,
-        {
-          'sig-strong': signal.strong,
-          'is-strength-only': signal.isStrengthOnly,
-          'is-tentative': signal.tentative,
-        },
-      ]"
-      :title="signal.title"
-    >
-      <span class="sig-left">
-        <span class="sig-dot" aria-hidden="true" />
-        <span v-if="isNew && !signal.isStrengthOnly" class="sig-new">新</span>
-        <span class="sig-badge">{{ signal.badge }}</span>
-        <span v-if="signal.contextTag" class="sig-context-tag">{{ signal.contextTag }}</span>
-        <span v-if="signal.meta" class="sig-meta">{{ signal.meta }}</span>
-      </span>
-      <span v-if="signal.rightText" class="sig-right">{{ signal.rightText }}</span>
     </div>
 
     <button
@@ -124,12 +97,6 @@ function onPositionClick() {
   --sub-left-gap: 4px;
   --sub-mark-w: 5px;
   --sub-mark-h: 9px;
-  --sub-dot: 5px;
-  --sub-meta-font: 9px;
-  --sub-right-font: 9px;
-  --sub-new-font: 8.5px;
-  --sub-new-lh: 12px;
-  --sub-new-px: 2.5px;
   --sub-mt: 1px;
   --sub-ma-pt: 2px;
   --sub-pill-lh: 13px;
@@ -146,12 +113,6 @@ function onPositionClick() {
   --sub-left-gap: 5px;
   --sub-mark-w: 6px;
   --sub-mark-h: 10px;
-  --sub-dot: 6px;
-  --sub-meta-font: 10.5px;
-  --sub-right-font: 11px;
-  --sub-new-font: 9.5px;
-  --sub-new-lh: 14px;
-  --sub-new-px: 3px;
   --sub-mt: 0px;
   --sub-ma-pt: 1px;
   --sub-pill-lh: 14px;
@@ -257,110 +218,6 @@ function onPositionClick() {
 .ticker-ma-row.ma-lv-2.ma-support .ma-pill {
   padding: 0 0 1px;
   border-bottom: 2px solid var(--ma-dist-color);
-}
-
-/* ── 实时买卖点信号副行 ── */
-.ticker-signal-row {
-  --sig-color: var(--color-text-tertiary);
-  --sig-bg: transparent;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sub-gap);
-  margin-top: var(--sub-mt);
-  padding: 1px 0;
-  border-radius: 3px;
-  background: var(--sig-bg);
-  font-size: var(--sub-font);
-  font-family: var(--font-mono);
-  line-height: 1.3;
-  white-space: nowrap;
-}
-.is-mobile .ticker-signal-row.sig-strong {
-  margin: 0 -4px;
-  padding: 2px 4px;
-  border-radius: var(--radius-sm);
-}
-.ticker-signal-row.sig-buy { --sig-color: var(--color-up); }
-.ticker-signal-row.sig-buy.sig-strong { --sig-bg: var(--color-up-bg); }
-.ticker-signal-row.sig-watch { --sig-color: var(--color-warning); }
-.ticker-signal-row.sig-sell,
-.ticker-signal-row.sig-stop { --sig-color: var(--color-down); }
-.ticker-signal-row.sig-sell.sig-strong,
-.ticker-signal-row.sig-stop.sig-strong { --sig-bg: var(--color-down-bg); }
-.ticker-signal-row.sig-hold { --sig-color: var(--color-accent); }
-.ticker-signal-row.sig-neutral { --sig-color: var(--color-text-tertiary); }
-.ticker-signal-row.sig-strength-up { --sig-color: var(--color-up); }
-.ticker-signal-row.sig-strength-down { --sig-color: var(--color-down); }
-.ticker-signal-row.sig-strength-weak { --sig-color: var(--color-text-tertiary); }
-.ticker-signal-row.is-strength-only .sig-dot {
-  opacity: 0.78;
-}
-.ticker-signal-row.is-strength-only .sig-badge {
-  font-weight: var(--font-weight-medium);
-}
-.ticker-signal-row.is-tentative {
-  opacity: 0.8;
-  border-bottom: 1px dashed color-mix(in srgb, var(--sig-color) 35%, transparent);
-}
-
-.sig-left {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sub-left-gap);
-  min-width: 0;
-  overflow: hidden;
-}
-.sig-dot {
-  width: var(--sub-dot);
-  height: var(--sub-dot);
-  border-radius: 9999px;
-  background: var(--sig-color);
-  flex-shrink: 0;
-}
-.sig-new {
-  flex-shrink: 0;
-  padding: 0 var(--sub-new-px);
-  border-radius: 2px;
-  background: var(--sig-color);
-  color: #ffffff;
-  font-family: var(--font-sans);
-  font-size: var(--sub-new-font);
-  font-weight: var(--font-weight-semibold);
-  line-height: var(--sub-new-lh);
-}
-.sig-badge {
-  flex-shrink: 0;
-  color: var(--sig-color);
-  font-family: var(--font-sans);
-  font-weight: var(--font-weight-semibold);
-}
-.sig-context-tag {
-  flex-shrink: 0;
-  padding: 0 3px;
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--sig-color) 12%, var(--color-surface-2));
-  color: var(--color-text-secondary);
-  font-family: var(--font-sans);
-  font-size: var(--sub-new-font);
-  line-height: var(--sub-new-lh);
-}
-.sig-meta {
-  color: var(--color-text-secondary);
-  font-size: var(--sub-meta-font);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-.sig-right {
-  flex-shrink: 0;
-  color: var(--color-text-secondary);
-  font-size: var(--sub-right-font);
-}
-.ticker-signal-row.sig-strong .sig-right {
-  color: var(--sig-color);
-  font-weight: var(--font-weight-semibold);
 }
 
 /* ── 持仓成本与实时盈亏副行 ── */

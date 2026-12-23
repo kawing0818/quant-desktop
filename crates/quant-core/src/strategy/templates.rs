@@ -1,8 +1,8 @@
-use serde::{Deserialize, Deserializer, Serialize};
-use crate::domain::KLineData;
 use super::indicators::IndicatorSeries;
 use super::regime::MarketRegime;
-use super::strength::StrengthPoint;
+use crate::domain::KLineData;
+use serde::{Deserialize, Deserializer, Serialize};
+
 use super::universe::{is_cn_etf, limit_rate_for};
 
 /// Unified strategy engine identifier.
@@ -13,7 +13,7 @@ use super::universe::{is_cn_etf, limit_rate_for};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StrategyId {
-    /// 趋势分时回调（日周双多头 + 时间×幅度回调分期 + 1分钟分时微观雷达 + N字止损 + MA5/MA10 1h破位退出 + 反T）
+    /// 沿用统一策略标识，具体买点由 RadarSetup 区分。
     #[default]
     TrendPullback,
 }
@@ -185,12 +185,6 @@ impl DeepPullbackState {
     }
 }
 
-/// ATR-adaptive first partial take-profit price, clamped to stock/ETF bands.
-pub(crate) fn compute_partial_tp1_price(entry_price: f64, atr: f64, is_etf: bool) -> f64 {
-    let (min_mult, max_mult) = if is_etf { (1.035, 1.08) } else { (1.05, 1.12) };
-    (entry_price + 2.2 * atr).clamp(entry_price * min_mult, entry_price * max_mult)
-}
-
 /// Factor score entry (kept for wire compatibility with legacy serialized payloads).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FactorScore {
@@ -224,11 +218,11 @@ pub enum ExitReason {
 impl ExitReason {
     pub fn label(self) -> &'static str {
         match self {
-            ExitReason::StopLoss => "破N止损",
-            ExitReason::TrailingStop => "破MA10退出",
+            ExitReason::StopLoss => "触及止损",
+            ExitReason::TrailingStop => "移动止盈",
             ExitReason::TakeProfit => "达标止盈",
             ExitReason::VolumeStall => "放量滞涨",
-            ExitReason::TimeStop => "未启动退出",
+            ExitReason::TimeStop => "到期离场",
         }
     }
 }
@@ -260,82 +254,37 @@ pub struct ExitDecision {
 /// Single-bar stack-allocated snapshot of every scalar needed for unified strategy evaluation.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct EvalPoint {
-    pub open: f64,
-    pub high: f64,
-    pub low: f64,
     pub close: f64,
-    pub volume: u64,
-    pub prev_close: Option<f64>,
-    pub ma5: Option<f64>,
     pub ma10: Option<f64>,
     pub ma20: Option<f64>,
     pub ma60: Option<f64>,
-    pub prev_ma5: Option<f64>,
-    pub prev_ma10: Option<f64>,
     pub ma60_prev10: Option<f64>,
     pub weekly_ma5: Option<f64>,
     pub weekly_ma10: Option<f64>,
     pub weekly_ma10_prev: Option<f64>,
-    pub atr14: Option<f64>,
-    pub atr_pct: Option<f64>,
-    pub vol_ma5_prev: Option<f64>,
     pub pullback_days: u16,
     pub pullback_depth_pct: f64,
     pub n_low: Option<f64>,
     pub active_support_ma: Option<(u8, f64)>,
-    pub strength: StrengthPoint,
-    pub is_etf: bool,
-    pub above_vwap: Option<bool>,
 }
 
 impl EvalPoint {
-    pub(crate) fn from_series(
-        bars: &[KLineData],
-        ind: &IndicatorSeries,
-        i: usize,
-        strength: StrengthPoint,
-        is_etf: bool,
-        above_vwap: Option<bool>,
-    ) -> Self {
+    pub(crate) fn from_series(bars: &[KLineData], ind: &IndicatorSeries, i: usize) -> Self {
         let b = &bars[i];
-        let prev_idx = i.checked_sub(1);
-        let prev_close = prev_idx.map(|p| bars[p].close);
-        let prev_ma5 = prev_idx.and_then(|p| ind.ma5[p]);
-        let prev_ma10 = prev_idx.and_then(|p| ind.ma10[p]);
         Self {
-            open: b.open,
-            high: b.high,
-            low: b.low,
             close: b.close,
-            volume: b.volume,
-            prev_close,
-            ma5: ind.ma5[i],
             ma10: ind.ma10[i],
             ma20: ind.ma20[i],
             ma60: ind.ma60[i],
-            prev_ma5,
-            prev_ma10,
             ma60_prev10: ind.ma60[i.saturating_sub(10)],
             weekly_ma5: ind.weekly_ma5[i],
             weekly_ma10: ind.weekly_ma10[i],
             weekly_ma10_prev: ind.weekly_ma10_prev[i],
-            atr14: ind.atr14[i],
-            atr_pct: ind.atr_pct[i],
-            vol_ma5_prev: ind.vol_ma5_prev[i],
             pullback_days: ind.pullback_days[i],
             pullback_depth_pct: ind.pullback_depth_pct[i],
             n_low: ind.n_low[i],
             active_support_ma: ind.active_support_ma[i],
-            strength,
-            is_etf,
-            above_vwap,
         }
-    }
-
-    #[inline]
-    pub(crate) fn vol_ratio5(&self) -> Option<f64> {
-        let b = self.vol_ma5_prev?;
-        (b > 0.0).then_some(self.volume as f64 / b)
     }
 
     #[inline]
@@ -368,16 +317,6 @@ impl EvalPoint {
     }
 
     #[inline]
-    pub(crate) fn day_ret_pct(&self) -> Option<f64> {
-        let prev = self.prev_close?;
-        if prev > 0.0 && prev.is_finite() && self.close.is_finite() {
-            Some(((self.close - prev) / prev) * 100.0)
-        } else {
-            None
-        }
-    }
-
-    #[inline]
     pub(crate) fn resolved_support_ma(&self) -> Option<(u8, f64)> {
         self.active_support_ma
             .or_else(|| self.ma20.map(|v| (20, v)))
@@ -392,17 +331,6 @@ impl EvalPoint {
         sp > 0.0 && self.close >= sp * 0.97 && self.close <= sp * 1.03
     }
 
-    pub(crate) fn partial_target(&self) -> f64 {
-        let floor = if self.is_etf { 0.005 } else { 0.010 };
-        let atr = self.atr14.unwrap_or(self.close * 0.025).max(self.close * floor);
-        compute_partial_tp1_price(self.close, atr, self.is_etf)
-    }
-
-    pub(crate) fn reclaimed_ma5(&self) -> bool {
-        self.prev_close.zip(self.prev_ma5).is_some_and(|(c, m)| c < m)
-            && self.ma5.is_some_and(|m| self.close > m)
-    }
-
     pub(crate) fn structure_low(&self, deep: DeepPullbackState) -> Option<f64> {
         deep.structure_low(self.n_low)
     }
@@ -415,7 +343,9 @@ impl EvalPoint {
         };
         days && self.pullback_depth_pct >= 4.0
             && self.near_support_ma()
-            && self.structure_low(deep).is_some_and(|low| low > 0.0 && low < self.close)
+            && self
+                .structure_low(deep)
+                .is_some_and(|low| low > 0.0 && low < self.close)
     }
 }
 
@@ -449,7 +379,7 @@ pub(crate) fn diagnose_stage(pt: &EvalPoint, deep: DeepPullbackState) -> StageDi
     };
 
     let stop_text = n_stop_price
-        .map(|v| format!(" · N字止损{:.2}", v))
+        .map(|v| format!(" · 防线{:.2}", v))
         .unwrap_or_default();
     let ma_text = support_ma_period
         .map(|p| format!("近MA{}", p))
@@ -554,17 +484,7 @@ pub fn is_limit_up_blocked(code: &str, bars: &[KLineData], i: usize) -> bool {
     }
     let prev_close = bars[i - 1].close;
     let b = &bars[i];
-    is_limit_up_values(code, prev_close, b.close, b.high)
-}
-
-#[inline]
-pub(crate) fn is_limit_up_values(code: &str, prev_close: f64, close: f64, high: f64) -> bool {
-    if prev_close <= 0.0 {
-        return false;
-    }
-    let limit = limit_rate_for(code);
-    let pct = (close - prev_close) / prev_close;
-    pct >= limit - 0.004 && (close - high).abs() <= prev_close * 0.001
+    b.high <= b.low || b.close >= prev_close * (1.0 + limit_rate_for(code) - 0.006)
 }
 
 /// 判断第 `i` 根 K 线是否为一字跌停（无法正常卖出，回测需顺延）。
@@ -578,193 +498,368 @@ pub fn is_limit_down_locked(code: &str, bars: &[KLineData], i: usize) -> bool {
     }
     let limit = limit_rate_for(code);
     let b = &bars[i];
-    let pct = (b.close - prev_close) / prev_close;
-    pct <= -(limit - 0.004) && (b.high - b.low).abs() <= prev_close * 0.001
+    b.high == b.low && b.high <= prev_close * (1.0 - limit + 0.005)
 }
 
-/// Unified daily entry evaluation for backtest (`趋势分时回调`).
-///
-/// Requires:
-/// - `bar_index >= 60`
-/// - Daily + Weekly dual-uptrend
-/// - Pullback >= 4% within 3% of active support
-/// - Not in unconfirmed deep-pullback/knife (`WaitBWave`)
-/// - Not overextended vs MA60 (`bias60 > 30%`) and not chasing (`day_ret > 5%`)
-/// - Bullish candle (`close > open`)
-/// - Not limit-up locked & not daily rally-vol trap (`vr5 >= 1.35 && upper_wick >= 0.42 && bar_pos < 0.48`)
-/// - A fresh MA5 reclaim. Intraday VWAP cannot be inferred from daily OHLC.
-pub(crate) fn evaluate_entry_point(
-    _strategy: StrategyId,
-    code: &str,
-    pt: &EvalPoint,
-    bar_index: usize,
-    _regime: MarketRegime,
-    deep: DeepPullbackState,
-    override_vol_ratio: Option<f64>,
-) -> Option<EntryEvaluation> {
-    if bar_index < 60 || !pt.close.is_finite() || pt.close <= 0.0 {
-        return None;
-    }
-    if let Some(prev_close) = pt.prev_close {
-        if is_limit_up_values(code, prev_close, pt.close, pt.high) {
-            return None;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionTier {
+    PositionAlert,
+    BuyTriggered,
+    BuyApproaching,
+    #[default]
+    Quiet,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RadarSetup {
+    BreakoutA2,
+    PullbackMa20A1,
+    DeepReboundB1,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RadarStatus {
+    StopLossHit,
+    NearStopLoss,
+    IntradayFadeTrim,
+    TrailingTakeProfit,
+    HoldingSafe,
+    BuyBreakout,
+    BuyPullbackMa20,
+    BuyDeepRebound,
+    EarlyWatch,
+    AfternoonCaution,
+    NearMa20,
+    NearBreakout,
+    DeepWatch,
+    #[default]
+    WatchQuiet,
+    Overheated,
+    WeakExcluded,
+    DefenseBlocked,
+}
+
+impl RadarSetup {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::BreakoutA2 => "平台突破",
+            Self::PullbackMa20A1 => "回踩MA20",
+            Self::DeepReboundB1 => "深调反包",
         }
     }
-    if !pt.daily_bullish() || !pt.weekly_bullish() {
-        return None;
+}
+
+// Each week contributes only its last close known at the current bar.
+pub(crate) fn weekly_up(bars: &[KLineData]) -> Vec<bool> {
+    let mut weeks = Vec::new();
+    let mut last = None;
+    bars.iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let week = super::indicators::parse_iso_week(&b.date).unwrap_or((0, (i / 5) as u32));
+            if last == Some(week) {
+                weeks.pop();
+            }
+            weeks.push(b.close);
+            last = Some(week);
+            let n = weeks.len();
+            n >= 24
+                && weeks[n - 20..].iter().sum::<f64>() > weeks[n - 24..n - 4].iter().sum::<f64>()
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SetupFacts {
+    pub ma5: f64,
+    pub ma20: f64,
+    pub ma60: f64,
+    pub ma20_up: bool,
+    pub ma60_up: bool,
+    pub weekly_up: bool,
+    pub ret60: f64,
+    pub prev: f64,
+    pub range10: f64,
+    pub breakout: f64,
+    pub vma20: f64,
+    low2: f64,
+    low3: f64,
+    low4: f64,
+    prev_high: f64,
+    high20: f64,
+    drawdown: f64,
+    max_gain: f64,
+    prev_vol: f64,
+}
+
+fn change_pct(value: f64, base: f64) -> f64 {
+    (value - base) * 100.0 / base
+}
+
+impl SetupFacts {
+    // prior excludes the trigger candle. trend ends on i for replay and D-1 for live quotes.
+    pub fn new(prior: &[KLineData], trend: &[KLineData], weekly_up: bool) -> Option<Self> {
+        let n = prior.len();
+        let m = trend.len();
+        if m < 70 || n < 31 {
+            return None;
+        }
+        let ma = |p: usize, lag: usize| {
+            trend[m - lag - p..m - lag]
+                .iter()
+                .map(|b| b.close)
+                .sum::<f64>()
+                / p as f64
+        };
+        let low = |p: usize| {
+            prior[n - p..]
+                .iter()
+                .map(|b| b.low)
+                .fold(f64::INFINITY, f64::min)
+        };
+        let high = |p: usize| prior[n - p..].iter().map(|b| b.high).fold(0.0, f64::max);
+        let min_c = |p: usize| {
+            prior[n - p..]
+                .iter()
+                .map(|b| b.close)
+                .fold(f64::INFINITY, f64::min)
+        };
+        let max_c = |p: usize| prior[n - p..].iter().map(|b| b.close).fold(0.0, f64::max);
+        let ma20 = ma(20, 0);
+        let ma60 = ma(60, 0);
+        Some(Self {
+            ma5: ma(5, 0),
+            ma20,
+            ma60,
+            ma20_up: ma20 > ma(20, 5),
+            ma60_up: ma60 > ma(60, 10),
+            weekly_up,
+            ret60: change_pct(trend[m - 1].close, trend[m - 61].close),
+            prev: prior[n - 1].close,
+            range10: change_pct(max_c(10), min_c(10)),
+            breakout: max_c(15),
+            vma20: trend[m - 20..].iter().map(|b| b.volume as f64).sum::<f64>() / 20.0,
+            prev_vol: prior[n - 3..].iter().map(|b| b.volume as f64).sum::<f64>() / 3.0,
+            low2: low(2),
+            low3: low(3),
+            low4: low(4),
+            prev_high: prior[n - 1].high,
+            high20: high(20),
+            drawdown: change_pct(min_c(3), high(15)),
+            max_gain: prior[n - 31..]
+                .windows(2)
+                .map(|w| change_pct(w[1].close, w[0].close))
+                .fold(0.0, f64::max),
+        })
     }
-    if pt.bias60_pct().is_some_and(|b| b > 30.0) {
-        return None;
+
+    pub fn trigger(
+        &self,
+        b: &KLineData,
+        etf: bool,
+        vr: f64,
+        thresholds: [f64; 3],
+    ) -> Option<RadarSetup> {
+        use RadarSetup::*;
+        let (c, o, h, l) = (b.close, b.open, b.high, b.low);
+        if !self.ma60_up || h <= l || c <= 0.0 || self.vma20 <= 0.0 {
+            return None;
+        }
+        let body = (c - l) / (h - l);
+        let pct = change_pct(c, self.prev);
+        let strong = pct >= if etf { 1.2 } else { 2.5 };
+        let active = self.max_gain >= if etf { 2.5 } else { 5.0 };
+        if c > self.ma20
+            && self.ma20_up
+            && c > self.ma60
+            && self.ret60 <= 50.0
+            && self.range10 <= if etf { 10.0 } else { 16.0 }
+            && (0.98..=1.10).contains(&(self.prev / self.ma20))
+            && c > self.breakout * 1.002
+            && self.prev <= self.breakout
+            && vr >= thresholds[0]
+            && strong
+            && body >= 0.65
+        {
+            return Some(BreakoutA2);
+        }
+        if !active || c <= o {
+            return None;
+        }
+        if c >= self.ma20
+            && self.ma20_up
+            && c > self.ma60
+            && self.ret60 <= 35.0
+            && (0.97..=1.03).contains(&(self.low3.min(l) / self.ma20))
+            && (if etf { -10.0..=-1.5 } else { -18.0..=-3.0 }).contains(&self.drawdown)
+            && self.prev_vol / self.vma20 <= 1.05
+            && pct >= if etf { 0.6 } else { 1.2 }
+            && body >= 0.55
+            && c >= self.ma5 * 0.995
+            && vr >= thresholds[1]
+        {
+            return Some(PullbackMa20A1);
+        }
+        let low = self.low4.min(l);
+        if self.weekly_up
+            && self.prev < self.ma20 * 0.985
+            && c >= self.ma60 * 0.985
+            && ((0.945..=1.055).contains(&(low / self.ma60))
+                || (low >= self.ma60 * 0.98 && low < self.ma20 * 0.96))
+            && (if etf { -18.0..=-5.0 } else { -32.0..=-10.0 })
+                .contains(&(change_pct(low, self.high20)))
+            && strong
+            && body >= 0.60
+            && c > self.prev_high * 0.995
+            && vr >= thresholds[2]
+        {
+            return Some(DeepReboundB1);
+        }
+        None
     }
-    if !pt.in_pullback_zone(deep)
-        || !pt.reclaimed_ma5()
-        || pt.close <= pt.open
-        || pt.day_ret_pct().is_some_and(|r| r > 5.0)
+    pub fn stop(&self, b: &KLineData, setup: RadarSetup, etf: bool) -> f64 {
+        use RadarSetup::*;
+        let stop = match setup {
+            BreakoutA2 => (b.open * 0.99).min(self.breakout * 0.97),
+            PullbackMa20A1 => (self.low2.min(b.low) * 0.995).min(self.ma20 * 0.985),
+            DeepReboundB1 => (self.low4.min(b.low) * 0.99).min(self.ma60 * 0.97),
+        };
+        if etf && setup == BreakoutA2 {
+            stop.clamp(b.close * 0.95, b.close * 0.985)
+        } else {
+            stop.clamp(b.close * 0.92, b.close * 0.975)
+        }
+    }
+    pub fn level(&self, setup: RadarSetup) -> (f64, &'static str) {
+        match setup {
+            RadarSetup::BreakoutA2 => (self.breakout, "突破线"),
+            RadarSetup::PullbackMa20A1 => (self.ma20, "MA20支撑"),
+            RadarSetup::DeepReboundB1 => (self.ma60, "MA60防线"),
+        }
+    }
+}
+
+pub(crate) fn daily_entry(
+    code: &str,
+    bars: &[KLineData],
+    i: usize,
+    regime: MarketRegime,
+    etf: bool,
+    weekly: bool,
+    vr: Option<f64>,
+) -> Option<(RadarSetup, EntryEvaluation)> {
+    if i < 65
+        || i >= bars.len()
+        || regime == MarketRegime::Bearish
+        || is_limit_up_blocked(code, bars, i)
     {
         return None;
     }
-    let dd = pt.pullback_depth_pct;
-    let vr5 = override_vol_ratio.or_else(|| pt.vol_ratio5()).unwrap_or(1.0);
-    let range = (pt.high - pt.low).max(1e-6);
-    let upper_wick = ((pt.high - pt.open.max(pt.close)) / range).clamp(0.0, 1.0);
-    let bar_pos = ((pt.close - pt.low) / range).clamp(0.0, 1.0);
-
-    // Skip rally-vol distribution trap
-    if vr5 >= 1.35 && upper_wick >= 0.42 && bar_pos < 0.48 {
-        return None;
-    }
-
-    if vr5 > 2.2 {
-        return None;
-    }
-
-    let stop_loss = pt.structure_low(deep)?;
-    let target_price = pt.partial_target();
-    let (sup_p, ref_price) = pt
-        .resolved_support_ma()
-        .unwrap_or((20, pt.ma20.unwrap_or(pt.close)));
-
-    let setup = if deep.b_wave_ready { "B浪二探企稳" } else { "日周双多头" };
-    let reason = format!(
-        "{}回调{}天(-{:.1}%)，近MA{}收复MA5，N字止损 {:.2}（日线模拟）",
-        setup, pt.pullback_days, dd, sup_p, stop_loss
-    );
-    let score = if deep.b_wave_ready { 90 } else { 84 };
-
-    Some(EntryEvaluation {
-        triggered: true,
-        score,
-        stop_loss,
-        target_price,
-        reference_price: ref_price,
-        reason,
-        factors: Vec::new(),
-    })
+    let f = SetupFacts::new(&bars[..i], &bars[..=i], weekly)?;
+    let b = &bars[i];
+    let setup = f.trigger(
+        b,
+        etf,
+        vr.unwrap_or(b.volume as f64 / f.vma20),
+        [1.4, 0.0, 0.],
+    )?;
+    Some((
+        setup,
+        EntryEvaluation {
+            triggered: true,
+            score: 0,
+            stop_loss: f.stop(b, setup, etf),
+            target_price: b.close * 1.12,
+            reference_price: f.level(setup).0,
+            reason: setup.label().into(),
+            factors: vec![],
+        },
+    ))
 }
-
-/// Public helper for evaluating entry on a daily bar series.
 pub fn evaluate_entry(
-    strategy: StrategyId,
+    _strategy: StrategyId,
     code: &str,
     bars: &[KLineData],
-    ind: &IndicatorSeries,
+    _ind: &IndicatorSeries,
     i: usize,
     regime: MarketRegime,
     override_vol_ratio: Option<f64>,
 ) -> Option<EntryEvaluation> {
-    if i < 60 || i >= bars.len() || i >= ind.ma5.len() {
-        return None;
-    }
-    let pt = EvalPoint::from_series(
-        bars,
-        ind,
-        i,
-        StrengthPoint::default(),
-        is_cn_etf(code, "CN"),
-        None,
-    );
-    evaluate_entry_point(
-        strategy,
+    let weekly = *weekly_up(bars.get(..=i)?).last()?;
+    daily_entry(
         code,
-        &pt,
+        bars,
         i,
         regime,
-        super::backtest::replay_deep_pullback_state(&bars[..=i], ind),
+        is_cn_etf(code, "CN"),
+        weekly,
         override_vol_ratio,
     )
+    .map(|(_, e)| e)
 }
 
-pub(crate) fn arm_ma10(held: usize, cost: f64, peak_close: f64, close: f64, ma10: Option<f64>) -> bool {
-    held > 0 && ma10.is_some_and(|m| close >= m * 1.005) && (peak_close >= cost * 1.02 || held >= 3)
-}
-
-pub(crate) fn weak_entry_exit(
-    held: usize,
-    cost: f64,
-    peak_close: f64,
-    close: f64,
-    ma10: Option<f64>,
-) -> bool {
-    held >= 5 && peak_close < cost * 1.02 && close < cost && ma10.is_some_and(|m| close < m)
-}
-
-/// Unified daily exit evaluation for backtest (strict T+1, N-structure stop + MA10 2-day break).
-pub(crate) fn evaluate_exit_point(
-    _strategy: StrategyId,
-    pt: &EvalPoint,
-    holding_days: usize,
-    trade: &OpenTradeState,
-    _override_vol_ratio: Option<f64>,
-) -> Option<ExitDecision> {
-    if holding_days == 0 {
-        return None;
-    }
-    let gain_pct = ((pt.close - trade.entry_price) / trade.entry_price) * 100.0;
-
-    // Keep the entry structure fixed. A gap can fill below it. The separate
-    // post-TP cost guard is a close rule and must not retroactively use today's low.
-    if pt.low <= trade.stop_loss {
-        let price = if pt.open > 0.0 { pt.open.min(trade.stop_loss) } else { trade.stop_loss };
-        return Some(ExitDecision {
-            price,
-            reason: ExitReason::StopLoss,
-            note: format!("触及N字低点 {:.2}，模拟成交 {:.2}", trade.stop_loss, price),
+#[cfg(test)]
+pub(crate) fn setup_bars(setup: RadarSetup) -> Vec<KLineData> {
+    use RadarSetup::*;
+    let mut bars = Vec::new();
+    for i in 0..=180 {
+        let close = match (setup, i) {
+            (BreakoutA2, 180) => 101.0,
+            (PullbackMa20A1, 168..=175) => 105.0,
+            (PullbackMa20A1, 176..=179) => 101.0,
+            (PullbackMa20A1, 180) => 103.0,
+            (DeepReboundB1, 164..=175) => 111.0,
+            (DeepReboundB1, 176..=179) => 98.0,
+            (DeepReboundB1, 180) => 102.0,
+            _ => 80.0 + i as f64 / 10.0,
+        };
+        let open = if i == 180 {
+            bars.last().map(|b: &KLineData| b.close).unwrap()
+        } else {
+            close - 0.1
+        };
+        bars.push(KLineData {
+            date: (chrono::NaiveDate::from_ymd_opt(2025, 1, 1).unwrap()
+                + chrono::Duration::days(i))
+            .to_string(),
+            open,
+            high: close + 0.2,
+            low: open - 0.3,
+            close,
+            volume: if i == 180 { 2500 } else { 1000 },
+            turnover: 0.0,
         });
     }
-    if trade.partial_tp_done && pt.close < trade.entry_price * 0.985 {
-        return Some(ExitDecision {
-            price: pt.close,
-            reason: ExitReason::StopLoss,
-            note: "收盘跌破余仓保护位".to_string(),
-        });
-    }
-    if weak_entry_exit(holding_days, trade.entry_price, trade.peak_close, pt.close, pt.ma10) {
-        return Some(ExitDecision {
-            price: pt.close,
-            reason: ExitReason::TimeStop,
-            note: format!("持仓{}日，收盘浮盈未达2%，收于成本和MA10下方（{:+.1}%）", holding_days, gain_pct),
-        });
-    }
-
-    // 2. Armed MA10 exit: yesterday closed < MA10 AND today fails to reclaim MA10
-    if trade.armed_ma10 && trade.ma10_warn {
-        if let Some(m10) = pt.ma10 {
-            if pt.close < m10 {
-                return Some(ExitDecision {
-                    price: pt.close,
-                    reason: ExitReason::TrailingStop,
-                    note: format!("破MA10({:.2})次日未能站回，退出（{:+.1}%）", m10, gain_pct),
-                });
-            }
-        }
-    }
-
-    None
+    bars
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boundary_volume_and_gain_and_etf_stop() {
+        let mut bars = setup_bars(RadarSetup::BreakoutA2);
+        bars[179].close = 100.0;
+        bars[180].close = 102.5;
+        bars[180].high = 102.6;
+        let ind = IndicatorSeries::compute(&bars);
+        let eval = |code: &str, vr| {
+            evaluate_entry(
+                StrategyId::TrendPullback,
+                code,
+                &bars,
+                &ind,
+                180,
+                MarketRegime::Neutral,
+                Some(vr),
+            )
+        };
+        assert!(eval("sh600519", 1.399).is_none());
+        assert!(eval("sh600519", 1.4).is_some());
+        assert_eq!(eval("sh510300", 1.4).unwrap().stop_loss, 102.5 * 0.95);
+    }
 
     #[test]
     fn strategy_id_deserializes_legacy_variants_gracefully() {
@@ -823,32 +918,18 @@ mod tests {
     #[test]
     fn stage_diagnosis_covers_all_four_stages() {
         let base_pt = EvalPoint {
-            open: 95.0,
-            high: 96.0,
-            low: 94.0,
             close: 95.0,
-            volume: 80_000,
-            prev_close: Some(94.5),
-            ma5: Some(94.2),
             ma10: Some(96.0),
             ma20: Some(95.0),
             ma60: Some(90.0),
-            prev_ma5: Some(94.8),
-            prev_ma10: Some(96.2),
             ma60_prev10: Some(88.5),
             weekly_ma5: Some(94.0),
             weekly_ma10: Some(91.0),
             weekly_ma10_prev: Some(90.0),
-            atr14: Some(2.0),
-            atr_pct: Some(2.1),
-            vol_ma5_prev: Some(100_000.0),
             pullback_days: 7,
             pullback_depth_pct: 8.5,
             n_low: Some(93.2),
             active_support_ma: Some((20, 95.0)),
-            strength: StrengthPoint::default(),
-            is_etf: false,
-            above_vwap: None,
         };
 
         let ready = diagnose_stage(&base_pt, DeepPullbackState::default());
@@ -859,7 +940,7 @@ mod tests {
         wait_pb_pt.pullback_days = 2;
         wait_pb_pt.pullback_depth_pct = 1.5;
         wait_pb_pt.close = 99.0;
-        wait_pb_pt.low = 98.5;
+
         assert_eq!(
             diagnose_stage(&wait_pb_pt, DeepPullbackState::default()).stage,
             StockStage::WaitPullback
@@ -867,7 +948,10 @@ mod tests {
 
         let mut wait_b = DeepPullbackState::default();
         wait_b.step(3, 12.0, 88.0, 90.0, 87.0, Some(93.0));
-        assert_eq!(diagnose_stage(&base_pt, wait_b).stage, StockStage::WaitBWave);
+        assert_eq!(
+            diagnose_stage(&base_pt, wait_b).stage,
+            StockStage::WaitBWave
+        );
 
         let mut broken_pt = base_pt;
         broken_pt.weekly_ma5 = Some(85.0);
@@ -875,71 +959,6 @@ mod tests {
             diagnose_stage(&broken_pt, DeepPullbackState::default()).stage,
             StockStage::TrendBroken
         );
-    }
-
-    fn ready_entry_pt() -> EvalPoint {
-        EvalPoint {
-            open: 94.2,
-            high: 96.0,
-            low: 93.8,
-            close: 95.4,
-            volume: 80_000,
-            prev_close: Some(94.0),
-            ma5: Some(94.8),
-            ma10: Some(96.0),
-            ma20: Some(95.0),
-            ma60: Some(90.0),
-            prev_ma5: Some(95.1),
-            prev_ma10: Some(96.2),
-            ma60_prev10: Some(88.5),
-            weekly_ma5: Some(94.0),
-            weekly_ma10: Some(91.0),
-            weekly_ma10_prev: Some(90.0),
-            atr14: Some(2.0),
-            atr_pct: Some(2.1),
-            vol_ma5_prev: Some(100_000.0),
-            pullback_days: 7,
-            pullback_depth_pct: 8.5,
-            n_low: Some(93.2),
-            active_support_ma: Some((20, 95.0)),
-            strength: StrengthPoint::default(),
-            is_etf: false,
-            above_vwap: None,
-        }
-    }
-
-    #[test]
-    fn buy_requires_nearby_support_and_a_new_cross_even_when_volume_shrinks() {
-        let accepts = |pt: EvalPoint| {
-            evaluate_entry_point(
-                StrategyId::TrendPullback,
-                "sh600519",
-                &pt,
-                80,
-                MarketRegime::Neutral,
-                DeepPullbackState::default(),
-                Some(0.6),
-            )
-            .is_some()
-        };
-        let mut pt = ready_entry_pt();
-        assert!(accepts(pt));
-        for price in [80.0, 110.0] {
-            pt.active_support_ma = Some((20, price));
-            assert!(!accepts(pt));
-        }
-        let mut above = ready_entry_pt();
-        above.prev_ma5 = Some(93.0);
-        assert!(!accepts(above));
-    }
-
-    #[test]
-    fn weak_entry_requires_five_sessions_no_launch_and_both_breaks() {
-        assert!(!weak_entry_exit(4, 100.0, 101.0, 99.0, Some(100.0)));
-        assert!(weak_entry_exit(5, 100.0, 101.0, 99.0, Some(100.0)));
-        assert!(!weak_entry_exit(5, 100.0, 102.0, 99.0, Some(100.0)));
-        assert!(!weak_entry_exit(5, 100.0, 101.0, 99.0, Some(98.0)));
-        assert!(!weak_entry_exit(5, 100.0, 101.0, 100.0, Some(101.0)));
     }
 
     #[test]
@@ -958,81 +977,5 @@ mod tests {
         assert!(!st.active);
         assert!(!st.b_wave_ready);
         assert_eq!(st.bars_since_trigger, 0);
-    }
-
-    #[test]
-    fn evaluate_entry_rejects_red_candle_blowoff_and_chase() {
-        let ready = ready_entry_pt();
-        assert!(evaluate_entry_point(
-            StrategyId::TrendPullback,
-            "sh600519",
-            &ready,
-            80,
-            MarketRegime::Neutral,
-            DeepPullbackState::default(),
-            Some(0.80),
-        )
-        .is_some());
-
-        let mut red = ready;
-        red.open = 96.0;
-        red.close = 95.0;
-        assert!(evaluate_entry_point(
-            StrategyId::TrendPullback,
-            "sh600519",
-            &red,
-            80,
-            MarketRegime::Neutral,
-            DeepPullbackState::default(),
-            Some(0.80),
-        )
-        .is_none());
-
-        let mut blowoff = ready;
-        blowoff.ma60 = Some(70.0);
-        blowoff.ma20 = Some(72.0);
-        blowoff.ma60_prev10 = Some(68.0);
-        assert!(blowoff.bias60_pct().is_some_and(|b| b > 30.0));
-        assert!(evaluate_entry_point(
-            StrategyId::TrendPullback,
-            "sh600519",
-            &blowoff,
-            80,
-            MarketRegime::Neutral,
-            DeepPullbackState::default(),
-            Some(0.80),
-        )
-        .is_none());
-
-        let mut chase = ready;
-        chase.prev_close = Some(90.0);
-        assert!(chase.day_ret_pct().is_some_and(|r| r > 5.0));
-        assert!(evaluate_entry_point(
-            StrategyId::TrendPullback,
-            "sh600519",
-            &chase,
-            80,
-            MarketRegime::Neutral,
-            DeepPullbackState::default(),
-            Some(0.80),
-        )
-        .is_none());
-    }
-
-    #[test]
-    fn partial_tp1_clamps_stock_vs_etf_bands() {
-        let stock_low = compute_partial_tp1_price(100.0, 0.5, false);
-        assert!((stock_low - 105.0).abs() < 1e-9, "stock floor +5%, got {}", stock_low);
-        let stock_mid = compute_partial_tp1_price(100.0, 3.0, false);
-        assert!((stock_mid - 106.6).abs() < 1e-9, "stock 2.2*ATR, got {}", stock_mid);
-        let stock_high = compute_partial_tp1_price(100.0, 8.0, false);
-        assert!((stock_high - 112.0).abs() < 1e-9, "stock cap +12%, got {}", stock_high);
-
-        let etf_low = compute_partial_tp1_price(100.0, 0.4, true);
-        assert!((etf_low - 103.5).abs() < 1e-9, "ETF floor +3.5%, got {}", etf_low);
-        let etf_mid = compute_partial_tp1_price(100.0, 2.0, true);
-        assert!((etf_mid - 104.4).abs() < 1e-9, "ETF 2.2*ATR, got {}", etf_mid);
-        let etf_high = compute_partial_tp1_price(100.0, 5.0, true);
-        assert!((etf_high - 108.0).abs() < 1e-9, "ETF cap +8%, got {}", etf_high);
     }
 }

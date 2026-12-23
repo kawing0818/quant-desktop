@@ -5,39 +5,27 @@ import {
   ArrowUpDown,
   BarChart3,
   Check,
-  ChevronRight,
-  Folder,
   LogOut,
   RefreshCw,
   Server,
-  Sparkles,
   Trash2,
-  TrendingUp,
   Wallet,
-  Zap,
 } from '@lucide/vue';
-import type { LiveSignal, PeriodType, SignalAlertEvent, StockPosition, StockStage } from '@/types';
+import type { LiveSignal, PeriodType, StockPosition } from '@/types';
 import { ApiError, mobileApi, STORAGE_KEYS } from './api';
 import { formatCode, formatIndexCode, formatPrice, getQuotePrecision } from '@/utils/format';
 import {
-  TICKER_STAGE_TABS,
+  focusSortScore,
+  formatCompositeRegime,
+  isFocusSignal,
+  radarBadgeTone,
   calcPositionPnlPct,
-  consumePolledSignalAlerts,
-  createPolledAlertState,
   formatMarketThermometer,
-  formatSignalAlertBanner,
   formatSignedPct,
-  isActionableSignal,
   isStrategyEligible,
-  matchesSignalAlertMode,
   pctToneClass,
-  resolveTickerItemStage,
   sortItemsByPosition,
-  sortItemsBySignal,
-  sortItemsByStage,
-  summarizeGroupSignals,
   supportsPosition,
-  type GroupSignalSummary,
 } from '@/utils/strategyFormat';
 import { syncMobileChartSettings } from './mobileSettingsStore';
 import { createVisibilityPoller, type VisibilityPoller } from './polling';
@@ -45,12 +33,8 @@ import { clearSparklineCache } from './sparklineCache';
 import { resolveNavigableItems } from './detailSwipe';
 import {
   MOBILE_POSITIONS_GROUP,
-  MOBILE_SIGNALS_GROUP,
-  mobileGroupToStage,
   normalizeSavedMobileGroupName,
   resolveMobileActiveGroupName,
-  resolveMobileStageFallbackGroup,
-  stageToMobileGroup,
 } from './activeGroup';
 import {
   applyFrozenOrder,
@@ -63,14 +47,12 @@ import {
   type TickerSortMode,
 } from '@/utils/tickerSort';
 import MarketOverviewStrip from '@/components/market/MarketOverviewStrip.vue';
-import TickerAlertBanner from '@/components/ticker/TickerAlertBanner.vue';
 import MobilePositionSheet, { type MobilePositionTarget } from './MobilePositionSheet.vue';
 import MobileSheet from './MobileSheet.vue';
 import MobileTickerRow from './MobileTickerRow.vue';
 
 const MobileDetailDrawer = defineAsyncComponent(() => import('./MobileDetailDrawer.vue'));
 const MobileOverviewDrawer = defineAsyncComponent(() => import('./MobileOverviewDrawer.vue'));
-const MobileStrategyDrawer = defineAsyncComponent(() => import('./MobileStrategyDrawer.vue'));
 import type {
   MarketSession,
   MobileTickerFeed,
@@ -118,15 +100,12 @@ const lastUpdatedAt = ref<number | null>(null);
 const selectedKey = ref<string | null>(null);
 const detailInitialPeriod = ref<PeriodType>('minute');
 const overviewDrawerOpen = ref(false);
-const strategyDrawerOpen = ref(false);
 // Latch mount flags on first open so klinecharts stays out of mobile's initial chunk
 // while preserving smooth slide-down transitions on subsequent closes.
 const detailMounted = ref(false);
 const overviewMounted = ref(false);
-const strategyMounted = ref(false);
 watch(selectedKey, (k) => { if (k) detailMounted.value = true; });
 watch(overviewDrawerOpen, (v) => { if (v) overviewMounted.value = true; });
-watch(strategyDrawerOpen, (v) => { if (v) strategyMounted.value = true; });
 const quickPositionTarget = ref<MobilePositionTarget | null>(null);
 const actionSheetKey = ref<string | null>(null);
 const clearingActionPosition = ref(false);
@@ -142,14 +121,6 @@ const actionSheetCanPosition = computed(() =>
     actionSheetItem.value &&
       actionSheetItem.value.kind === 'stock' &&
       supportsPosition(actionSheetItem.value.code, actionSheetItem.value.market),
-  ),
-);
-
-const actionSheetIsEligible = computed(() =>
-  Boolean(
-    actionSheetItem.value &&
-      actionSheetItem.value.kind === 'stock' &&
-      isStrategyEligible(actionSheetItem.value.code, actionSheetItem.value.market),
   ),
 );
 
@@ -259,54 +230,9 @@ function openDetailFromSheet(period: PeriodType) {
   openDetail(it.key, period);
 }
 
-function openStrategyFromSheet() {
-  actionSheetKey.value = null;
-  openStrategyDrawer();
-}
-
-// ── 盘中动态新信号提醒（由轮询差分产出，规则与桌面 Rust 后端保持一致） ──
-let polledAlertState = createPolledAlertState();
-const mobileAlerts = ref<SignalAlertEvent[]>([]);
-const mobileUnreadKeys = ref<Set<string>>(new Set());
-const mobileRecentKeys = ref<Set<string>>(new Set());
-
-function beijingTodayString(nowMs = Date.now()): string {
-  const d = new Date(nowMs + 8 * 3600_000);
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(d.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
-
-function resetMobileAlerts(): void {
-  polledAlertState = createPolledAlertState();
-  mobileAlerts.value = [];
-  mobileUnreadKeys.value = new Set();
-  mobileRecentKeys.value = new Set();
-}
-
-function dismissMobileAlertBanner(): void {
-  mobileAlerts.value = [];
-}
-
-function markMobileAlertsRead(): void {
-  mobileAlerts.value = [];
-  mobileUnreadKeys.value = new Set();
-}
-
-function openStrategyDrawer(): void {
-  markMobileAlertsRead();
-  strategyDrawerOpen.value = true;
-}
-
 function openDetail(key: string, period: PeriodType = 'minute') {
   detailInitialPeriod.value = period;
   selectedKey.value = key;
-}
-
-function openChartFromStrategy(key: string) {
-  strategyDrawerOpen.value = false;
-  openDetail(key, 'daily');
 }
 
 // ── Theme & Color Scheme Sync ──
@@ -451,18 +377,6 @@ const canScrollTabsLeft = ref(false);
 const canScrollTabsRight = ref(false);
 let groupTabsObserver: ResizeObserver | null = null;
 
-function loadGroupModeOverride(): 'stage' | 'group' | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.tickerGroupModeOverride);
-    if (raw === 'stage' || raw === 'group') return raw;
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-const groupModeOverride = ref<'stage' | 'group' | null>(loadGroupModeOverride());
-
 function loadSavedGroupName(): string {
   try {
     return normalizeSavedMobileGroupName(localStorage.getItem(STORAGE_KEYS.activeGroupName));
@@ -472,9 +386,7 @@ function loadSavedGroupName(): string {
 }
 
 const activeGroupName = ref<string>(loadSavedGroupName());
-const isSignalsGroup = computed(() => activeGroupName.value === MOBILE_SIGNALS_GROUP);
 const isPositionsGroup = computed(() => activeGroupName.value === MOBILE_POSITIONS_GROUP);
-const activeStage = computed<StockStage | null>(() => mobileGroupToStage(activeGroupName.value));
 
 function updateGroupTabsFade(): void {
   const el = groupTabsEl.value;
@@ -513,36 +425,6 @@ function scrollActiveGroupTabIntoView(): void {
   updateGroupTabsFade();
 }
 
-function toggleGroupMode(): void {
-  if (!hasEligibleStocks.value) return;
-  clearTouchFreeze();
-  const next: 'stage' | 'group' = effectiveGroupMode.value === 'stage' ? 'group' : 'stage';
-  groupModeOverride.value = next;
-  try {
-    localStorage.setItem(STORAGE_KEYS.tickerGroupModeOverride, next);
-  } catch {
-    // Ignore storage errors
-  }
-  if (!isSignalsGroup.value && !isPositionsGroup.value) {
-    const targetName =
-      next === 'stage'
-        ? resolveMobileStageFallbackGroup(stageCounts.value)
-        : resolveMobileActiveGroupName({
-            groupNames: watchGroups.value.map((g) => g.name),
-            current: '',
-            saved: loadSavedGroupName(),
-            hasPositions: hasPositions.value,
-            groupMode: 'group',
-          });
-    activeGroupName.value = targetName;
-    persistActiveGroupName(targetName);
-  }
-  void nextTick(() => {
-    updateGroupTabsFade();
-    scrollActiveGroupTabIntoView();
-  });
-}
-
 function persistActiveGroupName(name: string): void {
   try {
     localStorage.setItem(STORAGE_KEYS.activeGroupName, name);
@@ -553,17 +435,8 @@ function persistActiveGroupName(name: string): void {
 
 function selectGroup(name: string): void {
   clearTouchFreeze();
-  const wasSignals = activeGroupName.value === MOBILE_SIGNALS_GROUP;
   activeGroupName.value = name;
   persistActiveGroupName(name);
-  if (name === MOBILE_SIGNALS_GROUP) {
-    markMobileAlertsRead();
-    void nextTick(scrollActiveGroupTabIntoView);
-    return;
-  }
-  if (wasSignals) {
-    mobileRecentKeys.value = new Set();
-  }
   void nextTick(scrollActiveGroupTabIntoView);
 }
 
@@ -590,15 +463,26 @@ const allStockItems = computed<MobileTickerItem[]>(() => {
   return out;
 });
 
-const hasEligibleStocks = computed(() =>
-  allStockItems.value.some((it) => isStrategyEligible(it.code, it.market)),
+const eligibleStocks = computed(() =>
+  allStockItems.value.filter(item => isStrategyEligible(item.code, item.market)),
 );
+const focusStockItems = computed(() => eligibleStocks.value
+  .filter(item => isFocusSignal(item.signal))
+  .sort((a, b) => focusSortScore(b.signal) - focusSortScore(a.signal)),
+);
+const quietCount = computed(() => eligibleStocks.value.length - focusStockItems.value.length);
+const focusRows = computed(() => focusStockItems.value.map(item => {
+  const signal = item.signal!;
+  const precision = getQuotePrecision(formatIndexCode(item.code), item.price ?? undefined);
+  const limit = signal.invalidation_price == null ? ''
+    : `${signal.has_position ? '止损' : '失效'} ${signal.invalidation_price.toFixed(precision)}`;
+  return { item, signal, limit, price: formatPrice(item.price, '--', precision) };
+}));
 
-const effectiveGroupMode = computed<'stage' | 'group'>(() =>
-  hasEligibleStocks.value
-    ? (groupModeOverride.value ?? settings.value.ticker_group_mode ?? 'stage')
-    : 'group',
-);
+const marketRegime = computed(() => feed.value?.benchmark_regimes?.composite
+  ?? feed.value?.benchmark_regimes?.sh000852 ?? feed.value?.zz1000_regime);
+const regimePill = computed(() => formatCompositeRegime(marketRegime.value));
+const marketThermometer = computed(() => marketRegime.value ? formatMarketThermometer(marketRegime.value) : null);
 
 const signalBySym = computed(() => {
   const m = new Map<string, NonNullable<MobileTickerItem['signal']>>();
@@ -608,81 +492,10 @@ const signalBySym = computed(() => {
   return m;
 });
 
-const allSignalSummary = computed<GroupSignalSummary>(() =>
-  summarizeGroupSignals(allStockItems.value, (code, market) =>
-    signalBySym.value.get(`${market}:${code}`),
-  ),
-);
-
-const actionableSignalCount = computed(() => allSignalSummary.value.actionableCount);
-
-const groupSignalMap = computed<Map<string, GroupSignalSummary>>(() => {
-  const m = new Map<string, GroupSignalSummary>();
-  for (const g of watchGroups.value) {
-    m.set(
-      g.name,
-      summarizeGroupSignals(resolveGroupStocks(g), (code, market) =>
-        signalBySym.value.get(`${market}:${code}`),
-      ),
-    );
-  }
-  return m;
-});
-
-const signalStocks = computed<MobileTickerItem[]>(() =>
-  sortItemsBySignal(
-    allStockItems.value,
-    (code, market) => signalBySym.value.get(`${market}:${code}`),
-    mobileRecentKeys.value,
-  ),
-);
-
 const orderedStockItems = computed<MobileTickerItem[]>(() => [
   ...watchGroups.value.flatMap((g) => resolveGroupStocks(g)),
   ...allStockItems.value,
 ]);
-
-function getMobileItemStage(code: string, market = 'CN'): StockStage | null {
-  return resolveTickerItemStage(signalBySym.value.get(`${market}:${code}`), null);
-}
-
-const stageStocksMap = computed<Map<StockStage, MobileTickerItem[]>>(() => {
-  const m = new Map<StockStage, MobileTickerItem[]>();
-  const source = orderedStockItems.value;
-  for (const tab of TICKER_STAGE_TABS) {
-    m.set(
-      tab.stage,
-      sortItemsByStage(
-        source,
-        tab.stage,
-        getMobileItemStage,
-        (code, market) => signalBySym.value.get(`${market}:${code}`),
-        mobileRecentKeys.value,
-      ),
-    );
-  }
-  return m;
-});
-
-const stageSignalMap = computed<Map<StockStage, GroupSignalSummary>>(() => {
-  const m = new Map<StockStage, GroupSignalSummary>();
-  for (const tab of TICKER_STAGE_TABS) {
-    m.set(
-      tab.stage,
-      summarizeGroupSignals(stageStocksMap.value.get(tab.stage) ?? [], (code, market) =>
-        signalBySym.value.get(`${market}:${code}`),
-      ),
-    );
-  }
-  return m;
-});
-
-const stageCounts = computed<Record<StockStage, number>>(() => ({
-  pullback_ready: stageStocksMap.value.get('pullback_ready')?.length ?? 0,
-  wait_b_wave: stageStocksMap.value.get('wait_b_wave')?.length ?? 0,
-  wait_pullback: stageStocksMap.value.get('wait_pullback')?.length ?? 0,
-  trend_broken: stageStocksMap.value.get('trend_broken')?.length ?? 0,
-}));
 
 const positionStocks = computed<MobileTickerItem[]>(() =>
   sortItemsByPosition(
@@ -692,29 +505,20 @@ const positionStocks = computed<MobileTickerItem[]>(() =>
       return Boolean(it?.position && it.position.cost_price > 0);
     },
     (code, market) => signalBySym.value.get(`${market}:${code}`),
-    mobileRecentKeys.value,
   ),
 );
 
 const hasPositions = computed(() => positionStocks.value.length > 0);
 
-const positionSignalSummary = computed<GroupSignalSummary>(() =>
-  summarizeGroupSignals(positionStocks.value, (code, market) =>
-    signalBySym.value.get(`${market}:${code}`),
-  ),
-);
-
 watch(
-  [watchGroups, hasPositions, effectiveGroupMode, stageCounts],
-  ([groups, hasPos, mode, counts]) => {
+  [watchGroups, hasPositions],
+  ([groups, hasPos]) => {
     if (groups.length === 0) return;
     const next = resolveMobileActiveGroupName({
       groupNames: groups.map((g) => g.name),
       current: activeGroupName.value,
       saved: loadSavedGroupName(),
       hasPositions: hasPos,
-      groupMode: mode,
-      stageCounts: counts,
     });
     if (next !== activeGroupName.value) {
       activeGroupName.value = next;
@@ -752,9 +556,7 @@ const sortAvailability = computed(() => ({
 }));
 
 const effectiveSortMode = computed<TickerSortMode>(() =>
-  isSignalsGroup.value
-    ? 'default'
-    : effectiveTickerSortMode(sortMode.value, sortAvailability.value),
+  effectiveTickerSortMode(sortMode.value, sortAvailability.value),
 );
 
 function sortUnavailableHint(mode: TickerSortMode): string | null {
@@ -815,12 +617,7 @@ function selectSortMode(mode: TickerSortMode): void {
 }
 
 const displayedStocks = computed<MobileTickerItem[]>(() => {
-  if (isSignalsGroup.value) return signalStocks.value;
-  const base = isPositionsGroup.value
-    ? positionStocks.value
-    : activeStage.value !== null
-      ? (stageStocksMap.value.get(activeStage.value) ?? [])
-      : activeGroupStocks.value;
+  const base = isPositionsGroup.value ? positionStocks.value : activeGroupStocks.value;
   const mode = effectiveSortMode.value;
   const sorted = sortTickerItems(base, mode, (it) => ({
     changePct: it.change_pct,
@@ -829,40 +626,6 @@ const displayedStocks = computed<MobileTickerItem[]>(() => {
   }));
   return touchFrozenKeys.value ? applyFrozenOrder(sorted, touchFrozenKeys.value) : sorted;
 });
-
-const emptyStageText = computed(() => {
-  if (activeStage.value === null) return '';
-  const spec = TICKER_STAGE_TABS.find((t) => t.stage === activeStage.value);
-  return `当前暂无「${spec?.label ?? activeStage.value}」标的`;
-});
-
-const effectiveSignalMode = computed(() => {
-  const mode = settings.value.ticker_signal_mode ?? 'active';
-  return isSignalsGroup.value && mode === 'off' ? 'active' : mode;
-});
-
-const alertMode = computed(() => settings.value.ticker_signal_alert_mode ?? 'strong');
-
-const mobileAlertBanner = computed(() =>
-  formatSignalAlertBanner(
-    mobileAlerts.value.filter((ev) => matchesSignalAlertMode(ev.signal.kind, alertMode.value)),
-  ),
-);
-
-const zz1000Thermometer = computed(() => {
-  const regime = feed.value?.zz1000_regime;
-  return regime ? formatMarketThermometer(regime) : null;
-});
-
-function handleAlertBannerClick(): void {
-  const primary = mobileAlertBanner.value?.primary;
-  selectGroup(MOBILE_SIGNALS_GROUP);
-  if (!primary) return;
-  const itemKey = `stock:${primary.market}:${primary.code}`;
-  if (stockByKey.value.has(itemKey)) {
-    openDetail(itemKey, 'daily');
-  }
-}
 
 const detailNavItems = computed<MobileTickerItem[]>(() =>
   resolveNavigableItems(
@@ -888,55 +651,6 @@ async function refreshFeed(): Promise<void> {
     feed.value = data;
     feedError.value = '';
     lastUpdatedAt.value = Date.now();
-    // 盘中轮询信号差分：仅在交易时段且非首次拉取时产生提醒
-    const mode = data.settings?.ticker_signal_alert_mode ?? 'strong';
-    const newlyTriggered = consumePolledSignalAlerts(polledAlertState, {
-      session: data.session,
-      today: beijingTodayString(),
-      items: data.items,
-      mode,
-      nowSec: Math.floor(Date.now() / 1000),
-    });
-    if (newlyTriggered.length > 0) {
-      const merged = new Map<string, SignalAlertEvent>();
-      for (const ev of newlyTriggered) {
-        merged.set(`${ev.signal.market}:${ev.signal.code}`, ev);
-      }
-      for (const ev of mobileAlerts.value) {
-        const k = `${ev.signal.market}:${ev.signal.code}`;
-        if (!merged.has(k)) merged.set(k, ev);
-      }
-      mobileAlerts.value = Array.from(merged.values());
-      const nextUnread = new Set(mobileUnreadKeys.value);
-      const nextRecent = new Set(mobileRecentKeys.value);
-      for (const ev of newlyTriggered) {
-        const k = `${ev.signal.market}:${ev.signal.code}`;
-        nextUnread.add(k);
-        nextRecent.add(k);
-      }
-      mobileUnreadKeys.value = nextUnread;
-      mobileRecentKeys.value = nextRecent;
-    } else if (mobileAlerts.value.length > 0 || mobileRecentKeys.value.size > 0) {
-      // 同步裁剪已失效的提醒
-      const actionableSet = new Set<string>();
-      for (const it of data.items) {
-        if (it.kind === 'stock' && it.signal && isActionableSignal(it.signal.kind)) {
-          actionableSet.add(`${it.market}:${it.code}`);
-        }
-      }
-      if (mobileAlerts.value.length > 0) {
-        mobileAlerts.value = mobileAlerts.value.filter((ev) =>
-          actionableSet.has(`${ev.signal.market}:${ev.signal.code}`),
-        );
-      }
-      if (mobileRecentKeys.value.size > 0) {
-        const pruned = new Set<string>();
-        for (const k of mobileRecentKeys.value) {
-          if (actionableSet.has(k)) pruned.add(k);
-        }
-        mobileRecentKeys.value = pruned;
-      }
-    }
     if (poller && data.recommended_interval_ms > 0) {
       poller.setIntervalMs(data.recommended_interval_ms);
     }
@@ -1013,10 +727,8 @@ async function handleAuthSubmit(): Promise<void> {
 function resetSessionState(options?: { clearFeed?: boolean }): void {
   stopPolling();
   clearTouchFreeze();
-  resetMobileAlerts();
   selectedKey.value = null;
   overviewDrawerOpen.value = false;
-  strategyDrawerOpen.value = false;
   quickPositionTarget.value = null;
   actionSheetKey.value = null;
   sortSheetOpen.value = false;
@@ -1172,27 +884,12 @@ onBeforeUnmount(() => {
             <span class="session-dot" aria-hidden="true" />
             {{ sessionInfo.label }}
           </span>
+          <span v-if="marketRegime" class="regime-pill" :class="regimePill.tone" :title="regimePill.guidance">
+            ● {{ regimePill.shortLabel }}
+          </span>
         </div>
 
         <div class="header-actions">
-          <button
-            type="button"
-            class="strategy-btn"
-            :class="{ active: strategyDrawerOpen }"
-            title="打开 A 股波段策略工作台"
-            @click="openStrategyDrawer"
-          >
-            <TrendingUp :size="14" aria-hidden="true" />
-            <span>策略</span>
-            <span
-              v-if="actionableSignalCount > 0"
-              class="strategy-badge tabular-nums"
-              :class="{ 'is-unread': mobileUnreadKeys.size > 0 }"
-            >
-              {{ actionableSignalCount }}
-            </span>
-          </button>
-
           <button
             type="button"
             class="icon-btn"
@@ -1233,44 +930,13 @@ onBeforeUnmount(() => {
         <button type="button" class="stale-retry" @click="handleManualRefresh">重试</button>
       </div>
 
-      <!-- 盘中新信号内联提醒条（点击直达日 K 买卖点并定位到买卖点汇总） -->
-      <TickerAlertBanner
-        v-if="mobileAlertBanner"
-        variant="mobile"
-        :badge="mobileAlertBanner.badge"
-        :text="mobileAlertBanner.text"
-        :right-text="mobileAlertBanner.rightText"
-        :tone="mobileAlertBanner.tone"
-        @click="handleAlertBannerClick"
-        @dismiss="dismissMobileAlertBanner"
-      />
-
       <MarketOverviewStrip
         v-if="settings.ticker_show_overview && feed?.overview"
         variant="mobile"
         :summary="feed.overview"
+        :thermometer="marketThermometer"
         @click="overviewDrawerOpen = true"
       />
-      <button
-        v-if="zz1000Thermometer"
-        type="button"
-        class="mobile-thermo-bar tabular-nums"
-        :title="`中证1000 温度计：${zz1000Thermometer.compact}`"
-        @click="openStrategyDrawer"
-      >
-        <span class="thermo-left">
-          <span class="thermo-title">中证1000</span>
-          <span class="thermo-state" :class="`thermo-${zz1000Thermometer.tone}`">
-            <span class="thermo-dot" aria-hidden="true" />
-            {{ zz1000Thermometer.label }}
-          </span>
-        </span>
-        <span class="thermo-right">
-          <span class="thermo-guide">{{ zz1000Thermometer.guidance }}</span>
-          <ChevronRight :size="12" class="thermo-chevron" aria-hidden="true" />
-        </span>
-      </button>
-
       <main class="feed-content">
         <div v-if="!feed && feedLoading" class="empty-state">
           正在加载行情...
@@ -1297,53 +963,42 @@ onBeforeUnmount(() => {
             />
           </section>
 
-          <!-- 自选分组切换栏（左侧视图切换 + 滚动区「⚡ 买卖点」/「持仓」/ 策略分队或自选分组，右侧固定排序按钮） -->
-          <div v-if="watchGroups.length > 0" class="group-bar-wrap" :class="{ 'has-mode-btn': hasEligibleStocks }">
-            <button
-              v-if="hasEligibleStocks"
-              type="button"
-              class="group-mode-btn"
-              :class="{ 'is-stage': effectiveGroupMode === 'stage' }"
-              :title="
-                effectiveGroupMode === 'stage'
-                  ? '当前：策略自动分队（点击切换为手动自选分组）'
-                  : '当前：手动自选分组（点击切换为策略自动分队）'
-              "
-              @click="toggleGroupMode"
-            >
-              <Sparkles v-if="effectiveGroupMode === 'stage'" :size="12" aria-hidden="true" />
-              <Folder v-else :size="12" aria-hidden="true" />
-              <span>{{ effectiveGroupMode === 'stage' ? '分队' : '分组' }}</span>
-            </button>
+          <section v-if="eligibleStocks.length" class="focus-card" aria-label="今日重点">
+            <div v-if="!focusStockItems.length" class="focus-empty">今日暂无重点触发 · 其余 {{ quietCount }} 只保持静默</div>
+            <template v-else>
+              <header>
+                <strong>今日重点（{{ focusStockItems.length }} 只关注）</strong>
+                <span>已静默 {{ quietCount }} 只</span>
+              </header>
+              <button
+                v-for="{ item, signal, limit, price } in focusRows"
+                :key="item.key"
+                type="button"
+                class="focus-item"
+                :data-focus="radarBadgeTone(signal)"
+                @click="openDetail(item.key, 'daily')"
+              >
+                <span class="focus-info">
+                  <span><strong>{{ item.name }}</strong><span class="focus-badge">{{ signal.badge_text }}</span></span>
+                  <span><span class="focus-reason">{{ signal.reason }}</span><small v-if="limit">{{ limit }}</small></span>
+                </span>
+                <span class="focus-price tabular-nums" :class="pctToneClass(item.change_pct)">
+                  <strong>{{ price }}</strong>
+                  <span>{{ formatSignedPct(item.change_pct) }}</span>
+                </span>
+              </button>
+            </template>
+          </section>
+
+          <div v-if="watchGroups.length > 0" class="group-bar-wrap">
             <div
               ref="groupTabsEl"
               class="group-tabs-bar"
               :class="{ 'fade-left': canScrollTabsLeft, 'fade-right': canScrollTabsRight }"
               role="tablist"
-              :aria-label="effectiveGroupMode === 'stage' ? '策略分队' : '自选分组'"
+              aria-label="自选分组"
               @scroll.passive="updateGroupTabsFade"
             >
-              <button
-                type="button"
-                role="tab"
-                class="group-tab signal-group-tab"
-                :class="[
-                  `tone-${allSignalSummary.topTone}`,
-                  {
-                    active: isSignalsGroup,
-                    'has-signals': allSignalSummary.actionableCount > 0,
-                    'is-unread': mobileUnreadKeys.size > 0,
-                  },
-                ]"
-                :aria-selected="isSignalsGroup"
-                @click="selectGroup(MOBILE_SIGNALS_GROUP)"
-              >
-                <Zap :size="12" aria-hidden="true" />
-                <span>买卖点</span>
-                <span v-if="allSignalSummary.actionableCount > 0" class="group-tab-cnt tabular-nums">
-                  {{ allSignalSummary.actionableCount }}
-                </span>
-              </button>
               <button
                 v-if="hasPositions"
                 type="button"
@@ -1354,70 +1009,27 @@ onBeforeUnmount(() => {
                 @click="selectGroup(MOBILE_POSITIONS_GROUP)"
               >
                 <span>持仓</span>
-                <span
-                  v-if="positionSignalSummary.actionableCount > 0"
-                  class="group-sig-dot"
-                  :class="`tone-${positionSignalSummary.topTone}`"
-                  aria-hidden="true"
-                />
                 <span class="group-tab-cnt tabular-nums">{{ positionStocks.length }}</span>
               </button>
-              <template v-if="effectiveGroupMode === 'stage'">
-                <button
-                  v-for="tab in TICKER_STAGE_TABS"
-                  :key="tab.stage"
-                  type="button"
-                  role="tab"
-                  class="group-tab stage-group-tab"
-                  :class="[
-                    `stage-${tab.stage}`,
-                    {
-                      active: activeStage === tab.stage,
-                      'is-empty': stageCounts[tab.stage] === 0,
-                    },
-                  ]"
-                  :aria-selected="activeStage === tab.stage"
-                  :title="`${tab.label}（${stageCounts[tab.stage]}只）· ${tab.desc}`"
-                  @click="selectGroup(stageToMobileGroup(tab.stage))"
-                >
-                  <span>{{ tab.shortLabel }}</span>
-                  <span
-                    v-if="(stageSignalMap.get(tab.stage)?.actionableCount ?? 0) > 0"
-                    class="group-sig-dot"
-                    :class="`tone-${stageSignalMap.get(tab.stage)!.topTone}`"
-                    aria-hidden="true"
-                  />
-                  <span class="group-tab-cnt tabular-nums">{{ stageCounts[tab.stage] }}</span>
-                </button>
-              </template>
-              <template v-else>
-                <button
-                  v-for="g in watchGroups"
-                  :key="g.name"
-                  type="button"
-                  role="tab"
-                  class="group-tab"
-                  :class="{ active: !isSignalsGroup && !isPositionsGroup && activeStage === null && activeGroup?.name === g.name }"
-                  :aria-selected="!isSignalsGroup && !isPositionsGroup && activeStage === null && activeGroup?.name === g.name"
-                  @click="selectGroup(g.name)"
-                >
-                  <span>{{ g.name }}</span>
-                  <span
-                    v-if="(groupSignalMap.get(g.name)?.actionableCount ?? 0) > 0"
-                    class="group-sig-dot"
-                    :class="`tone-${groupSignalMap.get(g.name)!.topTone}`"
-                    aria-hidden="true"
-                  />
-                  <span class="group-tab-cnt tabular-nums">{{ resolveGroupStocks(g).length }}</span>
-                </button>
-              </template>
+              <button
+                v-for="g in watchGroups"
+                :key="g.name"
+                type="button"
+                role="tab"
+                class="group-tab"
+                :class="{ active: !isPositionsGroup && activeGroup?.name === g.name }"
+                :aria-selected="!isPositionsGroup && activeGroup?.name === g.name"
+                @click="selectGroup(g.name)"
+              >
+                <span>{{ g.name }}</span>
+                <span class="group-tab-cnt tabular-nums">{{ resolveGroupStocks(g).length }}</span>
+              </button>
             </div>
             <button
               type="button"
               class="group-sort-btn"
-              :class="{ active: effectiveSortMode !== 'default', 'is-disabled': isSignalsGroup }"
-              :disabled="isSignalsGroup"
-              :title="isSignalsGroup ? '买卖点视图固定按信号优先排序' : '排序方式'"
+              :class="{ active: effectiveSortMode !== 'default' }"
+              title="排序方式"
               aria-label="排序方式"
               @click="sortSheetOpen = true"
             >
@@ -1428,7 +1040,6 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <!-- 当前分组（或跨分组买卖点）自选列表 -->
           <div
             v-if="displayedStocks.length > 0"
             class="ticker-list"
@@ -1445,23 +1056,15 @@ onBeforeUnmount(() => {
               :sparkline-style="settings.ticker_chart_style"
               :show-turnover-delta="settings.ticker_show_turnover_delta"
               :nearby-ma-mode="settings.ticker_nearby_ma_mode"
-              :signal-mode="effectiveSignalMode"
-              :show-strength-radar="settings.ticker_strength_radar ?? true"
-              :is-new="mobileRecentKeys.has(`${item.market}:${item.code}`)"
+              :signal-mode="settings.ticker_signal_mode"
               :theme-key="themeKey"
-              @select="openDetail($event.key, isSignalsGroup ? 'daily' : 'minute')"
+              @select="openDetail($event.key)"
               @edit-position="openQuickPosition($event)"
               @quick-action="openQuickActionSheet($event)"
             />
           </div>
-          <div v-else-if="isSignalsGroup" class="empty-state empty-group">
-            当前全自选暂无买卖点信号
-          </div>
           <div v-else-if="isPositionsGroup" class="empty-state empty-group">
             当前暂无已录持仓
-          </div>
-          <div v-else-if="activeStage !== null" class="empty-state empty-group">
-            {{ emptyStageText }}
           </div>
           <div v-else-if="activeGroup" class="empty-state empty-group">
             「{{ activeGroup.name }}」分组下暂无自选
@@ -1481,15 +1084,6 @@ onBeforeUnmount(() => {
         @select="selectedKey = $event"
         @position-updated="handleManualRefresh"
         @close="selectedKey = null"
-      />
-
-      <MobileStrategyDrawer
-        v-if="strategyMounted"
-        :open="strategyDrawerOpen"
-        :items="feed?.items ?? []"
-        @open-chart="openChartFromStrategy"
-        @position-updated="handleManualRefresh"
-        @close="strategyDrawerOpen = false"
       />
 
       <MobileOverviewDrawer
@@ -1569,10 +1163,6 @@ onBeforeUnmount(() => {
               <span>查看日 K 线</span>
             </button>
 
-            <button v-if="actionSheetIsEligible" type="button" class="qs-btn" @click="openStrategyFromSheet">
-              <TrendingUp :size="16" aria-hidden="true" />
-              <span>查看波段策略</span>
-            </button>
           </div>
 
           <button
@@ -1635,6 +1225,7 @@ onBeforeUnmount(() => {
   </div>
 </template>
 
+<style scoped src="../components/ticker/focusBadge.css"></style>
 <style scoped>
 .mobile-root {
   min-height: 100dvh;
@@ -1859,42 +1450,51 @@ onBeforeUnmount(() => {
   gap: 6px;
 }
 
-.strategy-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 32px;
-  padding: 0 9px;
-  border-radius: var(--radius-md);
+.regime-pill {
+  flex: none;
+  font-size: 11px;
+  border-radius: 12px;
+  padding: 3px 7px;
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+}
+.regime-pill.bull, .focus-price.up { color: var(--color-up); }
+.regime-pill.bear, .focus-price.down { color: var(--color-down); }
+.focus-card {
+  margin: 8px 10px;
+  padding: 0 10px;
   border: 1px solid var(--color-border-0);
-  background: var(--color-surface-0);
+  border-radius: 10px;
+  background: var(--color-surface-1);
   color: var(--color-text-secondary);
   font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
 }
-.strategy-btn.active {
-  background: var(--color-accent-dim);
-  border-color: transparent;
-  color: var(--color-accent);
-}
-.strategy-badge {
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: var(--radius-full);
-  background: var(--color-up);
-  color: #ffffff;
-  font-size: 10px;
-  font-weight: 700;
-  display: inline-flex;
+.focus-card header, .focus-item {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  font-family: var(--font-mono);
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 0;
 }
-.strategy-badge.is-unread {
-  animation: mobile-sig-pulse 1.6s ease-in-out infinite;
+.focus-empty { padding: 8px 0; }
+.focus-card header strong, .focus-info strong { font-size: 14px; color: var(--color-text-primary); }
+.focus-item {
+  width: 100%;
+  background: transparent;
+  border: none;
+  border-top: 1px solid var(--color-border-0);
+  text-align: left;
+  color: inherit;
+  font: inherit;
 }
+.focus-info, .focus-price { display: flex; flex-direction: column; gap: 4px; }
+.focus-info { min-width: 0; }
+.focus-info > span { display: flex; align-items: center; gap: 6px; }
+.focus-info strong, .focus-reason { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.focus-info small { flex: none; font-size: 11px; }
+.focus-info .focus-badge { font-size: 11px; line-height: 18px; }
+.focus-price { flex: none; text-align: right; }
+.focus-price strong { font-size: 15px; }
 
 .icon-btn {
   width: 32px;
@@ -1943,69 +1543,6 @@ onBeforeUnmount(() => {
 }
 
 /* ── ZZ1000 Market Thermometer ── */
-.mobile-thermo-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 5px 12px;
-  border: none;
-  border-bottom: 1px solid var(--color-border-0);
-  background: var(--color-surface-1);
-  color: var(--color-text-secondary);
-  font-family: var(--font-sans);
-  font-size: 11px;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color var(--transition-fast);
-}
-.mobile-thermo-bar:active {
-  background: var(--color-surface-2);
-}
-.thermo-left,
-.thermo-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.thermo-title {
-  font-weight: 500;
-  color: var(--color-text-tertiary);
-  flex-shrink: 0;
-}
-.thermo-state {
-  --th-color: var(--color-text-tertiary);
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: color-mix(in srgb, var(--th-color) 82%, var(--color-text-secondary));
-  font-weight: 600;
-  flex-shrink: 0;
-}
-.thermo-state.thermo-bull { --th-color: var(--color-up); }
-.thermo-state.thermo-bear { --th-color: var(--color-down); }
-.thermo-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--th-color) 85%, transparent);
-  flex-shrink: 0;
-}
-.thermo-guide {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--color-text-secondary);
-}
-.thermo-chevron {
-  flex-shrink: 0;
-  color: var(--color-text-tertiary);
-  opacity: 0.7;
-}
-
 /* ── Feed Content ── */
 .feed-content {
   flex: 1;
@@ -2042,38 +1579,6 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid var(--color-border-0);
 }
 
-.group-mode-btn {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  height: 28px;
-  margin-left: 10px;
-  padding: 0 8px;
-  border: 1px solid var(--color-border-0);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-0);
-  color: var(--color-text-secondary);
-  font-family: var(--font-sans);
-  font-size: 11.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
-}
-
-.group-mode-btn:active {
-  background: var(--color-surface-2);
-}
-
-.group-mode-btn.is-stage {
-  background: var(--color-accent-dim);
-  border-color: transparent;
-  color: var(--color-accent);
-  font-weight: 600;
-}
-
 .group-tabs-bar {
   flex: 1;
   min-width: 0;
@@ -2085,10 +1590,6 @@ onBeforeUnmount(() => {
   overflow-y: hidden;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
-}
-
-.group-bar-wrap.has-mode-btn .group-tabs-bar {
-  padding-left: 6px;
 }
 
 .group-tabs-bar::-webkit-scrollbar {
@@ -2192,65 +1693,6 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
-.stage-group-tab.is-empty:not(.active) {
-  opacity: 0.48;
-}
-
-.stage-group-tab.active.stage-pullback_ready {
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
-}
-
-.stage-group-tab.active.stage-wait_b_wave {
-  background: var(--color-warning-bg);
-  color: var(--color-warning);
-}
-
-.stage-group-tab.active.stage-wait_pullback {
-  background: var(--color-up-bg);
-  color: var(--color-up);
-}
-
-.stage-group-tab.active.stage-trend_broken {
-  background: var(--color-surface-2);
-  color: var(--color-text-secondary);
-}
-
-.signal-group-tab {
-  --sg-color: var(--color-text-secondary);
-  --sg-bg: transparent;
-  --pulse-color: var(--sg-color);
-  border: 1px solid transparent;
-  background: var(--sg-bg);
-  color: var(--sg-color);
-}
-.signal-group-tab.has-signals.tone-buy {
-  --sg-color: var(--color-up);
-  --sg-bg: var(--color-up-bg);
-}
-.signal-group-tab.has-signals.tone-sell,
-.signal-group-tab.has-signals.tone-stop {
-  --sg-color: var(--color-down);
-  --sg-bg: var(--color-down-bg);
-}
-.signal-group-tab.has-signals.tone-watch {
-  --sg-color: var(--color-warning);
-  --sg-bg: color-mix(in srgb, var(--color-warning) 14%, transparent);
-}
-.signal-group-tab.active {
-  border-color: var(--sg-color);
-  background: var(--sg-bg);
-  color: var(--sg-color);
-}
-.signal-group-tab.active:not(.has-signals) {
-  border-color: transparent;
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
-}
-.signal-group-tab.is-unread {
-  animation: mobile-sig-pulse 1.6s ease-in-out infinite;
-}
-
 .position-group-tab {
   border: 1px solid transparent;
   background: transparent;
@@ -2264,32 +1706,6 @@ onBeforeUnmount(() => {
   background: transparent;
   color: var(--color-cost-line);
   font-weight: 600;
-}
-
-.group-sig-dot {
-  width: 5.5px;
-  height: 5.5px;
-  border-radius: 9999px;
-  flex-shrink: 0;
-}
-.group-sig-dot.tone-buy { background: var(--color-up); }
-.group-sig-dot.tone-sell,
-.group-sig-dot.tone-stop { background: var(--color-down); }
-.group-sig-dot.tone-watch { background: var(--color-warning); }
-
-@keyframes mobile-sig-pulse {
-  0%, 100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--pulse-color, var(--color-up)) 48%, transparent);
-  }
-  50% {
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--pulse-color, var(--color-up)) 0%, transparent);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .strategy-badge.is-unread,
-  .signal-group-tab.is-unread {
-    animation: none;
-  }
 }
 
 .group-tab-cnt {

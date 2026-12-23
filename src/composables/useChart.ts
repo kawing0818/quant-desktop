@@ -1,3 +1,4 @@
+import { isFocusSignal } from '@/utils/strategyFormat';
 import { ref, watch, onUnmounted, type Ref, type MaybeRef, unref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { registerOverlay, type KLineData as KCLineData, type DataLoader } from 'klinecharts';
@@ -45,11 +46,11 @@ interface SignalMarkerExt {
 interface PriceLevelExt {
   label: string;
   color: string;
-  /** 标签左侧起点像素（默认 6；当成本/止损/目标价位贴近时向右错开防遮挡） */
+  /** 标签左侧起点像素（默认 6；当成本/止损/关键价位贴近时向右错开防遮挡） */
   xOffset?: number;
   /** 视觉强调（持仓成本线使用更清晰的虚线与更高对比度胶囊） */
   emphasized?: boolean;
-  /** 超出当前纵轴可见区间时是否贴顶/贴底显示 ↑/↓ 提示胶囊（持仓成本线开启，止损/目标隐藏） */
+  /** 超出当前纵轴可见区间时是否贴顶/贴底显示 ↑/↓ 提示胶囊（持仓成本线开启，止损/关键隐藏） */
   pinOutOfRange?: boolean;
   /** 高对比度胶囊底色（未传时回退到色值半透明底） */
   tagBg?: string;
@@ -169,7 +170,7 @@ function ensureStrategyOverlaysRegistered() {
       });
 
       // 超出当前纵轴可见价格区间时：
-      // - 止损/目标保持隐藏（避免误导）；
+      // - 止损/关键保持隐藏（避免误导）；
       // - 持仓成本线（pinOutOfRange）改为贴顶/贴底展示带 ↑/↓ 箭头的紧凑胶囊，方便随时感知浮盈亏位置。
       if (pt.y < topLimit || pt.y > bottomLimit) {
         if (!ext.pinOutOfRange) return [];
@@ -232,9 +233,9 @@ export function useChart(options: {
   mainOverlay?: MaybeRef<MainOverlayType>;
   /** 盘中实时报价快照：实时刷新日/周/月 K 今日在途最后一根柱子，与分时图保持同频 */
   liveQuote?: MaybeRef<LiveKlineQuote | null | undefined>;
-  /** 近 1 年历史模拟交易记录（日 K 开启买卖点标注时在主图绘制 B/S 标记） */
+  /** 历史模拟交易记录（日 K 开启买卖点标注时在主图绘制 B/S 标记） */
   strategyTrades?: MaybeRef<StrategyTradeRecord[] | undefined>;
-  /** 当前实时策略信号（用于在日 K 主图叠加参考止损/目标价虚线） */
+  /** 当前实时策略信号（用于在日 K 主图叠加参考止损/关键价虚线） */
   liveSignal?: MaybeRef<LiveSignal | null | undefined>;
   /** 可选持仓成本价（在日 K 主图叠加参考成本虚线） */
   positionCost?: MaybeRef<number | null | undefined>;
@@ -820,8 +821,7 @@ export function useChart(options: {
   }
 
   /**
-   * 同步日 K 主图上的历史买卖点（B/S）与参考止损/目标虚线。
-   * 仅在 `daily` 周期且 `showSignals` 打开时绘制；其余周期或切换标的时清空。
+   * 日线实时参考位独立于历史 B/S 开关。
    * （持仓成本线由 `syncPositionCostOverlay` 独立维护，不受此开关与周期限制。）
    */
   function syncStrategyOverlays() {
@@ -832,67 +832,69 @@ export function useChart(options: {
     };
     ch.removeOverlay?.({ groupId: STRATEGY_OVERLAY_GROUP });
 
-    if (currentPeriod.value !== 'daily' || !unref(options.showSignals)) return;
+    if (currentPeriod.value !== 'daily') return;
     const list = allData.value;
     if (list.length === 0 || !ch.createOverlay) return;
 
     ensureStrategyOverlaysRegistered();
     const colors = themeColors();
 
-    const dateToBar = new Map<string, { bar: KCLineData; idx: number }>();
-    for (let i = 0; i < list.length; i++) {
-      dateToBar.set(formatBeijingDate(list[i].timestamp), { bar: list[i], idx: i });
-    }
-
     const overlays: unknown[] = [];
-    const trades = unref(options.strategyTrades) ?? [];
-    let lastBuyIdx = -99;
-    let lastSellIdx = -99;
-
-    for (const t of trades) {
-      const entry = dateToBar.get(t.entry_date);
-      if (entry) {
-        const stagger = entry.idx - lastBuyIdx <= 3 ? 1 : 0;
-        lastBuyIdx = entry.idx;
-        overlays.push({
-          name: 'quantSignalMarker',
-          groupId: STRATEGY_OVERLAY_GROUP,
-          paneId: 'candle_pane',
-          lock: true,
-          points: [{ timestamp: entry.bar.timestamp, value: entry.bar.low }],
-          extendData: {
-            side: 'buy',
-            label: 'B',
-            color: colors.up,
-            textColor: '#ffffff',
-            stagger,
-          } satisfies SignalMarkerExt,
-        });
+    if (unref(options.showSignals)) {
+      const dateToBar = new Map<string, { bar: KCLineData; idx: number }>();
+      for (let i = 0; i < list.length; i++) {
+        dateToBar.set(formatBeijingDate(list[i].timestamp), { bar: list[i], idx: i });
       }
 
-      const exit = dateToBar.get(t.exit_date);
-      if (exit) {
-        const stagger = exit.idx - lastSellIdx <= 3 ? 1 : 0;
-        lastSellIdx = exit.idx;
-        const retSign = t.return_pct >= 0 ? '+' : '';
-        overlays.push({
-          name: 'quantSignalMarker',
-          groupId: STRATEGY_OVERLAY_GROUP,
-          paneId: 'candle_pane',
-          lock: true,
-          points: [{ timestamp: exit.bar.timestamp, value: exit.bar.high }],
-          extendData: {
-            side: 'sell',
-            label: `S ${retSign}${t.return_pct.toFixed(1)}%`,
-            color: t.return_pct >= 0 ? colors.lineColor : colors.down,
-            textColor: '#ffffff',
-            stagger,
-          } satisfies SignalMarkerExt,
-        });
+      const trades = unref(options.strategyTrades) ?? [];
+      let lastBuyIdx = -99;
+      let lastSellIdx = -99;
+
+      for (const t of trades) {
+        const entry = dateToBar.get(t.entry_date);
+        if (entry) {
+          const stagger = entry.idx - lastBuyIdx <= 3 ? 1 : 0;
+          lastBuyIdx = entry.idx;
+          overlays.push({
+            name: 'quantSignalMarker',
+            groupId: STRATEGY_OVERLAY_GROUP,
+            paneId: 'candle_pane',
+            lock: true,
+            points: [{ timestamp: entry.bar.timestamp, value: entry.bar.low }],
+            extendData: {
+              side: 'buy',
+              label: 'B',
+              color: colors.up,
+              textColor: '#ffffff',
+              stagger,
+            } satisfies SignalMarkerExt,
+          });
+        }
+
+        const exit = dateToBar.get(t.exit_date);
+        if (exit) {
+          const stagger = exit.idx - lastSellIdx <= 3 ? 1 : 0;
+          lastSellIdx = exit.idx;
+          const retSign = t.return_pct >= 0 ? '+' : '';
+          overlays.push({
+            name: 'quantSignalMarker',
+            groupId: STRATEGY_OVERLAY_GROUP,
+            paneId: 'candle_pane',
+            lock: true,
+            points: [{ timestamp: exit.bar.timestamp, value: exit.bar.high }],
+            extendData: {
+              side: 'sell',
+              label: `S ${retSign}${t.return_pct.toFixed(1)}%`,
+              color: t.return_pct >= 0 ? colors.lineColor : colors.down,
+              textColor: '#ffffff',
+              stagger,
+            } satisfies SignalMarkerExt,
+          });
+        }
       }
     }
 
-    // 参考止损 / 目标水平虚线（锚定在最近约 30 根 K 线右侧；与持仓成本价贴近时自动向右错开胶囊）
+    // 关键位 / 失效位水平虚线（锚定在最近约 30 根 K 线右侧；与持仓成本价贴近时自动向右错开胶囊）
     const anchorBar = list[Math.max(0, list.length - 30)];
     const sig = unref(options.liveSignal);
     const posCost = unref(options.positionCost);
@@ -923,9 +925,13 @@ export function useChart(options: {
       });
     };
 
-    if (sig && sig.kind !== 'neutral') {
-      addLevel(sig.stop_loss_price, '止损', colors.down);
-      addLevel(sig.target_price, '目标', colors.up);
+    if (sig && (sig.has_position || isFocusSignal(sig))) {
+      const stop = sig.invalidation_price ?? sig.stop_loss_price;
+      addLevel(stop, sig.has_position ? '止损' : '失效', colors.down);
+      const key = sig.key_level_price;
+      if (key != null && (stop == null || Math.abs(key - stop) > 1e-4)) {
+        addLevel(key, sig.key_level_label ?? '关键位', colors.lineColor);
+      }
     }
 
     if (overlays.length > 0) {
@@ -1308,11 +1314,16 @@ export function useChart(options: {
       () => [
         Boolean(unref(options.showSignals)),
         (unref(options.strategyTrades) ?? [])
-          .map((t) => `${t.strategy}:${t.entry_date}:${t.exit_date}`)
+          .map((t) => `${t.strategy}:${t.entry_date}:${t.exit_date}:${t.return_pct}`)
           .join('|'),
         unref(options.liveSignal)?.kind ?? '',
         unref(options.liveSignal)?.stop_loss_price ?? null,
-        unref(options.liveSignal)?.target_price ?? null,
+        unref(options.liveSignal)?.attention_tier,
+        unref(options.liveSignal)?.has_position,
+        unref(options.liveSignal)?.radar_status,
+        unref(options.liveSignal)?.key_level_price,
+        unref(options.liveSignal)?.key_level_label,
+        unref(options.liveSignal)?.invalidation_price,
         unref(options.positionCost) ?? null,
       ],
       () => {

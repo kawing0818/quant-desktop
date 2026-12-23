@@ -12,7 +12,7 @@ import {
   type Component,
 } from 'vue';
 import { NButton, NDataTable, NDropdown, useMessage } from 'naive-ui';
-import type { DataTableColumns, DataTableSortState, DropdownOption } from 'naive-ui';
+import type { DataTableBaseColumn, DataTableColumns, DataTableSortState, DropdownOption } from 'naive-ui';
 import { useWatchlistStore } from '@/stores/watchlist';
 import { useQuoteStore } from '@/stores/quote';
 import { useMarketStore } from '@/stores/market';
@@ -28,7 +28,7 @@ import {
   FolderMinus,
   FolderPlus,
   Inbox,
-  LineChart,
+
   ListChecks,
   Minus,
   Plus,
@@ -51,12 +51,11 @@ import { reorderByDrop, useDragReorder } from '@/composables/useDragReorder';
 import {
   calcPositionPnlPct,
   formatSignedPct,
-  isActionableSignal,
+  isFocusSignal,
   isStrategyEligible,
-  signalTone,
+  radarBadgeTone,
   sortItemsByPosition,
-  sortItemsBySignal,
-  stageLabel,
+  focusSortScore,
   summarizeGroupSignals,
   supportsPosition,
   unifiedSignalSortScore,
@@ -71,7 +70,7 @@ import BatchActionBar from './BatchActionBar.vue';
 import BatchDeleteDialog from './BatchDeleteDialog.vue';
 import DetailLoading from '@/components/detail/DetailLoading.vue';
 import { prefetchWhenIdle } from '@/utils/prefetch';
-import { CLEAR_INDEX_DETAIL_KEY, OPEN_STRATEGY_PAGE_KEY, type OpenStrategyTarget } from '@/utils/keys';
+import { CLEAR_INDEX_DETAIL_KEY } from '@/utils/keys';
 
 /**
  * 详情面板懒加载：它（经 KLineChart）把 klinecharts 整包带进来，约 235KB，
@@ -103,7 +102,6 @@ const indexDetailCoord = inject<{
   registerClearStockFn?: (fn: () => void) => void;
 } | undefined>(CLEAR_INDEX_DETAIL_KEY);
 
-const openStrategyPage = inject<((target?: OpenStrategyTarget) => void) | undefined>(OPEN_STRATEGY_PAGE_KEY);
 
 function openPositionFor(row: WatchItem) {
   positionTarget.value = { code: row.code, market: row.market, name: row.name };
@@ -134,9 +132,7 @@ const showSignalsOnly = computed(() => virtualView.value === 'signals');
 const showPositionsOnly = computed(() => virtualView.value === 'positions');
 const isVirtualView = computed(() => virtualView.value !== 'none');
 
-const allSignalSummary = computed(() =>
-  summarizeGroupSignals(watchlist.items, (code, market) => strategyStore.getSignal(code, market)),
-);
+
 const unreadAlertKeys = computed(() =>
   strategyStore.getUnreadAlertKeys(settings.tickerSignalAlertMode),
 );
@@ -149,13 +145,17 @@ const orderedWatchItems = computed<WatchItem[]>(() => [
   ...watchlist.items,
 ]);
 
-const allSignalItems = computed<WatchItem[]>(() =>
-  sortItemsBySignal(
-    watchlist.items,
-    (code, market) => strategyStore.getSignal(code, market),
-    recentAlertKeys.value,
-  ),
+const focusItems = computed(() => watchlist.items
+  .map(item => ({ item, sig: strategyStore.getSignal(item.code, item.market) }))
+  .filter(({ sig }) => isFocusSignal(sig))
+  .sort((a, b) => focusSortScore(b.sig) - focusSortScore(a.sig))
+  .map(({ item }) => item),
 );
+
+function signalTitle(sig: NonNullable<ReturnType<typeof strategyStore.getSignal>>) {
+  const price = sig.invalidation_price;
+  return price ? `${sig.reason} | 失效位 ${price.toFixed(getQuotePrecision(sig.code, price))}` : sig.reason;
+}
 
 const positionItems = computed<WatchItem[]>(() =>
   sortItemsByPosition(
@@ -185,7 +185,7 @@ watch(hasPositions, (has) => {
 });
 
 const displayedItems = computed<WatchItem[]>(() => {
-  if (showSignalsOnly.value) return allSignalItems.value;
+  if (showSignalsOnly.value) return focusItems.value;
   if (showPositionsOnly.value) return positionItems.value;
   return watchlist.visibleItems;
 });
@@ -282,7 +282,7 @@ function compareByColumn(a: WatchItem, b: WatchItem, key: ColumnKey): number {
   }
 }
 
-function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
+function buildColumn(key: ColumnKey): DataTableBaseColumn<WatchItem> {
   const width = COLUMN_WIDTHS[key];
   const title = columnLabel(key);
 
@@ -316,16 +316,16 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
               );
             }
           }
-          // 老用户若在已保存列配置里未勾选「策略信号」列，仍对强信号在名称右侧附一颗紧凑徽章，避免漏看
+          // 老用户若在已保存列配置里未勾选「策略信号」列，仍对重点信号在名称右侧附一颗紧凑徽章，避免漏看
           if (!settings.watchlistColumns.includes('signal') && isStrategyEligible(row.code, row.market)) {
             const sig = strategyStore.getSignal(row.code, row.market);
-            if (sig && isActionableSignal(sig.kind)) {
+            if (sig && isFocusSignal(sig)) {
               children.push(
                 h(
                   'span',
                   {
-                    class: `inline-sig-pill sig-${signalTone(sig.kind)}`,
-                    title: `${sig.strategy_name} · ${sig.reason}`,
+                    class: `inline-sig-pill sig-${radarBadgeTone(sig)}`,
+                    title: signalTitle(sig),
                   },
                   sig.badge_text,
                 ),
@@ -404,68 +404,16 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
           if (!sig) {
             return h('span', { class: 'sig-muted' }, '分析中');
           }
-          const sc = sig.strength_context ?? null;
-          const hasStrength = Boolean(sc && sc.tag);
-          const stopVal = sig.stop_loss_price ?? sig.n_stop_price;
-          const tooltipParts = [
-            `${sig.stage ? stageLabel(sig.stage) : sig.strategy_name} | ${sig.reason}`,
-            stopVal ? `N字止损 ${stopVal.toFixed(2)}` : '',
-            sig.intraday_tag ? `分时：${sig.intraday_tag}` : '',
-            hasStrength && sc?.note ? `强弱：${sc.note}` : '',
-          ].filter(Boolean);
-          const tooltip = tooltipParts.join(' | ');
-
-          if (sig.kind === 'neutral' && hasStrength && sc) {
-            const sTone = sc.tone || 'weak';
-            return h(
-              'div',
-              {
-                class: [
-                  'sig-cell',
-                  `sig-strength-${sTone}`,
-                  'is-strength-only',
-                  { 'is-tentative': sc.phase === 'early' },
-                ],
-                title: tooltip,
-              },
-              [
-                h('span', { class: 'sig-pill' }, sig.badge_text || sc.label),
-                sc.metric_text ? h('span', { class: 'sig-wr tabular-nums' }, sc.metric_text) : null,
-              ],
-            );
+          if (!isFocusSignal(sig)) {
+            const label = sig.radar_status === 'overheated' ? '过热不追'
+              : sig.radar_status === 'weak_excluded' ? '弱势不做'
+              : sig.radar_status === 'defense_blocked' ? '逆风防守' : '--';
+            return h('span', { class: 'sig-muted', title: sig.reason }, label);
           }
-
-          const tone = signalTone(sig.kind);
-          const pbMeta =
-            sig.pullback_days && sig.pullback_depth_pct
-              ? `${sig.pullback_days}d-${Math.round(sig.pullback_depth_pct)}%`
-              : '';
-          const isNew = recentAlertKeys.value.has(`${row.market}:${row.code}`);
-          return h(
-            'div',
-            {
-              class: `sig-cell sig-${tone}`,
-              title: tooltip,
-            },
-            [
-              isNew ? h('span', { class: 'sig-new-tag' }, '新') : null,
-              h('span', { class: 'sig-pill' }, sig.badge_text),
-              hasStrength && sc?.short_tag
-                ? h(
-                    'span',
-                    {
-                      class: ['sig-strength-chip', `sc-${sc.tone || 'weak'}`, { 'is-tentative': sc.phase === 'early' }],
-                    },
-                    sc.short_tag,
-                  )
-                : null,
-              sig.kind === 'neutral' && pbMeta
-                ? h('span', { class: 'sig-wr tabular-nums' }, pbMeta)
-                : stopVal && (sig.kind === 'buy' || sig.kind === 'stop_loss')
-                  ? h('span', { class: 'sig-wr tabular-nums' }, `止${stopVal.toFixed(2)}`)
-                  : null,
-            ],
-          );
+          return h('span', { class: `sig-cell sig-${radarBadgeTone(sig)}`, title: signalTitle(sig) }, [
+            h('span', { class: 'sig-pill' }, sig.badge_text),
+            sig.resonance_tag ? h('span', { class: 'sig-wr' }, sig.resonance_tag) : null,
+          ]);
         },
       };
     case 'position':
@@ -518,14 +466,7 @@ function buildColumn(key: ColumnKey): DataTableColumns<WatchItem>[number] {
   }
 }
 
-/**
- * 列配置 + 默认排序一起决定表格形态。
- *
- * `defaultSortOrder` 是 naive-ui 的**非受控**初值：只在表格挂载时生效一次。
- * 这正好符合「默认排序」的语义（点列头临时改排，不该被设置覆盖），但代价是
- * 改完设置必须重新挂载表格才生效 —— AppLayout 用 v-if 切换设置页与看盘界面，
- * 返回时表格本来就会重建，所以这点自动成立。
- */
+// 重点盯盘固定按预警优先级排列，离开后恢复用户的列排序。
 const batchMode = ref(false);
 const selectedWatchIds = ref<Set<number>>(new Set());
 const selectionAnchorId = ref<number | null>(null);
@@ -541,7 +482,7 @@ const activeSort = ref<{ key: ColumnKey; order: 'ascend' | 'descend' } | null>(
 const visualDisplayedItems = computed<WatchItem[]>(() => {
   const items = displayedItems.value.slice();
   const sort = activeSort.value;
-  if (!sort) return items;
+  if (!sort || showSignalsOnly.value) return items;
   const dir = sort.order === 'descend' ? -1 : 1;
   items.sort((a, b) => dir * compareByColumn(a, b, sort.key));
   return items;
@@ -764,13 +705,11 @@ async function confirmBatchDelete() {
 }
 
 const columns = computed<DataTableColumns<WatchItem>>(() => {
-  const def = settings.watchlistDefaultSort;
+  const sort = activeSort.value;
   const dataCols = settings.watchlistColumns.map((key) => {
     const col = buildColumn(key);
-    if (def && def.key === key) {
-      return { ...col, defaultSortOrder: def.order };
-    }
-    return col;
+    if (showSignalsOnly.value) return { ...col, sorter: false, sortOrder: false as const };
+    return { ...col, sortOrder: sort?.key === key ? sort.order : false as const };
   });
   if (!batchMode.value) return dataCols;
 
@@ -906,9 +845,7 @@ const moveGroupOptions = computed<DropdownOption[]>(() => {
     }));
 });
 
-const ctxEligible = computed(() =>
-  ctxItem.value ? isStrategyEligible(ctxItem.value.code, ctxItem.value.market) : false,
-);
+
 const ctxSupportsPosition = computed(() =>
   ctxItem.value ? supportsPosition(ctxItem.value.code, ctxItem.value.market) : false,
 );
@@ -917,7 +854,7 @@ const ctxHasPosition = computed(() =>
 );
 
 const iconPosition = renderMenuIcon(Wallet);
-const iconStrategy = renderMenuIcon(LineChart);
+
 
 const ctxOptions = computed<DropdownOption[]>(() => [
   ...(isVirtualView.value
@@ -928,14 +865,9 @@ const ctxOptions = computed<DropdownOption[]>(() => [
         { label: '下移', key: 'down', icon: iconDown, disabled: ctxIndex.value >= watchlist.visibleItems.length - 1 },
         { type: 'divider' as const, key: 'd1' },
       ]),
-  ...(ctxSupportsPosition.value || ctxEligible.value
+  ...(ctxSupportsPosition.value
     ? [
-        ...(ctxSupportsPosition.value
-          ? [{ label: ctxHasPosition.value ? '编辑持仓成本…' : '设置持仓成本…', key: 'position', icon: iconPosition }]
-          : []),
-        ...(ctxEligible.value && openStrategyPage
-          ? [{ label: '查看策略回测详情', key: 'strategy', icon: iconStrategy }]
-          : []),
+        { label: ctxHasPosition.value ? '编辑持仓成本…' : '设置持仓成本…', key: 'position', icon: iconPosition },
         { type: 'divider' as const, key: 'd_strat' },
       ]
     : []),
@@ -1052,9 +984,7 @@ async function handleCtxSelect(key: string) {
     case 'position':
       openPositionFor(item);
       break;
-    case 'strategy':
-      openStrategyPage?.({ code: item.code, market: item.market });
-      break;
+
     case 'batch':
       enterBatchMode(item.id);
       break;
@@ -1205,27 +1135,15 @@ defineExpose({
         <button
           type="button"
           class="signals-toggle-btn"
-          :class="[
-            `tone-${allSignalSummary.topTone}`,
-            {
-              active: showSignalsOnly,
-              'has-signals': allSignalSummary.actionableCount > 0,
-              'is-unread': unreadAlertKeys.size > 0,
-            },
-          ]"
+          :class="{ active: showSignalsOnly, 'has-signals': focusItems.length > 0,
+            'is-unread': unreadAlertKeys.size > 0 }"
           :aria-pressed="showSignalsOnly"
-          :title="
-            allSignalSummary.actionableCount > 0
-              ? `跨分组汇总全部有买卖点信号的自选：${allSignalSummary.tooltip}`
-              : '跨分组汇总买卖点信号（当前暂无信号）'
-          "
+          title="跨分组查看持仓预警、今日触发买点和临近买点"
           @click="toggleSignalsOnly"
         >
           <Zap :size="13" aria-hidden="true" />
-          <span>买卖点</span>
-          <span v-if="allSignalSummary.actionableCount > 0" class="signals-cnt tabular-nums">{{
-            allSignalSummary.actionableCount
-          }}</span>
+          <span>重点盯盘</span>
+          <span class="signals-cnt tabular-nums">({{ focusItems.length }})</span>
         </button>
         <button
           v-if="hasPositions"
@@ -1308,7 +1226,7 @@ defineExpose({
     <div v-else-if="displayedItems.length === 0" class="empty-state">
       <Inbox class="empty-icon" :size="32" aria-hidden="true" />
       <template v-if="showSignalsOnly">
-        <p class="empty-text">当前全自选暂无买卖点信号</p>
+        <p class="empty-text">当前暂无需要重点盯盘的自选</p>
         <p class="empty-hint">盘中 A 股触发推荐买点、临近买点、卖点或止损时会自动汇总到这里</p>
         <NButton size="tiny" @click="exitVirtualView">返回当前分组</NButton>
       </template>
@@ -1484,18 +1402,7 @@ defineExpose({
   border-color: var(--color-accent);
   color: var(--color-accent);
 }
-.signals-toggle-btn.has-signals.tone-buy {
-  --st-color: var(--color-up);
-  --st-bg: var(--color-up-bg);
-  --st-border: color-mix(in srgb, var(--color-up) 35%, transparent);
-}
-.signals-toggle-btn.has-signals.tone-sell,
-.signals-toggle-btn.has-signals.tone-stop {
-  --st-color: var(--color-down);
-  --st-bg: var(--color-down-bg);
-  --st-border: color-mix(in srgb, var(--color-down) 35%, transparent);
-}
-.signals-toggle-btn.has-signals.tone-watch {
+.signals-toggle-btn.has-signals {
   --st-color: var(--color-warning);
   --st-bg: var(--color-warning-bg);
   --st-border: color-mix(in srgb, var(--color-warning) 35%, transparent);
@@ -1736,69 +1643,22 @@ defineExpose({
   --sig-color: var(--color-up);
   --sig-bg: var(--color-up-bg);
 }
-:deep(.sig-cell.sig-watch),
-:deep(.inline-sig-pill.sig-watch) {
+:deep(.sig-cell.sig-alt),
+:deep(.inline-sig-pill.sig-alt) {
   --sig-color: var(--color-warning);
   --sig-bg: var(--color-warning-bg);
 }
-:deep(.sig-cell.sig-sell),
-:deep(.sig-cell.sig-stop),
-:deep(.inline-sig-pill.sig-sell),
-:deep(.inline-sig-pill.sig-stop) {
+:deep(.sig-cell.sig-risk),
+:deep(.inline-sig-pill.sig-risk) {
   --sig-color: var(--color-down);
   --sig-bg: var(--color-down-bg);
 }
-:deep(.sig-cell.sig-hold) {
+:deep(.sig-cell.sig-near),
+:deep(.inline-sig-pill.sig-near) {
   --sig-color: var(--color-accent);
   --sig-bg: var(--color-accent-dim);
 }
-:deep(.sig-cell.sig-strength-up) {
-  --sig-color: var(--color-up);
-  --sig-bg: var(--color-up-bg);
-}
-:deep(.sig-cell.sig-strength-down) {
-  --sig-color: var(--color-down);
-  --sig-bg: var(--color-down-bg);
-}
-:deep(.sig-cell.sig-strength-weak) {
-  --sig-color: var(--color-text-secondary);
-  --sig-bg: var(--color-surface-2);
-}
-:deep(.sig-cell.is-strength-only .sig-pill) {
-  font-weight: var(--font-weight-medium);
-}
-:deep(.sig-cell.is-tentative .sig-pill) {
-  border: 1px dashed color-mix(in srgb, var(--sig-color) 45%, transparent);
-  opacity: 0.82;
-}
-:deep(.sig-strength-chip) {
-  --sc-color: var(--color-text-secondary);
-  --sc-bg: var(--color-surface-2);
-  flex-shrink: 0;
-  padding: 0 4px;
-  border-radius: 3px;
-  background: var(--sc-bg);
-  color: var(--sc-color);
-  font-size: 9.5px;
-  font-weight: var(--font-weight-medium);
-  line-height: 15px;
-}
-:deep(.sig-strength-chip.sc-up) {
-  --sc-color: var(--color-up);
-  --sc-bg: var(--color-up-bg);
-}
-:deep(.sig-strength-chip.sc-down) {
-  --sc-color: var(--color-down);
-  --sc-bg: var(--color-down-bg);
-}
-:deep(.sig-strength-chip.sc-weak) {
-  --sc-color: var(--color-text-secondary);
-  --sc-bg: var(--color-surface-2);
-}
-:deep(.sig-strength-chip.is-tentative) {
-  border: 1px dashed color-mix(in srgb, var(--sc-color) 45%, transparent);
-  opacity: 0.82;
-}
+
 :deep(.sig-pill) {
   display: inline-flex;
   align-items: center;
@@ -1810,15 +1670,9 @@ defineExpose({
   font-weight: var(--font-weight-semibold);
   line-height: 1.35;
 }
-:deep(.sig-new-tag) {
-  flex-shrink: 0;
-  padding: 0 3.5px;
-  border-radius: 3px;
-  background: var(--sig-color);
-  color: #fff;
-  font-size: 9.5px;
-  font-weight: var(--font-weight-semibold);
-  line-height: 14px;
+:deep(.sig-cell .sig-pill) {
+  border-left: 3px solid var(--sig-color);
+  border-radius: 5px;
 }
 :deep(.row-group-tag) {
   flex-shrink: 0;

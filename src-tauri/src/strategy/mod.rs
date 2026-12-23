@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Datelike;
+use chrono::Timelike;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
@@ -20,10 +21,11 @@ use crate::domain::{sym_key, KLineData, Quote};
 use crate::events::emit_or_warn;
 
 use quant_core::strategy::{
-    analyze_intraday_patterns, benchmark_index_for, day_key, evaluate_stock_profile_with_context,
-    evaluate_symbol_signal_from_base, is_cn_etf, is_eligible_a_share, is_strategy_eligible,
-    supports_position, BenchmarkRegimeStore, IntradayContext, IntradayPatternSnapshot, LiveSignal,
-    PreparedLiveHistory, SignalDebouncer, SignalKind, StockEvalContext, StockPosition, StockStage,
+    analyze_intraday_patterns, benchmark_index_for, compute_index_intraday_status, day_key,
+    evaluate_stock_profile_with_context, evaluate_symbol_signal_from_base, is_cn_etf,
+    is_eligible_a_share, is_strategy_eligible, sector_is_strong, supports_position, AttentionTier,
+    BenchmarkRegimeStore, IntradayContext, IntradayPatternSnapshot, LiveSignal,
+    PreparedLiveHistory, SignalDebouncer, SignalKind, StockEvalContext, StockPosition,
     StockStrategyProfile, StrategyOverviewResponse, StrategyPreference, BENCHMARK_INDICES,
     MIN_BARS_FOR_BACKTEST, STRATEGY_ENGINE_VERSION,
 };
@@ -38,7 +40,7 @@ const INDUSTRY_MAP_MAX_AGE_SECS: i64 = 86_400 * 7;
 const SYNC_CONCURRENCY: usize = 3;
 /// 盘中辅助上下文（量比/市场宽度/候选股 VWAP/行业相对强弱）刷新周期。
 const INTRADAY_AUX_INTERVAL_SECS: u64 = 30;
-/// 每轮最多抽检 1 分钟分时微观形态的候选标的数量（持仓 + 回调到位 + 可操作信号）。
+/// 每轮最多抽检 1 分钟分时微观形态的候选标的数量（持仓、已触发和接近买点）。
 const MAX_INTRADAY_CANDIDATES_PER_TICK: usize = 12;
 const INTRADAY_FETCH_CONCURRENCY: usize = 3;
 
@@ -129,6 +131,7 @@ struct EngineState {
     watchlist_cache: Vec<crate::domain::WatchItem>,
     watchlist_loaded: bool,
     benchmarks: BenchmarkRegimeStore,
+    index_status: Option<((f64, bool), Instant)>,
     profiles: HashMap<String, StockStrategyProfile>,
     positions: HashMap<String, StockPosition>,
     live_signals: HashMap<String, LiveSignal>,
@@ -154,6 +157,7 @@ impl EngineState {
             live_histories: HashMap::new(),
             watchlist_cache: Vec::new(),
             watchlist_loaded: false,
+            index_status: None,
             benchmarks: BenchmarkRegimeStore::new(),
             profiles: HashMap::new(),
             positions: HashMap::new(),
@@ -411,6 +415,7 @@ impl StrategyEngine {
             .map(|(code, _, _)| benchmark_index_for(code))
             .collect();
         needed_benchmarks.insert("sh000852");
+        needed_benchmarks.insert("sh000001");
         for &bench_code in &needed_benchmarks {
             let bench_key = sym_key("CN", bench_code);
             let need_fetch = force_fetch
@@ -672,7 +677,11 @@ impl StrategyEngine {
         let bench_code = benchmark_index_for(code);
         let (bench_regimes, bench_bars, industry_name, industry_bars) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let regimes = st.benchmarks.regimes_for(code).cloned().unwrap_or_default();
+            let regimes = st
+                .benchmarks
+                .composite_regimes()
+                .cloned()
+                .unwrap_or_default();
             let b_bars = st.benchmark_bars.get(bench_code).cloned();
             let (i_name, i_bars) = if is_etf {
                 (None, None)
@@ -788,7 +797,7 @@ impl StrategyEngine {
             }
         }
 
-        // 4. 挑出全部持仓 + 全部回调到位 + 可操作信号标的，并发 3 抓取 1 分钟分时并计算微观形态雷达
+        // 4. 筛选持仓、已触发和接近买点的标的，并发 3 抓取 1 分钟分时并计算微观形态雷达
         let today = beijing_today_dash();
         let now_for_vr = Instant::now();
         let quote_prev_map: HashMap<String, f64> = self
@@ -800,20 +809,30 @@ impl StrategyEngine {
                 (pc.is_finite() && pc > 0.0).then_some((sym_key(&q.market, &q.code), pc))
             })
             .collect();
-        let intraday_candidates: Vec<(String, String, f64, Option<f64>, Vec<f64>, Vec<f64>, Option<f64>)> = {
+        let mut intraday_candidates: Vec<(
+            String,
+            String,
+            f64,
+            Option<f64>,
+            Vec<f64>,
+            Vec<f64>,
+            Option<f64>,
+        )> = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let mut ordered: Vec<(u8, String, String)> = st
                 .live_signals
                 .values()
                 .filter(|s| {
                     s.has_position
-                        || s.stage == StockStage::PullbackReady
-                        || s.kind.is_actionable()
+                        || matches!(
+                            s.attention_tier,
+                            AttentionTier::BuyTriggered | AttentionTier::BuyApproaching
+                        )
                 })
                 .map(|s| {
                     let prio = if s.has_position {
                         3
-                    } else if s.kind.is_actionable() {
+                    } else if s.attention_tier == AttentionTier::BuyTriggered {
                         2
                     } else {
                         1
@@ -863,6 +882,43 @@ impl StrategyEngine {
                 .collect()
         };
 
+        if Self::is_trading_session() {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !st
+                .index_status
+                .is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(30))
+            {
+                if let Some(pc) = st
+                    .benchmark_bars
+                    .get("sh000852")
+                    .and_then(|bars| {
+                        bars.iter()
+                            .rev()
+                            .find(|b| day_key(&b.date) < today.as_str())
+                    })
+                    .map(|b| b.close)
+                {
+                    intraday_candidates.insert(
+                        0,
+                        (
+                            "sh000852".into(),
+                            "CN".into(),
+                            pc,
+                            None,
+                            vec![],
+                            vec![],
+                            None,
+                        ),
+                    );
+                }
+            }
+        } else {
+            intraday_candidates.clear();
+        }
+        enum MinuteUpdate {
+            Index((f64, bool)),
+            Symbol(String, IntradayPatternSnapshot),
+        }
         let mut fresh_intraday: HashMap<String, IntradayPatternSnapshot> = HashMap::new();
         let sem = Arc::new(tokio::sync::Semaphore::new(INTRADAY_FETCH_CONCURRENCY));
         let mut join_set = tokio::task::JoinSet::new();
@@ -878,6 +934,10 @@ impl StrategyEngine {
                 if bars.is_empty() {
                     return None;
                 }
+                if code == "sh000852" {
+                    return compute_index_intraday_status(&bars, &today_c, prev_close)
+                        .map(MinuteUpdate::Index);
+                }
                 let snap = analyze_intraday_patterns(
                     &bars,
                     &today_c,
@@ -887,12 +947,21 @@ impl StrategyEngine {
                     &prev_ma10,
                     vr,
                 );
-                Some((sym_key(&market, &code), snap))
+                Some(MinuteUpdate::Symbol(sym_key(&market, &code), snap))
             });
         }
         while let Some(res) = join_set.join_next().await {
-            if let Ok(Some((k, snap))) = res {
-                fresh_intraday.insert(k, snap);
+            match res {
+                Ok(Some(MinuteUpdate::Index(status))) => {
+                    self.state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .index_status = Some((status, Instant::now()))
+                }
+                Ok(Some(MinuteUpdate::Symbol(k, snap))) => {
+                    fresh_intraday.insert(k, snap);
+                }
+                _ => {}
             }
         }
 
@@ -1055,6 +1124,8 @@ impl StrategyEngine {
             .collect();
 
         let today = beijing_today_dash();
+        let now_bj = beijing_now();
+        let hhmm = now_bj.hour() * 100 + now_bj.minute();
         let now_ts = chrono::Utc::now().timestamp();
         let now_inst = Instant::now();
         let is_trading = Self::is_trading_session();
@@ -1153,7 +1224,25 @@ impl StrategyEngine {
                 .and_then(|s| s.strength_context.as_ref())
                 .and_then(|c| c.tag);
 
+            let index = st
+                .index_status
+                .filter(|(_, at)| at.elapsed() < Duration::from_secs(30))
+                .map(|(status, _)| status);
+            let sector_bars = st
+                .industry_map
+                .get(&key)
+                .and_then(|(bk, _)| st.industry_bars.get(bk))
+                .map(Vec::as_slice);
             let ctx = IntradayContext {
+                beijing_hhmm: Some(hhmm),
+                composite_regime: st.benchmarks.latest_composite(),
+                index_intraday_pct: index.map(|v| v.0),
+                index_above_vwap: index.map(|v| v.1),
+                sector_strong: if is_etf {
+                    None
+                } else {
+                    sector_is_strong(sector_bars, industry_live_pct)
+                },
                 today_date: today.clone(),
                 benchmark_regime: bench_regime,
                 market_up: m_up,
@@ -1208,6 +1297,11 @@ impl StrategyEngine {
                         || (prev.current_price - confirmed.current_price).abs() > 0.0005
                         || prev.position_pnl_pct != confirmed.position_pnl_pct
                         || prev.stage != confirmed.stage
+                        || prev.radar_status != confirmed.radar_status
+                        || prev.resonance_tag != confirmed.resonance_tag
+                        || prev.key_level_price != confirmed.key_level_price
+                        || prev.setup != confirmed.setup
+                        || prev.backtest_trade_count != confirmed.backtest_trade_count
                         || prev.intraday_tag != confirmed.intraday_tag
                         || prev.n_stop_price != confirmed.n_stop_price
                         || prev.stop_loss_price != confirmed.stop_loss_price
@@ -1451,10 +1545,23 @@ pub fn notify_market_mode_changed(app_handle: &AppHandle, raw_mode: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use quant_core::strategy::{ConfidenceLevel, MarketRegime, StrategyId};
+    use quant_core::strategy::{ConfidenceLevel, MarketRegime, StockStage, StrategyId};
 
     fn sample_live_signal(code: &str, name: &str, kind: SignalKind, win_rate: f64) -> LiveSignal {
         LiveSignal {
+            attention_tier: Default::default(),
+            radar_status: Default::default(),
+            setup: Default::default(),
+            key_level_price: Default::default(),
+            key_level_label: Default::default(),
+            invalidation_price: Default::default(),
+            invalidation_pct: Default::default(),
+            resonance_tag: Default::default(),
+            sample_low: Default::default(),
+            backtest_trade_count: Default::default(),
+            backtest_win_rate: Default::default(),
+            backtest_profit_factor: Default::default(),
+            backtest_avg_return_pct: Default::default(),
             code: code.to_string(),
             market: "CN".to_string(),
             name: name.to_string(),

@@ -141,11 +141,11 @@ const turnoverLineTitle = computed(() => {
     </div>
 
     <div
-      v-if="!isMobile && thermometer"
+      v-if="thermometer"
       class="ov-thermo"
-      :title="`中证1000 温度计：${thermometer.compact}`"
+      :title="`大盘环境：${thermometer.compact}`"
     >
-      <span class="ov-label">中证1000</span>
+      <span class="ov-label">大盘环境</span>
       <span class="ov-thermo-val" :class="`thermo-${thermometer.tone}`">
         <span class="ov-thermo-dot" aria-hidden="true" />
         <span class="ov-thermo-state">{{ thermometer.label }}</span>

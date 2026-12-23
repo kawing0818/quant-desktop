@@ -9,7 +9,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { useSettingsStore } from '@/stores/settings';
 import { CircleAlert, RefreshCw, TriangleAlert } from '@lucide/vue';
 import { prefetchWhenIdle } from '@/utils/prefetch';
-import { CLEAR_INDEX_DETAIL_KEY, OPEN_STRATEGY_PAGE_KEY, type OpenStrategyTarget } from '@/utils/keys';
+import { CLEAR_INDEX_DETAIL_KEY, type OpenStrategyTarget } from '@/utils/keys';
 import SettingsFallback from '@/components/settings/SettingsFallback.vue';
 
 // 设置页低频、体量大（NModal/NSelect/NSwitch 等只有它用），不进首屏。
@@ -29,20 +29,6 @@ const SettingsPage = defineAsyncComponent({
   },
 });
 
-// 策略分析工作台同样采用异步懒加载，避免拖累首屏渲染。
-const loadStrategyPage = () => import('@/components/strategy/StrategyPage.vue');
-const StrategyPage = defineAsyncComponent({
-  loader: loadStrategyPage,
-  loadingComponent: SettingsFallback,
-  errorComponent: SettingsFallback,
-  delay: 150,
-  timeout: 15000,
-  onError(_error, retry, fail, attempts) {
-    if (attempts <= 2) retry();
-    else fail();
-  },
-});
-
 const settings = useSettingsStore();
 
 /**
@@ -51,35 +37,24 @@ const settings = useSettingsStore();
  * 两个后果都是想要的：
  * - 设置期间看盘界面的轮询全部停掉（MarketOverviewPanel 卸载即 stopRefresh），
  *   改配置时不会有行情刷新在背后抢 IPC；
- * - 返回看盘时自选表重建，`defaultSortOrder` 这类只在挂载时生效的初值会按新
+ * - 返回看盘时自选表重建，列排序初值会按新
  *   设置重新应用 —— 否则改完默认排序得重启应用才看得到效果。
  */
 const showSettings = ref(false);
-const showStrategy = ref(false);
-const strategyTarget = ref<OpenStrategyTarget | null>(null);
 const watchlistTableRef = ref<InstanceType<typeof WatchlistTable> | null>(null);
 
-function openStrategyPage(target?: OpenStrategyTarget) {
-  showSettings.value = false;
-  strategyTarget.value = target ?? null;
-  showStrategy.value = true;
-}
-
 function openSettingsPage() {
-  showStrategy.value = false;
   showSettings.value = true;
 }
 
 async function openStockDetailInWatchlist(target: { code: string; market: string }) {
   showSettings.value = false;
-  showStrategy.value = false;
   await nextTick();
   watchlistTableRef.value?.selectByCode(target.code, target.market);
 }
 
 async function openPositionEditor(target: { code: string; market: string; name: string }) {
   showSettings.value = false;
-  showStrategy.value = false;
   await nextTick();
   watchlistTableRef.value?.openPositionByCode(target.code, target.market, target.name);
 }
@@ -94,8 +69,6 @@ provide(CLEAR_INDEX_DETAIL_KEY, {
   clearStockDetail: () => { clearStockDetailFn.value?.(); },
 });
 
-provide(OPEN_STRATEGY_PAGE_KEY, openStrategyPage);
-
 /**
  * 托盘的「设置」菜单项：主窗口可能是隐藏的，由 Rust 侧先恢复窗口再发这个
  * 事件。webview 是常驻的(隐藏不等于卸载)，所以这里的监听从挂载起就能收到。
@@ -107,7 +80,6 @@ let unlistenOpenPosition: UnlistenFn | null = null;
 
 onMounted(async () => {
   prefetchWhenIdle(loadSettingsPage);
-  prefetchWhenIdle(loadStrategyPage);
   try {
     unlistenOpenSettings = await listen('open-settings', () => {
       openSettingsPage();
@@ -117,7 +89,7 @@ onMounted(async () => {
   }
   try {
     unlistenOpenStrategy = await listen<OpenStrategyTarget>('open-strategy', (event) => {
-      openStrategyPage(event.payload);
+      if (event.payload?.code) void openStockDetailInWatchlist(event.payload);
     });
   } catch (e) {
     console.error('[AppLayout] Failed to listen open-strategy:', e);
@@ -196,14 +168,9 @@ defineEmits<{
     </div>
 
     <SettingsPage v-if="showSettings" @close="showSettings = false" />
-    <StrategyPage
-      v-else-if="showStrategy"
-      :initial-target="strategyTarget"
-      @close="showStrategy = false"
-    />
 
     <template v-else>
-      <TopBar @open-strategy="openStrategyPage()" />
+      <TopBar />
       <IndexBar />
       <MarketOverviewPanel v-if="settings.marketOverviewVisible" />
       <main class="main-content">

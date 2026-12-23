@@ -702,7 +702,7 @@ describe('K 线蜡烛涨跌色（resolveCandleColor）', () => {
     expect(lastOhlc(limitUp)).toBe('#f85149');
   });
 
-  it('日 K 开启 showSignals 时叠加历史 B/S 标注与止损/目标线，切周 K 或关闭时清空', async () => {
+  it('日 K 实时参考线独立于历史 B/S 开关，非持仓静默股和周 K 隐藏参考线', async () => {
     setActivePinia(createPinia());
     mocks.state.loader = null;
     mocks.state.actionListeners.clear();
@@ -747,7 +747,10 @@ describe('K 线蜡烛涨跌色（resolveCandleColor）', () => {
       current_price: 11.1,
       reference_price: 11.0,
       stop_loss_price: 10.3,
-      target_price: 12.2,
+      key_level_price: 12.2,
+      key_level_label: '突破线',
+      attention_tier: 'buy_triggered',
+      radar_status: 'buy_breakout',
       volume_ratio: 0.9,
       vwap_diff_pct: 0.4,
       market_regime: 'bullish',
@@ -767,18 +770,31 @@ describe('K 线蜡烛涨跌色（resolveCandleColor）', () => {
     const removeOverlay = (mocks.chart as Record<string, ReturnType<typeof vi.fn>>).removeOverlay;
     expect(createOverlay).toHaveBeenCalled();
     const lastOverlays = createOverlay.mock.calls[createOverlay.mock.calls.length - 1][0] as Array<{ name: string }>;
-    // 1 B + 1 S + 止损线 + 目标线 = 4
+    // 1 B + 1 S + 失效线 + 突破线 = 4
     expect(lastOverlays).toHaveLength(4);
     expect(lastOverlays.filter((o) => o.name === 'quantSignalMarker')).toHaveLength(2);
     expect(lastOverlays.filter((o) => o.name === 'quantPriceLevel')).toHaveLength(2);
 
-    // 关闭开关后清空，不再创建
+    // 关闭开关只清除 B/S
     createOverlay.mockClear();
     removeOverlay.mockClear();
     showSignals.value = false;
     await Promise.resolve();
     expect(removeOverlay).toHaveBeenCalledWith({ groupId: 'quant_strategy_overlay' });
+    const labels = () => createOverlay.mock.calls.at(-1)?.[0].map(
+      (o: { extendData: { label: string } }) => o.extendData.label,
+    );
+    expect(labels()).toEqual(['失效 10.30', '突破线 12.20']);
+    liveSignal.value!.invalidation_price = 12.20001;
+    await Promise.resolve();
+    expect(labels()).toEqual(['失效 12.20']);
+    createOverlay.mockClear();
+    liveSignal.value!.attention_tier = 'quiet';
+    await Promise.resolve();
     expect(createOverlay).not.toHaveBeenCalled();
+    liveSignal.value!.has_position = true;
+    await Promise.resolve();
+    expect(labels()).toEqual(['止损 12.20']);
 
     // 重新打开后切到周 K：清空且不绘制
     showSignals.value = true;
@@ -1014,7 +1030,7 @@ describe('K 线蜡烛涨跌色（resolveCandleColor）', () => {
       reference_price: 10.5,
       // 止损 10.1 与成本 10.0 仅差 1% (< 2.5%)，开启信号后止损胶囊应自动右移防重叠
       stop_loss_price: 10.1,
-      target_price: 12.5,
+      key_level_price: 12.5,
       volume_ratio: 1.0,
       vwap_diff_pct: 0.2,
       market_regime: 'bullish',
@@ -1072,7 +1088,7 @@ describe('K 线蜡烛涨跌色（resolveCandleColor）', () => {
       .find((arr) => arr.some((o) => o.groupId === 'quant_strategy_overlay'));
     expect(strategyCall).toBeDefined();
     const stopOverlay = strategyCall!.find((o) => String(o.extendData?.label ?? '').startsWith('止损'));
-    const targetOverlay = strategyCall!.find((o) => String(o.extendData?.label ?? '').startsWith('目标'));
+    const targetOverlay = strategyCall!.find((o) => String(o.extendData?.label ?? '').startsWith('关键位'));
     expect(Number(stopOverlay?.extendData?.xOffset)).toBeGreaterThan(6);
     expect(targetOverlay?.extendData?.xOffset).toBe(6);
 

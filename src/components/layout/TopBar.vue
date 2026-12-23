@@ -3,11 +3,8 @@ import { computed } from 'vue';
 import { useSettingsStore } from '@/stores/settings';
 import { useStrategyStore } from '@/stores/strategy';
 import { NDropdown } from 'naive-ui';
-import { Activity, RefreshCw } from '@lucide/vue';
-
-const emit = defineEmits<{
-  openStrategy: [];
-}>();
+import { RefreshCw } from '@lucide/vue';
+import { formatCompositeRegime } from '@/utils/strategyFormat';
 
 const settings = useSettingsStore();
 const strategy = useStrategyStore();
@@ -17,9 +14,10 @@ const dsDisplayName = computed(() => {
   return found ? found[1] : settings.activeDatasource;
 });
 
-const hasUnreadAlert = computed(
-  () => strategy.getUnreadAlertKeys(settings.tickerSignalAlertMode).size > 0,
-);
+const regime = computed(() => {
+  const benchmarks = strategy.overview?.benchmark_regimes;
+  return formatCompositeRegime(benchmarks?.composite ?? benchmarks?.sh000852);
+});
 
 const dsOptions = computed(() =>
   settings.datasources.map(([id, name]) => ({
@@ -38,41 +36,14 @@ function handleDsSelect(key: string) {
     <!-- Slogan -->
     <span class="brand-slogan">实时行情 · 多源切换 · 免费高效</span>
 
-    <!-- Right: Strategy workbench entry + Data source switcher -->
     <div class="top-bar-right">
-      <button
-        type="button"
-        class="strategy-entry-btn"
-        title="打开 A 股波段策略回测与实时买卖点工作台"
-        @click="emit('openStrategy')"
-      >
-        <Activity :size="12" aria-hidden="true" />
-        <span>波段策略</span>
-        <span
-          v-if="strategy.strongSignalCount > 0"
-          class="strategy-badge strong tabular-nums"
-          :class="{ 'is-unread': hasUnreadAlert }"
-          :title="
-            hasUnreadAlert
-              ? `盘中刚触发新买卖点（当前共 ${strategy.strongSignalCount} 只强信号），点击查看`
-              : `当前 ${strategy.strongSignalCount} 只自选触发强买/卖/止损信号`
-          "
-        >
-          {{ strategy.strongSignalCount }}
-        </span>
-        <span
-          v-else-if="strategy.actionableSignalCount > 0"
-          class="strategy-badge watch tabular-nums"
-          :class="{ 'is-unread': hasUnreadAlert }"
-          :title="
-            hasUnreadAlert
-              ? `盘中刚触发新买卖点（当前共 ${strategy.actionableSignalCount} 只可关注），点击查看`
-              : `当前 ${strategy.actionableSignalCount} 只自选临近买点`
-          "
-        >
-          {{ strategy.actionableSignalCount }}
-        </span>
-      </button>
+      <div class="regime" :class="regime.tone">
+        <strong>{{ regime.label }}</strong> · {{ regime.guidance }}
+        <button :disabled="strategy.analyzing" title="刷新策略分析" aria-label="刷新策略分析"
+          @click="strategy.refreshAnalysis()">
+          <RefreshCw :size="12" :class="{ spinning: strategy.analyzing }" />
+        </button>
+      </div>
 
       <n-dropdown
         trigger="click"
@@ -117,64 +88,32 @@ function handleDsSelect(key: string) {
   -webkit-app-region: no-drag;
 }
 
-.strategy-entry-btn {
+.regime {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 20px;
-  padding: 0 var(--space-2);
-  border: 1px solid var(--color-border-1);
-  border-radius: var(--radius-sm);
-  background: transparent;
+  gap: 5px;
+  padding: 2px 5px 2px 9px;
+  border-radius: 14px;
+  background: var(--color-surface-2);
   color: var(--color-text-secondary);
-  font-size: var(--text-xs);
-  font-family: var(--font-sans);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.regime strong::before { content: '●'; margin-right: 5px; font-size: 9px; }
+.bull strong { color: var(--color-up); }
+.bear strong { color: var(--color-down); }
+.regime button {
+  display: grid;
+  padding: 4px;
+  background: transparent;
+  color: inherit;
+  border: 0;
   cursor: pointer;
-  user-select: none;
-  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
 }
-.strategy-entry-btn:hover {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
-  background: var(--color-accent-dim);
-}
-.strategy-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 14px;
-  height: 14px;
-  padding: 0 4px;
-  border-radius: 9999px;
-  font-size: 10px;
-  font-family: var(--font-mono);
-  font-weight: var(--font-weight-semibold);
-  line-height: 1;
-}
-.strategy-badge.strong {
-  background: var(--color-up);
-  color: #fff;
-}
-.strategy-badge.watch {
-  background: var(--color-warning-bg);
-  color: var(--color-warning);
-}
-.strategy-badge.is-unread {
-  animation: topbar-badge-pulse 1.6s ease-in-out infinite;
-}
-@keyframes topbar-badge-pulse {
-  0%, 100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-up) 55%, transparent);
-  }
-  50% {
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-up) 0%, transparent);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .strategy-badge.is-unread {
-    animation: none;
-  }
-}
+.regime button:hover { color: var(--color-accent); }
+.spinning { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
 
 /* ── Data source tag ── */
 .ds-tag {

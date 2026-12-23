@@ -10,7 +10,17 @@ use super::regime::day_key;
 
 /// Strictly causal intraday pattern snapshot derived from today's 1-minute bars.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct IntradayPatternSnapshot {
+    pub latest_hhmm: Option<u32>,
+    pub day_open: Option<f64>,
+    pub day_high: Option<f64>,
+    pub day_low: Option<f64>,
+    pub pos_in_day_range: Option<f64>,
+    pub above_vwap_streak_mins: u16,
+    pub below_vwap_streak_mins: u16,
+    pub max_surge_above_vwap_pct: f64,
+    pub vwap_fade_trim_ready: bool,
     /// Running cumulative VWAP for today's session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vwap: Option<f64>,
@@ -76,6 +86,28 @@ pub fn compute_intraday_vwap(bars: &[MinuteData], today_date: &str) -> Option<f6
         }
     }
     (sum_v > 0.0).then_some(sum_pv / sum_v)
+}
+
+/// Index return and VWAP position, using only today’s valid prices.
+pub fn compute_index_intraday_status(
+    bars: &[MinuteData],
+    today_date: &str,
+    prev_close: f64,
+) -> Option<(f64, bool)> {
+    if !prev_close.is_finite() || prev_close <= 0.0 {
+        return None;
+    }
+    let latest = bars
+        .iter()
+        .rev()
+        .find(|b| day_key(&b.time) == today_date && b.price.is_finite() && b.price > 0.0)?;
+    let vwap = compute_intraday_vwap(bars, today_date).or_else(|| {
+        (latest.avg_price.is_finite() && latest.avg_price > 0.0).then_some(latest.avg_price)
+    })?;
+    Some((
+        (latest.price / prev_close - 1.0) * 100.0,
+        latest.price >= vwap,
+    ))
 }
 
 #[inline]
@@ -414,7 +446,33 @@ pub fn analyze_intraday_patterns(
         && peak_px >= vwaps[peak_idx] * 1.012
         && latest_px < latest_vwap * 0.998;
 
+    let above_vwap_streak_mins = (0..n)
+        .rev()
+        .take_while(|&k| prices[k] >= vwaps[k] * 0.999)
+        .count() as u16;
+    let below_vwap_streak_mins = (0..n)
+        .rev()
+        .take_while(|&k| prices[k] < vwaps[k] * 0.998)
+        .count() as u16;
+    let max_surge_above_vwap_pct = (0..n - 1)
+        .map(|k| (highs[k] - vwaps[k]) * 100.0 / vwaps[k])
+        .fold(0.0, f64::max);
     IntradayPatternSnapshot {
+        latest_hhmm,
+        day_open: Some(if today_bars[0].open > 0.0 {
+            today_bars[0].open
+        } else {
+            prices[0]
+        }),
+        day_high: Some(peak_px),
+        day_low: Some(low_px),
+        pos_in_day_range: (peak_px > low_px).then(|| (latest_px - low_px) / (peak_px - low_px)),
+        above_vwap_streak_mins,
+        below_vwap_streak_mins,
+        max_surge_above_vwap_pct,
+        vwap_fade_trim_ready: max_surge_above_vwap_pct >= 3.0
+            && below_vwap_streak_mins >= 5
+            && latest_hhmm >= Some(950),
         vwap: vwap_opt,
         bar_count: n,
         vwap_1h_uptrend,
@@ -461,6 +519,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn surge_requires_five_minutes_and_0950() {
+        let mut bars: Vec<_> = (0..16).map(|i| mk_bar(i, 100.0, 100)).collect();
+        bars[8].high = 103.0;
+        let snap = |v: &[MinuteData]| {
+            analyze_intraday_patterns(v, "2026-12-22", 100.0, None, &[], &[], None)
+        };
+        assert_eq!(snap(&bars).above_vwap_streak_mins, 16);
+        bars.extend((16..21).map(|i| mk_bar(i, 99.0, 100)));
+        assert!(!snap(&bars[..20]).vwap_fade_trim_ready);
+        assert_eq!(snap(&bars).below_vwap_streak_mins, 5);
+        assert!(snap(&bars).vwap_fade_trim_ready);
+        let (pct, above) = compute_index_intraday_status(&bars, "2026-12-22", 100.0).unwrap();
+        assert!(!above && (pct + 1.0).abs() < 1e-8);
+        let mut early = bars.clone();
+        early.remove(0);
+        for (i, bar) in early.iter_mut().enumerate() {
+            bar.time = mk_bar(i, 100.0, 100).time;
+        }
+        assert_eq!(snap(&early).latest_hhmm, Some(949));
+        assert_eq!(snap(&early).below_vwap_streak_mins, 5);
+        assert!(!snap(&early).vwap_fade_trim_ready);
+        bars[8].high = 102.9;
+        assert!(!snap(&bars).vwap_fade_trim_ready);
+    }
     #[test]
     fn intraday_vwap_excludes_previous_day_bars() {
         let bars = vec![

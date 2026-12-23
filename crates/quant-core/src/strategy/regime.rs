@@ -55,9 +55,49 @@ pub fn latest_benchmark_regime(bench_bars: &[KLineData]) -> MarketRegime {
     compute_benchmark_regimes_with_latest(bench_bars).1
 }
 
+pub fn compute_composite_market_regimes(
+    sh_bars: &[KLineData],
+    zz1000_bars: &[KLineData],
+) -> (HashMap<String, MarketRegime>, MarketRegime) {
+    if zz1000_bars.is_empty() {
+        return compute_benchmark_regimes_with_latest(sh_bars);
+    }
+    fn trends(bars: &[KLineData]) -> HashMap<&str, (bool, bool, bool)> {
+        let closes: Vec<_> = bars.iter().map(|b| b.close).collect();
+        let ma = super::indicators::sma(&closes, 20);
+        (24..bars.len())
+            .map(|i| {
+                let m = ma[i].unwrap();
+                let old = ma[i - 5].unwrap();
+                let below = closes[i] < m;
+                (
+                    day_key(&bars[i].date),
+                    (!below && m > old, below && m < old, below),
+                )
+            })
+            .collect()
+    }
+    let sh = trends(sh_bars);
+    let zz = trends(zz1000_bars);
+    let mut latest = MarketRegime::Neutral;
+    let mut map = HashMap::new();
+    for b in sh_bars {
+        let d = day_key(&b.date);
+        latest = match (zz.get(d), sh.get(d)) {
+            (Some((true, _, _)), Some((_, false, _))) => MarketRegime::Bullish,
+            (Some((_, true, _)), Some((_, _, true))) => MarketRegime::Bearish,
+            _ => MarketRegime::Neutral,
+        };
+        map.insert(d.to_string(), latest);
+    }
+    (map, latest)
+}
+
 /// 跨端复用的基准指数大盘环境内存仓库（按指数代码保存逐日映射与最新状态）。
 #[derive(Debug, Clone, Default)]
 pub struct BenchmarkRegimeStore {
+    sh: Vec<KLineData>,
+    zz: Vec<KLineData>,
     by_date: HashMap<String, HashMap<String, MarketRegime>>,
     latest: HashMap<String, MarketRegime>,
 }
@@ -75,6 +115,22 @@ impl BenchmarkRegimeStore {
         let (series, latest) = compute_benchmark_regimes_with_latest(bars);
         self.by_date.insert(index_code.to_string(), series);
         self.latest.insert(index_code.to_string(), latest);
+        match index_code {
+            "sh000001" => self.sh = bars.to_vec(),
+            "sh000852" => self.zz = bars.to_vec(),
+            _ => return,
+        }
+        if !self.sh.is_empty() {
+            let (map, last) = compute_composite_market_regimes(&self.sh, &self.zz);
+            self.by_date.insert("composite".into(), map);
+            self.latest.insert("composite".into(), last);
+        }
+    }
+    pub fn composite_regimes(&self) -> Option<&HashMap<String, MarketRegime>> {
+        self.by_date.get("composite")
+    }
+    pub fn latest_composite(&self) -> Option<MarketRegime> {
+        self.latest.get("composite").copied()
     }
 
     /// 按个股代码查询其对应基准指数的逐日大盘状态映射。
@@ -141,7 +197,7 @@ fn classify_index_bar(
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct IntradayMarketAdjustment {
     pub regime: MarketRegime,
-    /// 是否触发普跌冰点逆风压制（上涨家数占比 < 25%）
+    /// 是否触发普跌冰点逆风压制（上涨家数占比 < 20%）
     pub headwind_downgrade: bool,
 }
 
@@ -159,7 +215,7 @@ pub fn adjust_regime_intraday(
         };
     }
     let ratio = up as f64 / total as f64;
-    if ratio < 0.25 {
+    if ratio < 0.20 {
         IntradayMarketAdjustment {
             regime: MarketRegime::Bearish,
             headwind_downgrade: true,
@@ -198,8 +254,35 @@ mod tests {
     }
 
     #[test]
+    fn composite_aligns_dates_and_updates_in_either_order() {
+        use MarketRegime::*;
+        let up: Vec<_> = (0..70).map(|i| mk_bar(i, 100.0 + i as f64)).collect();
+        let down: Vec<_> = (0..70).map(|i| mk_bar(i, 200.0 - i as f64)).collect();
+        let mut store = BenchmarkRegimeStore::new();
+        store.update("sh000852", &up);
+        for (sh, zz, expected) in [
+            (&up, &up, Bullish),
+            (&down, &up, Neutral),
+            (&down, &down, Bearish),
+            (&up, &down, Neutral),
+        ] {
+            store.update("sh000001", sh);
+            store.update("sh000852", zz);
+            assert_eq!(store.latest_composite(), Some(expected));
+            assert_eq!(store.all_latest()["composite"], expected);
+            assert_eq!(store.composite_regimes().unwrap()[&sh[23].date], Neutral);
+        }
+        assert_eq!(
+            compute_composite_market_regimes(&up, &[]),
+            compute_benchmark_regimes_with_latest(&up)
+        );
+        assert_eq!(adjust_regime_intraday(Bullish, 100, 400).regime, Bullish);
+    }
+    #[test]
     fn classifies_bullish_and_bearish_trends() {
-        let up_bars: Vec<KLineData> = (0..70).map(|i| mk_bar(i, 3000.0 + i as f64 * 8.0)).collect();
+        let up_bars: Vec<KLineData> = (0..70)
+            .map(|i| mk_bar(i, 3000.0 + i as f64 * 8.0))
+            .collect();
         assert_eq!(latest_benchmark_regime(&up_bars), MarketRegime::Bullish);
 
         let down_bars: Vec<KLineData> = (0..70)

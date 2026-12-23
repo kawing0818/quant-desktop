@@ -24,7 +24,7 @@ import type { TickerChartStyle, TickerSignalMode } from '@/utils/prefs';
 import { DAILY_MA_PERIODS, formatMaDistance, isIndexSymbol } from '@/utils/nearbyMa';
 import {
   formatTickerPositionDisplay,
-  formatTickerSignal,
+  formatCompactTickerBadge,
   pctToneClass,
   supportsPosition,
 } from '@/utils/strategyFormat';
@@ -32,8 +32,7 @@ import TickerSubRows, { type TickerMaRowData } from '@/components/ticker/TickerS
 import { getCachedSparkline, loadSparkline } from './sparklineCache';
 import type { MarketSession, MobileTickerItem } from './types';
 
-const props = withDefaults(
-  defineProps<{
+const props = defineProps<{
     item: MobileTickerItem;
     session: MarketSession;
     showSparkline: boolean;
@@ -41,14 +40,8 @@ const props = withDefaults(
     showTurnoverDelta: boolean;
     nearbyMaMode: 'off' | 'nearby' | 'always';
     signalMode?: TickerSignalMode;
-    showStrengthRadar?: boolean;
-    isNew?: boolean;
     themeKey: string;
-  }>(),
-  {
-    showStrengthRadar: true,
-  },
-);
+}>();
 
 const emit = defineEmits<{
   select: [item: MobileTickerItem];
@@ -103,12 +96,10 @@ const turnoverDeltaClass = computed(() => {
   return d > 0 ? 'up' : 'down';
 });
 
-const signalDisplay = computed(() => {
-  if (props.item.kind !== 'stock') return null;
-  return formatTickerSignal(props.item.signal, props.signalMode ?? 'active', {
-    showStrengthWhenNeutral: props.showStrengthRadar,
-  });
-});
+const focusBadge = computed(() =>
+  props.item.kind === 'stock' && props.signalMode !== 'off'
+    ? formatCompactTickerBadge(props.item.signal) : null,
+);
 
 const positionDisplay = computed(() => {
   if (props.item.kind !== 'stock' || !props.item.position) return null;
@@ -283,9 +274,9 @@ watch(
     role="button"
     tabindex="0"
     class="ticker-row"
+    :data-focus="focusBadge?.tone"
     :class="{
       'with-ma': Boolean(nearbyMa),
-      'with-signal': Boolean(signalDisplay),
       'with-pos': Boolean(positionDisplay),
       'with-chart': showSparkline,
       'with-delta': showTurnoverDelta,
@@ -308,6 +299,7 @@ watch(
               {{ badgeText }}
             </span>
             <span class="stock-name">{{ item.name }}</span>
+            <span v-if="focusBadge" class="focus-badge" :title="focusBadge.title">{{ focusBadge.text }}</span>
             <span
               v-if="turnoverDeltaText"
               class="row-delta tabular-nums"
@@ -341,6 +333,7 @@ watch(
               {{ badgeText }}
             </span>
             <span class="stock-name">{{ item.name }}</span>
+            <span v-if="focusBadge" class="focus-badge" :title="focusBadge.title">{{ focusBadge.text }}</span>
             <span class="stock-code tabular-nums">{{ displayCode }}</span>
           </div>
         </div>
@@ -362,15 +355,14 @@ watch(
     <TickerSubRows
       density="mobile"
       :ma="nearbyMa"
-      :signal="signalDisplay"
       :position="positionDisplay"
-      :is-new="isNew"
       :position-aria-label="positionDisplay ? `编辑 ${item.name} 持仓成本 ${positionDisplay.costText}` : undefined"
       @edit-position="emit('editPosition', item)"
     />
   </div>
 </template>
 
+<style scoped src="../components/ticker/focusBadge.css"></style>
 <style scoped>
 .ticker-row {
   width: 100%;
@@ -450,7 +442,11 @@ watch(
   font-family: var(--font-mono);
 }
 
+@media (max-width: 420px) {
+  .ticker-row[data-focus].with-delta .stock-code { display: none; }
+}
 @media (max-width: 360px) {
+  .ticker-row[data-focus].with-delta .market-badge { display: none; }
   .stock-code {
     display: none;
   }

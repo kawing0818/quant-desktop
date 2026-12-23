@@ -82,6 +82,7 @@ export interface MobileTickerFeed {
   server_time: number;
   settings: MobileTickerSettings;
   overview?: MobileOverview | null;
+  benchmark_regimes?: Record<string, MarketRegime>;
   zz1000_regime?: MarketRegime | null;
   items: MobileTickerItem[];
   groups?: MobileWatchGroup[];

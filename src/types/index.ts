@@ -302,7 +302,37 @@ export type ExitReason =
   | 'volume_stall'
   | 'time_stop';
 
+export type AttentionTier =
+  | 'position_alert'
+  | 'buy_triggered'
+  | 'buy_approaching'
+  | 'quiet';
+export type RadarSetup =
+  | 'breakout_a2'
+  | 'pullback_ma20_a1'
+  | 'deep_rebound_b1';
+export type RadarStatus =
+  | 'stop_loss_hit'
+  | 'near_stop_loss'
+  | 'intraday_fade_trim'
+  | 'trailing_take_profit'
+  | 'holding_safe'
+  | 'buy_breakout'
+  | 'buy_pullback_ma20'
+  | 'buy_deep_rebound'
+  | 'early_watch'
+  | 'afternoon_caution'
+  | 'near_ma20'
+  | 'near_breakout'
+  | 'deep_watch'
+  | 'watch_quiet'
+  | 'overheated'
+  | 'weak_excluded'
+  | 'defense_blocked';
+
 export interface StrategyTradeRecord {
+  setup?: RadarSetup;
+  regime?: MarketRegime;
   strategy: StrategyId;
   entry_date: string;
   entry_price: number;
@@ -439,6 +469,19 @@ export interface StockPosition {
 }
 
 export interface LiveSignal {
+  attention_tier?: AttentionTier;
+  radar_status?: RadarStatus;
+  setup?: RadarSetup;
+  key_level_price?: number;
+  key_level_label?: string;
+  invalidation_price?: number;
+  invalidation_pct?: number;
+  resonance_tag?: string;
+  sample_low?: boolean;
+  backtest_trade_count?: number;
+  backtest_win_rate?: number;
+  backtest_profit_factor?: number;
+  backtest_avg_return_pct?: number;
   code: string;
   market: string;
   name: string;

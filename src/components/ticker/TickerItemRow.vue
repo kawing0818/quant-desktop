@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 桌面 220px 行情条与设置页预览共用的单行标的组件（指数 / 个股统一模板）：
 // 纯 props/emits，零 Pinia / naive-ui / Tauri 依赖，分时图通过 #chart 插槽注入。
-import type { TickerPositionDisplay, TickerSignalDisplay } from '@/utils/strategyFormat';
+import type { TickerPositionDisplay, CompactTickerBadge } from '@/utils/strategyFormat';
 import TickerSubRows, { type TickerMaRowData } from './TickerSubRows.vue';
 
 withDefaults(
@@ -20,9 +20,8 @@ withDefaults(
     transparent?: boolean;
     tickerKey?: string;
     ma?: TickerMaRowData | null;
-    signal?: TickerSignalDisplay | null;
+    focusBadge?: CompactTickerBadge | null;
     position?: TickerPositionDisplay | null;
-    isNew?: boolean;
     positionTitle?: string;
     positionTrigger?: 'click' | 'mousedown';
   }>(),
@@ -37,9 +36,8 @@ withDefaults(
     transparent: false,
     tickerKey: undefined,
     ma: null,
-    signal: null,
+    focusBadge: null,
     position: null,
-    isNew: false,
     positionTitle: undefined,
     positionTrigger: 'mousedown',
   },
@@ -58,7 +56,7 @@ const emit = defineEmits<{
     class="ticker-item"
     :class="{
       'with-chart': showChart,
-      'with-ma': Boolean(ma || signal || position),
+      'with-ma': Boolean(ma || position),
       'is-transparent': transparent,
     }"
     @mouseenter="emit('mouseenter', $event)"
@@ -66,11 +64,13 @@ const emit = defineEmits<{
   >
     <div
       class="ticker-row"
+      :data-focus="focusBadge?.tone"
       :class="{ 'with-chart': showChart, 'with-delta': showTurnoverDelta }"
     >
       <div class="ticker-text">
         <div class="ticker-name-row">
-          <span class="ticker-name" :title="nameTitle">{{ name }}</span>
+          <span class="ticker-name" :title="nameTitle ?? name">{{ name }}</span>
+          <span v-if="focusBadge" class="focus-badge" :title="focusBadge.title">{{ focusBadge.text }}</span>
           <span
             v-if="showChart && showTurnoverDelta && deltaText"
             class="ticker-delta tabular-nums"
@@ -101,9 +101,7 @@ const emit = defineEmits<{
 
     <TickerSubRows
       :ma="ma"
-      :signal="signal"
       :position="position"
-      :is-new="isNew"
       :position-title="positionTitle"
       :position-trigger="positionTrigger"
       @edit-position="emit('editPosition')"
@@ -111,7 +109,32 @@ const emit = defineEmits<{
   </div>
 </template>
 
+<style scoped src="./focusBadge.css"></style>
 <style scoped>
+.ticker-row[data-focus] { padding-left: 5px; }
+.ticker-row[data-focus] .ticker-name-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow: hidden;
+}
+.ticker-row[data-focus]:not(.with-chart) .ticker-name-row { flex: 1; }
+.ticker-row[data-focus] .ticker-name { flex: 0 1 auto; }
+/* 给价格留足固有宽度，极窄时仅压缩分时图和名称。 */
+.ticker-row.with-chart[data-focus] .ticker-text { min-width: max-content; }
+.ticker-row.with-chart[data-focus] .ticker-name-row { contain: inline-size; }
+.ticker-row.with-chart[data-focus] :slotted(canvas),
+.ticker-row.with-chart[data-focus] :slotted(.sparkline-placeholder) {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 42%;
+}
+.ticker-row.with-chart.with-delta[data-focus] :slotted(canvas),
+.ticker-row.with-chart.with-delta[data-focus] :slotted(.sparkline-placeholder) { max-width: 34%; }
+.ticker-row.with-chart[data-focus] .ticker-figures { justify-content: space-between; gap: 2px; }
+.ticker-row[data-focus].with-delta:not(.with-chart) .ticker-figures { gap: 2px; }
+.ticker-row[data-focus].with-delta:not(.with-chart) .ticker-change { width: auto; }
 .ticker-item {
   display: flex;
   flex-direction: column;
@@ -155,7 +178,7 @@ const emit = defineEmits<{
 .ticker-row.with-chart .ticker-name-row {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 4px;
   width: 100%;
   min-width: 0;
@@ -179,6 +202,7 @@ const emit = defineEmits<{
   font-size: 10px;
   font-family: var(--font-mono);
   color: var(--color-text-secondary);
+  margin-left: auto;
   text-align: right;
   white-space: nowrap;
 }

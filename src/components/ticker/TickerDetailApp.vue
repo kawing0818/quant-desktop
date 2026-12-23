@@ -20,7 +20,7 @@ import { useMinuteKUnavailable } from '@/composables/minutePeriod';
 import {
   bestStrategyTrades,
   calcPositionPnlPct,
-  formatDetailSignalStrip,
+  formatHistorySummaryChip,
   isStrategyEligible,
   supportsPosition,
 } from '@/utils/strategyFormat';
@@ -39,6 +39,8 @@ import MarketTag from '@/components/watchlist/MarketTag.vue';
 import MarketOverviewSummary from '@/components/market/MarketOverviewSummary.vue';
 import MarketOverviewSectors from '@/components/market/MarketOverviewSectors.vue';
 import DetailChartPane from '@/components/detail/DetailChartPane.vue';
+import { useTickerHistory } from '@/composables/useTickerHistory';
+import StockBacktestPanel from '@/components/detail/StockBacktestPanel.vue';
 import DetailSignalStrip from '@/components/detail/DetailSignalStrip.vue';
 import PositionPillButton from '@/components/detail/PositionPillButton.vue';
 import HistoricalMinuteDialog from '@/components/detail/HistoricalMinuteDialog.vue';
@@ -74,7 +76,17 @@ const singlePeriod = ref<PeriodType>('minute');
 const klinePeriod = ref<PeriodType>('daily');
 const activeSubIndicator = ref<SubIndicatorType>('VOL');
 const activeMainOverlay = ref<MainOverlayType>('MA');
-const showSignalMarkers = ref(true);
+const historyPeriod = computed({
+  get: () => isDualMode.value ? klinePeriod.value : singlePeriod.value,
+  set: (period: PeriodType) => {
+    if (isDualMode.value) klinePeriod.value = period;
+    else singlePeriod.value = period;
+  },
+});
+const {
+  historyOpen, markers: showSignalMarkers, dailyCount,
+  resetHistory, setHistoryMarkers, jumpTrade, viewMinute,
+} = useTickerHistory(historyPeriod);
 const historicalSelection = ref<DailyBarSelection | null>(null);
 
 const isRadarStock = computed(() => {
@@ -94,6 +106,7 @@ const { canOverlayMarket, intradayBenchmarks } = useMarketRhythmOverlay({
 watch(
   () => [target.value?.code, target.value?.market, visible.value] as const,
   () => {
+    resetHistory();
     historicalSelection.value = null;
   },
 );
@@ -185,14 +198,7 @@ const hoverPositionPnlPct = computed(() =>
   calcPositionPnlPct(liveInfo.value?.price, hoverPositionCost.value),
 );
 
-const signalStrip = computed(() =>
-  hoverSignal.value
-    ? formatDetailSignalStrip(hoverSignal.value, hoverProfile.value, {
-        hasHeaderPosition: Boolean(hoverPosition.value),
-        precision: hoverPositionPrecision.value,
-      })
-    : null,
-);
+const historyChip = computed(() => formatHistorySummaryChip(hoverSignal.value, hoverProfile.value));
 
 function openPositionDialog() {
   const t = target.value;
@@ -256,14 +262,6 @@ function onMouseLeave() {
 
 function closeNow() {
   void invoke('hide_ticker_detail_now').catch(() => {});
-}
-
-function openStrategyInMain() {
-  const t = target.value;
-  if (!t || t.kind !== 'stock') return;
-  void invoke('open_strategy_in_main', { code: t.code, market: t.market }).catch((e) => {
-    console.warn('[TickerDetailApp] open_strategy_in_main failed:', e);
-  });
 }
 
 let unlistenTarget: UnlistenFn | null = null;
@@ -414,13 +412,21 @@ onUnmounted(() => {
         </header>
 
         <DetailSignalStrip
-          v-if="signalStrip"
-          density="compact"
-          :strip="signalStrip"
-          action-label="策略"
-          action-title="在主界面打开趋势分时回调工作台与日K标注"
-          action-icon="activity"
-          @action="openStrategyInMain"
+          v-if="hoverSignal || historyChip"
+          :signal="hoverSignal"
+          :precision="hoverPositionPrecision"
+          :history-chip-text="historyChip?.text"
+          :history-open="historyOpen"
+          @toggle-history="historyOpen = !historyOpen"
+        />
+        <StockBacktestPanel
+          v-if="historyOpen"
+          :profile="hoverProfile"
+          :precision="hoverPositionPrecision"
+          :show-signals="showSignalMarkers"
+          @update:show-signals="setHistoryMarkers"
+          @jump-trade="jumpTrade"
+          @view-minute="viewMinute"
         />
 
         <!-- 双图并排模式：左K线（默认日K，可切周/月/分钟K）+ 右分时 -->
@@ -430,6 +436,8 @@ onUnmounted(() => {
             v-model:period="klinePeriod"
             v-model:sub-indicator="activeSubIndicator"
             v-model:main-overlay="activeMainOverlay"
+            ref="dailyChart"
+            :daily-count="dailyCount"
             v-model:show-signals="showSignalMarkers"
             :code="target.code"
             :market="target.market"
@@ -441,7 +449,7 @@ onUnmounted(() => {
             hide-minute
             compact
             :signal-button="hoverSignal ? 'compact' : 'none'"
-            signal-toggle-title="显示或隐藏日K买卖点及止损/目标参考线"
+            signal-toggle-title="显示或隐藏日K买卖点"
             :chart-title="klinePeriod === 'daily' ? '双击任意日K柱查看当日历史分时' : undefined"
             :allow-minute-fallback="false"
             @select-day="historicalSelection = $event"
@@ -472,6 +480,8 @@ onUnmounted(() => {
           v-model:period="singlePeriod"
           v-model:sub-indicator="activeSubIndicator"
           v-model:main-overlay="activeMainOverlay"
+          ref="dailyChart"
+          :daily-count="dailyCount"
           v-model:show-signals="showSignalMarkers"
           :code="target.code"
           :market="target.market"
@@ -485,7 +495,7 @@ onUnmounted(() => {
           :can-overlay-market="canOverlayMarket"
           :intraday-benchmarks="intradayBenchmarks"
           :signal-button="hoverSignal ? 'compact' : 'none'"
-          signal-toggle-title="显示或隐藏日K买卖点及止损/目标参考线"
+          signal-toggle-title="显示或隐藏日K买卖点"
           hide-in-range-cost
           :chart-title="singlePeriod === 'daily' ? '双击任意日K柱查看当日历史分时' : undefined"
           :allow-minute-fallback="false"

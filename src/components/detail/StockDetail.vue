@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, computed, watch, inject } from 'vue';
+import { ref, computed, watch, nextTick } from 'vue';
 import type {
   WatchItem,
+  StrategyTradeRecord,
   PeriodType,
   SubIndicatorType,
   MainOverlayType,
@@ -16,11 +17,11 @@ import { formatCode, cnCategory, getQuotePrecision } from '@/utils/format';
 import {
   bestStrategyTrades,
   calcPositionPnlPct,
-  formatDetailSignalStrip,
+  formatHistorySummaryChip,
   isStrategyEligible,
   supportsPosition,
 } from '@/utils/strategyFormat';
-import { OPEN_STRATEGY_PAGE_KEY, type OpenStrategyTarget } from '@/utils/keys';
+import StockBacktestPanel from './StockBacktestPanel.vue';
 import MarketTag from '@/components/watchlist/MarketTag.vue';
 import PositionDialog from '@/components/watchlist/PositionDialog.vue';
 import StockSummary from './StockSummary.vue';
@@ -40,7 +41,6 @@ const emit = defineEmits<{
 
 const quoteStore = useQuoteStore();
 const strategyStore = useStrategyStore();
-const openStrategyPage = inject<((target?: OpenStrategyTarget) => void) | undefined>(OPEN_STRATEGY_PAGE_KEY);
 
 const quote = computed(() => quoteStore.getQuote(props.item.code, props.item.market));
 const isEligible = computed(() => isStrategyEligible(props.item.code, props.item.market));
@@ -60,14 +60,7 @@ const positionPnlPct = computed(() =>
 const pricePrecision = computed(() =>
   getQuotePrecision(props.item.code, quote.value?.price ?? position.value?.cost_price),
 );
-const signalStrip = computed(() =>
-  isEligible.value && liveSignal.value
-    ? formatDetailSignalStrip(liveSignal.value, strategyProfile.value, {
-        hasHeaderPosition: Boolean(position.value),
-        precision: pricePrecision.value,
-      })
-    : null,
-);
+const historyChip = computed(() => formatHistorySummaryChip(liveSignal.value, strategyProfile.value));
 
 const { data: volumeCompare } = useVolumeCompare({
   code: computed(() => props.item.code),
@@ -77,7 +70,32 @@ const { data: volumeCompare } = useVolumeCompare({
 const activePeriod = ref<PeriodType>('minute');
 const activeSubIndicator = ref<SubIndicatorType>('VOL');
 const activeMainOverlay = ref<MainOverlayType>('MA');
-const showSignalMarkers = ref(true);
+const showSignalMarkers = ref(false);
+const showBacktestPanel = ref(false);
+const detailChartPaneRef = ref<InstanceType<typeof DetailChartPane> | null>(null);
+// 一旦加载长历史，收起面板时保留当前视口，直到切换标的。
+const dailyCount = ref<number>();
+watch([showBacktestPanel, showSignalMarkers], ([open, markers]) => {
+  if (open || markers) dailyCount.value = 750;
+});
+
+function setHistoryMarkers(enabled: boolean) {
+  showSignalMarkers.value = enabled;
+  if (enabled) activePeriod.value = 'daily';
+}
+
+async function jumpTrade(trade: StrategyTradeRecord) {
+  setHistoryMarkers(true);
+  await nextTick();
+  await detailChartPaneRef.value?.scrollToDate(trade.entry_date, trade.exit_date);
+}
+
+async function viewMinute(date: string) {
+  activePeriod.value = 'daily';
+  await nextTick();
+  await detailChartPaneRef.value?.selectDailyBar(date);
+}
+
 const showPositionDialog = ref(false);
 const historicalSelection = ref<DailyBarSelection | null>(null);
 
@@ -96,6 +114,9 @@ watch(
   () => [props.item.code, props.item.market] as const,
   ([code, market]) => {
     historicalSelection.value = null;
+    showBacktestPanel.value = false;
+    showSignalMarkers.value = false;
+    dailyCount.value = undefined;
     if (isStrategyEligible(code, market)) {
       void strategyStore.fetchStockDetail(code, market);
     }
@@ -108,7 +129,7 @@ useEscapeKey(() => emit('close'));
 </script>
 
 <template>
-  <div class="stock-detail">
+  <div class="stock-detail" :class="{ expanded: showBacktestPanel }">
     <div class="detail-header">
       <div class="detail-title">
         <span class="detail-name-cell">
@@ -134,6 +155,8 @@ useEscapeKey(() => emit('close'));
       </div>
       <div class="detail-right">
         <DetailChartPane
+          ref="detailChartPaneRef"
+          :daily-count="dailyCount"
           v-model:period="activePeriod"
           v-model:sub-indicator="activeSubIndicator"
           v-model:main-overlay="activeMainOverlay"
@@ -156,10 +179,21 @@ useEscapeKey(() => emit('close'));
         >
           <template #above-chart>
             <DetailSignalStrip
-              v-if="signalStrip"
-              :strip="signalStrip"
-              :action-label="openStrategyPage ? '策略详情' : undefined"
-              @action="openStrategyPage?.({ code: item.code, market: item.market })"
+              v-if="liveSignal || historyChip"
+              :signal="liveSignal"
+              :precision="pricePrecision"
+              :history-chip-text="historyChip?.text"
+              :history-open="showBacktestPanel"
+              @toggle-history="showBacktestPanel = !showBacktestPanel"
+            />
+            <StockBacktestPanel
+              v-if="showBacktestPanel"
+              :profile="strategyProfile"
+              :precision="pricePrecision"
+              :show-signals="showSignalMarkers"
+              @update:show-signals="setHistoryMarkers"
+              @jump-trade="jumpTrade"
+              @view-minute="viewMinute"
             />
           </template>
         </DetailChartPane>
@@ -183,6 +217,7 @@ useEscapeKey(() => emit('close'));
 </template>
 
 <style scoped>
+.stock-detail.expanded { height: min(70vh, 745px); }
 .stock-detail {
   /* 详情是看盘界面的下半部分：高度按视口取一个确定值，剩下的让给自选表。 */
   flex: 0 1 auto;

@@ -285,6 +285,7 @@ pub fn prev_sma(values: &[f64], period: usize) -> Vec<Option<f64>> {
 }
 
 /// Computes `prev_sma(values, period)[values.len()]` matching `prev_sma()`'s running-sum order.
+#[allow(dead_code)]
 pub(crate) fn prev_sma_next(values: &[f64], period: usize) -> Option<f64> {
     let m = values.len();
     if period == 0 || m < period {
@@ -467,6 +468,7 @@ pub fn rsi(closes: &[f64], period: usize) -> Vec<Option<f64>> {
 
 /// Returns Wilder `(avg_gain, avg_loss)` after processing all bars in `closes`,
 /// or `None` if `closes.len() <= period`.
+#[allow(dead_code)]
 pub(crate) fn rsi_tail_avgs(closes: &[f64], period: usize) -> Option<(f64, f64)> {
     let m = closes.len();
     if period == 0 || m <= period {
@@ -508,6 +510,7 @@ pub(crate) fn rsi_from_avgs(avg_gain: f64, avg_loss: f64) -> f64 {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct MacdTailState {
     pub ema_fast: Option<f64>,
@@ -520,6 +523,7 @@ pub(crate) struct MacdTailState {
     pub valid_dif_count: usize,
 }
 
+#[allow(dead_code)]
 impl MacdTailState {
     #[inline]
     pub fn next_hist(&self, close: f64, fast: usize, slow: usize, signal: usize, prior_len: usize) -> Option<f64> {
@@ -549,6 +553,7 @@ impl MacdTailState {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn macd_tail_state(closes: &[f64], fast: usize, slow: usize, signal: usize) -> MacdTailState {
     let mut st = MacdTailState::default();
     if fast == 0 || slow == 0 {
@@ -980,6 +985,7 @@ pub(crate) fn eval_active_support_ma_at(
 
 /// Fixed-size stack tail (last 44 prior bars) enabling O(1), zero-allocation live computation
 /// of `active_support_ma` bit-exact with `eval_active_support_ma_at`.
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) struct ActiveSupportTail {
     len: u8,
@@ -1005,6 +1011,7 @@ impl Default for ActiveSupportTail {
     }
 }
 
+#[allow(dead_code)]
 impl ActiveSupportTail {
     pub(crate) fn from_prior(
         prior: &[KLineData],

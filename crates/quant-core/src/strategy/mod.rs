@@ -18,7 +18,10 @@ pub use backtest::{
     PRIOR_STRENGTH, PRIOR_WIN_RATE, ROUND_TRIP_COST_RATE,
 };
 pub use indicators::IndicatorSeries;
-pub use intraday::{analyze_intraday_patterns, compute_intraday_vwap, IntradayPatternSnapshot};
+pub use intraday::{
+    analyze_intraday_patterns, compute_index_intraday_status, compute_intraday_vwap,
+    IntradayPatternSnapshot,
+};
 pub use realtime::{
     evaluate_live_signal_from_base, evaluate_live_signal_raw,
     evaluate_live_signal_raw_with_context, evaluate_symbol_signal_debounced,
@@ -28,21 +31,35 @@ pub use realtime::{
 };
 pub use regime::{
     adjust_regime_intraday, compute_benchmark_regimes, compute_benchmark_regimes_with_latest,
-    day_key, latest_benchmark_regime, BenchmarkRegimeStore, IntradayMarketAdjustment, MarketRegime,
+    compute_composite_market_regimes, day_key, latest_benchmark_regime, BenchmarkRegimeStore,
+    IntradayMarketAdjustment, MarketRegime,
 };
 pub use strength::{
     classify_strength_context, compute_strength_event_stats, StrengthContext, StrengthEventStat,
     StrengthLiveTail, StrengthSeries, StrengthTag,
 };
-pub use templates::{ExitReason, FactorScore, StageDiagnosis, StockStage, StrategyId};
+pub use templates::{
+    AttentionTier, ExitReason, FactorScore, RadarSetup, RadarStatus, StageDiagnosis, StockStage,
+    StrategyId,
+};
 pub use universe::{
     benchmark_index_for, is_cn_etf, is_eligible_a_share, is_strategy_eligible, limit_rate_for,
     round_trip_cost_rate_for, supports_position, BENCHMARK_INDICES, ETF_ROUND_TRIP_COST_RATE,
     STOCK_ROUND_TRIP_COST_RATE,
 };
 
+pub fn sector_is_strong(bars: Option<&[KLineData]>, live_pct: Option<f64>) -> Option<bool> {
+    let daily = bars.filter(|b| b.len() >= 20).map(|b| {
+        b[b.len() - 1].close >= b[b.len() - 20..].iter().map(|k| k.close).sum::<f64>() / 20.0
+    });
+    match (daily, live_pct) {
+        (None, None) => None,
+        _ => Some(daily == Some(true) || live_pct >= Some(0.0)),
+    }
+}
+
 /// 策略回测引擎版本号：升级策略模板、评级口径或字段结构时递增，用于自动失效桌面端/服务端旧缓存。
-pub const STRATEGY_ENGINE_VERSION: u32 = 6;
+pub const STRATEGY_ENGINE_VERSION: u32 = 7;
 
 /// 单只 A 股或场内 ETF 的 2.5 年统一策略画像（落盘 `strategy_profiles` 并返回给前端策略工作台）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -261,7 +278,6 @@ pub fn evaluate_stock_profile_with_context(
         bars,
         &ind,
         &regimes,
-        &strength,
         StrategyId::TrendPullback,
     );
     let trend_summary = compute_trend_summary(bars, &ind, &eval);

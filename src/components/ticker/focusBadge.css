@@ -1,0 +1,26 @@
+[data-focus="risk"] { --focus-color: var(--color-down); }
+[data-focus="buy"] { --focus-color: var(--color-up); }
+[data-focus="alt"] { --focus-color: var(--color-warning); }
+[data-focus="near"] { --focus-color: var(--color-accent); }
+[data-focus].ticker-row {
+  position: relative;
+}
+[data-focus].ticker-row::before {
+  content: "";
+  position: absolute;
+  inset: 2px auto 2px var(--stripe-offset, 0);
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--focus-color);
+}
+.focus-badge {
+  flex: none;
+  white-space: nowrap;
+  color: var(--focus-color);
+  background: color-mix(in srgb, var(--focus-color) 12%, transparent);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 14px;
+  border-radius: 4px;
+  padding: 0 4px;
+}

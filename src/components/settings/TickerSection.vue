@@ -15,19 +15,15 @@ import {
   TICKER_PLATE_OPACITY_MAX,
   TICKER_PLATE_OPACITY_MIN,
   type TickerChartStyle,
-  type TickerGroupMode,
   type TickerNearbyMaMode,
   type TickerPlateMode,
-  type TickerSignalAlertMode,
-  type TickerSignalMode,
 } from '@/utils/prefs';
 import SparklinePreview from './SparklinePreview.vue';
 import MarketOverviewStrip from '@/components/market/MarketOverviewStrip.vue';
-import TickerAlertBanner from '@/components/ticker/TickerAlertBanner.vue';
 import TickerItemRow from '@/components/ticker/TickerItemRow.vue';
 import type { TickerMaRowData } from '@/components/ticker/TickerSubRows.vue';
 import type { MarketSummary } from '@/types';
-import { formatMarketThermometer, type TickerSignalDisplay } from '@/utils/strategyFormat';
+import { formatMarketThermometer, type CompactTickerBadge } from '@/utils/strategyFormat';
 import {
   DAILY_MA_PERIODS,
   evaluateMaProximity,
@@ -38,7 +34,7 @@ import SettingsRow from './SettingsRow.vue';
 import SegmentedControl from './SegmentedControl.vue';
 import HotkeyInput from './HotkeyInput.vue';
 import { NSwitch } from 'naive-ui';
-import { CircleAlert, Folder, Sparkles, Zap } from '@lucide/vue';
+import { CircleAlert } from '@lucide/vue';
 
 const settings = useSettingsStore();
 
@@ -103,23 +99,6 @@ const nearbyMaModeOptions: { value: TickerNearbyMaMode; label: string }[] = [
   { value: 'off', label: '关闭' },
   { value: 'nearby', label: '仅靠近时' },
   { value: 'always', label: '始终显示' },
-];
-
-const signalModeOptions: { value: TickerSignalMode; label: string }[] = [
-  { value: 'off', label: '关闭' },
-  { value: 'active', label: '仅买卖点' },
-  { value: 'always', label: '始终显示' },
-];
-
-const groupModeOptions: { value: TickerGroupMode; label: string }[] = [
-  { value: 'stage', label: '策略分队' },
-  { value: 'group', label: '自选分组' },
-];
-
-const signalAlertModeOptions: { value: TickerSignalAlertMode; label: string }[] = [
-  { value: 'off', label: '关闭' },
-  { value: 'strong', label: '仅强信号' },
-  { value: 'actionable', label: '含临近买点' },
 ];
 
 type HoverDetailLayoutMode = 'dual' | 'single';
@@ -217,10 +196,6 @@ const {
   clamp: clampTickerItems,
 });
 
-interface PreviewSignal extends TickerSignalDisplay {
-  actionable: boolean;
-}
-
 const PREVIEW_OVERVIEW_SUMMARY: MarketSummary = {
   turnover: 1.67e12,
   turnover_delta: 2455e8,
@@ -238,8 +213,7 @@ interface PreviewRow {
   pct: string;
   delta: string;
   ma: DailyMaLevel;
-  signal?: PreviewSignal;
-  neutralStrength?: TickerSignalDisplay;
+  focusBadge?: CompactTickerBadge;
 }
 
 function previewMa(period: (typeof DAILY_MA_PERIODS)[number], value: number): DailyMaLevel {
@@ -259,16 +233,7 @@ const PREVIEW_ROWS: PreviewRow[] = [
     pct: '+1.24%',
     delta: '+3.2亿',
     ma: previewMa(20, 1482.50),
-    signal: {
-      badge: '买·回踩',
-      contextTag: '共振',
-      meta: '64%',
-      rightText: '止1435.00',
-      tone: 'buy',
-      strong: true,
-      actionable: true,
-      title: '顺势回踩 + 主线共振融合在单一行',
-    },
+    focusBadge: { text: '回踩', tone: 'buy' },
   },
   {
     name: '宁德时代',
@@ -276,15 +241,6 @@ const PREVIEW_ROWS: PreviewRow[] = [
     pct: '+0.31%',
     delta: '-860万',
     ma: previewMa(5, 272.20),
-    neutralStrength: {
-      badge: '逆势抗跌',
-      meta: '电池',
-      rightText: 'α+1.9%',
-      tone: 'strength-up',
-      strong: false,
-      isStrengthOnly: true,
-      title: '无买卖点时在同一副行提示客观强弱异动',
-    },
   },
   {
     name: '比亚迪',
@@ -292,16 +248,7 @@ const PREVIEW_ROWS: PreviewRow[] = [
     pct: '+2.31%',
     delta: '+5.8亿',
     ma: previewMa(30, 309.40),
-    signal: {
-      badge: '临买·突破',
-      contextTag: '逆势',
-      meta: '61%',
-      rightText: '距-0.8%',
-      tone: 'watch',
-      strong: false,
-      actionable: true,
-      title: '',
-    },
+    focusBadge: { text: '近突破', tone: 'near' },
   },
   {
     name: '招商银行',
@@ -309,15 +256,7 @@ const PREVIEW_ROWS: PreviewRow[] = [
     pct: '-0.52%',
     delta: '-1.4亿',
     ma: previewMa(10, 42.36),
-    signal: {
-      badge: '卖·止盈',
-      meta: '',
-      rightText: '盈+6.4%',
-      tone: 'sell',
-      strong: true,
-      actionable: true,
-      title: '',
-    },
+    focusBadge: { text: '止盈', tone: 'alt' },
   },
   { name: '中国平安', price: '56.72', pct: '+0.88%', delta: '+2.1亿', ma: previewMa(120, 55.80) },
   { name: '五粮液', price: '138.90', pct: '-1.07%', delta: '-6200万', ma: previewMa(60, 141.10) },
@@ -362,32 +301,11 @@ const previewIndexRows = computed(() =>
   settings.tickerShowIndices ? PREVIEW_INDEX_ROWS : [],
 );
 
-function previewSignalOf(row: PreviewRow): TickerSignalDisplay | null {
-  const mode = settings.tickerSignalMode;
-  if (mode === 'off') return null;
-  if (row.signal) {
-    if (mode === 'active' && !row.signal.actionable) return null;
-    return row.signal;
-  }
-  if (row.neutralStrength && settings.tickerStrengthRadar) {
-    return row.neutralStrength;
-  }
-  if (mode === 'active') return null;
-  return {
-    badge: '观望',
-    meta: '',
-    rightText: '61%',
-    tone: 'neutral',
-    strong: false,
-    title: '',
-  };
-}
-
 const previewStockRows = computed(() =>
   PREVIEW_ROWS.slice(0, settings.tickerItemsPerPage).map((row) => ({
     row,
     maInfo: previewMaOf(row),
-    signalInfo: previewSignalOf(row),
+    focusBadge: settings.tickerSignalMode === 'off' ? null : row.focusBadge,
   })),
 );
 
@@ -432,18 +350,6 @@ function rowTone(pct: string): 'up' | 'down' {
             :value="settings.tickerShowIndices"
             aria-label="行情条固定显示指数"
             @update:value="settings.setTickerShowIndices($event)"
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          title="分组视图模式"
-          description="默认按策略自动分队（盯买 / 等B浪 / 等回调 / 趋势破），也可一键切回手动自选分组；双端行情条同步"
-        >
-          <SegmentedControl
-            :model-value="settings.tickerGroupMode"
-            :options="groupModeOptions"
-            label="行情条分组视图模式"
-            @update:model-value="settings.setTickerGroupMode($event)"
           />
         </SettingsRow>
 
@@ -510,39 +416,12 @@ function rowTone(pct: string): 'up' | 'down' {
           </span>
         </SettingsRow>
 
-        <SettingsRow
-          title="显示买卖点信号"
-          description="基于 2.5 年跨周期回测与强弱/行业共振融合，在 A 股与场内 ETF 下方显示推荐买点、临近买点、卖点与止损提示（自动排除指数与 LOF）"
-        >
-          <SegmentedControl
-            :model-value="settings.tickerSignalMode"
-            :options="signalModeOptions"
-            label="行情条买卖点信号显示方式"
-            @update:model-value="settings.setTickerSignalMode($event)"
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          title="无信号时提示强弱异动"
-          description="有买卖点时强弱与行业共振会自动融进信号行；开启后无买卖点时也在同一副行提示逆势抗跌、主线共振、强板掉队等异动"
-        >
+        <SettingsRow title="显示重点盯盘标记" description="在名称旁标记持仓预警、买点触发和临近观察，其余标的保持静默">
           <NSwitch
             size="small"
-            :value="settings.tickerStrengthRadar"
-            aria-label="无信号时提示强弱异动"
-            @update:value="settings.setTickerStrengthRadar($event)"
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          title="盘中出信号提醒"
-          description="仅在交易时段当 A 股或 ETF 首次触发新买卖点时在行情条顶部弹出内联提醒（悬停看图、点击直达跨分组买卖点汇总）；启动与休市不误报，同日同类信号不重复打扰"
-        >
-          <SegmentedControl
-            :model-value="settings.tickerSignalAlertMode"
-            :options="signalAlertModeOptions"
-            label="盘中出信号提醒范围"
-            @update:model-value="settings.setTickerSignalAlertMode($event)"
+            :value="settings.tickerSignalMode !== 'off'"
+            aria-label="显示重点盯盘标记"
+            @update:value="settings.setTickerSignalMode($event ? 'active' : 'off')"
           />
         </SettingsRow>
 
@@ -684,16 +563,6 @@ function rowTone(pct: string): 'up' | 'down' {
       <div class="preview-wrap">
         <div class="preview" :class="{ transparent: settings.tickerTransparent }">
           <div class="preview-pill" :class="{ bare: settings.tickerTransparent }" :style="previewPlateStyle">
-            <TickerAlertBanner
-              v-if="settings.tickerSignalAlertMode !== 'off'"
-              variant="preview"
-              badge="新买"
-              text="贵州茅台"
-              right-text="买·回踩"
-              tone="buy"
-              :transparent="settings.tickerTransparent"
-            />
-
             <MarketOverviewStrip
               v-if="settings.tickerShowOverview"
               variant="preview"
@@ -730,35 +599,16 @@ function rowTone(pct: string): 'up' | 'down' {
             </div>
 
             <div class="preview-group-bar" :class="{ bare: settings.tickerTransparent }">
-              <span class="preview-signal-tab tabular-nums">
-                <Zap :size="9" aria-hidden="true" />
-                3
-              </span>
-              <span class="preview-mode-btn" :class="{ 'is-stage': settings.tickerGroupMode === 'stage' }">
-                <Sparkles v-if="settings.tickerGroupMode === 'stage'" :size="9" aria-hidden="true" />
-                <Folder v-else :size="9" aria-hidden="true" />
-              </span>
+              <span class="preview-signal-tab tabular-nums">重点 (3)</span>
               <span class="preview-pos-tab">持仓</span>
-              <template v-if="settings.tickerGroupMode === 'stage'">
-                <span class="preview-group-tab active">
-                  盯买
-                  <span class="preview-sig-dot" aria-hidden="true" />
-                </span>
-                <span class="preview-group-tab">等B浪</span>
-              </template>
-              <template v-else>
-                <span class="preview-group-tab active">
-                  自选股
-                  <span class="preview-sig-dot" aria-hidden="true" />
-                </span>
-              </template>
+              <span class="preview-group-tab active">自选</span>
               <span class="preview-group-count tabular-nums">{{ PREVIEW_ROWS.length }}</span>
             </div>
 
             <div class="preview-stock-wrap">
               <div class="preview-stock-list">
                 <TickerItemRow
-                  v-for="{ row, maInfo, signalInfo } in previewStockRows"
+                  v-for="{ row, maInfo, focusBadge } in previewStockRows"
                   :key="row.name"
                   :name="row.name"
                   :price-text="row.price"
@@ -770,7 +620,7 @@ function rowTone(pct: string): 'up' | 'down' {
                   :show-turnover-delta="settings.tickerShowTurnoverDelta"
                   :transparent="settings.tickerTransparent"
                   :ma="maInfo"
-                  :signal="signalInfo"
+                  :focus-badge="focusBadge"
                 >
                   <template #chart>
                     <SparklinePreview
@@ -875,25 +725,12 @@ function rowTone(pct: string): 'up' | 'down' {
   gap: 2px;
   padding: 1px 4px;
   border-radius: var(--radius-sm);
-  background: var(--color-up-bg);
-  color: var(--color-up);
+  background: transparent;
+  color: var(--color-text-tertiary);
   font-family: var(--font-mono);
   font-size: 9.5px;
   font-weight: var(--font-weight-semibold);
   line-height: 14px;
-}
-.preview-mode-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  border-radius: var(--radius-sm);
-  color: var(--color-text-tertiary);
-}
-.preview-mode-btn.is-stage {
-  color: var(--color-accent);
-  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
 }
 .preview-pos-tab {
   display: inline-flex;
@@ -906,12 +743,6 @@ function rowTone(pct: string): 'up' | 'down' {
   font-size: 9.5px;
   font-weight: var(--font-weight-medium);
   line-height: 14px;
-}
-.preview-sig-dot {
-  width: 4.5px;
-  height: 4.5px;
-  border-radius: 9999px;
-  background: var(--color-up);
 }
 .preview-group-tab.active {
   color: var(--color-accent);

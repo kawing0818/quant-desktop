@@ -21,7 +21,7 @@ import {
 import {
   bestStrategyTrades as selectBestStrategyTrades,
   calcPositionPnlPct,
-  formatDetailSignalStrip,
+  formatHistorySummaryChip,
   isStrategyEligible,
   pctToneClass,
   supportsPosition,
@@ -30,6 +30,8 @@ import { formatVolumeCompareBadge } from '@/utils/volumeCompare';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import { useMarketRhythmOverlay } from '@/composables/useMarketRhythmOverlay';
 import DetailChartPane from '@/components/detail/DetailChartPane.vue';
+import { useTickerHistory } from '@/composables/useTickerHistory';
+import StockBacktestPanel from '@/components/detail/StockBacktestPanel.vue';
 import DetailSignalStrip from '@/components/detail/DetailSignalStrip.vue';
 import PositionPillButton from '@/components/detail/PositionPillButton.vue';
 import HistoricalMinuteDialog from '@/components/detail/HistoricalMinuteDialog.vue';
@@ -59,7 +61,10 @@ const activePeriod = ref<PeriodType>('minute');
 const activeMainOverlay = ref<MainOverlayType>('MA');
 const activeSubIndicator = ref<SubIndicatorType>('VOL');
 const historicalSelection = ref<DailyBarSelection | null>(null);
-const showStrategyMarkers = ref(true);
+const {
+  historyOpen, markers: showStrategyMarkers, dailyCount,
+  resetHistory, setHistoryMarkers, jumpTrade, viewMinute,
+} = useTickerHistory(activePeriod);
 const posTarget = ref<MobilePositionTarget | null>(null);
 
 const isMarketOverlayEligible = computed(() =>
@@ -323,6 +328,7 @@ watch(
   () => props.item?.key,
   (next, prev) => {
     if (next !== prev) {
+      resetHistory();
       historicalSelection.value = null;
       strategyPositionOverride.value = undefined;
       swipeTracker.cancel();
@@ -370,14 +376,7 @@ const liveKlineQuote = computed(() => {
 const compareBadge = computed(() =>
   formatVolumeCompareBadge(volumeCompare.value, { compact: true, ratioPrefix: '比' }),
 );
-const signalStrip = computed(() =>
-  isEligibleStock.value && effectiveSignal.value
-    ? formatDetailSignalStrip(effectiveSignal.value, strategyProfile.value, {
-        hasHeaderPosition: Boolean(effectivePosition.value),
-        precision: precision.value,
-      })
-    : null,
-);
+const historyChip = computed(() => formatHistorySummaryChip(effectiveSignal.value, strategyProfile.value));
 const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfile.value));
 </script>
 
@@ -445,12 +444,31 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
           </div>
         </header>
 
-        <DetailSignalStrip v-if="signalStrip" density="mobile" expandable :strip="signalStrip" />
+        <DetailSignalStrip
+          v-if="effectiveSignal || historyChip"
+          :signal="effectiveSignal"
+          :precision="precision"
+          :history-chip-text="historyChip?.text"
+          :history-open="historyOpen"
+          @toggle-history="historyOpen = !historyOpen"
+        />
+        <StockBacktestPanel
+          data-swipe-ignore
+          v-if="historyOpen"
+          :profile="strategyProfile"
+          :precision="precision"
+          :show-signals="showStrategyMarkers"
+          @update:show-signals="setHistoryMarkers"
+          @jump-trade="jumpTrade"
+          @view-minute="viewMinute"
+        />
 
         <DetailChartPane
           v-model:period="activePeriod"
           v-model:sub-indicator="activeSubIndicator"
           v-model:main-overlay="activeMainOverlay"
+          ref="dailyChart"
+          :daily-count="dailyCount"
           v-model:show-signals="showStrategyMarkers"
           :code="item.code"
           :market="item.market"
@@ -465,7 +483,7 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
           :intraday-benchmarks="intradayBenchmarks"
           compact
           :signal-button="isEligibleStock ? 'compact' : 'none'"
-          signal-toggle-title="在日K上叠加历史模拟 B/S 买卖点及止损目标参考线"
+          signal-toggle-title="在日K上叠加历史模拟 B/S 买卖点"
           show-history-btn
           hide-in-range-cost
           swipe-safe

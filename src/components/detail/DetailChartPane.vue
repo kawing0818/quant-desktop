@@ -73,7 +73,7 @@ const props = withDefaults(
     showSignals: true,
     dailyCount: undefined,
     signalButton: 'none',
-    signalToggleTitle: '在日 K 主图叠加近 1 年回测 B/S 买卖点及参考止损/目标线',
+    signalToggleTitle: '在日 K 主图标注历史回测买卖点',
     showDailyHint: false,
     showResetLatest: false,
     resetLatestActive: false,
@@ -248,7 +248,7 @@ defineExpose({ selectDailyBar, scrollToDate, scrollToLatest });
           :title="signalToggleTitle"
           @click="emit('update:showSignals', !showSignals)"
         >
-          {{ signalButton === 'compact' ? '买卖点' : '买卖点标注' }}
+          {{ signalButton === 'compact' ? '买卖点' : '历史买卖点' }}
         </button>
 
         <button
@@ -297,6 +297,7 @@ defineExpose({ selectDailyBar, scrollToDate, scrollToLatest });
       />
       <KLineChart
         v-else
+        :key="isDaily ? dailyCount : undefined"
         ref="klineChartRef"
         :code="code"
         :market="market"
