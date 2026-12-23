@@ -74,6 +74,14 @@ pub struct TradeRecord {
     pub return_pct: f64,
     pub exit_reason: ExitReason,
     pub entry_reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_stop_price: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_return_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry_rules: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exit_rules: Vec<String>,
     pub exit_note: String,
     /// 该笔交易是否落在样本外（Out-of-Sample）验证区间
     pub is_oos: bool,
@@ -278,7 +286,16 @@ pub(crate) fn backtest_strategy_with_context(
         let bullish = regime == MarketRegime::Bullish;
         let max_hold = if bullish { 15 } else { 8 };
         let price = bars[i].close;
-        let mut stop = entry.stop_loss;
+        let initial_stop = entry.stop_loss;
+        let mut stop = initial_stop;
+        let mut breakeven_armed = false;
+        let px = |p: f64| {
+            if is_etf {
+                format!("{p:.3}")
+            } else {
+                format!("{p:.2}")
+            }
+        };
         // The high before a close-fill was never available to the holder.
         let mut peak = price;
         let mut exit = None;
@@ -288,28 +305,59 @@ pub(crate) fn backtest_strategy_with_context(
             }
             let b = &bars[j];
             let decision = if b.open <= stop {
-                (b.open, ExitReason::StopLoss, "跳空破位止损")
+                (
+                    b.open,
+                    ExitReason::StopLoss,
+                    "跳空破位止损",
+                    format!("开盘 {} ≤ 止损 {}", px(b.open), px(stop)),
+                )
             } else if b.low <= stop {
-                (stop, ExitReason::StopLoss, "触及止损")
+                (
+                    stop,
+                    ExitReason::StopLoss,
+                    "触及止损",
+                    format!("最低 {} ≤ 止损 {}", px(b.low), px(stop)),
+                )
             } else {
                 peak = peak.max(b.high);
                 if peak >= price * 1.08 {
+                    breakeven_armed = true;
                     stop = stop.max(price * 1.01)
                 }
                 if bullish && peak >= price * 1.08 && ind.ma10[j].is_some_and(|ma| b.close < ma) {
-                    (b.close, ExitReason::TrailingStop, "顺风破MA10止盈")
+                    (
+                        b.close,
+                        ExitReason::TrailingStop,
+                        "顺风破MA10止盈",
+                        format!("收盘 {} < MA10 {}", px(b.close), px(ind.ma10[j].unwrap())),
+                    )
                 } else if !bullish
                     && peak >= price * 1.06
                     && ind.ma5[j].is_some_and(|ma| b.close < ma)
                 {
-                    (b.close, ExitReason::TrailingStop, "震荡破MA5止盈")
+                    (
+                        b.close,
+                        ExitReason::TrailingStop,
+                        "震荡破MA5止盈",
+                        format!("收盘 {} < MA5 {}", px(b.close), px(ind.ma5[j].unwrap())),
+                    )
                 } else if !bullish
                     && b.close >= price * 1.12
                     && b.close < bars[j - 1].close * (1.0 + super::limit_rate_for(code) - 0.006)
                 {
-                    (b.close, ExitReason::TakeProfit, "短线达标止盈")
+                    (
+                        b.close,
+                        ExitReason::TakeProfit,
+                        "短线达标止盈",
+                        format!("收盘 {} ≥ 目标 {}（+12%）", px(b.close), px(price * 1.12)),
+                    )
                 } else if j - i >= max_hold {
-                    (b.close, ExitReason::TimeStop, "到期离场")
+                    (
+                        b.close,
+                        ExitReason::TimeStop,
+                        "到期离场",
+                        format!("持仓满 {max_hold} 个交易日，收盘 {}", px(b.close)),
+                    )
                 } else {
                     continue;
                 }
@@ -319,7 +367,21 @@ pub(crate) fn backtest_strategy_with_context(
         }
         let is_oos = i >= oos_start;
         let entry_date = day_key(&bars[i].date).to_string();
-        if let Some((j, (fill, exit_reason, note))) = exit {
+        if let Some((j, (fill, exit_reason, note, trigger))) = exit {
+            let peak_return_pct = round2((peak / price - 1.0) * 100.0);
+            let return_pct = round4((fill / price - 1.0 - cost_rate) * 100.0);
+            let mut exit_rules = vec![format!(
+                "持有 {} 个交易日，期间最高浮盈 {peak_return_pct:+.1}%",
+                j - i
+            )];
+            if breakeven_armed {
+                exit_rules.push(format!("浮盈达+8%后止损已上移至保本位 {}", px(stop)));
+            }
+            exit_rules.push(format!("{note} · {trigger}"));
+            exit_rules.push(format!(
+                "净收益 {return_pct:+.2}%（已扣双边成本 {:.2}%）",
+                cost_rate * 100.0
+            ));
             trades.push(TradeRecord {
                 strategy,
                 setup: Some(setup),
@@ -329,7 +391,11 @@ pub(crate) fn backtest_strategy_with_context(
                 exit_date: day_key(&bars[j].date).into(),
                 exit_price: round4(fill),
                 holding_days: j - i,
-                return_pct: round4((fill / price - 1.0 - cost_rate) * 100.0),
+                return_pct,
+                initial_stop_price: Some(round4(initial_stop)),
+                peak_return_pct: Some(peak_return_pct),
+                entry_rules: entry.entry_rules,
+                exit_rules,
                 exit_reason,
                 entry_reason: entry.reason,
                 exit_note: note.into(),
@@ -1034,10 +1100,30 @@ mod tests {
             serde_json::to_value(&first).unwrap(),
             serde_json::to_value(next).unwrap()
         );
+        assert!(first.initial_stop_price.unwrap() < first.entry_price);
+        assert_eq!(first.peak_return_pct, Some(0.0));
+        assert!(first.entry_rules.iter().any(|s| s.contains("MA60")));
+        assert!(first
+            .exit_rules
+            .iter()
+            .any(|s| s.contains(&first.exit_note)));
         let mut legacy = serde_json::to_value(first).unwrap();
+        for key in [
+            "entry_rules",
+            "exit_rules",
+            "initial_stop_price",
+            "peak_return_pct",
+        ] {
+            legacy.as_object_mut().unwrap().remove(key);
+        }
         legacy.as_object_mut().unwrap().remove("setup");
         legacy.as_object_mut().unwrap().remove("regime");
         let decoded: TradeRecord = serde_json::from_value(legacy).unwrap();
+        assert!(decoded.entry_rules.is_empty() && decoded.exit_rules.is_empty());
+        assert_eq!(
+            (decoded.initial_stop_price, decoded.peak_return_pct),
+            (None, None)
+        );
         assert_eq!((decoded.setup, decoded.regime), (None, None));
     }
 
@@ -1053,6 +1139,16 @@ mod tests {
             ExitReason::TakeProfit
         );
         assert!(replay(&target, Bullish).trades.is_empty());
+        let profit = replay(&target, Neutral).trades.remove(0);
+        assert_eq!(
+            profit.peak_return_pct,
+            Some(round2((115.0 / profit.entry_price - 1.0) * 100.0))
+        );
+        assert!(profit.exit_rules.iter().any(|rule| rule.contains("保本位")));
+        assert!(profit
+            .exit_rules
+            .iter()
+            .any(|rule| rule.contains("双边成本")));
         for _ in 0..3 {
             append(&mut b, 109.0, 110.0, 108.0, 109.0)
         }

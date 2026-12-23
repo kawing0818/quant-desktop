@@ -81,14 +81,6 @@ const turnoverLineTitle = computed(() => {
             <span class="ov-est-val tabular-nums">{{ metrics.estimatedText }}</span>
           </span>
         </span>
-        <span v-else class="ov-breadth tabular-nums">
-          <template v-if="metrics.breadthAvailable">
-            <span class="up">涨 {{ metrics.up }}</span>
-            <span class="flat">平 {{ metrics.flat }}</span>
-            <span class="down">跌 {{ metrics.down }}</span>
-          </template>
-          <span v-else class="flat">{{ loadingText }}</span>
-        </span>
       </template>
 
       <template v-else-if="metrics.estimatedText">
@@ -122,16 +114,22 @@ const turnoverLineTitle = computed(() => {
     </div>
 
     <div
-      v-if="!isMobile || hasSubMetrics"
+      v-if="metrics.breadthAvailable || thermometer || !isMobile || hasSubMetrics"
       class="ov-line ov-breadth tabular-nums"
       :class="{ 'is-row': isMobile }"
     >
-      <template v-if="metrics.breadthAvailable">
+      <span v-if="metrics.breadthAvailable" class="ov-breadth-counts">
         <span class="up">涨 {{ metrics.up }}</span>
         <span class="flat">平 {{ metrics.flat }}</span>
         <span class="down">跌 {{ metrics.down }}</span>
-      </template>
+      </span>
       <span v-else class="flat">{{ loadingText }}</span>
+      <span v-if="thermometer" class="ov-thermo-inline" :title="`大盘环境：${thermometer.compact}`" :class="`thermo-${thermometer.tone}`">
+        <span class="ov-thermo-dot" aria-hidden="true" />
+        <span class="ov-thermo-state">{{ thermometer.label }}</span>
+        <span v-if="isMobile" class="ov-thermo-sep" aria-hidden="true">·</span>
+        <span v-if="isMobile" class="ov-thermo-guide">{{ thermometer.guidance }}</span>
+      </span>
     </div>
 
     <div v-if="metrics.breadthAvailable" class="ov-breadth-bar" aria-hidden="true">
@@ -140,19 +138,6 @@ const turnoverLineTitle = computed(() => {
       <span class="bar-down" :style="{ width: metrics.downPct }" />
     </div>
 
-    <div
-      v-if="thermometer"
-      class="ov-thermo"
-      :title="`大盘环境：${thermometer.compact}`"
-    >
-      <span class="ov-label">大盘环境</span>
-      <span class="ov-thermo-val" :class="`thermo-${thermometer.tone}`">
-        <span class="ov-thermo-dot" aria-hidden="true" />
-        <span class="ov-thermo-state">{{ thermometer.label }}</span>
-        <span class="ov-thermo-sep" aria-hidden="true">·</span>
-        <span class="ov-thermo-guide">{{ thermometer.guidance }}</span>
-      </span>
-    </div>
   </component>
 </template>
 
@@ -293,17 +278,10 @@ const turnoverLineTitle = computed(() => {
   background: var(--color-down);
   transition: width var(--transition-normal);
 }
-.ov-thermo {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  margin-top: 3px;
-  font-size: 9.5px;
-  line-height: 1.3;
-  white-space: nowrap;
-}
-.ov-thermo-val {
+.ov-breadth-counts { display: inline-flex; align-items: baseline; gap: 5px; }
+.is-mobile .ov-breadth-counts { gap: 8px; }
+.is-mobile .ov-thermo-inline { padding: 1px 5px; border-radius: 5px; background: var(--color-surface-2); }
+.ov-thermo-inline {
   --th-color: var(--color-text-tertiary);
   display: inline-flex;
   align-items: center;
@@ -311,8 +289,8 @@ const turnoverLineTitle = computed(() => {
   min-width: 0;
   overflow: hidden;
 }
-.ov-thermo-val.thermo-bull { --th-color: var(--color-up); }
-.ov-thermo-val.thermo-bear { --th-color: var(--color-down); }
+.ov-thermo-inline.thermo-bull { --th-color: var(--color-up); }
+.ov-thermo-inline.thermo-bear { --th-color: var(--color-down); }
 .ov-thermo-dot {
   width: 4px;
   height: 4px;

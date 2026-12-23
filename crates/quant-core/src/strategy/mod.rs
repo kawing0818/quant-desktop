@@ -59,7 +59,7 @@ pub fn sector_is_strong(bars: Option<&[KLineData]>, live_pct: Option<f64>) -> Op
 }
 
 /// 策略回测引擎版本号：升级策略模板、评级口径或字段结构时递增，用于自动失效桌面端/服务端旧缓存。
-pub const STRATEGY_ENGINE_VERSION: u32 = 7;
+pub const STRATEGY_ENGINE_VERSION: u32 = 8;
 
 /// 单只 A 股或场内 ETF 的 2.5 年统一策略画像（落盘 `strategy_profiles` 并返回给前端策略工作台）。
 #[derive(Debug, Clone, Serialize, Deserialize)]

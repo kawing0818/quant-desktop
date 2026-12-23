@@ -1123,7 +1123,7 @@ defineExpose({
 </script>
 
 <template>
-  <div class="watchlist-container">
+  <div class="watchlist-container" :class="{ 'has-detail': Boolean(selectedRow) }">
     <div class="watchlist-header">
       <GroupTabs
         :signals-filter-active="isVirtualView"
@@ -1299,6 +1299,8 @@ defineExpose({
     <StockDetail
       v-if="selectedRow"
       :item="selectedRow"
+      :items="visualDisplayedItems"
+      @select="selectedRow = $event"
       @close="selectedRow = null"
     />
 
@@ -1569,13 +1571,11 @@ defineExpose({
 
 :deep(.watchlist-table) {
   flex: 1;
-  /* 详情面板有固定高度，表格必须能缩到 0 而不是撑住 min-content，否则二者合力
-     再次超出容器（详情底部被裁）。overflow:hidden 防止极短窗口下被压到 0 时
-     表头（sticky 层）溢出到详情标题上方。 */
   min-height: 0;
   overflow: hidden;
   margin-top: var(--space-1);
 }
+.has-detail :deep(.watchlist-table) { min-height: 156px; }
 /* P&L color classes (used via render functions) */
 :deep(.pct-col) { font-weight: 500; }
 :deep(.pct-col.up) { color: var(--color-up); }

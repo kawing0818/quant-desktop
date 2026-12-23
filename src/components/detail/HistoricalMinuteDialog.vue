@@ -6,6 +6,7 @@ import type {
   DailyBarItem,
   DailyBarSelection,
   HistoricalMinuteData,
+  HistoricalMinuteTradeContext,
   KLineData,
 } from '@/types';
 import {
@@ -17,6 +18,7 @@ import {
   getQuotePrecision,
 } from '@/utils/format';
 import { formatVolumeCompareBadge } from '@/utils/volumeCompare';
+import { evaluateHistoricalIntradayReplay, matchTradeDay } from '@/utils/intradayReplay';
 import MinuteChart from './MinuteChart.vue';
 import MinuteSettingToggle from './MinuteSettingToggle.vue';
 
@@ -25,6 +27,7 @@ const props = defineProps<{
   code: string;
   market: string;
   name?: string;
+  tradeContext?: HistoricalMinuteTradeContext | null;
   selection: DailyBarSelection | null;
 }>();
 
@@ -109,6 +112,13 @@ const dateLabel = computed(() =>
 const precision = computed(() =>
   getQuotePrecision(props.code, currentDay.value?.close ?? 0),
 );
+
+const expanded = ref(false);
+watch(() => currentDay.value?.date, () => { expanded.value = false; });
+const matchedTradeContext = computed(() => matchTradeDay(props.tradeContext, currentDay.value?.date));
+const replay = computed(() => data.value && currentDay.value ? evaluateHistoricalIntradayReplay({
+  data: data.value, date: currentDay.value.date, tradeContext: matchedTradeContext.value, precision: precision.value,
+}) : null);
 
 const resolvedPrevClose = computed<number | undefined>(() => {
   const fromApi = data.value?.prev_close;
@@ -398,6 +408,18 @@ onUnmounted(() => {
           </div>
         </div>
 
+        <section v-if="replay" class="hist-replay">
+          <div class="replay-strip">
+            <strong>{{ matchedTradeContext ? (matchedTradeContext.focusSide === 'entry' ? '入场日复盘' : '退出日复盘') : '分时复盘' }}</strong>
+            <span :class="{ warn: replay.isApproximate }">{{ replay.granularityLabel }}</span>
+            <span v-for="badge in replay.badges.slice(0, 3)" :key="badge.text" :class="badge.tone">{{ badge.text }}</span>
+            <button type="button" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起' : '详情' }}</button>
+          </div>
+          <div v-if="expanded" class="replay-details">
+            <ul><li v-for="detail in replay.details" :key="detail">{{ detail }}</li></ul>
+            <div class="replay-scope-note">{{ replay.scopeNote }}</div>
+          </div>
+        </section>
         <div class="hist-body">
           <div v-if="loading" class="hist-state">
             <span class="hist-state-text">加载历史分时数据...</span>
@@ -436,6 +458,24 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.hist-replay {
+  flex: none;
+  padding: 5px 14px;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  background: var(--color-surface-0);
+  border-bottom: 1px solid var(--color-border-0);
+}
+.replay-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.replay-strip strong { color: var(--color-text-primary); font-weight: 600; }
+.replay-strip span { padding: 1px 6px; border-radius: 4px; background: var(--color-surface-2); }
+.replay-strip .good { color: var(--color-up); background: var(--color-up-bg); }
+.replay-strip .warn { color: var(--color-warning); background: var(--color-warning-bg); }
+.replay-strip .risk { color: var(--color-down); background: var(--color-down-bg); }
+.replay-strip button { color: var(--color-accent); border: none; background: none; margin-left: auto; padding: 0 2px; cursor: pointer; font: inherit; }
+.replay-details { max-height: 18dvh; overflow-y: auto; line-height: 1.6; margin-top: 4px; }
+.replay-details ul { margin: 2px 0 4px; padding-left: 16px; }
+.replay-scope-note { color: var(--color-text-tertiary); font-size: 10px; }
 .hist-backdrop {
   position: fixed;
   inset: 0;

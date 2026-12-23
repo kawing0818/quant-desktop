@@ -202,6 +202,7 @@ pub struct EntryEvaluation {
     pub target_price: f64,
     pub reference_price: f64,
     pub reason: String,
+    pub entry_rules: Vec<String>,
     pub factors: Vec<FactorScore>,
 }
 
@@ -540,16 +541,6 @@ pub enum RadarStatus {
     DefenseBlocked,
 }
 
-impl RadarSetup {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::BreakoutA2 => "平台突破",
-            Self::PullbackMa20A1 => "回踩MA20",
-            Self::DeepReboundB1 => "深调反包",
-        }
-    }
-}
-
 // Each week contributes only its last close known at the current bar.
 pub(crate) fn weekly_up(bars: &[KLineData]) -> Vec<bool> {
     let mut weeks = Vec::new();
@@ -718,6 +709,95 @@ impl SetupFacts {
         }
         None
     }
+    fn describe_entry_rules(
+        &self,
+        b: &KLineData,
+        setup: RadarSetup,
+        etf: bool,
+        vr: f64,
+        regime: MarketRegime,
+        stop: f64,
+    ) -> (String, Vec<String>) {
+        use RadarSetup::*;
+        let px = |p: f64| {
+            if etf {
+                format!("{p:.3}")
+            } else {
+                format!("{p:.2}")
+            }
+        };
+        let pct = change_pct(b.close, self.prev);
+        let body = (b.close - b.low) * 100.0 / (b.high - b.low);
+        let market = if regime == MarketRegime::Bullish {
+            "顺风"
+        } else {
+            "震荡"
+        };
+        let risk = format!(
+            "初始止损 {}（{:+.1}%）",
+            px(stop),
+            change_pct(stop, b.close)
+        );
+        let summary = format!("大盘{market} · 当日量比 {vr:.2}x · {risk}");
+        match setup {
+            BreakoutA2 => (
+                format!("放量{vr:.2}x突破15日高点{}", px(self.breakout)),
+                vec![
+                    format!(
+                        "MA60上行且站稳MA20/MA60（近60日涨{:+.1}% ≤ 50%）",
+                        self.ret60
+                    ),
+                    format!(
+                        "近10日平台振幅 {:.1}%（≤ {}%），昨收贴近MA20",
+                        self.range10,
+                        if etf { 10 } else { 16 }
+                    ),
+                    format!(
+                        "收盘 {} 突破近15日收盘高点 {}",
+                        px(b.close),
+                        px(self.breakout)
+                    ),
+                    format!("当日涨{pct:+.2}%，阳线实体占比 {body:.0}%，量比 {vr:.2}x（≥ 1.4x）"),
+                    format!("大盘{market} · {risk}"),
+                ],
+            ),
+            PullbackMa20A1 => (
+                format!("缩量回踩MA20({})后收阳企稳", px(self.ma20)),
+                vec![
+                    format!(
+                        "MA60/MA20均上行，近30日最大单日涨{:.1}%，60日涨{:+.1}%",
+                        self.max_gain, self.ret60
+                    ),
+                    format!(
+                        "3日低点回踩MA20({})附近，阶段回撤 {:.1}%，前3日缩量 {:.2}x",
+                        px(self.ma20),
+                        self.drawdown,
+                        self.prev_vol / self.vma20
+                    ),
+                    format!(
+                        "收阳站回MA5({})与MA20之上，涨幅 {pct:+.2}%，实体占比 {body:.0}%",
+                        px(self.ma5)
+                    ),
+                    summary,
+                ],
+            ),
+            DeepReboundB1 => (
+                format!("深调至MA60({})附近强阳反包昨高", px(self.ma60)),
+                vec![
+                    format!(
+                        "周线多头且MA60上行，破MA20后深调 {:.1}% 至MA60({})附近",
+                        change_pct(self.low4.min(b.low), self.high20),
+                        px(self.ma60)
+                    ),
+                    format!(
+                        "放量强阳反包昨高({})，当日涨{pct:+.2}%，实体占比 {body:.0}%",
+                        px(self.prev_high)
+                    ),
+                    summary,
+                ],
+            ),
+        }
+    }
     pub fn stop(&self, b: &KLineData, setup: RadarSetup, etf: bool) -> f64 {
         use RadarSetup::*;
         let stop = match setup {
@@ -758,21 +838,20 @@ pub(crate) fn daily_entry(
     }
     let f = SetupFacts::new(&bars[..i], &bars[..=i], weekly)?;
     let b = &bars[i];
-    let setup = f.trigger(
-        b,
-        etf,
-        vr.unwrap_or(b.volume as f64 / f.vma20),
-        [1.4, 0.0, 0.],
-    )?;
+    let vr = vr.unwrap_or(b.volume as f64 / f.vma20);
+    let setup = f.trigger(b, etf, vr, [1.4, 0.0, 0.])?;
+    let stop_loss = f.stop(b, setup, etf);
+    let (reason, entry_rules) = f.describe_entry_rules(b, setup, etf, vr, regime, stop_loss);
     Some((
         setup,
         EntryEvaluation {
             triggered: true,
             score: 0,
-            stop_loss: f.stop(b, setup, etf),
+            stop_loss,
             target_price: b.close * 1.12,
             reference_price: f.level(setup).0,
-            reason: setup.label().into(),
+            reason,
+            entry_rules,
             factors: vec![],
         },
     ))

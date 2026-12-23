@@ -141,6 +141,17 @@ export function formatBacktestPanelData(profile: StockStrategyProfile | null | u
       .map(trade => ({
         trade,
         entryDate: trade.entry_date,
+        entryReason: trade.entry_reason || radarSetupLabel(trade.setup) || '日线买点',
+        initialStopText: trade.initial_stop_price?.toFixed(precision) ?? '--',
+        peakReturnText: trade.peak_return_pct == null ? '--' : formatSignedPct(trade.peak_return_pct, 1),
+        entryRules: trade.entry_rules?.length ? trade.entry_rules : [
+          trade.entry_reason || radarSetupLabel(trade.setup) || '日线买点',
+          `收盘入场 ${trade.entry_price.toFixed(precision)}`,
+        ],
+        exitRules: trade.exit_rules?.length ? trade.exit_rules : [
+          `持有 ${trade.holding_days} 个交易日，${trade.exit_note || exitReasonLabel(trade.exit_reason)}`,
+          `退出价 ${trade.exit_price.toFixed(precision)} · 净收益 ${formatSignedPct(trade.return_pct)}`,
+        ],
         exitDate: trade.exit_date,
         setupLabel: radarSetupLabel(trade.setup),
         regimeLabel: trade.regime === 'bearish' ? '逆风' : formatCompositeRegime(trade.regime).shortLabel,

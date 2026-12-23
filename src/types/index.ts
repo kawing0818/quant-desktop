@@ -330,7 +330,16 @@ export type RadarStatus =
   | 'weak_excluded'
   | 'defense_blocked';
 
+export interface HistoricalMinuteTradeContext {
+  trade: StrategyTradeRecord;
+  focusSide: 'entry' | 'exit';
+}
+
 export interface StrategyTradeRecord {
+  initial_stop_price?: number | null;
+  peak_return_pct?: number | null;
+  entry_rules?: string[];
+  exit_rules?: string[];
   setup?: RadarSetup;
   regime?: MarketRegime;
   strategy: StrategyId;

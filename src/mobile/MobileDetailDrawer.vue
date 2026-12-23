@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { ChevronLeft, ChevronRight, X } from '@lucide/vue';
 import type {
   DailyBarSelection,
+  HistoricalMinuteTradeContext,
+  StrategyTradeRecord,
   LiveSignal,
   MainOverlayType,
   PeriodType,
@@ -30,6 +32,8 @@ import { formatVolumeCompareBadge } from '@/utils/volumeCompare';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import { useMarketRhythmOverlay } from '@/composables/useMarketRhythmOverlay';
 import DetailChartPane from '@/components/detail/DetailChartPane.vue';
+import { fetchDailyKlineFresh, readFreshDailyKlineCache } from '@/utils/dailyKlineCache';
+import { selectHistoryDay } from '@/utils/intradayReplay';
 import { useTickerHistory } from '@/composables/useTickerHistory';
 import StockBacktestPanel from '@/components/detail/StockBacktestPanel.vue';
 import DetailSignalStrip from '@/components/detail/DetailSignalStrip.vue';
@@ -63,8 +67,43 @@ const activeSubIndicator = ref<SubIndicatorType>('VOL');
 const historicalSelection = ref<DailyBarSelection | null>(null);
 const {
   historyOpen, markers: showStrategyMarkers, dailyCount,
-  resetHistory, setHistoryMarkers, jumpTrade, viewMinute,
-} = useTickerHistory(activePeriod);
+  onSymbolChange, setHistoryOpen, toggleHistory, setHistoryMarkers,
+  jumpTrade: locateTrade, pendingTradeContext: historicalTradeContext,
+} = useTickerHistory(activePeriod, { scope: 'mobile', persistOpen: true });
+
+const minuteError = ref('');
+let minuteRequest = 0;
+function backToChart() {
+  minuteRequest++;
+  minuteError.value = '';
+  setHistoryOpen(false);
+}
+function jumpTrade(trade: StrategyTradeRecord) {
+  backToChart();
+  void locateTrade(trade);
+}
+
+async function viewMinute({ date, tradeContext }: { date: string; tradeContext?: HistoricalMinuteTradeContext }) {
+  const item = props.item;
+  if (!item) return;
+  const request = ++minuteRequest;
+  minuteError.value = '';
+  try {
+    const cached = readFreshDailyKlineCache('tencent', item.market, item.code);
+    const day = (cached && selectHistoryDay(cached, date))
+      ?? selectHistoryDay(await fetchDailyKlineFresh('tencent', item.code, item.market, 750), date);
+    if (request !== minuteRequest || !historyOpen.value) return;
+    if (!day) {
+      minuteError.value = date + ' 暂无对应日线数据';
+      return;
+    }
+    historicalTradeContext.value = tradeContext ?? null;
+    historicalSelection.value = day;
+  } catch {
+    if (request === minuteRequest) minuteError.value = '日线加载失败，请重试';
+  }
+}
+
 const posTarget = ref<MobilePositionTarget | null>(null);
 
 const isMarketOverlayEligible = computed(() =>
@@ -328,7 +367,9 @@ watch(
   () => props.item?.key,
   (next, prev) => {
     if (next !== prev) {
-      resetHistory();
+      minuteRequest++;
+      minuteError.value = '';
+      onSymbolChange();
       historicalSelection.value = null;
       strategyPositionOverride.value = undefined;
       swipeTracker.cancel();
@@ -408,39 +449,38 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
         :style="swipeBodyStyle"
       >
         <header class="drawer-header">
-          <div class="drawer-title-block">
+          <div class="drawer-header-top">
             <div class="drawer-name-row">
               <span class="drawer-badge" :class="{ 'is-index': item.kind === 'index' }">{{ badgeText }}</span>
               <h2 class="drawer-name">{{ item.name }}</h2>
               <span class="drawer-code tabular-nums">{{ displayCode }}</span>
             </div>
-            <div class="drawer-quote-row tabular-nums">
-              <span class="drawer-price" :class="pctClass">{{ priceText }}</span>
-              <span class="drawer-change" :class="pctClass">{{ changeText }}</span>
-              <span
-                v-if="compareBadge && activePeriod !== 'minute'"
-                class="compare-badge"
-                :class="compareBadge.direction"
-              >
-                {{ compareBadge.compactText }}
-              </span>
+            <div class="drawer-header-actions">
+              <PositionPillButton
+                v-if="canPosition"
+                density="mobile"
+                :show-cost-prefix="false"
+                :cost-price="effectivePosition?.cost_price"
+                :pnl-pct="positionPnlPct"
+                :precision="precision"
+                :title="effectivePosition ? '编辑持仓成本' : '设置持仓成本'"
+                @click="openPositionSheet"
+              />
+              <button type="button" class="drawer-close" aria-label="关闭详情" @click="emit('close')">
+                <X :size="18" />
+              </button>
             </div>
           </div>
-
-          <div class="drawer-header-actions">
-            <PositionPillButton
-              v-if="canPosition"
-              density="mobile"
-              :show-cost-prefix="false"
-              :cost-price="effectivePosition?.cost_price"
-              :pnl-pct="positionPnlPct"
-              :precision="precision"
-              :title="effectivePosition ? '编辑持仓成本' : '设置持仓成本'"
-              @click="openPositionSheet"
-            />
-            <button type="button" class="drawer-close" aria-label="关闭详情" @click="emit('close')">
-              <X :size="18" />
-            </button>
+          <div data-swipe-ignore class="drawer-quote-row tabular-nums">
+            <span class="drawer-price" :class="pctClass">{{ priceText }}</span>
+            <span class="drawer-change" :class="pctClass">{{ changeText }}</span>
+            <span
+              v-if="compareBadge && activePeriod !== 'minute'"
+              class="compare-badge"
+              :class="compareBadge.direction"
+            >
+              {{ compareBadge.compactText }}
+            </span>
           </div>
         </header>
 
@@ -450,11 +490,14 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
           :precision="precision"
           :history-chip-text="historyChip?.text"
           :history-open="historyOpen"
-          @toggle-history="historyOpen = !historyOpen"
+          @toggle-history="historyOpen ? backToChart() : toggleHistory()"
         />
+        <span v-if="minuteError" class="minute-error" role="alert">{{ minuteError }}</span>
         <StockBacktestPanel
-          data-swipe-ignore
-          v-if="historyOpen"
+          v-if="historyOpen && isEligibleStock"
+          layout="mobile"
+          show-close-to-chart
+          @back-to-chart="backToChart"
           :profile="strategyProfile"
           :precision="precision"
           :show-signals="showStrategyMarkers"
@@ -464,12 +507,14 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
         />
 
         <DetailChartPane
+          v-else
           v-model:period="activePeriod"
           v-model:sub-indicator="activeSubIndicator"
           v-model:main-overlay="activeMainOverlay"
           ref="dailyChart"
           :daily-count="dailyCount"
-          v-model:show-signals="showStrategyMarkers"
+          :show-signals="showStrategyMarkers"
+          @update:show-signals="setHistoryMarkers"
           :code="item.code"
           :market="item.market"
           :name="item.name"
@@ -540,7 +585,8 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
     :market="item.market"
     :name="item.name"
     :selection="historicalSelection"
-    @close="historicalSelection = null"
+    :trade-context="historicalTradeContext"
+    @close="historicalSelection = null; historicalTradeContext = null"
   />
 
   <MobilePositionSheet
@@ -577,14 +623,15 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
   from { opacity: 0.72; transform: translate3d(-24px, 0, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
-.drawer-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 0 2px; flex-shrink: 0; }
-.drawer-title-block { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
-.drawer-name-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.drawer-header { display: flex; flex-direction: column; gap: 4px; padding: 0 2px; flex-shrink: 0; }
+.drawer-header-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.drawer-name-row { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
 .drawer-badge { font-size: 9.5px; font-weight: 600; padding: 2px 4px; border-radius: 3px; background: var(--color-surface-2); color: var(--color-text-secondary); border: 1px solid var(--color-border-0); flex-shrink: 0; }
 .drawer-badge.is-index { background: var(--color-accent-dim); color: var(--color-accent); border-color: transparent; }
 .drawer-name { margin: 0; font-size: 16px; font-weight: 700; color: var(--color-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .drawer-code { font-size: 11.5px; color: var(--color-text-tertiary); font-family: var(--font-mono); flex-shrink: 0; }
-.drawer-quote-row { display: flex; align-items: baseline; flex-wrap: nowrap; gap: 6px; overflow: hidden; }
+.drawer-quote-row { display: flex; align-items: baseline; flex-wrap: nowrap; gap: 6px; width: 100%; overflow-x: auto; scrollbar-width: none; }
+.drawer-price, .drawer-change, .compare-badge { white-space: nowrap; flex-shrink: 0; }
 .drawer-price { font-size: 18px; font-weight: 700; font-family: var(--font-mono); }
 .drawer-change { font-size: 12px; font-weight: 600; font-family: var(--font-mono); }
 .compare-badge { font-size: 11px; font-family: var(--font-mono); color: var(--color-text-secondary); padding: 1px 6px; border-radius: var(--radius-sm); background: var(--color-surface-2); }
@@ -653,6 +700,7 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
 .drawer-nav-btn:disabled { opacity: 0.36; cursor: not-allowed; }
 .nav-stock-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drawer-nav-pos { font-size: 11px; font-family: var(--font-mono); color: var(--color-text-tertiary); white-space: nowrap; padding: 0 4px; }
+.minute-error { font-size: 11px; color: var(--color-error); padding: 0 2px; flex-shrink: 0; }
 .up { color: var(--color-up); }
 .down { color: var(--color-down); }
 .flat { color: var(--color-text-secondary); }

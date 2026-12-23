@@ -260,7 +260,7 @@ defineExpose({ selectDailyBar, scrollToDate, scrollToLatest });
           @click="selectDailyBar(hoveredDailyBar?.date)"
         >
           <History :size="12" aria-hidden="true" />
-          <span>{{ hoveredShortDate ? `${hoveredShortDate}分时` : '查分时' }}</span>
+          <span>{{ compact ? (hoveredShortDate || '分时') : hoveredShortDate ? `${hoveredShortDate}分时` : '查分时' }}</span>
         </button>
 
         <span v-if="isDaily && showDailyHint" class="dcp-hint">双击K线看分时</span>
@@ -332,8 +332,8 @@ defineExpose({ selectDailyBar, scrollToDate, scrollToLatest });
 }
 
 .detail-chart-pane.compact {
-  --dcp-gap: 6px;
-  --dcp-btn-px: 7px;
+  --dcp-gap: 5px;
+  --dcp-btn-px: 6px;
 }
 
 .dcp-toolbar {
@@ -347,6 +347,16 @@ defineExpose({ selectDailyBar, scrollToDate, scrollToLatest });
   flex-shrink: 0;
 }
 
+@supports (animation-timeline: scroll(self inline)) {
+  .compact .dcp-toolbar {
+    animation: toolbar-fade linear both;
+    animation-timeline: scroll(self inline);
+  }
+  @keyframes toolbar-fade {
+    0%, 95% { mask-image: linear-gradient(to right, black calc(100% - 14px), transparent); }
+    100% { mask-image: none; }
+  }
+}
 .dcp-toolbar::-webkit-scrollbar {
   display: none;
 }

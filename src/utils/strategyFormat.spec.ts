@@ -786,6 +786,13 @@ describe('重点盯盘与个股历史', () => {
     const data = formatBacktestPanelData(profile, 3);
     expect(data.rows[0]).toMatchObject({ entryDate: '2026-01-02', setupLabel: '平台突破',
       regimeLabel: '逆风', entryPriceText: '1.234', exitPriceText: '1.200', returnText: '-2.76%' });
+    expect(data.rows[0].entryRules).toContain('平台突破');
+    expect(data.rows[0].exitRules.join('')).toContain('止损');
+    Object.assign(trades[1], { initial_stop_price: 1.111, peak_return_pct: 6.2,
+      entry_rules: ['平台放量'], exit_rules: ['破位'] });
+    expect(formatBacktestPanelData(profile, 3).rows[0]).toMatchObject({
+      initialStopText: '1.111', peakReturnText: '+6.2%', entryRules: ['平台放量'], exitRules: ['破位'],
+    });
     expect(trades[0].entry_date).toBe('2025-01-02');
     expect(data.avgReturnText).toBe('+2.40%');
     expect(formatBacktestPanelData(null, 2).rows).toEqual([]);

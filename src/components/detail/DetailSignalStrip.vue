@@ -65,8 +65,11 @@ const emit = defineEmits<{
 .radar-strip button:hover, .radar-strip button[aria-expanded="true"] { color: var(--color-accent); }
 .radar-strip button[aria-expanded="true"] svg { transform: rotate(180deg); }
 @media (max-width: 520px) {
-  .radar-strip { flex-wrap: wrap; gap: 4px 8px; font-size: 11px; }
-  .radar-strip .reason { flex-basis: 55%; }
-  .radar-strip button { margin-left: auto; }
+  .radar-strip { flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 11px; white-space: normal; }
+  .radar-strip strong, .radar-strip .limit, .radar-strip button { order: 1; white-space: nowrap; flex-shrink: 0; }
+  .radar-strip .reason {
+    order: 2; flex: 0 0 100%; min-width: 0; white-space: normal; display: -webkit-box;
+    -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.4;
+  }
 }
 </style>

@@ -930,14 +930,14 @@ onBeforeUnmount(() => {
         <button type="button" class="stale-retry" @click="handleManualRefresh">重试</button>
       </div>
 
-      <MarketOverviewStrip
-        v-if="settings.ticker_show_overview && feed?.overview"
-        variant="mobile"
-        :summary="feed.overview"
-        :thermometer="marketThermometer"
-        @click="overviewDrawerOpen = true"
-      />
       <main class="feed-content">
+        <MarketOverviewStrip
+          v-if="settings.ticker_show_overview && feed?.overview"
+          variant="mobile"
+          :summary="feed.overview"
+          :thermometer="marketThermometer"
+          @click="overviewDrawerOpen = true"
+        />
         <div v-if="!feed && feedLoading" class="empty-state">
           正在加载行情...
         </div>
@@ -1070,11 +1070,10 @@ onBeforeUnmount(() => {
             「{{ activeGroup.name }}」分组下暂无自选
           </div>
         </template>
+        <footer v-if="lastUpdatedText" class="feed-footer tabular-nums">
+          更新于 {{ lastUpdatedText }} · 长按标的快捷设持仓
+        </footer>
       </main>
-
-      <footer v-if="lastUpdatedText" class="feed-footer tabular-nums">
-        更新于 {{ lastUpdatedText }} · 长按标的快捷设持仓
-      </footer>
 
       <MobileDetailDrawer
         v-if="detailMounted"
@@ -1228,7 +1227,8 @@ onBeforeUnmount(() => {
 <style scoped src="../components/ticker/focusBadge.css"></style>
 <style scoped>
 .mobile-root {
-  min-height: 100dvh;
+  height: 100dvh;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   background: var(--color-surface-0);
@@ -1237,6 +1237,8 @@ onBeforeUnmount(() => {
 
 /* ── Auth Screen ── */
 .auth-screen {
+  min-height: 0;
+  overflow-y: auto;
   flex: 1;
   display: flex;
   align-items: center;
@@ -1391,8 +1393,7 @@ onBeforeUnmount(() => {
 
 /* ── Sticky Top Header ── */
 .top-header {
-  position: sticky;
-  top: 0;
+  flex-shrink: 0;
   z-index: var(--z-sticky);
   display: flex;
   align-items: center;
@@ -1544,7 +1545,12 @@ onBeforeUnmount(() => {
 
 /* ── ZZ1000 Market Thermometer ── */
 /* ── Feed Content ── */
+.feed-content > * { flex-shrink: 0; }
 .feed-content {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -1573,6 +1579,9 @@ onBeforeUnmount(() => {
 }
 
 .group-bar-wrap {
+  position: sticky;
+  top: 0;
+  z-index: 10;
   display: flex;
   align-items: center;
   background: var(--color-surface-1);

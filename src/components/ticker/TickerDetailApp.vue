@@ -85,8 +85,8 @@ const historyPeriod = computed({
 });
 const {
   historyOpen, markers: showSignalMarkers, dailyCount,
-  resetHistory, setHistoryMarkers, jumpTrade, viewMinute,
-} = useTickerHistory(historyPeriod);
+  resetHistory, onSymbolChange, toggleHistory, setHistoryMarkers, jumpTrade, viewMinute, pendingTradeContext: historicalTradeContext,
+} = useTickerHistory(historyPeriod, { scope: 'popover', persistOpen: false });
 const historicalSelection = ref<DailyBarSelection | null>(null);
 
 const isRadarStock = computed(() => {
@@ -106,7 +106,8 @@ const { canOverlayMarket, intradayBenchmarks } = useMarketRhythmOverlay({
 watch(
   () => [target.value?.code, target.value?.market, visible.value] as const,
   () => {
-    resetHistory();
+    if (visible.value) onSymbolChange();
+    else resetHistory();
     historicalSelection.value = null;
   },
 );
@@ -417,16 +418,16 @@ onUnmounted(() => {
           :precision="hoverPositionPrecision"
           :history-chip-text="historyChip?.text"
           :history-open="historyOpen"
-          @toggle-history="historyOpen = !historyOpen"
+          @toggle-history="toggleHistory"
         />
-        <StockBacktestPanel
-          v-if="historyOpen"
+        <StockBacktestPanel layout="inline"
+          v-if="historyOpen && historyChip"
           :profile="hoverProfile"
           :precision="hoverPositionPrecision"
           :show-signals="showSignalMarkers"
           @update:show-signals="setHistoryMarkers"
           @jump-trade="jumpTrade"
-          @view-minute="viewMinute"
+          @view-minute="viewMinute($event.date, $event.tradeContext)"
         />
 
         <!-- 双图并排模式：左K线（默认日K，可切周/月/分钟K）+ 右分时 -->
@@ -438,7 +439,7 @@ onUnmounted(() => {
             v-model:main-overlay="activeMainOverlay"
             ref="dailyChart"
             :daily-count="dailyCount"
-            v-model:show-signals="showSignalMarkers"
+            :show-signals="showSignalMarkers" @update:show-signals="setHistoryMarkers"
             :code="target.code"
             :market="target.market"
             :name="target.name"
@@ -482,7 +483,7 @@ onUnmounted(() => {
           v-model:main-overlay="activeMainOverlay"
           ref="dailyChart"
           :daily-count="dailyCount"
-          v-model:show-signals="showSignalMarkers"
+          :show-signals="showSignalMarkers" @update:show-signals="setHistoryMarkers"
           :code="target.code"
           :market="target.market"
           :name="target.name"
@@ -507,8 +508,8 @@ onUnmounted(() => {
           :code="target.code"
           :market="target.market"
           :name="target.name"
-          :selection="historicalSelection"
-          @close="historicalSelection = null"
+          :selection="historicalSelection" :trade-context="historicalTradeContext"
+          @close="historicalSelection = null; historicalTradeContext = null"
         />
       </template>
     </div>

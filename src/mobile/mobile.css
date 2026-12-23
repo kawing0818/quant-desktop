@@ -2,18 +2,18 @@
 
 html,
 body {
-  height: auto;
-  min-height: 100%;
-  overflow-x: hidden;
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
+  height: 100%;
+  overflow: hidden;
+  margin: 0;
+  padding: 0;
   -webkit-tap-highlight-color: transparent;
   background-color: var(--color-surface-0);
   color: var(--color-text-primary);
 }
 
 #app {
-  min-height: 100dvh;
+  height: 100dvh;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
 }
