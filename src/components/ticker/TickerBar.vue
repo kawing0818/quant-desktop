@@ -1411,6 +1411,8 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   overscroll-behavior-y: contain;
 }
 .ticker-stock-list.is-scrollable {
+  /* 将滚动条和间距放进外层右侧留白，保持指数与个股等宽。 */
+  margin-right: -6px;
   padding-right: 2px;
 }
 .ticker-stock-list::-webkit-scrollbar {

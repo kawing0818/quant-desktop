@@ -85,12 +85,12 @@ const emit = defineEmits<{
           >{{ priceText }}</span>
           <span v-else class="ticker-na">--</span>
           <span
-            v-if="hasChangePct"
+            v-if="hasChangePct || !showChart"
             class="ticker-change tabular-nums"
             :class="tone"
-          >{{ changePctText }}</span>
+          >{{ hasChangePct ? changePctText : '' }}</span>
           <span
-            v-if="!showChart && showTurnoverDelta && deltaText"
+            v-if="!showChart && showTurnoverDelta"
             class="ticker-delta compact-delta tabular-nums"
             :class="deltaTone"
           >{{ deltaText }}</span>
@@ -133,8 +133,6 @@ const emit = defineEmits<{
 .ticker-row.with-chart.with-delta[data-focus] :slotted(canvas),
 .ticker-row.with-chart.with-delta[data-focus] :slotted(.sparkline-placeholder) { max-width: 34%; }
 .ticker-row.with-chart[data-focus] .ticker-figures { justify-content: space-between; gap: 2px; }
-.ticker-row[data-focus].with-delta:not(.with-chart) .ticker-figures { gap: 2px; }
-.ticker-row[data-focus].with-delta:not(.with-chart) .ticker-change { width: auto; }
 .ticker-item {
   display: flex;
   flex-direction: column;
@@ -206,11 +204,9 @@ const emit = defineEmits<{
   text-align: right;
   white-space: nowrap;
 }
+/* 为 +10.10% 和 +2236万 预留固定列，价格自然贴齐涨跌幅列左侧。 */
 .ticker-delta.compact-delta {
-  min-width: 36px;
-}
-.ticker-row.with-delta:not(.with-chart) .ticker-change {
-  width: 42px;
+  width: calc(5ch + 1em);
 }
 .ticker-figures {
   display: flex;
@@ -237,7 +233,8 @@ const emit = defineEmits<{
   flex-shrink: 0;
   font-size: var(--text-xs);
   font-family: var(--font-mono);
-  width: 48px;
+  width: 7ch;
+  white-space: nowrap;
   text-align: right;
 }
 .ticker-row.with-chart .ticker-figures {

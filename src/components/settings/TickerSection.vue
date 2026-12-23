@@ -765,6 +765,7 @@ function rowTone(pct: string): 'up' | 'down' {
   min-width: 0;
 }
 .preview-scrollbar {
+  margin-right: -6px;
   width: 3px;
   flex-shrink: 0;
   display: flex;
