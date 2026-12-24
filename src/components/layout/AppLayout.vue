@@ -7,6 +7,7 @@ import StatusBar from './StatusBar.vue';
 import { defineAsyncComponent, nextTick, onMounted, onUnmounted, provide, ref } from 'vue';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { useSettingsStore } from '@/stores/settings';
+import { useWatchlistStore } from '@/stores/watchlist';
 import { CircleAlert, RefreshCw, TriangleAlert } from '@lucide/vue';
 import { prefetchWhenIdle } from '@/utils/prefetch';
 import { CLEAR_INDEX_DETAIL_KEY, type OpenStrategyTarget } from '@/utils/keys';
@@ -30,6 +31,7 @@ const SettingsPage = defineAsyncComponent({
 });
 
 const settings = useSettingsStore();
+const watchlist = useWatchlistStore();
 const StockBacktestPanel = defineAsyncComponent(() => import('@/components/detail/StockBacktestPanel.vue'));
 const backtestId = ref<number | null>(null);
 let opener: HTMLElement | null = null;
@@ -70,6 +72,13 @@ async function openStockDetailInWatchlist(target: { code: string; market: string
   watchlistTableRef.value?.selectByCode(target.code, target.market);
 }
 
+/** 行情条「查看策略详情」打开该标的的历史回测工作台。 */
+async function openStrategyBacktest(target: OpenStrategyTarget) {
+  await openStockDetailInWatchlist(target);
+  const found = watchlist.items.find((w) => w.code === target.code && w.market === target.market);
+  if (found) openBacktest(found.id);
+}
+
 async function openPositionEditor(target: { code: string; market: string; name: string }) {
   backtestId.value = null;
   showSettings.value = false;
@@ -107,7 +116,7 @@ onMounted(async () => {
   }
   try {
     unlistenOpenStrategy = await listen<OpenStrategyTarget>('open-strategy', (event) => {
-      if (event.payload?.code) void openStockDetailInWatchlist(event.payload);
+      if (event.payload?.code) void openStrategyBacktest(event.payload);
     });
   } catch (e) {
     console.error('[AppLayout] Failed to listen open-strategy:', e);
@@ -196,7 +205,7 @@ defineEmits<{
           <WatchlistTable ref="watchlistTableRef" @backtest="openBacktest" />
         </main>
       </div>
-      <StockBacktestPanel v-if="backtestId !== null" :initial-id="backtestId" @close="closeBacktest" />
+      <StockBacktestPanel v-if="backtestId !== null" :key="backtestId" :initial-id="backtestId" @close="closeBacktest" />
     </template>
     <StatusBar :settings-open="showSettings" @open-settings="openSettingsPage" />
   </div>
