@@ -14,14 +14,13 @@ export interface TickerMaRowData {
 // 单一模板与样式来源，纯 props/emits，零 Pinia / naive-ui / Tauri 依赖。
 import type { TickerPositionDisplay } from '@/utils/strategyFormat';
 
-const props = withDefaults(
+withDefaults(
   defineProps<{
     ma?: TickerMaRowData | null;
     position?: TickerPositionDisplay | null;
     density?: 'ticker' | 'mobile';
     positionTitle?: string;
     positionAriaLabel?: string;
-    positionTrigger?: 'click' | 'mousedown';
   }>(),
   {
     ma: null,
@@ -29,7 +28,6 @@ const props = withDefaults(
     density: 'ticker',
     positionTitle: undefined,
     positionAriaLabel: undefined,
-    positionTrigger: 'click',
   },
 );
 
@@ -37,16 +35,6 @@ const emit = defineEmits<{
   editPosition: [];
 }>();
 
-function onPositionMouseDown(e: MouseEvent) {
-  if (props.positionTrigger !== 'mousedown') return;
-  e.stopPropagation();
-  emit('editPosition');
-}
-
-function onPositionClick() {
-  if (props.positionTrigger === 'mousedown') return;
-  emit('editPosition');
-}
 </script>
 
 <template>
@@ -71,13 +59,12 @@ function onPositionClick() {
     </div>
 
     <button
-      v-if="position"
+      v-if="position && density === 'mobile'"
       type="button"
       class="ticker-pos-row tabular-nums"
       :title="positionTitle"
       :aria-label="positionAriaLabel"
-      @mousedown.left="onPositionMouseDown"
-      @click.stop="onPositionClick"
+      @click.stop="emit('editPosition')"
     >
       <span class="pos-left">
         <span class="pos-bar" aria-hidden="true" />
@@ -240,9 +227,6 @@ function onPositionClick() {
   cursor: pointer;
   text-align: left;
   transition: background-color var(--transition-fast);
-}
-.ticker-sub-rows:not(.is-mobile) .ticker-pos-row:hover {
-  background: var(--color-bg-elevated);
 }
 .ticker-sub-rows.is-mobile .ticker-pos-row:active {
   background: var(--color-surface-2);

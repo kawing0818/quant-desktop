@@ -317,7 +317,7 @@ export function sparklineSpanMinutes(
  *
  * 横轴固定是 240 个交易日分钟，88px 下上午半天约 44px。窗口宽度按
  * 「内边距 16 + 文字列 108 + 间距 8 + 图 88 = 220」配平
- * （见 datasource::TICKER_WIDTH），不留多余空白。
+ * （见 window_bounds::TICKER_WIDTH），不留多余空白。
  */
 export const SPARKLINE_CANVAS_WIDTH = 88;
 /** 曲线区上边缘（自顶向下） */

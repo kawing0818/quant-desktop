@@ -1,10 +1,16 @@
 <script setup lang="ts">
 // 桌面 220px 行情条与设置页预览共用的单行标的组件（指数 / 个股统一模板）：
 // 纯 props/emits，零 Pinia / naive-ui / Tauri 依赖，分时图通过 #chart 插槽注入。
-import type { TickerPositionDisplay, CompactTickerBadge } from '@/utils/strategyFormat';
+import { computed } from 'vue';
+import type { TickerPositionDisplay, CompactTickerBadge, WatchSignalSubrow } from '@/utils/strategyFormat';
 import TickerSubRows, { type TickerMaRowData } from './TickerSubRows.vue';
 
-withDefaults(
+export interface TickerStatusDot {
+  tone: 'position' | CompactTickerBadge['tone'];
+  title?: string;
+}
+
+const props = withDefaults(
   defineProps<{
     name: string;
     nameTitle?: string;
@@ -20,10 +26,12 @@ withDefaults(
     transparent?: boolean;
     tickerKey?: string;
     ma?: TickerMaRowData | null;
-    focusBadge?: CompactTickerBadge | null;
+    statusDots?: TickerStatusDot[];
+    watchSignal?: WatchSignalSubrow | null;
+    positionAlert?: CompactTickerBadge | null;
+    watchMode?: boolean;
     position?: TickerPositionDisplay | null;
     positionTitle?: string;
-    positionTrigger?: 'click' | 'mousedown';
   }>(),
   {
     nameTitle: undefined,
@@ -36,12 +44,28 @@ withDefaults(
     transparent: false,
     tickerKey: undefined,
     ma: null,
-    focusBadge: null,
+    statusDots: () => [],
+    watchSignal: null,
+    positionAlert: null,
+    watchMode: false,
     position: null,
     positionTitle: undefined,
-    positionTrigger: 'mousedown',
   },
 );
+
+const detailTitle = computed(() => [
+  props.name, props.nameTitle, ...props.statusDots.map(dot => dot.title),
+  props.position && `持仓 · 成本 ${props.position.costText} · 盈亏 ${props.position.pnlText}`,
+  props.positionAlert?.title, props.watchSignal?.title,
+  props.watchMode && props.ma && `${props.ma.label} ${props.ma.priceText} · ${props.ma.distanceText}`,
+  props.watchMode && props.deltaText && `增缩量 ${props.deltaText}`,
+].filter(Boolean).join('\n'));
+
+const pnl = computed(() => {
+  const p = props.position;
+  if (!p || p.tone === 'flat') return p?.pnlText ?? '--';
+  return (p.tone === 'up' ? '盈 ' : '亏 ') + p.pnlText.replace(/^[+-]/, '');
+});
 
 const emit = defineEmits<{
   mouseenter: [event: MouseEvent];
@@ -56,21 +80,27 @@ const emit = defineEmits<{
     class="ticker-item"
     :class="{
       'with-chart': showChart,
-      'with-ma': Boolean(ma || position),
+      'with-ma': Boolean(ma && !watchMode),
+      'is-watch-row': watchMode,
+      'is-holding': Boolean(position),
       'is-transparent': transparent,
     }"
+    :title="watchMode ? detailTitle : undefined"
     @mouseenter="emit('mouseenter', $event)"
     @contextmenu="emit('contextmenu', $event)"
   >
     <div
       class="ticker-row"
-      :data-focus="focusBadge?.tone"
       :class="{ 'with-chart': showChart, 'with-delta': showTurnoverDelta }"
     >
       <div class="ticker-text">
         <div class="ticker-name-row">
-          <span class="ticker-name" :title="nameTitle ?? name">{{ name }}</span>
-          <span v-if="focusBadge" class="focus-badge" :title="focusBadge.title">{{ focusBadge.text }}</span>
+          <span v-if="watchMode" class="holding-dot" aria-hidden="true" />
+          <span class="ticker-name" :title="detailTitle">{{ name }}</span>
+          <span v-if="positionAlert && showTurnoverDelta" class="focus-badge" :data-focus="positionAlert.tone">{{ positionAlert.text }}</span>
+          <span v-if="statusDots.length" class="status-dots">
+            <span v-for="dot in statusDots" :key="dot.tone" class="status-dot" :class="`tone-${dot.tone}`" :title="dot.title" />
+          </span>
           <span
             v-if="showChart && showTurnoverDelta && deltaText"
             class="ticker-delta tabular-nums"
@@ -93,51 +123,78 @@ const emit = defineEmits<{
             v-if="!showChart && showTurnoverDelta"
             class="ticker-delta compact-delta tabular-nums"
             :class="deltaTone"
-          >{{ deltaText }}</span>
+          >{{ deltaText || (watchMode ? '--' : '') }}</span>
+          <span v-else-if="watchMode" class="watch-value">
+            <button
+              v-if="position"
+              type="button"
+              :title="positionTitle"
+              :class="position.tone"
+              :aria-label="`编辑 ${name} 持仓成本 ${position.costText}，盈亏 ${position.pnlText}`"
+              @mousedown.left.stop="emit('editPosition')"
+              @click.stop="!$event.detail && emit('editPosition')"
+            >
+              <span v-if="positionAlert" class="focus-badge" :data-focus="positionAlert.tone">{{ positionAlert.text }}</span>
+              <template v-else>{{ pnl }}</template>
+            </button>
+            <span v-else-if="watchSignal" class="focus-badge" :data-focus="watchSignal.tone">{{ watchSignal.shortTag }}</span>
+            <span v-else>--</span>
+          </span>
         </span>
       </div>
       <slot v-if="showChart" name="chart" />
     </div>
 
-    <TickerSubRows
-      :ma="ma"
-      :position="position"
-      :position-title="positionTitle"
-      :position-trigger="positionTrigger"
-      @edit-position="emit('editPosition')"
-    />
+    <TickerSubRows v-if="!watchMode && ma" :ma="ma" />
   </div>
 </template>
 
 <style scoped src="./focusBadge.css"></style>
 <style scoped>
-.ticker-row[data-focus] { padding-left: 5px; }
-.ticker-row[data-focus] .ticker-name-row {
+.status-dots { display: inline-flex; align-items: center; gap: 2.5px; flex-shrink: 0; }
+.status-dot { width: 4.5px; height: 4.5px; border-radius: 50%; background: currentColor; }
+.tone-position { color: var(--color-cost-line); }
+.tone-risk { color: var(--color-down); }
+.tone-buy { color: var(--color-up); }
+.tone-alt { color: var(--color-warning); }
+.tone-near { color: var(--color-accent); }
+.is-watch-row {
+  height: var(--watch-row-height, 18px);
+  justify-content: center;
+  scroll-snap-align: start;
+}
+.is-watch-row:hover { background: var(--color-accent-dim); }
+.is-holding + .is-watch-row:not(.is-holding) {
+  box-shadow: inset 0 1px 0 var(--color-border-0);
+}
+.holding-dot { width: 4px; height: 4px; border-radius: 50%; flex: none; }
+.is-holding .holding-dot { background: var(--color-cost-line); }
+.watch-value {
   display: flex;
   align-items: center;
-  gap: 2px;
-  min-width: 0;
-  overflow: hidden;
+  justify-content: flex-end;
+  min-width: calc(5ch + 1em);
+  font: 10px var(--font-mono);
+  white-space: nowrap;
 }
-.ticker-row[data-focus]:not(.with-chart) .ticker-name-row { flex: 1; }
-.ticker-row[data-focus] .ticker-name { flex: 0 1 auto; }
-/* 给价格留足固有宽度，极窄时仅压缩分时图和名称。 */
-.ticker-row.with-chart[data-focus] .ticker-text { min-width: max-content; }
-.ticker-row.with-chart[data-focus] .ticker-name-row { contain: inline-size; }
-.ticker-row.with-chart[data-focus] :slotted(canvas),
-.ticker-row.with-chart[data-focus] :slotted(.sparkline-placeholder) {
-  flex-shrink: 1;
-  min-width: 0;
-  max-width: 42%;
+.watch-value button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 100%;
+  height: 17px;
+  border: none;
+  background: transparent;
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
 }
-.ticker-row.with-chart.with-delta[data-focus] :slotted(canvas),
-.ticker-row.with-chart.with-delta[data-focus] :slotted(.sparkline-placeholder) { max-width: 34%; }
-.ticker-row.with-chart[data-focus] .ticker-figures { justify-content: space-between; gap: 2px; }
+.focus-badge { font-family: var(--font-sans); padding: 0 3px; }
 .ticker-item {
   display: flex;
   flex-direction: column;
 }
-.ticker-item.with-chart + .ticker-item.with-chart {
+.ticker-item.with-chart:not(.with-ma) + .ticker-item.with-chart:not(.with-ma) {
   margin-top: var(--space-1);
 }
 .ticker-item.with-ma + .ticker-item,
@@ -151,20 +208,27 @@ const emit = defineEmits<{
   border-top-color: rgba(128, 128, 128, 0.22);
 }
 
+/* 自选主行和展开的指数行与 tickerScroll.ts 的预算保持一致。 */
 .ticker-row {
+  min-height: var(--stock-row-height, auto);
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  line-height: 1.4;
+  line-height: 1.45;
 }
 .ticker-row.with-chart {
+  min-height: var(--stock-chart-height, auto);
   gap: var(--space-2);
 }
 .ticker-text {
   display: contents;
 }
 .ticker-name-row {
-  display: contents;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
 }
 .ticker-row.with-chart .ticker-text {
   display: flex;
@@ -173,16 +237,9 @@ const emit = defineEmits<{
   flex: 1;
   min-width: 0;
 }
-.ticker-row.with-chart .ticker-name-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: flex-start;
-  gap: 4px;
-  width: 100%;
-  min-width: 0;
-}
+.ticker-row.with-chart .ticker-name-row { flex: auto; }
 .ticker-name {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   color: var(--color-text-primary);
   font-size: var(--text-xs);
@@ -192,7 +249,6 @@ const emit = defineEmits<{
   white-space: nowrap;
 }
 .ticker-row.with-chart .ticker-name {
-  flex: 0 1 auto;
   line-height: 1.3;
 }
 .ticker-delta {
@@ -211,7 +267,7 @@ const emit = defineEmits<{
 .ticker-figures {
   display: flex;
   align-items: baseline;
-  gap: var(--space-1);
+  gap: 5px;
   flex-shrink: 0;
 }
 .ticker-price {

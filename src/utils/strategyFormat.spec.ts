@@ -6,6 +6,7 @@ import {
   STRATEGY_FILTER_OPTIONS,
   STRATEGY_LOGIC_DOCS,
   calcPositionPnlPct,
+  buildTickerWatchSections,
   compareStrategyTableRows,
   consumePolledSignalAlerts,
   createPolledAlertState,
@@ -14,6 +15,7 @@ import {
   formatDetailSignalStrip,
   formatMarketThermometer,
   formatCompactTickerBadge,
+  formatWatchSignalSubrow,
   formatSignalAlertBanner,
   formatTickerSignal,
   formatTrendSummaryBadge,
@@ -574,6 +576,36 @@ describe('consumePolledSignalAlerts / supportsPosition / sortItemsByPosition', (
   });
 });
 
+describe('buildTickerWatchSections', () => {
+  it('止损、卖点、安静持仓优先，跨组及持仓信号去重，策略按关注度稳定排序', () => {
+    const item = (code: string) => ({ code, market: 'CN' });
+    const quiet = item('sh600519');
+    const sell = item('sz300750');
+    const stop = item('sz002594');
+    const noSignal = item('sh510300');
+    const near = item('sh600036');
+    const buy = item('sh601318');
+    const tied = item('sz000858');
+    const signals = new Map([
+      [quiet.code, sampleSignal({ kind: 'hold', attention_tier: 'quiet' })],
+      [sell.code, sampleSignal({ kind: 'sell' })],
+      [stop.code, sampleSignal({ kind: 'stop_loss' })],
+      [near.code, sampleSignal({ kind: 'watch_buy' })],
+      [buy.code, sampleSignal({ kind: 'buy' })],
+      [tied.code, sampleSignal({ kind: 'buy' })],
+    ]);
+    const held = new Set([quiet.code, sell.code, stop.code, noSignal.code]);
+    const sections = buildTickerWatchSections(
+      [quiet, sell, quiet, tied, near, stop],
+      [noSignal, near, buy, sell, stop, quiet, tied, { ...buy }, item('sz000001')],
+      code => held.has(code),
+      code => signals.get(code),
+    );
+    expect(sections.positions).toEqual([stop, sell, quiet, noSignal]);
+    expect(sections.signals).toEqual([buy, tied, near]);
+  });
+});
+
 describe('formatDetailSignalStrip', () => {
   it('展示日周双多头、回调进度、分时标签与 N 字止损，移除旧评分因子文本', () => {
     const sig = sampleSignal({
@@ -791,5 +823,46 @@ describe('重点盯盘与个股历史', () => {
     expect(trades[0].entry_date).toBe('2025-01-02');
     expect(data.avgReturnText).toBe('+2.40%');
     expect(formatBacktestPanelData(null, 2).rows).toEqual([]);
+  });
+});
+
+describe('formatWatchSignalSubrow', () => {
+  it('忽略缺失或静默信号', () => {
+    expect(formatWatchSignalSubrow(null)).toBeNull();
+    expect(formatWatchSignalSubrow(sampleSignal({ attention_tier: 'quiet', radar_status: 'holding_safe' }))).toBeNull();
+  });
+
+  const labels = {
+    stop_loss_hit: '破位止损', near_stop_loss: '逼近止损', intraday_fade_trim: '冲高减仓',
+    trailing_take_profit: '移动止盈', buy_breakout: '平台突破', buy_pullback_ma20: '回踩MA20',
+    buy_deep_rebound: '深调反包', near_ma20: '临近MA20', near_breakout: '临近突破',
+    deep_watch: '深调观察', early_watch: '早盘观察', afternoon_caution: '午后观察',
+  } as const;
+  for (const status of Object.keys(labels) as (keyof typeof labels)[]) {
+    it(status, () => {
+      const sig = sampleSignal({ radar_status: status });
+      expect(formatWatchSignalSubrow(sig)).toMatchObject({
+        label: labels[status], tone: radarBadgeTone(sig), shortTag: formatCompactTickerBadge(sig)?.text,
+      });
+    });
+  }
+
+  it('优先显示失效价，持仓时显示止损，并保留原因与精度', () => {
+    const sig = sampleSignal({ invalidation_price: 12.5, key_level_price: 13, reason: '放量', badge_text: '突破' });
+    expect(formatWatchSignalSubrow(sig, 3)).toMatchObject({
+      label: '突破', title: '突破 · 放量 · 失效 12.500', rightText: '失效 12.500',
+    });
+    expect(formatWatchSignalSubrow({ ...sig, has_position: true })?.rightText).toBe('止损 12.50');
+  });
+
+  it('跳过无效价位，按关键位、止损、共振依次回退', () => {
+    const sig = sampleSignal({ invalidation_price: Infinity, key_level_price: 15, stop_loss_price: null, n_stop_price: 10 });
+    expect(formatWatchSignalSubrow(sig)?.rightText).toBe('参考 15.00');
+    expect(formatWatchSignalSubrow({ ...sig, key_level_label: '平台' })?.rightText).toBe('平台 15.00');
+    expect(formatWatchSignalSubrow({ ...sig, key_level_price: NaN })?.rightText).toBe('止损 10.00');
+    const empty = { ...sig, key_level_price: -1, n_stop_price: 0, badge_text: '' };
+    expect(formatWatchSignalSubrow(empty)).toMatchObject({ label: '重点关注', rightText: '' });
+    expect(formatWatchSignalSubrow({ ...empty, resonance_tag: '共振', radar_status: 'holding_safe' }))
+      .toMatchObject({ tone: 'near', rightText: '共振' });
   });
 });

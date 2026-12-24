@@ -24,7 +24,7 @@ const MIN_HEIGHT = 24;
 const EPSILON = 0.5;
 
 // 宽度不在这里出现：改尺寸走 `set_ticker_size` 命令，宽度由 Rust 侧
-// `datasource::TICKER_WIDTH` 单点决定。前端只报高度，就既没有「三处常量要同步」
+// `window_bounds::TICKER_WIDTH` 单点决定。前端只报高度，就既没有「三处常量要同步」
 // 的隐患，也不会在缩放切换的瞬间读到失真的 innerSize。
 
 /** 缩放变化后的重试节奏：间隔毫秒数 × 次数（见 scheduleRetries 注释）。 */
@@ -149,7 +149,7 @@ export function useTickerWindowHeight(
       // 读不到就只改高度、放弃锚定
     }
     try {
-      // 只调高度，宽度由后端按 `datasource::TICKER_WIDTH` 单点给（见文件头）。
+      // 只调高度，宽度由后端按 `window_bounds::TICKER_WIDTH` 单点给（见文件头）。
       // 走 IPC 而不是 `setSize`：后端那一步会把 min/max 尺寸提示一起钉成同一个
       // 值，窗口因此不可被用户/WM 缩放 —— 直接在 webview 里 setSize 就绕过了它。
       await invoke('set_ticker_size', { height: Math.round(target) });

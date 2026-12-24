@@ -63,13 +63,10 @@ export const GROUP_NAME_MAX_LEN = 20;
 
 export const TICKER_ITEMS_MIN = 1;
 
-/** 分段控件里列出的预设档位上限。超过它的取值走「自定义」输入框。 */
-export const TICKER_ITEMS_PRESET_MAX = 4;
+/** 1、2 保留最小和标准高度的旧设置值。 */
+export const TICKER_ITEMS_PRESETS = [1, 2, 8, 12] as const;
 
-/** 单次轮播条数的上限，也是「自定义」能填到的最大值。
- *  它同时决定行情条窗口的最大高度：开迷你分时线与均线副行后每行约 50px，
- *  20 条仍落在 Rust 侧 `TICKER_HEIGHT_MAX`（1200px）以内；窗口高度由 useTickerWindowHeight
- *  按内容量出来。 */
+/** 自定义列表高度按紧凑自选行数估算。 */
 export const TICKER_ITEMS_MAX = 20;
 
 export function clampTopN(n: number): number {

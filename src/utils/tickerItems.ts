@@ -90,3 +90,14 @@ export function buildTickerStockEntries(input: BuildTickerStockEntriesInput): Ti
   }
   return entries;
 }
+
+const INDEX_SHORT_NAMES: Record<string, string> = {
+  上证指数: '沪', 深证成指: '深', 创业板指: '创', 科创50: '科', 科创100: '科百',
+  中证500: '500', 科创综指: '科综', 上证50: '沪50', 沪深300: '300',
+  中证1000: '千', 中证800: '800', 北证50: '北', 深证综指: '深综',
+  中小100: '中小', 中证A500: 'A500', 深证100: '深百',
+};
+
+export function shortIndexName(name: string): string {
+  return INDEX_SHORT_NAMES[name] ?? name.slice(0, 2);
+}

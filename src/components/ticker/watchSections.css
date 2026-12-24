@@ -1,0 +1,101 @@
+/* 与 window_bounds::TICKER_HEIGHT_MAX 一致。长列表让出指数和分组栏的空间，
+   最后一行仍能滚进视口，避免原生窗口在 1200px 处直接裁掉底部。 */
+.ticker-content, .preview-pill {
+  display: flex;
+  flex-direction: column;
+  max-height: 1200px;
+  padding: var(--space-1) var(--space-2);
+}
+.ticker-content > :not(.ticker-stock-list),
+.preview-pill > :not(.ticker-stock-list) {
+  flex-shrink: 0;
+}
+.ticker-group-bar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-bottom: 3px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--color-border-0);
+}
+.ticker-group-bar.is-transparent {
+  border-bottom-color: rgba(128, 128, 128, 0.24);
+}
+.ticker-group-tab {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  line-height: 15px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--transition-fast), background var(--transition-fast), opacity var(--transition-fast);
+}
+.ticker-group-tab:hover {
+  color: var(--color-text-primary);
+  background: var(--color-bg-elevated);
+}
+.ticker-group-tab.active {
+  color: var(--color-accent);
+  background: var(--color-accent-dim);
+  font-weight: var(--font-weight-semibold);
+}
+.tab-count {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+}
+.urgent-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--color-down);
+}
+.overview-slot { position: relative; }
+.overview-slot.has-detail > :first-child { visibility: hidden; }
+
+/* ── 自选滚动区（固定视口高度，内容超出时内部滚动） ── */
+.ticker-stock-list {
+  --stock-row-height: 18px;
+  --stock-chart-height: 34px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+  /* 将滚动条和间距放进外层右侧留白，保持指数与个股等宽。 */
+  margin-right: -6px;
+  padding-right: 2px;
+}
+.ticker-stock-list.is-watch {
+  scroll-snap-type: y mandatory;
+}
+.ticker-stock-list::-webkit-scrollbar {
+  width: 4px;
+}
+.ticker-stock-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ticker-stock-list::-webkit-scrollbar-thumb {
+  background: var(--color-border-1);
+  border-radius: 9999px;
+}
+.ticker-stock-list::-webkit-scrollbar-thumb:hover {
+  background: var(--color-text-tertiary);
+}
+.ticker-stock-list.is-transparent::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.38);
+}
+.ticker-stock-inner {
+  /* 覆盖式滚动条不占 gutter，仍将行情列限制在底板内边距之内。 */
+  max-width: 204px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}

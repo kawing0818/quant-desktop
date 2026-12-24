@@ -100,6 +100,41 @@ export function formatCompactTickerBadge(sig: Signal): Required<CompactTickerBad
   };
 }
 
+export interface WatchSignalSubrow {
+  label: string;
+  tone: Exclude<BadgeTone, 'quiet'>;
+  rightText: string;
+  shortTag: string;
+  title: string;
+}
+
+const watchLabels: Partial<Record<RadarStatus, string>> = {
+  stop_loss_hit: '破位止损', near_stop_loss: '逼近止损', intraday_fade_trim: '冲高减仓',
+  trailing_take_profit: '移动止盈', buy_breakout: '平台突破', buy_pullback_ma20: '回踩MA20',
+  buy_deep_rebound: '深调反包', near_ma20: '临近MA20', near_breakout: '临近突破',
+  deep_watch: '深调观察', early_watch: '早盘观察', afternoon_caution: '午后观察',
+};
+
+export function formatWatchSignalSubrow(sig: Signal, precision = 2): WatchSignalSubrow | null {
+  if (!sig || !isFocusSignal(sig)) return null;
+  const badge = formatCompactTickerBadge(sig);
+  const label = (sig.radar_status && watchLabels[sig.radar_status]) || sig.badge_text || '重点关注';
+  const invalidation = sig.invalidation_price;
+  const key = sig.key_level_price;
+  const stop = sig.stop_loss_price ?? sig.n_stop_price;
+  let rightText = sig.resonance_tag ?? '';
+  let title = `${sig.badge_text} · ${sig.reason}`;
+  if (invalidation != null && Number.isFinite(invalidation) && invalidation > 0) {
+    rightText = `${sig.has_position ? '止损' : '失效'} ${invalidation.toFixed(precision)}`;
+    title += ` · ${rightText}`;
+  } else if (key != null && Number.isFinite(key) && key > 0) {
+    rightText = `${sig.key_level_label || '参考'} ${key.toFixed(precision)}`;
+  } else if (stop != null && Number.isFinite(stop) && stop > 0) {
+    rightText = `止损 ${stop.toFixed(precision)}`;
+  }
+  return { label, tone: badge?.tone ?? 'near', shortTag: badge?.text ?? label, rightText, title };
+}
+
 export function formatCompositeRegime(regime: MarketRegime | null | undefined) {
   switch (regime) {
     case 'bullish': return { label: '大盘顺风', shortLabel: '顺风', guidance: '容许趋势持有', tone: 'bull' } as const;
@@ -903,6 +938,27 @@ export function sortItemsByPosition<T extends { code: string; market: string; ki
   });
 
   return matched.map((m) => m.item);
+}
+
+/** 桌面盯盘：持仓按退出紧急程度、组内顺序排列，剩余信号同分时保留股票池顺序。 */
+export function buildTickerWatchSections<T extends { code: string; market: string }>(
+  groupItems: readonly T[],
+  pool: readonly T[],
+  hasPosition: (code: string, market?: string) => boolean,
+  getSignal: (code: string, market?: string) => Signal,
+) {
+  const positions = sortItemsByPosition([...groupItems, ...pool], hasPosition, getSignal);
+  const seen = new Set(positions.map(item => `${item.market}:${item.code}`));
+  const signals: { item: T; score: number }[] = [];
+  for (const item of pool) {
+    const key = `${item.market}:${item.code}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const signal = getSignal(item.code, item.market);
+    if (isFocusSignal(signal)) signals.push({ item, score: focusSortScore(signal) });
+  }
+  signals.sort((a, b) => b.score - a.score);
+  return { positions, signals: signals.map(({ item }) => item) };
 }
 
 export interface SignalAlertBannerDisplay {

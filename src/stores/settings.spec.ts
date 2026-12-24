@@ -710,13 +710,13 @@ describe('写入与跨窗口同步', () => {
     });
   });
 
-  it('tickerActiveGroupId 解析实体分组与买卖点 / 持仓虚拟视图，setTickerActiveGroupId 拒写非法值', async () => {
+  it('tickerActiveGroupId 解析实体分组与盯盘视图，setTickerActiveGroupId 拒写非法值', async () => {
     expect((await load({})).tickerActiveGroupId).toBeNull();
     expect((await load({ ticker_active_group_id: '0' })).tickerActiveGroupId).toBeNull();
     expect((await load({ ticker_active_group_id: 'abc' })).tickerActiveGroupId).toBeNull();
     expect((await load({ ticker_active_group_id: '3' })).tickerActiveGroupId).toBe(3);
     expect((await load({ ticker_active_group_id: '-1' })).tickerActiveGroupId).toBe(-1);
-    expect((await load({ ticker_active_group_id: '-2' })).tickerActiveGroupId).toBe(-2);
+    expect((await load({ ticker_active_group_id: '-2' })).tickerActiveGroupId).toBe(-1);
 
     const store = await load({});
     invokeMock.mockClear();
@@ -735,9 +735,10 @@ describe('写入与跨窗口同步', () => {
     await store.setTickerActiveGroupId(-1);
     expect(store.tickerActiveGroupId).toBe(-1);
 
-    invokeMock.mockResolvedValueOnce(undefined);
+    invokeMock.mockClear();
     await store.setTickerActiveGroupId(-2);
-    expect(store.tickerActiveGroupId).toBe(-2);
+    expect(invokeMock).not.toHaveBeenCalled();
+    expect(store.tickerActiveGroupId).toBe(-1);
   });
 
   it('applyColorScheme 落到 <html data-color-scheme> 上', async () => {

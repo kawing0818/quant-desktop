@@ -152,9 +152,6 @@ const turnoverLineTitle = computed(() => {
   font-size: 10px;
   line-height: 1.35;
 }
-.overview-strip.is-preview {
-  min-width: 196px;
-}
 .overview-strip.is-transparent {
   border-bottom-color: rgba(128, 128, 128, 0.28);
 }
@@ -280,6 +277,13 @@ const turnoverLineTitle = computed(() => {
 }
 .ov-breadth-counts { display: inline-flex; align-items: baseline; gap: 5px; }
 .is-mobile .ov-breadth-counts { gap: 8px; }
+.overview-strip:not(.is-mobile) .ov-thermo-inline {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--th-color) 10%, transparent);
+  font-size: 9.5px;
+  line-height: 14px;
+}
 .is-mobile .ov-thermo-inline { padding: 1px 5px; border-radius: 5px; background: var(--color-surface-2); }
 .ov-thermo-inline {
   --th-color: var(--color-text-tertiary);

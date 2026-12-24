@@ -1,7 +1,7 @@
 // src/composables/useTickerTurnoverDelta.ts — 行情条每行较昨同期放量/缩量资金
 //
 // 与 useTickerSparkline 保持一致：缓存、在途标记、节流时间戳均放在模块作用域，
-// 避免 3s 翻页导致重复拉取；只在 `tickerShowTurnoverDelta` 开启时发起批量 IPC。
+// 避免 3s 翻页导致重复拉取；在开启增缩量设置或手动切换盯盘末列时发起批量 IPC。
 import { onUnmounted, ref, watch, type Ref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';

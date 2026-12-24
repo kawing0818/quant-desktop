@@ -1,101 +1,43 @@
 import { describe, expect, it } from 'vitest';
+import { TICKER_ITEMS_PRESETS } from './prefs';
 import { computeFixedStockListHeight } from './tickerScroll';
 
 describe('computeFixedStockListHeight', () => {
-  it('纯紧凑模式下按设定条数给出稳定固定高度', () => {
-    expect(
-      computeFixedStockListHeight({
-        rows: 1,
-        showChart: false,
-        nearbyMaMode: 'off',
-        signalMode: 'off',
-      }),
-    ).toBe(18);
-    expect(
-      computeFixedStockListHeight({
-        rows: 4,
-        showChart: false,
-        nearbyMaMode: 'off',
-        signalMode: 'off',
-      }),
-    ).toBe(72);
+  it.each([
+    // 图表、均线、1 档、2 档、10 条、20 条。
+    [false, 'off',     54, 108, 180, 360],
+    [true,  'off',     72, 110, 376, 756],
+    [false, 'nearby',  54, 108, 316, 636],
+    [true,  'nearby',  54, 108, 476, 956],
+    [false, 'always',  54, 108, 433, 873],
+    [true,  'always',  54, 113, 593, 1193],
+  ] as const)('图表 %s、均线 %s：紧凑档位保留最小高度，自选仍按行计', (showChart, nearbyMaMode, one, two, ten, twenty) => {
+    const height = (rows: number) => computeFixedStockListHeight({ rows, showChart, nearbyMaMode })!;
+    expect([1, 2, 10, 20].map(height)).toEqual([one, two, ten, twenty]);
+    const presets = TICKER_ITEMS_PRESETS.map(height);
+    expect(new Set(presets).size).toBe(presets.length);
+    for (let n = 2; n <= 20; n++) {
+      expect(height(n)).toBeGreaterThanOrEqual(height(n - 1));
+    }
   });
 
-  it('开启迷你分时图、均线警示与买卖点信号时自动按档位抬高，保持单调递增', () => {
-    const base = computeFixedStockListHeight({
-      rows: 4,
-      showChart: false,
-      nearbyMaMode: 'off',
-      signalMode: 'off',
-    })!;
-    const withChart = computeFixedStockListHeight({
-      rows: 4,
-      showChart: true,
-      nearbyMaMode: 'off',
-      signalMode: 'off',
-    })!;
-    const withNearbyMa = computeFixedStockListHeight({
-      rows: 4,
-      showChart: false,
-      nearbyMaMode: 'nearby',
-      signalMode: 'off',
-    })!;
-    const withAlwaysMa = computeFixedStockListHeight({
-      rows: 4,
-      showChart: false,
-      nearbyMaMode: 'always',
-      signalMode: 'off',
-    })!;
-    const withAlwaysMaAndActiveSignal = computeFixedStockListHeight({
-      rows: 4,
-      showChart: false,
-      nearbyMaMode: 'always',
-      signalMode: 'active',
-    })!;
-    const withAlwaysMaAndAlwaysSignal = computeFixedStockListHeight({
-      rows: 4,
-      showChart: false,
-      nearbyMaMode: 'always',
-      signalMode: 'always',
-    })!;
-
-    expect(withChart).toBe(148);
-    expect(withNearbyMa).toBe(124);
-    expect(withAlwaysMa).toBe(169);
-    expect(withAlwaysMaAndActiveSignal).toBe(209);
-    expect(withAlwaysMaAndAlwaysSignal).toBe(233);
-
-    expect(withChart).toBeGreaterThan(base);
-    expect(withNearbyMa).toBeGreaterThan(base);
-    expect(withAlwaysMa).toBeGreaterThan(withNearbyMa);
-    expect(withAlwaysMaAndActiveSignal).toBeGreaterThan(withAlwaysMa);
-    expect(withAlwaysMaAndAlwaysSignal).toBeGreaterThan(withAlwaysMaAndActiveSignal);
+  it('收起 3 个指数时 8 行变 10 行，展开前后总高度一致', () => {
+    const options = { rows: 8, showChart: false, nearbyMaMode: 'off' } as const;
+    const expanded = computeFixedStockListHeight(options)!;
+    const folded = computeFixedStockListHeight({ ...options, foldedIndices: 3 })!;
+    expect(folded).toBe(10 * 18);
+    expect(folded + 18).toBe(expanded + 3 * 18);
+    expect(computeFixedStockListHeight({ ...options, foldedIndices: 1 })).toBe(expanded);
   });
 
-  it('非法或非正条数返回 null', () => {
-    expect(
-      computeFixedStockListHeight({
-        rows: 0,
-        showChart: false,
-        nearbyMaMode: 'off',
-        signalMode: 'off',
-      }),
-    ).toBeNull();
-    expect(
-      computeFixedStockListHeight({
-        rows: -2,
-        showChart: true,
-        nearbyMaMode: 'always',
-        signalMode: 'always',
-      }),
-    ).toBeNull();
-    expect(
-      computeFixedStockListHeight({
-        rows: Number.NaN,
-        showChart: false,
-        nearbyMaMode: 'off',
-        signalMode: 'off',
-      }),
-    ).toBeNull();
+  it('带图指数收起时计入每行间距', () => {
+    const options = { rows: 8, showChart: true, nearbyMaMode: 'always' } as const;
+    const expanded = computeFixedStockListHeight(options)!;
+    const folded = computeFixedStockListHeight({ ...options, foldedIndices: 3 })!;
+    expect(folded + 18).toBe(expanded + 3 * 34 + 2 * 4);
+  });
+
+  it.each([0, -2, NaN, Infinity])('非法或非正条数 %s 返回 null', (rows) => {
+    expect(computeFixedStockListHeight({ rows, showChart: false, nearbyMaMode: 'off' })).toBeNull();
   });
 });

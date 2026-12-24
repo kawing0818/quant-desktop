@@ -9,7 +9,7 @@ import {
   REQUIRED_COLUMNS,
   SECTOR_TOP_N_PRESETS,
   TICKER_ITEMS_MAX,
-  TICKER_ITEMS_PRESET_MAX,
+  TICKER_ITEMS_PRESETS,
   TICKER_NEARBY_MA_THRESHOLD_MAX,
   TICKER_NEARBY_MA_THRESHOLD_PRESETS,
   clampTickerItems,
@@ -161,7 +161,7 @@ describe('nearestTopNPreset', () => {
  */
 describe('自定义档的存在前提', () => {
   it('行情条：预设上限严格小于夹取上限', () => {
-    expect(TICKER_ITEMS_PRESET_MAX).toBeLessThan(TICKER_ITEMS_MAX);
+    expect(Math.max(...TICKER_ITEMS_PRESETS)).toBeLessThan(TICKER_ITEMS_MAX);
   });
 
   it('均线警示阈值：预设上限严格小于夹取上限', () => {

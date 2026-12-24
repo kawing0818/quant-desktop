@@ -162,7 +162,7 @@ export const useSettingsStore = defineStore('settings', () => {
   /** 行情条是否在顶部固定显示主界面勾选的指数。默认关。 */
   const tickerShowIndices = boolPref('ticker_show_indices', false);
 
-  /** 行情条上次选中的分组：实体分组 id，或 -1 买卖点 / -2 持仓（设备本地记忆）。 */
+  /** 行情条本地记忆：实体分组 id 或 -1 盯盘，读取时将旧持仓组 -2 合并到盯盘。 */
   const tickerActiveGroupId = computed<number | null>(() =>
     parseTickerActiveGroupId(settings.value['ticker_active_group_id']),
   );
@@ -187,7 +187,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const tickerNearbyMaThreshold = computed<number>(() =>
     parseTickerNearbyMaThreshold(settings.value['ticker_nearby_ma_threshold']));
 
-  /** 行情条买卖点信号副行模式：off / active / always。默认 active。 */
+  /** 桌面自选分组的策略圆点：active 和旧值 always 均显示，off 隐藏。盯盘不受影响。 */
   const tickerSignalMode = computed<TickerSignalMode>(() =>
     parseTickerSignalMode(settings.value['ticker_signal_mode']));
 
@@ -207,7 +207,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const tickerSortMode = computed<TickerSortMode>(() =>
     parseTickerSortMode(settings.value['ticker_sort_mode']));
 
-  /** 行情条分组视图模式：策略自动分队（stage，默认）/ 手动自选分组（group）。 */
+  /** 行情条启动时默认打开盯盘（stage），手动切换后恢复上次分组（group）。 */
   const tickerGroupMode = computed<TickerGroupMode>(() =>
     parseTickerGroupMode(settings.value['ticker_group_mode']));
 
