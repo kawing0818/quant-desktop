@@ -46,7 +46,6 @@ import { SPARKLINE_CANVAS_HEIGHT, SPARKLINE_CANVAS_WIDTH } from '@/utils/tickerS
 import MarketOverviewStrip from '@/components/market/MarketOverviewStrip.vue';
 import TickerIndices from './TickerIndices.vue';
 import TickerWatchSwitch from './TickerWatchSwitch.vue';
-import TickerWatchDetail from './TickerWatchDetail.vue';
 import TickerItemRow, { type TickerStatusDot } from './TickerItemRow.vue';
 import type { TickerMaRowData } from './TickerSubRows.vue';
 import TickerSparkline from './TickerSparkline.vue';
@@ -384,8 +383,8 @@ function openSortMenu() {
 
 const {
   stockListEl, stockInnerEl, stockListFixedHeight, stockListStyle, isStockOverflowing,
-  indicesExpanded, watchDelta, hoverKey,
-} = useTickerStockList(isWatchView, computed(() => indexEntries.value.length));
+  indicesExpanded, watchDelta,
+} = useTickerStockList(computed(() => indexEntries.value.length));
 
 const showStockDelta = computed(() => isWatchView.value ? watchDelta.value : settings.tickerShowTurnoverDelta);
 
@@ -569,10 +568,6 @@ const indexViewRows = computed<TickerRowViewModel[]>(() =>
 const stockViewRows = computed<TickerRowViewModel[]>(() =>
   stockEntries.value.map((item) => buildRowViewModel(item, true)),
 );
-
-const hoverRow = computed(() => isWatchView.value && hoverKey.value
-  ? stockViewRows.value.find(row => row.item.key === hoverKey.value)
-  : undefined);
 
 function openQuickPosition(item: TickerEntry) {
   if (item.kind !== 'stock' || !supportsPosition(item.code, item.market)) return;
@@ -781,7 +776,6 @@ function scheduleHoverDetail(target: {
 }
 
 function onRowEnter(item: TickerEntry) {
-  hoverKey.value = isWatchView.value && item.kind === 'stock' ? item.key : '';
   scheduleHoverDetail({
     kind: item.kind,
     code: item.code,
@@ -800,17 +794,11 @@ function onOverviewEnter() {
 }
 
 function onBarLeave() {
-  hoverKey.value = '';
   clearHoverTimer();
   frozenOrder.value = null;
   if (detailVisible.value || detailRequested) {
     void invoke('schedule_hide_ticker_detail', { delayMs: HOVER_CLOSE_DELAY_MS }).catch(() => {});
   }
-}
-
-function onStockListScroll() {
-  hoverKey.value = '';
-  clearHoverTimer();
 }
 
 const retryHintVisible = ref(false);
@@ -950,15 +938,13 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
         </div>
       </template>
       <template v-else>
-        <div v-if="showOverview" class="overview-slot" :class="{ 'has-detail': hoverRow }">
-          <MarketOverviewStrip
-            :summary="marketSummary"
-            :thermometer="marketThermometer"
-            :transparent="settings.tickerTransparent"
-            @mouseenter="onOverviewEnter"
-          />
-          <TickerWatchDetail v-if="hoverRow" :name="hoverRow.item.name" :row="hoverRow" />
-        </div>
+        <MarketOverviewStrip
+          v-if="showOverview"
+          :summary="marketSummary"
+          :thermometer="marketThermometer"
+          :transparent="settings.tickerTransparent"
+          @mouseenter="onOverviewEnter"
+        />
 
         <TickerIndices
           v-if="indexEntries.length"
@@ -1072,7 +1058,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
           :style="stockListStyle"
           @mouseenter="onStockListEnter"
           @mouseleave="onStockListLeave"
-          @scroll.passive="onStockListScroll"
+          @scroll.passive="clearHoverTimer"
         >
           <div v-if="stockViewRows.length > 0" ref="stockInnerEl" class="ticker-stock-inner">
             <TickerItemRow
@@ -1099,7 +1085,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
               :position="row.position"
               :position-title="row.position ? `持仓成本 ${row.position.costText} · 点击编辑成本，右键更多操作` : undefined"
               @mouseenter="onRowEnter(row.item)"
-              @mouseleave="hoverKey = ''; clearHoverTimer()"
+              @mouseleave="clearHoverTimer"
               @contextmenu="onRowContextMenu(row.item, $event)"
               @edit-position="openQuickPosition(row.item)"
             >

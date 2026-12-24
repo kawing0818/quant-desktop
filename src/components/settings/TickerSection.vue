@@ -21,7 +21,6 @@ import SparklinePreview from './SparklinePreview.vue';
 import MarketOverviewStrip from '@/components/market/MarketOverviewStrip.vue';
 import TickerIndices from '@/components/ticker/TickerIndices.vue';
 import TickerWatchSwitch from '@/components/ticker/TickerWatchSwitch.vue';
-import TickerWatchDetail from '@/components/ticker/TickerWatchDetail.vue';
 import TickerItemRow, { type TickerStatusDot } from '@/components/ticker/TickerItemRow.vue';
 import type { TickerMaRowData } from '@/components/ticker/TickerSubRows.vue';
 import type { MarketSummary } from '@/types';
@@ -308,11 +307,8 @@ const previewWatch = ref(true);
 const previewHoldings = PREVIEW_ROWS.filter(row => row.cost);
 const previewSignals = PREVIEW_ROWS.filter(row => !row.cost && row.watchSignal);
 const previewRows = computed(() => previewWatch.value ? [...previewHoldings, ...previewSignals] : PREVIEW_ROWS);
-const { stockListStyle, watchDelta, indicesExpanded, hoverKey } =
-  useTickerStockList(previewWatch, computed(() => previewIndexRows.value.length));
-const hoverRow = computed(() => previewWatch.value && hoverKey.value
-  ? previewRows.value.find(row => row.name === hoverKey.value)
-  : undefined);
+const { stockListStyle, watchDelta, indicesExpanded } =
+  useTickerStockList(computed(() => previewIndexRows.value.length));
 
 function previewRowProps(row: PreviewRow) {
   const position = formatTickerPositionDisplay(row.cost, Number(row.price), 2);
@@ -588,15 +584,13 @@ function rowTone(pct: string): 'up' | 'down' {
       <div class="preview-wrap">
         <div class="preview" :class="{ transparent: settings.tickerTransparent }">
           <div class="preview-pill" :class="{ bare: settings.tickerTransparent }" :style="previewPlateStyle">
-            <div v-if="settings.tickerShowOverview" class="overview-slot" :class="{ 'has-detail': hoverRow }">
-              <MarketOverviewStrip
-                variant="preview"
-                :summary="PREVIEW_OVERVIEW_SUMMARY"
-                :thermometer="PREVIEW_THERMOMETER"
-                :transparent="settings.tickerTransparent"
-              />
-              <TickerWatchDetail v-if="hoverRow" :name="hoverRow.name" :row="previewRowProps(hoverRow)" />
-            </div>
+            <MarketOverviewStrip
+              v-if="settings.tickerShowOverview"
+              variant="preview"
+              :summary="PREVIEW_OVERVIEW_SUMMARY"
+              :thermometer="PREVIEW_THERMOMETER"
+              :transparent="settings.tickerTransparent"
+            />
 
             <TickerIndices
               v-if="previewIndexRows.length"
@@ -656,8 +650,6 @@ function rowTone(pct: string): 'up' | 'down' {
                   :show-turnover-delta="previewWatch ? watchDelta : settings.tickerShowTurnoverDelta"
                   :transparent="settings.tickerTransparent"
                   v-bind="previewRowProps(row)"
-                  @mouseenter="hoverKey = row.name"
-                  @mouseleave="hoverKey = ''"
                 >
                   <template #chart>
                     <SparklinePreview

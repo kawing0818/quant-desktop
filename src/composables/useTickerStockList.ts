@@ -3,15 +3,13 @@ import { useSettingsStore } from '@/stores/settings';
 import { computeFixedStockListHeight } from '@/utils/tickerScroll';
 
 /** 桌面行情条和设置预览共用固定视口。内容变化只影响滚动范围。 */
-export function useTickerStockList(isWatch: Ref<boolean>, indexCount: Ref<number>) {
+export function useTickerStockList(indexCount: Ref<number>) {
   const settings = useSettingsStore();
   const stockListEl = useTemplateRef<HTMLElement>('stockListEl');
   const stockInnerEl = useTemplateRef<HTMLElement>('stockInnerEl');
   const isStockOverflowing = ref(false);
   const indicesExpanded = ref(false);
   const watchDelta = ref(false);
-  const hoverKey = ref('');
-  watch(isWatch, () => { hoverKey.value = ''; });
   watch(() => settings.tickerShowTurnoverDelta, () => { watchDelta.value = false; });
   const stockListFixedHeight = computed(() => computeFixedStockListHeight({
     rows: settings.tickerItemsPerPage,
@@ -45,6 +43,6 @@ export function useTickerStockList(isWatch: Ref<boolean>, indexCount: Ref<number
 
   return {
     stockListEl, stockInnerEl, stockListFixedHeight, stockListStyle, isStockOverflowing,
-    indicesExpanded, watchDelta, hoverKey,
+    indicesExpanded, watchDelta,
   };
 }

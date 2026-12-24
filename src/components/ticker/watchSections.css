@@ -58,8 +58,6 @@
   border-radius: 50%;
   background: var(--color-down);
 }
-.overview-slot { position: relative; }
-.overview-slot.has-detail > :first-child { visibility: hidden; }
 
 /* ── 自选滚动区（固定视口高度，内容超出时内部滚动） ── */
 .ticker-stock-list {
