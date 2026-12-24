@@ -964,6 +964,10 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
           v-if="indexEntries.length"
           v-model:expanded="indicesExpanded"
           :rows="indexEntries"
+          :hover-detail="settings.tickerHoverDetail"
+          @summary-enter="onRowEnter(indexEntries[$event])"
+          @summary-leave="clearHoverTimer"
+          @update:expanded="clearHoverTimer"
           @mouseenter="clearHoverTimer"
         >
           <TickerItemRow
@@ -981,6 +985,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
             :show-turnover-delta="showTurnoverDelta"
             :transparent="settings.tickerTransparent"
             @mouseenter="onRowEnter(row.item)"
+            @mouseleave="clearHoverTimer"
           >
             <template #chart>
               <TickerSparkline

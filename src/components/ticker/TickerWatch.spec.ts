@@ -62,6 +62,32 @@ it('策略只占一个短标签，详情保留失效价，空增缩量不误报�
   expect(host.querySelector('.compact-delta')?.textContent).toBe('--');
 });
 
+it('折叠指数按当前显示顺序分别触发悬停，移出取消，箭头不触发详情', async () => {
+  const rows = ref(['科创50', '上证指数', '创业板指'].map(name => ({ name, changePct: 0.1 })));
+  const enter = vi.fn((index: number) => rows.value[index].name);
+  const leave = vi.fn();
+  const app = createApp(() => h(TickerIndices, {
+    rows: rows.value, expanded: false, hoverDetail: true,
+    onSummaryEnter: enter, onSummaryLeave: leave,
+  }));
+  app.mount(host);
+  unmount = () => app.unmount();
+
+  for (const summary of host.querySelectorAll('.summary')) {
+    summary.dispatchEvent(new MouseEvent('mouseenter'));
+    expect(summary.getAttribute('title')).toBe('');
+    summary.dispatchEvent(new MouseEvent('mouseleave'));
+  }
+  host.querySelector('svg')!.dispatchEvent(new MouseEvent('mouseenter'));
+  expect(enter.mock.results.map(result => result.value)).toEqual(['科创50', '上证指数', '创业板指']);
+  expect(leave).toHaveBeenCalledTimes(3);
+
+  rows.value.reverse();
+  await nextTick();
+  host.querySelector('.summary')!.dispatchEvent(new MouseEvent('mouseenter'));
+  expect(enter).toHaveLastReturnedWith('创业板指');
+});
+
 it('折叠指数只显示前三个，展开后可查看完整列表并收起', async () => {
   const expanded = ref(false);
   const rows = ['上证指数', '创业板指', '科创50', '深证成指'].map(name => ({ name, changePct: 0.1 }));

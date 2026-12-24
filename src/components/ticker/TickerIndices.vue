@@ -5,6 +5,11 @@ import { shortIndexName } from '@/utils/tickerItems';
 
 const props = defineProps<{
   rows: { name: string; changePct: number | null }[];
+  hoverDetail?: boolean;
+}>();
+const emit = defineEmits<{
+  summaryEnter: [index: number];
+  summaryLeave: [];
 }>();
 const expanded = defineModel<boolean>('expanded', { required: true });
 
@@ -28,7 +33,15 @@ const summaries = computed(() => props.rows.map(({ name, changePct }) => ({
       @click.stop="expanded = !expanded"
     >
       <template v-if="!expanded">
-        <span v-for="s in summaries.slice(0, 3)" :key="s.name" :class="{ summary: true, dense: s.short.length > 1 }">
+        <span
+          v-for="(s, index) in summaries.slice(0, 3)"
+          :key="s.name"
+          class="summary"
+          :class="{ dense: s.short.length > 1 }"
+          :title="hoverDetail ? '' : undefined"
+          @mouseenter="emit('summaryEnter', index)"
+          @mouseleave="emit('summaryLeave')"
+        >
           {{ s.short }} <b class="tabular-nums" :class="s.tone">{{ s.text }}</b>
         </span>
       </template>
@@ -60,10 +73,18 @@ button {
   white-space: nowrap;
   cursor: pointer;
 }
-button:hover { background: var(--color-accent-dim); color: var(--color-accent); }
+.expanded button:hover, .summary:hover { background: var(--color-accent-dim); color: var(--color-accent); }
 .expanded button { width: 12px; height: auto; justify-content: center; }
 .expanded svg { transform: rotate(180deg); }
-.summary { display: inline-flex; align-items: baseline; gap: 2px; }
+.summary {
+  display: inline-flex;
+  flex: 1 1 auto;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border-radius: var(--radius-sm);
+}
 .summary.dense { font-size: 9px; letter-spacing: -0.25px; }
 b { font-family: var(--font-mono); font-weight: var(--font-weight-medium); }
 .up { color: var(--color-up); }
