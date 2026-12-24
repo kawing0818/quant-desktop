@@ -5,7 +5,6 @@ import { shortIndexName } from '@/utils/tickerItems';
 
 const props = defineProps<{
   rows: { name: string; changePct: number | null }[];
-  hoverDetail?: boolean;
 }>();
 const emit = defineEmits<{
   summaryEnter: [index: number];
@@ -28,7 +27,7 @@ const summaries = computed(() => props.rows.map(({ name, changePct }) => ({
       type="button"
       :aria-expanded="expanded"
       :aria-label="expanded ? '收起指数' : '展开全部指数'"
-      :title="expanded ? '收起指数' : summaries.map(s => s.name + ' ' + s.text).join('\n')"
+      :aria-description="expanded ? undefined : summaries.map(s => s.name + ' ' + s.text).join('，')"
       @mousedown.stop
       @click.stop="expanded = !expanded"
     >
@@ -38,7 +37,6 @@ const summaries = computed(() => props.rows.map(({ name, changePct }) => ({
           :key="s.name"
           class="summary"
           :class="{ dense: s.short.length > 1 }"
-          :title="hoverDetail ? '' : undefined"
           @mouseenter="emit('summaryEnter', index)"
           @mouseleave="emit('summaryLeave')"
         >

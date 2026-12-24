@@ -31,8 +31,9 @@ it('切换末列不增加副行，持仓可编辑，预警在两种末列下均�
   unmount = () => app.unmount();
   const row = host.querySelector<HTMLElement>('.ticker-item')!;
   expect(row.textContent).toContain('亏 0.5%');
-  expect(row.title).toContain('成本 7.42');
-  expect(row.title).toContain('MA20');
+  expect(host.querySelector('[title]')).toBeNull();
+  expect(row.getAttribute('aria-description')).toContain('成本 7.42');
+  expect(row.getAttribute('aria-description')).toContain('MA20');
   expect(row.querySelector('.ticker-sub-rows')).toBeNull();
   row.querySelector('button')!.click();
   expect(edit).toHaveBeenCalledOnce();
@@ -46,16 +47,29 @@ it('切换末列不增加副行，持仓可编辑，预警在两种末列下均�
   expect(row.querySelector('.watch-value')).toBeNull();
 });
 
-it('策略只占一个短标签，详情保留失效价，空增缩量不误报为零', async () => {
+it('自选股名和持仓、策略圆点不弹出原生文字提示', () => {
+  const app = createApp(() => h(TickerItemRow, {
+    ...quote, watchMode: false,
+    statusDots: [{ tone: 'position', title: '持仓' }, { tone: 'near', title: '临近突破' }],
+  }));
+  app.mount(host);
+  unmount = () => app.unmount();
+  expect(host.querySelectorAll('.status-dot')).toHaveLength(2);
+  expect(host.querySelector('[title]')).toBeNull();
+  expect(host.querySelector('.ticker-item')?.getAttribute('aria-description')).toContain('临近突破');
+});
+
+it('盯盘保留策略短标签和无障碍说明，不弹出文字提示，空增缩量不误报为零', async () => {
   const delta = ref(false);
   const app = createApp(() => h(TickerItemRow, {
-    ...quote, showTurnoverDelta: delta.value,
+    ...quote, showTurnoverDelta: delta.value, nameTitle: '所属分组：自选', deltaText: delta.value ? '' : '+1.3亿',
     watchSignal: { label: '临近突破', shortTag: '近突破', tone: 'near', title: '临近突破 · 失效 7.10', rightText: '失效 7.10' },
   }));
   app.mount(host);
   unmount = () => app.unmount();
   expect(host.querySelector('.focus-badge')?.textContent).toBe('近突破');
-  expect(host.querySelector<HTMLElement>('.ticker-item')?.title).toContain('失效 7.10');
+  expect(host.querySelector('[title]')).toBeNull();
+  expect(host.querySelector('.ticker-item')?.getAttribute('aria-description')).toContain('失效 7.10');
   expect(host.querySelector('.ticker-sub-rows')).toBeNull();
   delta.value = true;
   await nextTick();
@@ -67,15 +81,15 @@ it('折叠指数按当前显示顺序分别触发悬停，移出取消，箭头�
   const enter = vi.fn((index: number) => rows.value[index].name);
   const leave = vi.fn();
   const app = createApp(() => h(TickerIndices, {
-    rows: rows.value, expanded: false, hoverDetail: true,
+    rows: rows.value, expanded: false,
     onSummaryEnter: enter, onSummaryLeave: leave,
   }));
   app.mount(host);
   unmount = () => app.unmount();
 
+  expect(host.querySelector('[title]')).toBeNull();
   for (const summary of host.querySelectorAll('.summary')) {
     summary.dispatchEvent(new MouseEvent('mouseenter'));
-    expect(summary.getAttribute('title')).toBe('');
     summary.dispatchEvent(new MouseEvent('mouseleave'));
   }
   host.querySelector('svg')!.dispatchEvent(new MouseEvent('mouseenter'));

@@ -922,7 +922,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
     <div ref="tickerContent" class="ticker-content">
       <template v-if="initFailed">
         <div class="ticker-row ticker-error-row">
-          <span class="ticker-error-text" :title="'点击重试'">QuantDesktop</span>
+          <span class="ticker-error-text">QuantDesktop</span>
           <span class="ticker-retry-hint">· 点击重试</span>
         </div>
       </template>
@@ -950,7 +950,6 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
           v-if="indexEntries.length"
           v-model:expanded="indicesExpanded"
           :rows="indexEntries"
-          :hover-detail="settings.tickerHoverDetail"
           @summary-enter="onRowEnter(indexEntries[$event])"
           @summary-leave="clearHoverTimer"
           @update:expanded="clearHoverTimer"
@@ -1003,7 +1002,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
             @click.stop="selectGroup(SIGNALS_GROUP_ID)"
           >
             盯盘<span v-if="watchTotalCount" class="tab-count tabular-nums">{{ watchTotalCount }}</span>
-            <span v-if="!isWatchView && hasUrgentAlert" class="urgent-dot" title="持仓预警" />
+            <span v-if="!isWatchView && hasUrgentAlert" class="urgent-dot" role="img" aria-label="持仓预警" />
           </button>
           <div
             ref="groupTabsEl"
@@ -1031,8 +1030,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
             v-else
             class="ticker-sort-btn"
             :class="{ active: sortMode !== 'default' }"
-            :title="sortButtonTitle"
-            aria-label="排序方式"
+            :aria-label="sortButtonTitle"
             @mousedown.stop
             @click.stop="openSortMenu"
           >
@@ -1042,7 +1040,8 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
           <span
             v-if="!isWatchView && stockEntries.length > 0"
             class="ticker-group-count tabular-nums"
-            :title="isStockOverflowing ? `共 ${stockEntries.length} 只，可上下滚动` : `共 ${stockEntries.length} 只`"
+            role="status"
+            :aria-label="isStockOverflowing ? `共 ${stockEntries.length} 只，可上下滚动` : `共 ${stockEntries.length} 只`"
           >{{ stockEntries.length }}</span>
         </div>
 
@@ -1083,7 +1082,6 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
               :watch-signal="row.watchSignal"
               :position-alert="row.positionAlert"
               :position="row.position"
-              :position-title="row.position ? `持仓成本 ${row.position.costText} · 点击编辑成本，右键更多操作` : undefined"
               @mouseenter="onRowEnter(row.item)"
               @mouseleave="clearHoverTimer"
               @contextmenu="onRowContextMenu(row.item, $event)"

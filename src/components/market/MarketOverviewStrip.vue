@@ -65,7 +65,7 @@ const turnoverLineTitle = computed(() => {
     @mouseenter="emit('mouseenter', $event)"
     @mouseleave="emit('mouseleave', $event)"
   >
-    <div class="ov-line" :title="turnoverLineTitle">
+    <div class="ov-line" :aria-description="turnoverLineTitle">
       <template v-if="isMobile">
         <span class="ov-turnover">
           <span class="ov-label">两市</span>
@@ -124,7 +124,7 @@ const turnoverLineTitle = computed(() => {
         <span class="down">跌 {{ metrics.down }}</span>
       </span>
       <span v-else class="flat">{{ loadingText }}</span>
-      <span v-if="thermometer" class="ov-thermo-inline" :title="`大盘环境：${thermometer.compact}`" :class="`thermo-${thermometer.tone}`">
+      <span v-if="thermometer" class="ov-thermo-inline" :title="isMobile ? `大盘环境：${thermometer.compact}` : undefined" :class="`thermo-${thermometer.tone}`">
         <span class="ov-thermo-dot" aria-hidden="true" />
         <span class="ov-thermo-state">{{ thermometer.label }}</span>
         <span v-if="isMobile" class="ov-thermo-sep" aria-hidden="true">·</span>

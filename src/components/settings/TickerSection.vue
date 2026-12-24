@@ -400,7 +400,7 @@ function rowTone(pct: string): 'up' | 'down' {
 
         <SettingsRow
           title="显示最近均线警示"
-          description="在自选标的下方显示离现价最近的日线均线。盯盘保持单行，悬停个股查看均线价格和乖离率。"
+          description="在自选标的下方显示离现价最近的日线均线及乖离率。盯盘个股保持单行。"
         >
           <SegmentedControl
             :model-value="settings.tickerNearbyMaMode"
@@ -622,7 +622,7 @@ function rowTone(pct: string): 'up' | 'down' {
             <div class="ticker-group-bar" :class="{ 'is-transparent': settings.tickerTransparent }">
               <button type="button" class="ticker-group-tab" :class="{ active: previewWatch }" :aria-pressed="previewWatch" @click="previewWatch = true">
                 盯盘<span class="tab-count tabular-nums">{{ previewHoldings.length + previewSignals.length }}</span>
-                <span v-if="!previewWatch" class="urgent-dot" title="持仓预警" />
+                <span v-if="!previewWatch" class="urgent-dot" role="img" aria-label="持仓预警" />
               </button>
               <button type="button" class="ticker-group-tab" :class="{ active: !previewWatch }" :aria-pressed="!previewWatch" @click="previewWatch = false">自选</button>
               <TickerWatchSwitch v-if="previewWatch" v-model="watchDelta" />

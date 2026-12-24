@@ -31,7 +31,6 @@ const props = withDefaults(
     positionAlert?: CompactTickerBadge | null;
     watchMode?: boolean;
     position?: TickerPositionDisplay | null;
-    positionTitle?: string;
   }>(),
   {
     nameTitle: undefined,
@@ -49,17 +48,16 @@ const props = withDefaults(
     positionAlert: null,
     watchMode: false,
     position: null,
-    positionTitle: undefined,
   },
 );
 
-const detailTitle = computed(() => [
-  props.name, props.nameTitle, ...props.statusDots.map(dot => dot.title),
+const rowDescription = computed(() => [
+  props.nameTitle, ...props.statusDots.map(dot => dot.title),
   props.position && `持仓 · 成本 ${props.position.costText} · 盈亏 ${props.position.pnlText}`,
   props.positionAlert?.title, props.watchSignal?.title,
   props.watchMode && props.ma && `${props.ma.label} ${props.ma.priceText} · ${props.ma.distanceText}`,
   props.watchMode && props.deltaText && `增缩量 ${props.deltaText}`,
-].filter(Boolean).join('\n'));
+].filter(Boolean).join(' · ') || undefined);
 
 const pnl = computed(() => {
   const p = props.position;
@@ -85,7 +83,9 @@ const emit = defineEmits<{
       'is-holding': Boolean(position),
       'is-transparent': transparent,
     }"
-    :title="watchMode ? detailTitle : undefined"
+    role="group"
+    :aria-label="name"
+    :aria-description="rowDescription"
     @mouseenter="emit('mouseenter', $event)"
     @contextmenu="emit('contextmenu', $event)"
   >
@@ -96,10 +96,10 @@ const emit = defineEmits<{
       <div class="ticker-text">
         <div class="ticker-name-row">
           <span v-if="watchMode" class="holding-dot" aria-hidden="true" />
-          <span class="ticker-name" :title="detailTitle">{{ name }}</span>
+          <span class="ticker-name">{{ name }}</span>
           <span v-if="positionAlert && showTurnoverDelta" class="focus-badge" :data-focus="positionAlert.tone">{{ positionAlert.text }}</span>
           <span v-if="statusDots.length" class="status-dots">
-            <span v-for="dot in statusDots" :key="dot.tone" class="status-dot" :class="`tone-${dot.tone}`" :title="dot.title" />
+            <span v-for="dot in statusDots" :key="dot.tone" class="status-dot" :class="`tone-${dot.tone}`" />
           </span>
           <span
             v-if="showChart && showTurnoverDelta && deltaText"
@@ -128,7 +128,6 @@ const emit = defineEmits<{
             <button
               v-if="position"
               type="button"
-              :title="positionTitle"
               :class="position.tone"
               :aria-label="`编辑 ${name} 持仓成本 ${position.costText}，盈亏 ${position.pnlText}`"
               @mousedown.left.stop="emit('editPosition')"

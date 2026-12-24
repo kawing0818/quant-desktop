@@ -7,7 +7,7 @@ const delta = defineModel<boolean>({ required: true });
   <button
     type="button"
     class="ticker-group-tab column-toggle"
-    :title="delta ? '切换到盈亏和策略信号' : '切换到较昨同期增缩量'"
+    :aria-description="delta ? '切换到盈亏和策略信号' : '切换到较昨同期增缩量'"
     aria-label="显示增缩量"
     :aria-pressed="delta"
     @mousedown.stop
