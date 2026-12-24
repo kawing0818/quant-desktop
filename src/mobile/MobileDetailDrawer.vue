@@ -2,9 +2,6 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { ChevronLeft, ChevronRight, X } from '@lucide/vue';
 import type {
-  DailyBarSelection,
-  HistoricalMinuteTradeContext,
-  StrategyTradeRecord,
   LiveSignal,
   MainOverlayType,
   PeriodType,
@@ -23,7 +20,6 @@ import {
 import {
   bestStrategyTrades as selectBestStrategyTrades,
   calcPositionPnlPct,
-  formatHistorySummaryChip,
   isStrategyEligible,
   pctToneClass,
   supportsPosition,
@@ -32,10 +28,7 @@ import { formatVolumeCompareBadge } from '@/utils/volumeCompare';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import { useMarketRhythmOverlay } from '@/composables/useMarketRhythmOverlay';
 import DetailChartPane from '@/components/detail/DetailChartPane.vue';
-import { fetchDailyKlineFresh, readFreshDailyKlineCache } from '@/utils/dailyKlineCache';
-import { selectHistoryDay } from '@/utils/intradayReplay';
 import { useTickerHistory } from '@/composables/useTickerHistory';
-import StockBacktestPanel from '@/components/detail/StockBacktestPanel.vue';
 import DetailSignalStrip from '@/components/detail/DetailSignalStrip.vue';
 import PositionPillButton from '@/components/detail/PositionPillButton.vue';
 import HistoricalMinuteDialog from '@/components/detail/HistoricalMinuteDialog.vue';
@@ -64,45 +57,11 @@ const emit = defineEmits<{
 const activePeriod = ref<PeriodType>('minute');
 const activeMainOverlay = ref<MainOverlayType>('MA');
 const activeSubIndicator = ref<SubIndicatorType>('VOL');
-const historicalSelection = ref<DailyBarSelection | null>(null);
 const {
-  historyOpen, markers: showStrategyMarkers, dailyCount,
-  onSymbolChange, setHistoryOpen, toggleHistory, setHistoryMarkers,
-  jumpTrade: locateTrade, pendingTradeContext: historicalTradeContext,
-} = useTickerHistory(activePeriod, { scope: 'mobile', persistOpen: true });
-
-const minuteError = ref('');
-let minuteRequest = 0;
-function backToChart() {
-  minuteRequest++;
-  minuteError.value = '';
-  setHistoryOpen(false);
-}
-function jumpTrade(trade: StrategyTradeRecord) {
-  backToChart();
-  void locateTrade(trade);
-}
-
-async function viewMinute({ date, tradeContext }: { date: string; tradeContext?: HistoricalMinuteTradeContext }) {
-  const item = props.item;
-  if (!item) return;
-  const request = ++minuteRequest;
-  minuteError.value = '';
-  try {
-    const cached = readFreshDailyKlineCache('tencent', item.market, item.code);
-    const day = (cached && selectHistoryDay(cached, date))
-      ?? selectHistoryDay(await fetchDailyKlineFresh('tencent', item.code, item.market, 750), date);
-    if (request !== minuteRequest || !historyOpen.value) return;
-    if (!day) {
-      minuteError.value = date + ' 暂无对应日线数据';
-      return;
-    }
-    historicalTradeContext.value = tradeContext ?? null;
-    historicalSelection.value = day;
-  } catch {
-    if (request === minuteRequest) minuteError.value = '日线加载失败，请重试';
-  }
-}
+  markers: showStrategyMarkers, dailyCount,
+  onSymbolChange, setHistoryMarkers,
+  historicalSelection, openMinute, closeMinute,
+} = useTickerHistory(activePeriod, { scope: 'mobile' });
 
 const posTarget = ref<MobilePositionTarget | null>(null);
 
@@ -367,10 +326,7 @@ watch(
   () => props.item?.key,
   (next, prev) => {
     if (next !== prev) {
-      minuteRequest++;
-      minuteError.value = '';
       onSymbolChange();
-      historicalSelection.value = null;
       strategyPositionOverride.value = undefined;
       swipeTracker.cancel();
       resetSwipeVisual();
@@ -417,7 +373,6 @@ const liveKlineQuote = computed(() => {
 const compareBadge = computed(() =>
   formatVolumeCompareBadge(volumeCompare.value, { compact: true, ratioPrefix: '比' }),
 );
-const historyChip = computed(() => formatHistorySummaryChip(effectiveSignal.value, strategyProfile.value));
 const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfile.value));
 </script>
 
@@ -485,33 +440,14 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
         </header>
 
         <DetailSignalStrip
-          v-if="effectiveSignal || historyChip"
+          v-if="isEligibleStock"
           :signal="effectiveSignal"
           :precision="precision"
-          :history-chip-text="historyChip?.text"
-          :history-open="historyOpen"
-          @toggle-history="historyOpen ? backToChart() : toggleHistory()"
         />
-        <span v-if="minuteError" class="minute-error" role="alert">{{ minuteError }}</span>
-        <StockBacktestPanel
-          v-if="historyOpen && isEligibleStock"
-          layout="mobile"
-          show-close-to-chart
-          @back-to-chart="backToChart"
-          :profile="strategyProfile"
-          :precision="precision"
-          :show-signals="showStrategyMarkers"
-          @update:show-signals="setHistoryMarkers"
-          @jump-trade="jumpTrade"
-          @view-minute="viewMinute"
-        />
-
         <DetailChartPane
-          v-else
           v-model:period="activePeriod"
           v-model:sub-indicator="activeSubIndicator"
           v-model:main-overlay="activeMainOverlay"
-          ref="dailyChart"
           :daily-count="dailyCount"
           :show-signals="showStrategyMarkers"
           @update:show-signals="setHistoryMarkers"
@@ -533,7 +469,7 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
           hide-in-range-cost
           swipe-safe
           framed
-          @select-day="historicalSelection = $event"
+          @select-day="openMinute"
         >
           <template #chart-overlay>
             <div
@@ -585,8 +521,7 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
     :market="item.market"
     :name="item.name"
     :selection="historicalSelection"
-    :trade-context="historicalTradeContext"
-    @close="historicalSelection = null; historicalTradeContext = null"
+    @close="closeMinute"
   />
 
   <MobilePositionSheet
@@ -700,7 +635,6 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
 .drawer-nav-btn:disabled { opacity: 0.36; cursor: not-allowed; }
 .nav-stock-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drawer-nav-pos { font-size: 11px; font-family: var(--font-mono); color: var(--color-text-tertiary); white-space: nowrap; padding: 0 4px; }
-.minute-error { font-size: 11px; color: var(--color-error); padding: 0 2px; flex-shrink: 0; }
 .up { color: var(--color-up); }
 .down { color: var(--color-down); }
 .flat { color: var(--color-text-secondary); }

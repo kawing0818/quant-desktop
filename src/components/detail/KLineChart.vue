@@ -17,17 +17,20 @@ const props = defineProps<{
   positionCost?: number | null;
   showSignals?: boolean;
   dailyCount?: number;
+  review?: boolean;
 }>();
 
 const emit = defineEmits<{
+  ready: [];
   selectDay: [selection: DailyBarSelection];
   hoverDay: [day: DailyBarItem | null];
 }>();
 
 const chartRef = ref<HTMLElement | null>(null);
 
-const { loading, error, hoveredDay, selectDailyBar, scrollToDate, scrollToLatest, initChart, loadData } = useChart({
+const { loading, error, hoveredDay, getDailyBar, selectDailyBar, scrollToDate, scrollToLatest, initChart, loadData } = useChart({
   chartRef,
+  review: props.review,
   code: computed(() => props.code),
   market: computed(() => props.market),
   name: computed(() => props.name ?? ''),
@@ -39,6 +42,7 @@ const { loading, error, hoveredDay, selectDailyBar, scrollToDate, scrollToLatest
   positionCost: computed(() => props.positionCost ?? null),
   showSignals: computed(() => Boolean(props.showSignals)),
   dailyCount: computed(() => props.dailyCount),
+  onDataLoaded: () => emit('ready'),
   onSelectDailyBar: (sel) => {
     if (props.period === 'daily') {
       emit('selectDay', sel);
@@ -71,6 +75,10 @@ async function scrollToDateReady(date: string, endDate?: string): Promise<boolea
 }
 
 defineExpose({
+  async getDailyBar(date: string) {
+    await readyPromise;
+    return getDailyBar(date);
+  },
   selectDailyBar: selectDailyBarReady,
   scrollToDate: scrollToDateReady,
   scrollToLatest,

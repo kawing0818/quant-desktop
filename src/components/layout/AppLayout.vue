@@ -30,6 +30,21 @@ const SettingsPage = defineAsyncComponent({
 });
 
 const settings = useSettingsStore();
+const StockBacktestPanel = defineAsyncComponent(() => import('@/components/detail/StockBacktestPanel.vue'));
+const backtestId = ref<number | null>(null);
+let opener: HTMLElement | null = null;
+
+function openBacktest(id: number) {
+  opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  backtestId.value = id;
+}
+
+async function closeBacktest() {
+  backtestId.value = null;
+  await nextTick();
+  opener?.focus({ preventScroll: true });
+  opener = null;
+}
 
 /**
  * 设置页用 v-if 而不是 v-show 覆盖看盘界面。
@@ -44,16 +59,19 @@ const showSettings = ref(false);
 const watchlistTableRef = ref<InstanceType<typeof WatchlistTable> | null>(null);
 
 function openSettingsPage() {
+  backtestId.value = null;
   showSettings.value = true;
 }
 
 async function openStockDetailInWatchlist(target: { code: string; market: string }) {
+  backtestId.value = null;
   showSettings.value = false;
   await nextTick();
   watchlistTableRef.value?.selectByCode(target.code, target.market);
 }
 
 async function openPositionEditor(target: { code: string; market: string; name: string }) {
+  backtestId.value = null;
   showSettings.value = false;
   await nextTick();
   watchlistTableRef.value?.openPositionByCode(target.code, target.market, target.name);
@@ -170,12 +188,15 @@ defineEmits<{
     <SettingsPage v-if="showSettings" @close="showSettings = false" />
 
     <template v-else>
-      <TopBar />
-      <IndexBar />
-      <MarketOverviewPanel v-if="settings.marketOverviewVisible" />
-      <main class="main-content">
-        <WatchlistTable ref="watchlistTableRef" />
-      </main>
+      <div class="main-content" :class="{ parked: backtestId !== null }" :inert="backtestId !== null">
+        <TopBar />
+        <IndexBar />
+        <MarketOverviewPanel v-if="settings.marketOverviewVisible" />
+        <main class="main-content">
+          <WatchlistTable ref="watchlistTableRef" @backtest="openBacktest" />
+        </main>
+      </div>
+      <StockBacktestPanel v-if="backtestId !== null" :initial-id="backtestId" @close="closeBacktest" />
     </template>
     <StatusBar :settings-open="showSettings" @open-settings="openSettingsPage" />
   </div>
@@ -194,6 +215,13 @@ defineEmits<{
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+
+/* 保留自选表位置与图表尺寸，避免隐藏时分时图在零尺寸画布上重绘。 */
+.parked {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
 }
 
 /* --- Error banner (blocking) --- */

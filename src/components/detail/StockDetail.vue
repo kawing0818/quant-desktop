@@ -4,11 +4,9 @@ import { ChevronLeft, ChevronRight } from '@lucide/vue';
 import { useTickerHistory } from '@/composables/useTickerHistory';
 import type {
   WatchItem,
-  StrategyTradeRecord,
   PeriodType,
   SubIndicatorType,
   MainOverlayType,
-  DailyBarSelection,
 } from '@/types';
 import { useQuoteStore } from '@/stores/quote';
 import { useStrategyStore } from '@/stores/strategy';
@@ -19,11 +17,9 @@ import { formatCode, cnCategory, getQuotePrecision } from '@/utils/format';
 import {
   bestStrategyTrades,
   calcPositionPnlPct,
-  formatHistorySummaryChip,
   isStrategyEligible,
   supportsPosition,
 } from '@/utils/strategyFormat';
-import StockBacktestPanel from './StockBacktestPanel.vue';
 import MarketTag from '@/components/watchlist/MarketTag.vue';
 import PositionDialog from '@/components/watchlist/PositionDialog.vue';
 import StockSummary from './StockSummary.vue';
@@ -41,6 +37,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: [];
   select: [item: WatchItem];
+  backtest: [];
 }>();
 
 const quoteStore = useQuoteStore();
@@ -64,7 +61,7 @@ const positionPnlPct = computed(() =>
 const pricePrecision = computed(() =>
   getQuotePrecision(props.item.code, quote.value?.price ?? position.value?.cost_price),
 );
-const historyChip = computed(() => formatHistorySummaryChip(liveSignal.value, strategyProfile.value));
+const tradeCount = computed(() => strategyProfile.value?.trade_count ?? liveSignal.value?.backtest_trade_count);
 
 const { data: volumeCompare } = useVolumeCompare({
   code: computed(() => props.item.code),
@@ -75,14 +72,9 @@ const activePeriod = ref<PeriodType>('minute');
 const activeSubIndicator = ref<SubIndicatorType>('VOL');
 const activeMainOverlay = ref<MainOverlayType>('MA');
 const {
-  historyOpen, markers: showSignalMarkers, dailyCount, setHistoryOpen, toggleHistory,
-  onSymbolChange, setHistoryMarkers, jumpTrade: locateTrade, viewMinute, pendingTradeContext: historicalTradeContext,
-} = useTickerHistory(activePeriod, { scope: 'desktop', persistOpen: true, persistPeriod: true });
-const activeTradeEntryDate = ref<string | null>(null);
-function jumpTrade(trade: StrategyTradeRecord) {
-  activeTradeEntryDate.value = trade.entry_date;
-  void locateTrade(trade);
-}
+  markers: showSignalMarkers, dailyCount,
+  onSymbolChange, setHistoryMarkers, historicalSelection, openMinute, closeMinute,
+} = useTickerHistory(activePeriod, { scope: 'desktop', persistPeriod: true });
 
 const index = computed(() => props.items?.findIndex(item => item.id === props.item.id) ?? -1);
 function navigate(offset: number) {
@@ -100,7 +92,6 @@ onMounted(() => window.addEventListener('keydown', onKey));
 onUnmounted(() => window.removeEventListener('keydown', onKey));
 
 const showPositionDialog = ref(false);
-const historicalSelection = ref<DailyBarSelection | null>(null);
 
 const isRadarEligible = computed(
   () => props.item.market.toUpperCase() === 'CN' && cnCategory(props.item.code) !== 'ZS',
@@ -116,9 +107,7 @@ const { canOverlayMarket, intradayBenchmarks } = useMarketRhythmOverlay({
 watch(
   () => [props.item.code, props.item.market] as const,
   ([code, market]) => {
-    historicalSelection.value = null;
     onSymbolChange();
-    activeTradeEntryDate.value = null;
     if (isStrategyEligible(code, market)) {
       void strategyStore.fetchStockDetail(code, market);
     }
@@ -146,6 +135,9 @@ useEscapeKey(() => emit('close'));
           :precision="pricePrecision"
           @click="showPositionDialog = true"
         />
+        <button v-if="isEligible" type="button" class="history-link" @click="emit('backtest')">
+          历史回测<template v-if="tradeCount != null"> · {{ tradeCount }} 笔</template><ChevronRight :size="13" />
+        </button>
       </div>
       <nav v-if="items && items.length > 1 && index >= 0" class="stock-nav tabular-nums">
         <button type="button" title="上一只 (Alt+↑)" :disabled="index === 0" @click="navigate(-1)"><ChevronLeft :size="15" /></button>
@@ -156,23 +148,14 @@ useEscapeKey(() => emit('close'));
     </div>
 
     <div class="detail-content">
-      <div class="detail-left" :class="{ reviewing: isEligible && historyOpen }">
-        <nav v-if="isEligible" class="tabs">
-          <button type="button" :aria-pressed="!historyOpen" @click="setHistoryOpen(false)">盘口</button>
-          <button type="button" :aria-pressed="historyOpen" @click="setHistoryOpen(true)">历史实测 · {{ strategyProfile?.trade_count ?? liveSignal?.backtest_trade_count ?? '—' }}</button>
-        </nav>
-        <StockBacktestPanel v-if="isEligible && historyOpen" layout="sidebar"
-          :profile="strategyProfile" :precision="pricePrecision" :active-entry-date="activeTradeEntryDate"
-          :show-signals="showSignalMarkers" @update:show-signals="setHistoryMarkers"
-          @jump-trade="jumpTrade" @view-minute="viewMinute($event.date, $event.tradeContext)" />
-        <div v-else class="detail-left-scroll">
+      <div class="detail-left">
+        <div class="detail-left-scroll">
           <StockSummary v-if="quote" :quote="quote" :volume-compare="volumeCompare" />
           <DepthPanel :code="item.code" :market="item.market" />
         </div>
       </div>
       <div class="detail-right">
         <DetailChartPane
-          ref="dailyChart"
           :daily-count="dailyCount"
           v-model:period="activePeriod"
           v-model:sub-indicator="activeSubIndicator"
@@ -192,17 +175,10 @@ useEscapeKey(() => emit('close'));
           :signal-button="isEligible ? 'full' : 'none'"
           show-daily-hint
           hide-in-range-cost
-          @select-day="historicalSelection = $event"
+          @select-day="openMinute"
         >
           <template #above-chart>
-            <DetailSignalStrip
-              v-if="liveSignal || historyChip"
-              :signal="liveSignal"
-              :precision="pricePrecision"
-              :history-chip-text="historyChip?.text"
-              :history-open="historyOpen"
-              @toggle-history="toggleHistory"
-            />
+            <DetailSignalStrip v-if="liveSignal" :signal="liveSignal" :precision="pricePrecision" />
           </template>
         </DetailChartPane>
       </div>
@@ -218,22 +194,26 @@ useEscapeKey(() => emit('close'));
       :code="item.code"
       :market="item.market"
       :name="item.name"
-      :selection="historicalSelection" :trade-context="historicalTradeContext"
-      @close="historicalSelection = null; historicalTradeContext = null"
+      :selection="historicalSelection"
+      @close="closeMinute"
     />
   </div>
 </template>
 
 <style scoped>
-.stock-nav, .tabs { display: flex; align-items: center; gap: 4px; font-size: 12px; flex-shrink: 0; }
-.stock-nav { margin: 0 10px 0 auto; }
-.stock-nav button, .tabs button {
+.history-link {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 12px;
+  border: 0; background: none; color: var(--color-accent); cursor: pointer; padding: 4px;
+}
+.history-link:hover { text-decoration: underline; }
+.stock-nav {
+  display: flex; align-items: center; gap: 4px; font-size: 12px; flex-shrink: 0; margin: 0 10px 0 auto;
+}
+.stock-nav button {
   display: flex; justify-content: center; padding: 4px 6px; color: var(--color-text-secondary);
   background: var(--color-surface-2); border: 0; border-radius: 5px; cursor: pointer;
 }
 .stock-nav button:disabled { opacity: 0.4; }
-.tabs button { flex: 1; }
-.tabs button[aria-pressed="true"] { color: var(--color-accent); background: var(--color-accent-dim); }
 .stock-detail {
   /* 详情是看盘界面的下半部分：高度按视口取一个确定值，剩下的让给自选表。 */
   flex: 0 1 auto;
@@ -255,6 +235,7 @@ useEscapeKey(() => emit('close'));
 }
 .detail-title {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -273,6 +254,7 @@ useEscapeKey(() => emit('close'));
   color: var(--color-text-tertiary);
 }
 .detail-close {
+  flex-shrink: 0;
   background: none;
   border: none;
   color: var(--color-text-tertiary);
@@ -295,9 +277,7 @@ useEscapeKey(() => emit('close'));
   flex: 0 0 310px;
   min-width: 288px;
   min-height: 0;
-  transition: flex-basis 160ms;
 }
-.detail-left.reviewing { flex: 0 0 368px; min-width: 340px; }
 .detail-left-scroll {
   display: grid;
   gap: 8px;

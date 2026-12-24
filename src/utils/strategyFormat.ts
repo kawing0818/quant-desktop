@@ -117,15 +117,6 @@ export function radarSetupLabel(setup: RadarSetup | null | undefined): string {
   }
 }
 
-export function formatHistorySummaryChip(sig: Signal, profile: StockStrategyProfile | null | undefined) {
-  const tradeCount = profile?.trade_count ?? sig?.backtest_trade_count;
-  if (tradeCount == null) return null;
-  const rate = profile?.win_rate ?? sig?.backtest_win_rate;
-  const suffix = !tradeCount ? '' : tradeCount < 4 ? ' · 样本偏少'
-    : rate == null ? '' : ` · 胜${Math.round(rate)}%`;
-  return { text: `历史 ${tradeCount}笔${suffix}`, sampleLow: tradeCount < 4, tradeCount };
-}
-
 export function formatBacktestPanelData(profile: StockStrategyProfile | null | undefined, precision: number) {
   const tradeCount = profile?.trade_count ?? 0;
   const avg = profile?.expectancy_pct ?? 0;

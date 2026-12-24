@@ -23,6 +23,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpToLine,
+  ChartNoAxesCombined,
   Check,
   FolderInput,
   FolderMinus,
@@ -126,6 +127,7 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onBatchKeydown);
 });
 
+const emit = defineEmits<{ backtest: [id: number] }>();
 const selectedRow = ref<WatchItem | null>(null);
 const virtualView = ref<'none' | 'signals' | 'positions'>('none');
 const showSignalsOnly = computed(() => virtualView.value === 'signals');
@@ -1132,6 +1134,11 @@ defineExpose({
         @drop-watches="handleDropWatchesToGroup"
       />
       <div class="header-actions">
+        <button type="button" class="batch-toggle-btn" title="对比全部自选股的历史回测"
+          @click="emit('backtest', selectedRow?.id ?? -1)">
+          <ChartNoAxesCombined :size="14" aria-hidden="true" />
+          历史回测
+        </button>
         <button
           type="button"
           class="signals-toggle-btn"
@@ -1301,6 +1308,7 @@ defineExpose({
       :item="selectedRow"
       :items="visualDisplayedItems"
       @select="selectedRow = $event"
+      @backtest="emit('backtest', selectedRow.id)"
       @close="selectedRow = null"
     />
 

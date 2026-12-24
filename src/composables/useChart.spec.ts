@@ -76,6 +76,7 @@ const B_MAIN = [bar('2010-01-04', 20), bar('2026-01-02', 21)];
 let teardown: (() => void) | null = null;
 
 function mountChart(opts?: {
+  review?: boolean;
   onSelectDailyBar?: (sel: DailyBarSelection) => void;
   liveQuote?: ReturnType<typeof ref<LiveKlineQuote | null>>;
   strategyTrades?: ReturnType<typeof ref<StrategyTradeRecord[]>>;
@@ -95,6 +96,7 @@ function mountChart(opts?: {
     setup() {
       api = useChart({
         chartRef,
+        review: opts?.review,
         code,
         market,
         name,
@@ -131,6 +133,75 @@ describe('useChart 切股丢弃旧请求', () => {
   afterEach(() => {
     teardown?.();
     teardown = null;
+  });
+
+  it('回测图常驻六条日均线，数值跟随入场日或十字线，历史不足不填零', async () => {
+    invokeMock.mockResolvedValue(A_MAIN);
+    const trades = ref<StrategyTradeRecord[]>([{
+      strategy: 'trend_pullback', entry_date: A_MAIN[0].date, exit_date: A_MAIN[1].date,
+      entry_price: 10, exit_price: 11, holding_days: 1, return_pct: 10, exit_reason: 'take_profit',
+      entry_reason: '回踩企稳', exit_note: '止盈', is_oos: false,
+    }]);
+    const { api } = mountChart({ review: true, strategyTrades: trades });
+    api.initChart('daily');
+    await api.loadData('daily');
+    const create = (mocks.chart as Record<string, ReturnType<typeof vi.fn>>).createIndicator;
+    const ma = create.mock.calls.find(([item]) => item.name === 'MA')![0];
+    const periods = [5, 10, 20, 30, 60, 120];
+    expect(ma.calcParams).toEqual(periods);
+    const lines = periods.map(period => ({ color: String(period) }));
+    const indicator = {
+      precision: 3, figures: periods.map((_, i) => ({ key: 'ma' + (i + 1) })),
+      result: [{ ma1: 10.123 }, { ma1: 11, ma6: 9.5 }],
+    };
+    const read = (paneId?: string) => ma.createTooltipDataSource({
+      chart: { getStyles: () => ({ indicator: { lines } }) },
+      indicator, crosshair: { paneId, dataIndex: 1 },
+    });
+    expect(read().name).toBe('入场日');
+    expect(read().legends[0].value.text).toBe('10.123');
+    expect(read().legends[5].value.text).toBe('--');
+    expect(read('candle_pane').legends[5].value.text).toBe('9.500');
+    api.scrollToLatest();
+    expect(read().name).toBe('最新日');
+    expect(read().legends[0].value.text).toBe('11.000');
+    await api.scrollToDate(A_MAIN[0].date, A_MAIN[1].date);
+    expect(read().name).toBe('入场日');
+    trades.value[0].entry_date = A_MAIN[1].date;
+    expect(read().legends[0].value.text).toBe('11.000');
+  });
+
+  it('回测连续选交易只定位最后一笔，读取分时快照不直接弹窗', async () => {
+    const bars = Array.from({ length: 90 }, (_, i) =>
+      bar(new Date(Date.UTC(2026, 0, i + 1)).toISOString().slice(0, 10), i + 10));
+    invokeMock.mockResolvedValue(bars);
+    const onSelectDailyBar = vi.fn();
+    const { api } = mountChart({ review: true, onSelectDailyBar });
+    const chart = mocks.chart as Record<string, ReturnType<typeof vi.fn>>;
+    chart.getSize.mockReturnValue({ width: 440 });
+    chart.getBarSpace.mockReturnValue({ bar: 11 });
+    try {
+      api.initChart('daily');
+      await api.loadData('daily');
+      const first = api.scrollToDate(bars[20].date, bars[22].date);
+      const last = api.scrollToDate(bars[40].date, bars[44].date);
+      expect(await Promise.all([first, last])).toEqual([false, true]);
+      expect(chart.scrollToDataIndex).toHaveBeenCalledTimes(1);
+      expect(chart.scrollToDataIndex).toHaveBeenCalledWith(62, 0);
+      expect(chart.setBarSpace).toHaveBeenCalledWith(11);
+      const interrupted = api.scrollToDate(bars[10].date, bars[12].date);
+      api.scrollToLatest();
+      expect(await interrupted).toBe(false);
+      expect(chart.scrollToRealTime).toHaveBeenCalledWith(0);
+      expect(chart.scrollToDataIndex).toHaveBeenCalledTimes(1);
+      expect(await api.scrollToDate(bars[40].date, '2027-01-01')).toBe(false);
+      expect(await api.getDailyBar(bars[44].date)).toMatchObject({ date: bars[44].date, prevClose: 53 });
+      expect(await api.getDailyBar('2027-01-01')).toBeNull();
+      expect(onSelectDailyBar).not.toHaveBeenCalled();
+    } finally {
+      chart.getSize.mockReset();
+      chart.getBarSpace.mockReset();
+    }
   });
 
   it('切股后旧 forward 返回：不回调图表，也不污染 allData', async () => {

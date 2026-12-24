@@ -83,6 +83,7 @@ function makeOhlcColorCallback(palette: CandlePalette): CompareColorCallback {
  */
 export function useChartCore(options: {
   chartRef: Ref<HTMLElement | null>;
+  review?: boolean;
   code: MaybeRef<string>;
   market: MaybeRef<string>;
   name?: MaybeRef<string>;
@@ -300,6 +301,7 @@ export function useChartCore(options: {
         lines: c.lineColors.map(color => ({ style: 'solid', smooth: false, size: 1, color })),
         lastValueMark: { show: false },
         tooltip: {
+          showRule: 'always',
           offsetLeft: 6,
           offsetTop: 2,
           offsetRight: 6,
@@ -367,6 +369,7 @@ export function useChartCore(options: {
           offsetTop: 3,
           offsetRight: 6,
           offsetBottom: 2,
+          showRule: options.review ? 'follow_cross' : 'always',
           legend: {
             size: tipSize,
             family: c.sansFont,

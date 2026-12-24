@@ -1,13 +1,10 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue';
-import { invoke } from '@tauri-apps/api/core';
+import { formatSourceBadge, useHistoricalMinute } from '@/composables/useHistoricalMinute';
 import { ChevronLeft, ChevronRight, CircleAlert, Clock, X } from '@lucide/vue';
 import type {
   DailyBarItem,
   DailyBarSelection,
-  HistoricalMinuteData,
-  HistoricalMinuteTradeContext,
-  KLineData,
 } from '@/types';
 import {
   cnCategory,
@@ -18,7 +15,7 @@ import {
   getQuotePrecision,
 } from '@/utils/format';
 import { formatVolumeCompareBadge } from '@/utils/volumeCompare';
-import { evaluateHistoricalIntradayReplay, matchTradeDay } from '@/utils/intradayReplay';
+import { evaluateHistoricalIntradayReplay } from '@/utils/intradayReplay';
 import MinuteChart from './MinuteChart.vue';
 import MinuteSettingToggle from './MinuteSettingToggle.vue';
 
@@ -27,7 +24,6 @@ const props = defineProps<{
   code: string;
   market: string;
   name?: string;
-  tradeContext?: HistoricalMinuteTradeContext | null;
   selection: DailyBarSelection | null;
 }>();
 
@@ -45,31 +41,7 @@ function formatDateWithWeekday(dateStr: string): string {
   return `${dateStr} ${WEEKDAYS[d.getDay()]}`;
 }
 
-function formatSourceBadge(info: HistoricalMinuteData): { text: string; degraded: boolean } {
-  const interval = `${info.interval_minutes}分钟`;
-  switch (info.source) {
-    case 'archive':
-      return { text: `${interval} · 云端归档`, degraded: info.interval_minutes > 1 };
-    case 'tencent':
-      return { text: `${interval} · 腾讯`, degraded: info.interval_minutes > 1 };
-    case 'tdx':
-      return { text: `${interval} · 通达信`, degraded: info.interval_minutes > 1 };
-    case 'tdx_5m':
-      return { text: '5分钟降级 · 通达信', degraded: true };
-    case 'mairui':
-      return { text: `${interval} · 麦蕊`, degraded: info.interval_minutes > 1 };
-    case 'tushare':
-      return { text: `${interval} · Tushare`, degraded: info.interval_minutes > 1 };
-    default:
-      return { text: `${interval} · ${info.source}`, degraded: info.interval_minutes > 1 };
-  }
-}
-
 const currentIndex = ref(-1);
-const loading = ref(false);
-const error = ref('');
-const data = ref<HistoricalMinuteData | null>(null);
-let requestEpoch = 0;
 
 const historyDays = computed<DailyBarItem[]>(() => props.selection?.historyDays ?? []);
 
@@ -115,17 +87,11 @@ const precision = computed(() =>
 
 const expanded = ref(false);
 watch(() => currentDay.value?.date, () => { expanded.value = false; });
-const matchedTradeContext = computed(() => matchTradeDay(props.tradeContext, currentDay.value?.date));
+const { data, loading, error, dailyBars: historicalDailyKlines, prevClose: resolvedPrevClose, retry: fetchHistoricalIntraday } =
+  useHistoricalMinute(props, computed(() => props.visible ? currentDay.value?.date : undefined), historyDays);
 const replay = computed(() => data.value && currentDay.value ? evaluateHistoricalIntradayReplay({
-  data: data.value, date: currentDay.value.date, tradeContext: matchedTradeContext.value, precision: precision.value,
+  data: data.value, date: currentDay.value.date, precision: precision.value,
 }) : null);
-
-const resolvedPrevClose = computed<number | undefined>(() => {
-  const fromApi = data.value?.prev_close;
-  if (fromApi != null && fromApi > 0) return fromApi;
-  const fromDay = currentDay.value?.prevClose;
-  return fromDay != null && fromDay > 0 ? fromDay : undefined;
-});
 
 const daySummary = computed(() => {
   const day = currentDay.value;
@@ -158,62 +124,9 @@ const daySummary = computed(() => {
 
 const sourceBadge = computed(() => (data.value ? formatSourceBadge(data.value) : null));
 
-/** 供分时图「最近均线」使用：将 K 线提供的全量历史日 K 转为 KLineData[]，还原当日的 MA5/10/20/30/60/120 */
-const historicalDailyKlines = computed<KLineData[]>(() =>
-  historyDays.value.map((d) => ({
-    date: d.date,
-    open: d.open,
-    high: d.high,
-    low: d.low,
-    close: d.close,
-    volume: d.volume,
-    turnover: 0,
-  })),
-);
-
-/** 当前历史交易日之前最近的最多 4 个交易日（按时间降序），供后端组装「今昨成交比 + 5日均」 */
-const priorTradingDates = computed<string[]>(() => {
-  const days = historyDays.value;
-  const idx = currentIndex.value;
-  if (idx <= 0 || days.length === 0) return [];
-  return days
-    .slice(Math.max(0, idx - 4), idx)
-    .map((d) => d.date)
-    .reverse();
-});
-
 const compareBadge = computed(() =>
   formatVolumeCompareBadge(data.value?.volume_compare, { compact: true, ratioPrefix: '量比' }),
 );
-
-async function fetchHistoricalIntraday() {
-  const day = currentDay.value;
-  if (!props.visible || !day || !props.code || !props.market) return;
-
-  const epoch = ++requestEpoch;
-  loading.value = true;
-  error.value = '';
-  data.value = null;
-
-  try {
-    const res = await invoke<HistoricalMinuteData | null>('get_historical_intraday', {
-      code: props.code,
-      market: props.market,
-      date: day.date,
-      prevCloseHint: day.prevClose,
-      priorDates: priorTradingDates.value.length > 0 ? priorTradingDates.value : undefined,
-    });
-    if (epoch !== requestEpoch) return;
-    data.value = res;
-  } catch (e) {
-    if (epoch !== requestEpoch) return;
-    error.value = `加载历史分时失败: ${String(e).slice(0, 160)}`;
-  } finally {
-    if (epoch === requestEpoch) {
-      loading.value = false;
-    }
-  }
-}
 
 watch(
   () => props.selection,
@@ -224,21 +137,6 @@ watch(
     }
     const idx = sel.historyDays.findIndex((d) => d.date === sel.date);
     currentIndex.value = idx;
-  },
-  { immediate: true },
-);
-
-watch(
-  () => [props.visible, props.code, props.market, currentDay.value?.date] as const,
-  ([vis]) => {
-    if (!vis) {
-      requestEpoch += 1;
-      loading.value = false;
-      error.value = '';
-      data.value = null;
-      return;
-    }
-    void fetchHistoricalIntraday();
   },
   { immediate: true },
 );
@@ -410,7 +308,7 @@ onUnmounted(() => {
 
         <section v-if="replay" class="hist-replay">
           <div class="replay-strip">
-            <strong>{{ matchedTradeContext ? (matchedTradeContext.focusSide === 'entry' ? '入场日复盘' : '退出日复盘') : '分时复盘' }}</strong>
+            <strong>分时复盘</strong>
             <span :class="{ warn: replay.isApproximate }">{{ replay.granularityLabel }}</span>
             <span v-for="badge in replay.badges.slice(0, 3)" :key="badge.text" :class="badge.tone">{{ badge.text }}</span>
             <button type="button" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起' : '详情' }}</button>

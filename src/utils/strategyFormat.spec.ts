@@ -32,7 +32,7 @@ import {
   summarizeGroupSignals,
   supportsPosition,
   unifiedSignalSortScore,
-  focusSortScore, formatBacktestPanelData, formatCompositeRegime, formatHistorySummaryChip,
+  focusSortScore, formatBacktestPanelData, formatCompositeRegime,
   isFocusSignal, radarBadgeTone, radarSetupLabel, resolveAttentionTier,
   type StrategyTableSortInput,
 } from './strategyFormat';
@@ -758,17 +758,12 @@ describe('重点盯盘与个股历史', () => {
     }
   });
 
-  it('环境、结构、样本阈值和历史来源', () => {
+  it('环境和结构', () => {
     expect(formatCompositeRegime(null).shortLabel).toBe('震荡');
     expect(formatCompositeRegime('bullish').guidance).toBe('容许趋势持有');
     expect(formatCompositeRegime('bearish').guidance).toBe('暂停新开仓');
     expect(radarSetupLabel('pullback_ma20_a1')).toBe('回踩MA20');
     expect(radarSetupLabel('deep_rebound_b1')).toBe('深调反包');
-    expect(formatHistorySummaryChip(null, null)).toBeNull();
-    const sig = sampleSignal({ backtest_trade_count: 4, backtest_win_rate: 66.7 });
-    expect(formatHistorySummaryChip(sig, null)?.text).toBe('历史 4笔 · 胜67%');
-    expect(formatHistorySummaryChip(sig, sampleProfile({ trade_count: 3 }))?.text).toBe('历史 3笔 · 样本偏少');
-    expect(formatHistorySummaryChip(sig, sampleProfile({ trade_count: 0 }))?.text).toBe('历史 0笔');
   });
 
   it('逐笔倒序不改变原数据，保留价格精度与逆风环境', () => {

@@ -1,7 +1,7 @@
 import { isFocusSignal } from '@/utils/strategyFormat';
-import { ref, watch, onUnmounted, type Ref, type MaybeRef, unref } from 'vue';
+import { computed, ref, watch, onUnmounted, type Ref, type MaybeRef, unref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
-import { registerOverlay, type KLineData as KCLineData, type DataLoader } from 'klinecharts';
+import { registerOverlay, type KLineData as KCLineData, type DataLoader, type IndicatorCreateTooltipDataSourceCallback } from 'klinecharts';
 import type {
   DailyBarItem,
   DailyBarSelection,
@@ -41,6 +41,7 @@ interface SignalMarkerExt {
   color: string;
   textColor: string;
   stagger: number;
+  review?: boolean;
 }
 
 interface PriceLevelExt {
@@ -58,10 +59,34 @@ interface PriceLevelExt {
 
 let strategyOverlaysRegistered = false;
 
+// 十字线行情占一行，均线图例在窄图上换行，顶部还需留出卖点标记的位置。
+function reviewTopGap(width: number) {
+  return width < 500 ? 64 : 52;
+}
+
 function ensureStrategyOverlaysRegistered() {
   if (strategyOverlaysRegistered) return;
   if (typeof registerOverlay !== 'function') return;
   strategyOverlaysRegistered = true;
+
+  registerOverlay<{ fill: string }>({
+    name: 'quantTradeSpan',
+    totalStep: 3,
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ coordinates, bounding, overlay, chart }) => {
+      const barSpace = chart.getBarSpace();
+      const [entry, exit] = coordinates;
+      if (!entry || !exit) return [];
+      const x = Math.max(0, entry.x - barSpace.bar / 2);
+      const right = Math.min(bounding.width, exit.x + barSpace.bar / 2);
+      return right > x ? [{
+        type: 'rect', attrs: { x, y: 0, width: right - x, height: bounding.height },
+        styles: { style: 'fill', color: overlay.extendData.fill }, ignoreEvent: true,
+      }] : [];
+    },
+  });
 
   registerOverlay<SignalMarkerExt>({
     name: 'quantSignalMarker',
@@ -87,7 +112,7 @@ function ensureStrategyOverlaysRegistered() {
       // 卖点气泡避开顶部 OHLC + MA 图例行
       const tipY = isBuy
         ? Math.min(bounding.height - 22, pt.y + 4 + staggerPx)
-        : Math.max(bounding.width < 460 ? 60 : 50, pt.y - 4 - staggerPx);
+        : Math.max(ext.review ? reviewTopGap(bounding.width) : bounding.width < 460 ? 60 : 50, pt.y - 4 - staggerPx);
       const baseY = isBuy ? tipY + 5 : tipY - 5;
       return [
         {
@@ -226,6 +251,7 @@ function ensureStrategyOverlaysRegistered() {
  */
 export function useChart(options: {
   chartRef: Ref<HTMLElement | null>;
+  review?: boolean;
   code: MaybeRef<string>;
   market: MaybeRef<string>;
   name?: MaybeRef<string>;
@@ -243,6 +269,8 @@ export function useChart(options: {
   showSignals?: MaybeRef<boolean | undefined>;
   /** 日 K 主加载条数（未传时走数据源默认 200 根，策略工作台传 750 覆盖近 2.5 年） */
   dailyCount?: MaybeRef<number | undefined>;
+  /** 仅主加载完成时触发。向前翻页时保留用户所在位置。 */
+  onDataLoaded?: () => void;
   /** 日 K 模式下双击 K 线柱时回调，用于打开该交易日的历史分时图 */
   onSelectDailyBar?: (sel: DailyBarSelection) => void;
 }) {
@@ -427,17 +455,16 @@ export function useChart(options: {
     return -1;
   }
 
-  function emitSelectionByIndex(idx: number) {
-    if (!options.onSelectDailyBar) return;
-    if (currentPeriod.value !== 'daily') return;
+  function selectionByIndex(idx: number): DailyBarSelection | null {
     const list = allData.value;
-    if (idx < 0 || idx >= list.length) return;
+    if (currentPeriod.value !== 'daily' || idx < 0 || idx >= list.length) return null;
     const historyDays = buildHistoryDays(list);
-    const target = historyDays[idx];
-    options.onSelectDailyBar({
-      ...target,
-      historyDays,
-    });
+    return { ...historyDays[idx], historyDays };
+  }
+
+  function emitSelectionByIndex(idx: number) {
+    const day = selectionByIndex(idx);
+    if (day) options.onSelectDailyBar?.(day);
   }
 
   /** 等待主加载完成并在目标日期早于已加载最早日 K 时自动前向翻页补齐历史数据。 */
@@ -494,23 +521,21 @@ export function useChart(options: {
     return allData.value.some((b) => formatBeijingDate(b.timestamp) === targetDate);
   }
 
-  /** 以代码方式打开当前悬停/指定日期的历史分时（供移动端点击按钮或策略逐笔明细触发）。 */
-  async function selectDailyBar(date?: string): Promise<boolean> {
-    if (pendingLoadPromise) {
-      await pendingLoadPromise;
-    }
-    if (currentPeriod.value !== 'daily') return false;
+  // 分时按钮先取得日线快照，由调用方核对当前交易，避免切换期间打开旧日期。
+  async function getDailyBar(date: string): Promise<DailyBarSelection | null> {
     const epoch = dataEpoch;
+    if (!await ensureDateLoaded(date) || epoch !== dataEpoch) return null;
+    return selectionByIndex(allData.value.findIndex((b) => formatBeijingDate(b.timestamp) === date));
+  }
+
+  async function selectDailyBar(date?: string): Promise<boolean> {
     if (date) {
-      await ensureDateLoaded(date);
-      if (epoch !== dataEpoch || currentPeriod.value !== 'daily') return false;
-      const byDate = allData.value.findIndex((b) => formatBeijingDate(b.timestamp) === date);
-      if (byDate >= 0) {
-        emitSelectionByIndex(byDate);
-        return true;
-      }
-      return false;
+      const day = await getDailyBar(date);
+      if (day) options.onSelectDailyBar?.(day);
+      return !!day;
     }
+    if (pendingLoadPromise) await pendingLoadPromise;
+    if (currentPeriod.value !== 'daily') return false;
     const list = allData.value;
     if (list.length === 0) return false;
     const idx = resolveHoveredBarIndex();
@@ -518,18 +543,23 @@ export function useChart(options: {
     return true;
   }
 
+  let focusRequest = 0;
+  let showLatestMa = false;
+
   /**
    * 将日 K 视图平滑居中滚动到指定日期（或一笔交易的起止中点），
    * 避免 klinecharts 默认的 `scrollToTimestamp` 把目标 K 线贴在最右侧边缘。
    */
   async function scrollToDate(date: string, endDate?: string): Promise<boolean> {
+    const request = ++focusRequest;
+    showLatestMa = false;
     if (pendingLoadPromise) {
       await pendingLoadPromise;
     }
     if (!chart.value || currentPeriod.value !== 'daily') return false;
     const epoch = dataEpoch;
     await ensureDateLoaded(date);
-    if (epoch !== dataEpoch || !chart.value || currentPeriod.value !== 'daily') return false;
+    if (request !== focusRequest || epoch !== dataEpoch || !chart.value || currentPeriod.value !== 'daily') return false;
 
     const ch = chart.value as unknown as {
       getDataList?: () => KCLineData[];
@@ -554,6 +584,7 @@ export function useChart(options: {
     const endIdx = endDate
       ? list.findIndex((b) => formatBeijingDate(b.timestamp) === endDate)
       : -1;
+    if (options.review && endDate && endIdx < 0) return false;
     const centerIdx = endIdx >= 0 ? Math.round((startIdx + endIdx) / 2) : startIdx;
 
     // 计算当前视口可见 K 线根数的一半：scrollToDataIndex 会把传入索引放到视口最右侧，
@@ -569,28 +600,41 @@ export function useChart(options: {
         visibleBars = paneWidth / barSpace;
       }
     }
+    // 回测只看一笔。按交易跨度给两侧留出行情，快速连点时不叠加滚动动画。
+    if (options.review) {
+      const width = ch.getSize?.('candle_pane', 'main')?.width ?? 0;
+      if (width > 0) {
+        const count = Math.max(32, Math.min(64, Math.round(width / 11)), endIdx - startIdx + 12);
+        chart.value.setBarSpace(width / count);
+        visibleBars = width / chart.value.getBarSpace().bar;
+      }
+    }
     const halfSpan = visibleBars > 2 ? Math.floor(visibleBars / 2) : 25;
-    const rightEdgeIdx = Math.min(list.length - 1, centerIdx + halfSpan);
+    const rightEdgeIdx = Math.min(list.length - 1 + (options.review ? 2 : 0), centerIdx + halfSpan);
+    const duration = options.review ? 0 : 240;
 
     if (typeof ch.scrollToDataIndex === 'function') {
-      ch.scrollToDataIndex(rightEdgeIdx, 240);
+      ch.scrollToDataIndex(rightEdgeIdx, duration);
     } else {
-      ch.scrollToTimestamp?.(list[rightEdgeIdx].timestamp, 240);
+      ch.scrollToTimestamp?.(list[Math.min(rightEdgeIdx, list.length - 1)].timestamp, duration);
     }
     return true;
   }
 
   /** 将 K 线视图平滑复位到最新交易日（右端实时位置）。 */
   function scrollToLatest() {
+    focusRequest++;
+    showLatestMa = true;
     if (!chart.value) return;
     const ch = chart.value as unknown as {
       scrollToRealTime?: (animationDuration?: number) => void;
       scrollToDataIndex?: (index: number, animationDuration?: number) => void;
     };
+    const duration = options.review ? 0 : 240;
     if (typeof ch.scrollToRealTime === 'function') {
-      ch.scrollToRealTime(240);
+      ch.scrollToRealTime(duration);
     } else if (allData.value.length > 0) {
-      ch.scrollToDataIndex?.(allData.value.length - 1, 240);
+      ch.scrollToDataIndex?.(allData.value.length - 1, duration);
     }
   }
 
@@ -852,6 +896,14 @@ export function useChart(options: {
 
       for (const t of trades) {
         const entry = dateToBar.get(t.entry_date);
+        const exit = dateToBar.get(t.exit_date);
+        if (options.review && entry && exit) {
+          overlays.push({
+            name: 'quantTradeSpan', groupId: STRATEGY_OVERLAY_GROUP, paneId: 'candle_pane', lock: true,
+            points: [entry, exit].map(({ bar }) => ({ timestamp: bar.timestamp, value: bar.close })),
+            extendData: { fill: hexToRgba(colors.lineColor, 0.06) },
+          });
+        }
         if (entry) {
           const stagger = entry.idx - lastBuyIdx <= 3 ? 1 : 0;
           lastBuyIdx = entry.idx;
@@ -871,7 +923,6 @@ export function useChart(options: {
           });
         }
 
-        const exit = dateToBar.get(t.exit_date);
         if (exit) {
           const stagger = exit.idx - lastSellIdx <= 3 ? 1 : 0;
           lastSellIdx = exit.idx;
@@ -884,8 +935,9 @@ export function useChart(options: {
             points: [{ timestamp: exit.bar.timestamp, value: exit.bar.high }],
             extendData: {
               side: 'sell',
-              label: `S ${retSign}${t.return_pct.toFixed(1)}%`,
-              color: t.return_pct >= 0 ? colors.lineColor : colors.down,
+              review: options.review,
+              label: options.review ? 'S' : `S ${retSign}${t.return_pct.toFixed(1)}%`,
+              color: !options.review && t.return_pct >= 0 ? colors.lineColor : colors.down,
               textColor: '#ffffff',
               stagger,
             } satisfies SignalMarkerExt,
@@ -1069,7 +1121,9 @@ export function useChart(options: {
    * （分时图的成交量副图共用同一份，切周期时高度不跳）。
    */
   function currentSubPaneHeight(): number {
-    return subPaneHeight(options.chartRef.value?.clientHeight ?? 0);
+    const height = options.chartRef.value?.clientHeight ?? 0;
+    if (options.review && height) return Math.min(72, Math.max(48, Math.round(height * 0.23)));
+    return subPaneHeight(height);
   }
 
   function applySubPaneHeight() {
@@ -1080,12 +1134,13 @@ export function useChart(options: {
     const totalWidth = options.chartRef.value?.clientWidth ?? 0;
     const isNarrow = totalWidth > 0 && totalWidth < 460;
     const rightOffset = totalWidth > 0 && totalWidth < 500 ? 12 : 24;
-    chart.value.setOffsetRightDistance(rightOffset);
+    // 设置右侧边距会把可见区重置到最新日，复盘时保留选中交易。
+    if (!options.review) chart.value.setOffsetRightDistance(rightOffset);
     // 主图顶部按像素留白，保证最高价蜡烛与高点标注始终落在 OHLC + MA 两行图例下方；
     // 副图顶部同样留出图例行安全区，避免量柱/指标线顶到图例文字。
     chart.value.overrideYAxis({
       paneId: 'candle_pane',
-      gap: { top: isNarrow ? 58 : 48, bottom: 14 },
+      gap: options.review ? { top: reviewTopGap(totalWidth), bottom: 24 } : { top: isNarrow ? 58 : 48, bottom: 14 },
     });
     chart.value.overrideYAxis({
       paneId: SUB_PANE_ID,
@@ -1121,6 +1176,30 @@ export function useChart(options: {
   /** 主图叠加的指标名集合 — 切换时用于移除另一个 */
   const MAIN_OVERLAY_NAMES: MainOverlayType[] = ['MA', 'BOLL'];
 
+  // 无十字线时图表默认取最新日，复盘则要看当前这笔交易的入场日。
+  const entryIndex = computed(() => {
+    const date = unref(options.strategyTrades)?.[0]?.entry_date;
+    return date ? allData.value.findIndex(bar => formatBeijingDate(bar.timestamp) === date) : -1;
+  });
+  const reviewMaTooltip: IndicatorCreateTooltipDataSourceCallback<unknown> = ({ chart, indicator, crosshair }) => {
+    const index = crosshair.paneId ? crosshair.dataIndex
+      : showLatestMa ? indicator.result.length - 1 : entryIndex.value;
+    const values = indicator.result[index ?? -1] as Record<string, number> | undefined;
+    const colors = chart.getStyles().indicator.lines;
+    return {
+      name: crosshair.paneId ? '' : showLatestMa ? '最新日' : '入场日',
+      calcParamsText: '',
+      features: [],
+      legends: indicator.figures.map(({ key }, i) => {
+        const color = colors[i].color;
+        return {
+          title: { text: `MA${DAILY_MA_PERIODS[i]} `, color },
+          value: { text: values?.[key]?.toFixed(indicator.precision) ?? '--', color },
+        };
+      }),
+    };
+  };
+
   /**
    * 同步主图叠加指标（MA / BOLL）。
    * 二者均为价格类指标（series: 'price'），叠加在蜡烛 pane（candle_pane）上，而非副图窗格。
@@ -1136,7 +1215,10 @@ export function useChart(options: {
     const existing = chart.value.getIndicators({ paneId: 'candle_pane', name });
     if (existing.length === 0) {
       const config = name === 'MA'
-        ? { name, shortName: '', calcParams: [...DAILY_MA_PERIODS], paneId: 'candle_pane' }
+        ? {
+            name, shortName: '', calcParams: [...DAILY_MA_PERIODS], paneId: 'candle_pane',
+            ...(options.review && { createTooltipDataSource: reviewMaTooltip }),
+          }
         : { name, paneId: 'candle_pane' };
       chart.value.createIndicator(config, true);
     }
@@ -1222,6 +1304,7 @@ export function useChart(options: {
           syncPositionCostOverlay(true);
         }
         startAutoRefresh(period);
+        options.onDataLoaded?.();
       } catch (e) {
         if (signal.aborted) return;
         // 加载失败后不再前向翻页：hasMoreForward 在开头被重置为 true，而错误
@@ -1385,6 +1468,7 @@ export function useChart(options: {
     error,
     klineData,
     hoveredDay,
+    getDailyBar,
     selectDailyBar,
     scrollToDate,
     scrollToLatest,

@@ -2,9 +2,7 @@ import type { PeriodType } from '@/types';
 
 export type HistoryScope = 'desktop' | 'mobile' | 'popover';
 export interface HistoryViewPrefs {
-  historyOpen: boolean;
   showSignals: boolean;
-  signalsTouched: boolean;
   lastPeriod?: PeriodType;
 }
 
@@ -16,13 +14,11 @@ export function loadHistoryPrefs(scope: HistoryScope, storage?: StorageLike): Hi
   try {
     const raw = JSON.parse((storage ?? localStorage).getItem(key(scope)) ?? '{}');
     return {
-      historyOpen: raw.historyOpen === true,
-      signalsTouched: raw.signalsTouched === true,
       showSignals: raw.showSignals === true,
       lastPeriod: periods.includes(raw.lastPeriod) ? raw.lastPeriod : undefined,
     };
   } catch {
-    return { historyOpen: false, signalsTouched: false, showSignals: false };
+    return { showSignals: false };
   }
 }
 
@@ -30,8 +26,4 @@ export function saveHistoryPrefs(scope: HistoryScope, patch: Partial<HistoryView
   try {
     (storage ?? localStorage).setItem(key(scope), JSON.stringify({ ...loadHistoryPrefs(scope, storage), ...patch }));
   } catch { /* Storage is optional in private browsing. */ }
-}
-
-export function applyHistoryToggle(current: HistoryViewPrefs, nextOpen: boolean): HistoryViewPrefs {
-  return { ...current, historyOpen: nextOpen, showSignals: nextOpen && !current.signalsTouched || current.showSignals };
 }
