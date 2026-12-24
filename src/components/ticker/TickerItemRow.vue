@@ -163,7 +163,7 @@ const emit = defineEmits<{
   justify-content: center;
   scroll-snap-align: start;
 }
-.is-watch-row:hover { background: var(--color-accent-dim); }
+.ticker-stock-list .ticker-item:hover { background: var(--color-accent-dim); }
 .is-holding + .is-watch-row:not(.is-holding) {
   box-shadow: inset 0 1px 0 var(--color-border-0);
 }
