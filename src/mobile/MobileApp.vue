@@ -976,7 +976,7 @@ onBeforeUnmount(() => {
                 type="button"
                 class="focus-item"
                 :data-focus="radarBadgeTone(signal)"
-                @click="openDetail(item.key, 'daily')"
+                @click="openDetail(item.key)"
               >
                 <span class="focus-info">
                   <span><strong>{{ item.name }}</strong><span class="focus-badge">{{ signal.badge_text }}</span></span>
