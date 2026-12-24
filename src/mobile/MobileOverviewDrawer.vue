@@ -3,8 +3,8 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { RefreshCw, X } from '@lucide/vue';
 import type { MarketDirection, MarketOverview } from '@/types';
 import MarketOverviewSummary from '@/components/market/MarketOverviewSummary.vue';
-import MarketOverviewSectors from '@/components/market/MarketOverviewSectors.vue';
-import { ApiError, mobileApi } from './api';
+import BoardOverview from '@/components/market/BoardOverview.vue';
+import { ApiError, mobileApi, mobileBoards } from './api';
 import MobileSheet from './MobileSheet.vue';
 import type { MobileOverview } from './types';
 
@@ -126,14 +126,8 @@ const summarySource = computed(() => overview.value ?? props.initialSummary);
     </template>
 
     <div class="drawer-body">
-      <MarketOverviewSectors
-        variant="mobile"
-        :industry="overview?.industry ?? []"
-        :concept="overview?.concept ?? []"
-        :direction="direction"
-        :loading="loading"
-        :error="error"
-        @update:direction="setDirection"
+      <BoardOverview v-if="open" mobile :source="mobileBoards" :overview="overview"
+        :loading="loading" :rank-error="error" @direction="setDirection"
       />
     </div>
   </MobileSheet>

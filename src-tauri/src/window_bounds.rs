@@ -627,6 +627,28 @@ pub(crate) fn resolve_popover_position(
     clamp_rect((align_x as i32, (ay - ph - g) as i32), popup_size, areas)
 }
 
+/// 按行情条所在屏幕的工作区与 DPI 限制逻辑尺寸。
+pub(crate) fn fit_popover(app: &tauri::AppHandle, requested: (u32, u32)) -> (u32, u32) {
+    use tauri::Manager;
+    let Some(anchor) = app.get_webview_window("ticker") else { return requested };
+    let (Ok(pos), Ok(size)) = (anchor.outer_position(), anchor.outer_size()) else { return requested };
+    let center = (pos.x + size.width as i32 / 2, pos.y + size.height as i32 / 2);
+    let scale = nearest_monitor_scale(&anchor, center)
+        .unwrap_or_else(|| anchor.scale_factor().unwrap_or(1.0));
+    let areas = work_areas(&anchor);
+    let Some(area) = areas.iter().min_by_key(|a| {
+        let dx = axis_distance(center.0 as i64, a.x as i64, a.x as i64 + a.w as i64);
+        let dy = axis_distance(center.1 as i64, a.y as i64, a.y as i64 + a.h as i64);
+        dx * dx + dy * dy
+    }) else { return requested };
+    let above = pos.y - area.y;
+    let below = area.h as i32 - above - size.height as i32;
+    let available = (above.max(below) as f64 / scale - 6.).floor() as u32;
+    let height = (area.h as f64 / scale) as u32;
+    let limit = if available >= 480 { available.min(height) } else { height };
+    (requested.0.min((area.w as f64 / scale) as u32), requested.1.min(limit))
+}
+
 /// 把悬浮详情窗摆放到行情条旁边（按锚点所在显示器的缩放换算物理尺寸）。
 pub(crate) fn position_popover_near(
     anchor: &tauri::WebviewWindow,

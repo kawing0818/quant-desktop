@@ -369,7 +369,7 @@ pub const TICKER_DETAIL_DUAL_HEIGHT: u32 = 500;
 pub const TICKER_DETAIL_SINGLE_WIDTH: u32 = 560;
 pub const TICKER_DETAIL_SINGLE_HEIGHT: u32 = 420;
 pub const TICKER_DETAIL_OVERVIEW_WIDTH: u32 = 760;
-pub const TICKER_DETAIL_OVERVIEW_HEIGHT_COMPACT: u32 = 316;
+pub const TICKER_DETAIL_OVERVIEW_HEIGHT_COMPACT: u32 = 408;
 pub const TICKER_DETAIL_OVERVIEW_HEIGHT_EXPANDED: u32 = 480;
 
 /// 解析浮窗双图开关：仅 `"0"` 为单图，缺键或坏值均按默认双图。
@@ -393,6 +393,17 @@ fn ticker_detail_overview_size(top_n: usize) -> (u32, u32) {
     }
 }
 
+fn stock_detail_size(target: &TickerDetailTarget, dual: bool, expanded: bool) -> (u32, u32) {
+    let (w, h) = ticker_detail_size_for(dual);
+    if target.kind == "stock" && target.market.eq_ignore_ascii_case("CN")
+        && datasource::board_trends::a_share(&target.code)
+    {
+        (w, h + if expanded { 220 } else { 36 })
+    } else {
+        (w, h)
+    }
+}
+
 fn ticker_detail_size_for_target(target: &TickerDetailTarget, db: &Database) -> (u32, u32) {
     if target.kind == "overview" {
         let top_n = db
@@ -403,7 +414,8 @@ fn ticker_detail_size_for_target(target: &TickerDetailTarget, db: &Database) -> 
             .unwrap_or(5);
         ticker_detail_overview_size(top_n)
     } else {
-        ticker_detail_size_for(should_ticker_detail_dual(db))
+        let expanded = db.get_setting(keys::TICKER_BOARD_EXPANDED).ok().flatten().as_deref() != Some("0");
+        stock_detail_size(target, should_ticker_detail_dual(db), expanded)
     }
 }
 
@@ -453,19 +465,11 @@ fn apply_ticker_detail_geometry(
 }
 
 /// 动态切换悬浮详情窗单/双图尺寸并重新定位。
-pub fn resize_ticker_detail(app: &tauri::AppHandle, dual: bool) -> Result<(), String> {
+pub fn resize_ticker_detail(app: &tauri::AppHandle, dual: bool, expanded: bool) -> Result<(), String> {
     let state = app.state::<Arc<TickerDetailState>>();
-    let is_overview = state
-        .target
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .map(|t| t.kind == "overview")
-        .unwrap_or(false);
-    if is_overview {
-        return Ok(());
-    }
-    let target_size = ticker_detail_size_for(dual);
+    let target = state.target.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some(target) = target.filter(|t| t.kind != "overview") else { return Ok(()) };
+    let target_size = window_bounds::fit_popover(app, stock_detail_size(&target, dual, expanded));
     if let Some(popup) = app.get_webview_window("ticker-detail") {
         apply_ticker_detail_geometry(app, &popup, &state, target_size, true);
     } else {
@@ -498,7 +502,7 @@ pub async fn show_ticker_detail(
     }
 
     let db = app.state::<Arc<Database>>();
-    let target_size = ticker_detail_size_for_target(&target, &db);
+    let target_size = window_bounds::fit_popover(app, ticker_detail_size_for_target(&target, &db));
 
     let (popup, newly_created) = if let Some(existing) = app.get_webview_window("ticker-detail") {
         (existing, false)
@@ -1160,6 +1164,7 @@ pub fn run() {
             app.manage(ds_manager.clone());
             app.manage(cache.clone());
             app.manage(market_client);
+            app.manage(tokio::sync::Mutex::new(datasource::board_trends::BoardTrends::default()));
             app.manage(volume_client);
             app.manage(strategy_engine.clone());
             app.manage(leading_client);
@@ -1403,6 +1408,7 @@ pub fn run() {
 
             // 启动策略回测增量同步与盘中辅助上下文刷新（延迟 1.5s，不阻塞首屏与首次行情）
             strategy_engine.spawn_background_tasks(app.handle().clone());
+            commands::market::spawn_board_tracker(app.handle().clone());
 
             // Ticker window: save position on move (clamped), restore on startup
             if let Some(ticker) = app.get_webview_window("ticker") {
@@ -1534,6 +1540,7 @@ pub fn run() {
             commands::autostart::get_autostart,
             commands::autostart::set_autostart,
             commands::market::get_market_overview,
+            commands::market::get_board_trends,
             commands::market::get_market_summary,
             commands::market::get_overview_interval,
             commands::market::get_benchmark_intraday,
@@ -1742,6 +1749,23 @@ mod tests {
 
         drop(db);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn stock_boards_only_extend_a_share_popovers() {
+        let mut target = TickerDetailTarget {
+            kind: "stock".into(), code: "sz300750".into(), market: "CN".into(), name: String::new(),
+        };
+        for dual in [false, true] {
+            let (w, h) = ticker_detail_size_for(dual);
+            assert_eq!(stock_detail_size(&target, dual, true), (w, h + 220));
+            assert_eq!(stock_detail_size(&target, dual, false), (w, h + 36));
+        }
+        target.kind = "index".into();
+        assert_eq!(stock_detail_size(&target, true, true), ticker_detail_size_for(true));
+        target.kind = "stock".into();
+        target.code = "sh510300".into();
+        assert_eq!(stock_detail_size(&target, false, true), ticker_detail_size_for(false));
     }
 
     #[test]

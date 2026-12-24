@@ -783,3 +783,4 @@ pub mod volume_compare;
 pub mod hist_minute;
 pub mod leading;
 pub mod board_strength;
+pub mod board_trends;

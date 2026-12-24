@@ -54,6 +54,7 @@ pub fn build_router(state: AppState, static_dir: &Path) -> Router {
         )
         // Mobile Ticker Feed & Market Proxy
         .route("/api/ticker/feed", get(market_api::ticker_feed))
+        .route("/api/market/board-trends", post(market_api::board_trends))
         .route("/api/market/overview", get(market_api::market_overview))
         .route("/api/market/sparkline", get(market_api::market_sparkline))
         .route("/api/market/intraday", get(market_api::market_intraday))
@@ -123,6 +124,7 @@ async fn main() {
         cfg.paid_hist.clone(),
     );
 
+    market_api::spawn_board_tracker(state.clone());
     if cfg.archive_enabled {
         archiver::spawn_daily_archiver(state.clone());
     }
@@ -177,6 +179,17 @@ mod tests {
     async fn read_json(res: axum::response::Response) -> serde_json::Value {
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn board_trends_requires_authentication() {
+        let (app, _) = test_app(true);
+        let res = app.oneshot(Request::builder()
+            .method(Method::POST)
+            .uri("/api/market/board-trends")
+            .header("content-type", "application/json")
+            .body(Body::from("{}")).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

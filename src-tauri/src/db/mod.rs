@@ -26,6 +26,8 @@ pub mod keys {
     /// 静默启动：启动程序时不打开主界面，仅在系统托盘（及已开启的行情条）后台运行。默认 "1"。
     pub const SILENT_START: &str = "silent_start";
     pub const INDEX_CODES: &str = "index_codes";
+    pub const BOARD_TREND_POOL: &str = "board_trend_pool";
+    pub const TICKER_BOARD_EXPANDED: &str = "ticker_board_expanded";
     pub const MARKET_OVERVIEW_VISIBLE: &str = "market_overview_visible";
     pub const SECTOR_TOP_N: &str = "sector_top_n";
     pub const TICKER_VISIBLE: &str = "ticker_visible";

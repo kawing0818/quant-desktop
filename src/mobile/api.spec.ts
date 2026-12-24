@@ -306,3 +306,25 @@ describe('MobileApiClient strategy & position endpoints', () => {
     ]);
   });
 });
+
+describe('mobile board trends', () => {
+  it('passes the stock and pin through the authenticated API', async () => {
+    localStorage.clear();
+    localStorage.setItem(STORAGE_KEYS.accessToken, 'access');
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => jsonResponse({ curves: [] }));
+    const api = new MobileApiClient({ fetchImpl, defaultServerUrl: 'https://api.example.com' });
+    await api.fetchBoardTrends('sz300750', false, ['cls80574', true]);
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe('https://api.example.com/api/market/board-trends');
+    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer access');
+    expect(JSON.parse(String(init?.body))).toEqual({ stock: 'sz300750', refresh: false, pin: ['cls80574', true] });
+  });
+
+  it('recognizes legacy mobile servers with no board API', async () => {
+    const { UnsupportedBoards } = await import('@/composables/useBoardPolling');
+    for (const response of [jsonResponse({}, 404), new Response('<html>old app</html>')]) {
+      const api = new MobileApiClient({ fetchImpl: async () => response });
+      await expect(api.fetchBoardTrends()).rejects.toBeInstanceOf(UnsupportedBoards);
+    }
+  });
+});

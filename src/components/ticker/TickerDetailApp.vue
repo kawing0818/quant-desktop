@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 行情条悬停详情浮窗（默认双图 1160×500：左日K + 右分时；支持顶部一键切换单图 560×420）。
+// 行情条悬停详情浮窗（左日K + 右分时，可切换单图，A 股另附可折叠的板块走势）。
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -35,7 +35,9 @@ import {
 } from '@/utils/format';
 import MarketTag from '@/components/watchlist/MarketTag.vue';
 import MarketOverviewSummary from '@/components/market/MarketOverviewSummary.vue';
-import MarketOverviewSectors from '@/components/market/MarketOverviewSectors.vue';
+import MarketOverviewBody from '@/components/market/MarketOverviewBody.vue';
+import { provideBoardAxis } from '@/composables/boardAxis';
+import { stockForBoards } from '@/utils/boardTrends';
 import DetailChartPane from '@/components/detail/DetailChartPane.vue';
 import { useTickerHistory } from '@/composables/useTickerHistory';
 import DetailSignalStrip from '@/components/detail/DetailSignalStrip.vue';
@@ -226,28 +228,30 @@ const { data: volumeCompare } = useVolumeCompare({
 });
 
 let ignoreLeaveUntil = 0;
-let lastResizedDual: boolean | null = null;
+const boardStock = computed(() => stockForBoards(target.value));
+provideBoardAxis(() => boardStock.value);
+const expanded = computed(() => settings.settings.ticker_board_expanded !== '0');
 
-function syncWindowSize(dual: boolean) {
-  if (lastResizedDual === dual) return;
-  lastResizedDual = dual;
-  void invoke('resize_ticker_detail', { dual }).catch((e) => {
+function syncWindowSize() {
+  if (!visible.value || !target.value || isOverview.value) return;
+  void invoke('resize_ticker_detail', { dual: isDualMode.value, expanded: expanded.value }).catch((e) => {
     console.error('[TickerDetailApp] resize_ticker_detail failed:', e);
   });
 }
+
+function toggleBoards() {
+  ignoreLeaveUntil = Date.now() + 450;
+  void invoke('cancel_hide_ticker_detail').catch(() => {});
+  void settings.setSetting('ticker_board_expanded', expanded.value ? '0' : '1');
+}
+watch([target, visible, isDualMode, expanded], syncWindowSize);
 
 async function setDualLayout(next: boolean) {
   if (isDualMode.value === next) return;
   ignoreLeaveUntil = Date.now() + 450;
   void invoke('cancel_hide_ticker_detail').catch(() => {});
   await settings.setTickerHoverDetailDual(next);
-  syncWindowSize(next);
 }
-
-watch(isDualMode, (dual) => {
-  if (lastResizedDual === null || isOverview.value) return;
-  syncWindowSize(dual);
-});
 
 function onMouseEnter() {
   void invoke('cancel_hide_ticker_detail').catch(() => {});
@@ -270,7 +274,6 @@ let unlistenDatasource: UnlistenFn | null = null;
 onMounted(async () => {
   try {
     await settings.fetchSettings();
-    lastResizedDual = isDualMode.value;
     settings.applyColorScheme(settings.colorScheme);
     await quoteStore.startListening();
     await strategyStore.startListening({ full: false });
@@ -340,15 +343,7 @@ onUnmounted(() => {
         </header>
 
         <div class="popover-overview">
-          <MarketOverviewSectors
-            variant="popover"
-            :industry="marketStore.overview?.industry ?? []"
-            :concept="marketStore.overview?.concept ?? []"
-            :direction="marketStore.direction"
-            :loading="marketStore.loading"
-            :error="marketStore.error"
-            @update:direction="marketStore.setDirection"
-          />
+          <MarketOverviewBody v-if="visible" popover />
         </div>
       </template>
 
@@ -385,7 +380,7 @@ onUnmounted(() => {
                 class="layout-btn"
                 :class="{ active: !isDualMode }"
                 :aria-checked="!isDualMode"
-                title="单图模式（560×420）"
+                title="单图模式"
                 @click="setDualLayout(false)"
               >
                 单图
@@ -396,7 +391,7 @@ onUnmounted(() => {
                 class="layout-btn"
                 :class="{ active: isDualMode }"
                 :aria-checked="isDualMode"
-                title="双图并排：左K线 + 右分时（1160×500）"
+                title="双图并排：左K线 + 右分时"
                 @click="setDualLayout(true)"
               >
                 双图
@@ -414,6 +409,8 @@ onUnmounted(() => {
           :signal="hoverSignal"
           :precision="hoverPositionPrecision"
         />
+
+        <MarketOverviewBody v-if="visible && boardStock" :stock="boardStock" :dual="isDualMode" :expanded="expanded" @toggle="toggleBoards" />
 
         <div v-if="visible" class="popover-charts">
           <DetailChartPane
@@ -476,6 +473,7 @@ onUnmounted(() => {
 
 <style scoped>
 .detail-popover {
+  overflow: auto;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -610,7 +608,7 @@ onUnmounted(() => {
 
 .popover-charts {
   flex: 1;
-  min-height: 0;
+  min-height: 220px;
   display: flex;
   gap: 10px;
 }

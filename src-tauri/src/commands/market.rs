@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use crate::datasource::board_strength::StockBoardClient;
+use crate::datasource::board_trends::{BoardTrends, Pool, Snapshot};
+use crate::db::{keys, Database};
 use crate::datasource::leading::IndexLeadingClient;
 use crate::datasource::market::MarketOverviewClient;
 use crate::datasource::market_clock::MarketSession;
@@ -94,4 +96,75 @@ pub async fn get_benchmark_intraday(
             );
             e.to_string()
         })
+}
+
+// 在同一把锁内读、修改和保存，避免两个窗口拿着旧快照覆盖对方的固定项。
+#[tauri::command]
+pub async fn get_board_trends(
+    app: AppHandle,
+    db: State<'_, Arc<Database>>,
+    client: State<'_, tokio::sync::Mutex<BoardTrends>>,
+    detail: State<'_, Arc<crate::TickerDetailState>>,
+    stock: Option<String>,
+    refresh: bool,
+    pin: Option<(String, bool)>,
+) -> Result<Snapshot, String> {
+    let mut client = client.lock().await;
+    // 快速划过多只股票时，跳过排队期间已经失效的查询。用户的固定和刷新操作仍执行。
+    if let Some(code) = stock.as_deref().filter(|_| !refresh && pin.is_none()) {
+        let current = detail.target.lock().unwrap_or_else(|e| e.into_inner());
+        if !detail.visible.load(std::sync::atomic::Ordering::SeqCst)
+            || current.as_ref().is_none_or(|t| t.kind != "stock" || t.code != code)
+        {
+            return Err("悬停目标已切换".into());
+        }
+    }
+    sync_pool(&app, &db, &mut client, Some((stock.as_deref(), refresh, pin)))
+        .await?
+        .ok_or_else(|| "板块快照不可用".into())
+}
+
+type SnapshotRequest<'a> = (Option<&'a str>, bool, Option<(String, bool)>);
+
+async fn sync_pool(
+    app: &AppHandle,
+    db: &Database,
+    client: &mut BoardTrends,
+    request: Option<SnapshotRequest<'_>>,
+) -> Result<Option<Snapshot>, String> {
+    let saved = db.get_setting(keys::BOARD_TREND_POOL).map_err(|e| e.to_string())?;
+    let mut pool: Pool = saved.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+    let previous = pool.clone();
+    let data = if let Some((stock, refresh, pin)) = request {
+        Some(client.snapshot(&mut pool, stock, refresh, pin).await.inspect_err(|_| client.invalidate_sample())?)
+    } else {
+        client.track(&mut pool).await;
+        None
+    };
+    if pool != previous {
+        let result = serde_json::to_string(&pool).map_err(|e| e.to_string())
+            .and_then(|value| db.set_setting(keys::BOARD_TREND_POOL, &value).map_err(|e| e.to_string()));
+        // 落库失败后下次重新采样，不能用未保存的锁定状态或连续计时。
+        result.inspect_err(|_| client.invalidate_sample())?;
+        crate::events::emit_or_warn(app, "board-pool-updated", &());
+    }
+    Ok(data)
+}
+
+pub fn spawn_board_tracker(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let client = app.state::<tokio::sync::Mutex<BoardTrends>>();
+        let db = app.state::<Arc<Database>>();
+        loop {
+            if MarketSession::current().is_trading() {
+                let mut guard = client.lock().await;
+                if let Err(err) = sync_pool(&app, &db, &mut guard, None).await {
+                    crate::logging::warn_throttled("market.board_pool", || format!("板块池同步失败: {err}"));
+                }
+            }
+            // 每轮重新对齐墙钟，避免请求耗时累积导致错过 09:45。
+            let ms = chrono::Utc::now().timestamp_millis().rem_euclid(30_000);
+            tokio::time::sleep(Duration::from_millis((30_000 - ms) as u64)).await;
+        }
+    });
 }

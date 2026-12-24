@@ -9,6 +9,7 @@ const props = withDefaults(
     industry: SectorItem[];
     concept: SectorItem[];
     direction: MarketDirection;
+    hideDirection?: boolean;
     loading?: boolean;
     error?: string | null;
     variant?: 'desktop' | 'popover' | 'mobile';
@@ -62,7 +63,7 @@ function barWidth(pct: number) {
 
 <template>
   <div class="overview-sectors" :class="`is-${variant}`">
-    <div class="direction-bar">
+    <div v-if="!hideDirection" class="direction-bar">
       <div class="direction-toggle" role="tablist" aria-label="板块榜单方向">
         <button
           v-for="opt in directionOptions"

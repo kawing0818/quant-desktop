@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
+use quant_core::datasource::board_trends::{a_share, ServerPools, ServerTrends};
 use quant_core::datasource::hist_minute::{
     attach_historical_volume_compare, fetch_historical_minute, is_hist_minute_complete,
     is_trade_date_closed, should_archive_hist_minute, should_prefer_refetched_hist_minute,
@@ -1281,4 +1282,93 @@ pub async fn market_benchmark_intraday(
             (StatusCode::OK, Json(None::<BenchmarkIntradayCurve>)).into_response()
         }
     }
+}
+
+
+#[derive(Default)]
+pub struct BoardCache {
+    client: ServerTrends,
+    pools: Option<ServerPools>,
+    saved: Option<ServerPools>,
+}
+
+const BOARD_POOLS: &str = "board_trend_pools";
+
+impl BoardCache {
+    fn restore(&mut self, state: &AppState) -> Result<(), String> {
+        if self.pools.is_none() {
+            let raw = state.db.get_meta(BOARD_POOLS).map_err(|e| e.to_string())?;
+            let pools = raw.as_deref().map(serde_json::from_str::<ServerPools>)
+                .transpose().map_err(|e| e.to_string())?.unwrap_or_default();
+            self.saved = Some(pools.clone());
+            self.pools = Some(pools);
+        }
+        Ok(())
+    }
+
+    fn save(&mut self, state: &AppState) -> Result<(), String> {
+        if self.pools != self.saved {
+            let raw = serde_json::to_string(&self.pools).map_err(|e| e.to_string())?;
+            state.db.set_meta(BOARD_POOLS, &raw).map_err(|e| e.to_string())?;
+            self.saved.clone_from(&self.pools);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+pub struct BoardRequest {
+    stock: Option<String>,
+    #[serde(default)]
+    refresh: bool,
+    pin: Option<(String, bool)>,
+}
+
+pub async fn board_trends(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(req): Json<BoardRequest>,
+) -> Response {
+    if req.stock.as_deref().is_some_and(|s| !a_share(s)) {
+        return json_error(StatusCode::BAD_REQUEST, "仅支持 A 股关联板块");
+    }
+    let Ok(mut guard) = tokio::time::timeout(Duration::from_secs(8), state.board_trends.lock()).await else {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "板块行情繁忙，请稍后重试");
+    };
+    let cache = &mut *guard;
+    if let Err(err) = cache.restore(&state) {
+        tracing::warn!("board pool read failed: {err}");
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "板块设置读取失败");
+    }
+    let result = cache.client.snapshot(cache.pools.as_mut().unwrap(), user.user_id,
+        req.stock.as_deref(), req.refresh, req.pin).await;
+    if let Err(err) = cache.save(&state) {
+        tracing::warn!("board pool write failed: {err}");
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "板块设置保存失败");
+    }
+    match result {
+        Ok(data) => ([("cache-control", "private, no-store")], Json(data)).into_response(),
+        Err(err) => json_error(StatusCode::BAD_REQUEST, &err),
+    }
+}
+
+pub fn spawn_board_tracker(state: AppState) {
+    tokio::spawn(async move {
+        loop {
+            if MarketSession::current().is_trading() {
+                let mut guard = state.board_trends.lock().await;
+                let cache = &mut *guard;
+                if let Err(err) = cache.restore(&state) {
+                    tracing::warn!("board pool read failed: {err}");
+                } else {
+                    cache.client.track(cache.pools.as_mut().unwrap()).await;
+                    if let Err(err) = cache.save(&state) {
+                        tracing::warn!("board pool write failed: {err}");
+                    }
+                }
+            }
+            let ms = Utc::now().timestamp_millis().rem_euclid(30_000);
+            tokio::time::sleep(Duration::from_millis((30_000 - ms) as u64)).await;
+        }
+    });
 }

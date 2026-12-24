@@ -1,3 +1,5 @@
+import { UnsupportedBoards, type BoardSource } from '@/composables/useBoardPolling';
+import type { Snapshot } from '@/utils/boardTrends';
 import type {
   BenchmarkIntradayCurve,
   HistoricalMinuteData,
@@ -352,6 +354,22 @@ export class MobileApiClient {
     return this.requestAuth<MobileTickerFeed>('/api/ticker/feed', { method: 'GET', signal });
   }
 
+  async fetchBoardTrends(stock?: string, refresh = false, pin?: [string, boolean], signal?: AbortSignal) {
+    try {
+      const data = await this.requestAuth<Snapshot>('/api/market/board-trends', {
+        method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stock, refresh, pin }),
+      });
+      if (!Array.isArray(data?.curves)) throw new UnsupportedBoards();
+      return data;
+    } catch (e) {
+      if (e instanceof SyntaxError || (e instanceof ApiError && [404, 405].includes(e.status))) {
+        throw new UnsupportedBoards();
+      }
+      throw e;
+    }
+  }
+
   fetchMarketOverview(
     direction: 'up' | 'down' = 'up',
     topN = 5,
@@ -551,3 +569,5 @@ function defaultDeviceName(): string {
 }
 
 export const mobileApi = new MobileApiClient();
+
+export const mobileBoards: BoardSource = { fetch: mobileApi.fetchBoardTrends.bind(mobileApi) };

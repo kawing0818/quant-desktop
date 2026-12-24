@@ -83,8 +83,8 @@ pub async fn show_ticker_detail(
 
 /// 悬浮详情窗单/双图切换时按新尺寸重设大小并相对行情条重新定位。
 #[tauri::command]
-pub fn resize_ticker_detail(app: tauri::AppHandle, dual: bool) -> Result<(), String> {
-    crate::resize_ticker_detail(&app, dual).map_err(|e| {
+pub fn resize_ticker_detail(app: tauri::AppHandle, dual: bool, expanded: bool) -> Result<(), String> {
+    crate::resize_ticker_detail(&app, dual, expanded).map_err(|e| {
         log::warn!("[window] resize_ticker_detail({}) failed: {}", dual, e);
         e
     })

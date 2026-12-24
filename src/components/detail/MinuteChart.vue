@@ -9,8 +9,9 @@ export interface MinuteRefState {
 </script>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch, nextTick } from 'vue';
+import { inject, ref, computed, onMounted, watch, nextTick } from 'vue';
 import type { BenchmarkIntradayOverlay, KLineData, MinuteData, VolumeCompareData } from '@/types';
+import { boardAxisKey, minuteX } from '@/composables/boardAxis';
 import { useMinuteChart } from '@/composables/useMinuteChart';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import { CircleAlert } from '@lucide/vue';
@@ -50,6 +51,15 @@ const emit = defineEmits<{
 
 const chartRef = ref<HTMLElement | null>(null);
 
+const boardLink = props.historicalBars === undefined ? inject(boardAxisKey, null) : null;
+const guide = computed(() => {
+  const axis = boardLink?.axis.value;
+  const cursor = boardLink?.cursor.value;
+  if (!axis || cursor?.source !== 'board' || !chartRef.value) return;
+  const left = axis.main?.getBoundingClientRect().left ?? axis.left;
+  return minuteX({ ...axis, left }, cursor.minute) - chartRef.value.getBoundingClientRect().left;
+});
+
 const isHistorical = computed(() => props.historicalBars !== undefined);
 
 // 外层未传 volumeCompare 且非历史模式时才由内部自拉（传入 null 表示外层正在加载/暂无数据，仍走外层）
@@ -76,6 +86,7 @@ const {
   loadData,
 } = useMinuteChart({
   chartRef,
+  boardLink: boardLink ?? undefined,
   code: computed(() => props.code),
   market: computed(() => props.market),
   name: computed(() => props.name ?? ''),
@@ -140,7 +151,7 @@ watch(() => [props.code, props.market], async () => {
       />
     </div>
 
-    <div class="minute-chart-stage">
+    <div class="minute-chart-stage" @pointerleave="boardLink?.clear('minute')" @pointercancel="boardLink?.clear('minute')">
       <div v-if="loading" class="chart-overlay">
         <span class="chart-status-text">加载分时图...</span>
       </div>
@@ -150,6 +161,7 @@ watch(() => [props.code, props.market], async () => {
         <button class="chart-retry-btn" @click="loadData()" aria-label="重新加载分时图">重试</button>
       </div>
       <div ref="chartRef" class="chart-container"></div>
+      <div v-if="guide !== undefined" class="board-guide" :style="{ left: guide + 'px' }" />
     </div>
   </div>
 </template>
@@ -175,6 +187,7 @@ watch(() => [props.code, props.market], async () => {
   flex-shrink: 0;
 }
 
+.board-guide { position: absolute; inset-block: 0; border-left: 1px dashed var(--color-text-secondary); pointer-events: none; z-index: 1; }
 .minute-chart-stage {
   flex: 1;
   min-height: 0;

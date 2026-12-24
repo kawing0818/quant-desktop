@@ -1,3 +1,4 @@
+import { minuteAt, type createBoardAxis } from './boardAxis';
 import { ref, watch, onUnmounted, type Ref, type MaybeRef, unref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { registerIndicator } from 'klinecharts';
@@ -26,6 +27,7 @@ import {
   cnPriceLimitRate,
   inferBarMinutes,
   minuteAxisLayout,
+  tradingMinutesOfDay,
   percentText,
   sessionFits,
   sessionTicks,
@@ -1026,6 +1028,7 @@ registerIndicator<Record<string, never>, unknown, HourlyVolExtendData>({
  */
 export function useMinuteChart(options: {
   chartRef: Ref<HTMLElement | null>;
+  boardLink?: ReturnType<typeof createBoardAxis>;
   code: MaybeRef<string>;
   market: MaybeRef<string>;
   name?: MaybeRef<string>;
@@ -1276,11 +1279,25 @@ export function useMinuteChart(options: {
     if (!(width > 0)) return;
 
     const layout = minuteAxisLayout(width, bars);
-    if (!sessionFits(width, layout.barMinutes)) return;
+    if (!sessionFits(width, layout.barMinutes)) {
+      if (options.boardLink) options.boardLink.axis.value = undefined;
+      return;
+    }
 
     c.setBarSpace(layout.barSpace);
     const offset = Math.max(0, width - bars.length * c.getBarSpace().bar);
     c.setOffsetRightDistance(offset);
+    if (options.boardLink) {
+      const main = c.getDom('candle_pane', 'main');
+      if (main) {
+        options.boardLink.axis.value = {
+          main, left: main.getBoundingClientRect().left, width,
+          first: tradingMinutesOfDay(new Date(bars[0].timestamp)),
+          shift: Math.max(0, bars.length * c.getBarSpace().bar - width),
+          bar: c.getBarSpace().bar, step: layout.barMinutes,
+        };
+      }
+    }
   }
 
   function markRenderedSession() {
@@ -1623,6 +1640,16 @@ export function useMinuteChart(options: {
 
   function handleCrosshairChange(payload: unknown) {
     const cr = payload as { x?: number; y?: number; paneId?: string } | null | undefined;
+    const link = options.boardLink;
+    const axis = link?.axis.value;
+    if (link && axis && cr?.paneId && typeof cr.x === 'number' && Number.isFinite(cr.x)) {
+      const index = Math.max(0, Math.ceil((cr.x + (axis.shift ?? 0)) / axis.bar) - 1);
+      const bar = klineData.value[index];
+      const minute = bar ? tradingMinutesOfDay(new Date(bar.timestamp)) : minuteAt(axis, axis.left + cr.x);
+      link.cursor.value = { source: 'minute', minute };
+    } else {
+      link?.clear('minute');
+    }
     const hasBench = activeBenchOverlays().length > 0;
     if (hasBench) {
       let nextBenchIdx: number | null = null;
@@ -1663,6 +1690,7 @@ export function useMinuteChart(options: {
   }
 
   function handleChartMouseLeave() {
+    options.boardLink?.clear('minute');
     updateTagFade(false, false, false);
     if (benchCrosshairIndex !== null) {
       benchCrosshairIndex = null;
@@ -2444,6 +2472,10 @@ export function useMinuteChart(options: {
   }
 
   function disposeChart() {
+    if (options.boardLink) {
+      options.boardLink.axis.value = undefined;
+      options.boardLink.clear();
+    }
     stopAutoRefresh();
     barSubscriber = null;
     lastRenderedMaSig = '';

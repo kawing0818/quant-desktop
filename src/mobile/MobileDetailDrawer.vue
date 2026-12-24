@@ -27,6 +27,10 @@ import {
 import { formatVolumeCompareBadge } from '@/utils/volumeCompare';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
 import { useMarketRhythmOverlay } from '@/composables/useMarketRhythmOverlay';
+import BoardOverview from '@/components/market/BoardOverview.vue';
+import { mobileBoards } from './api';
+import { provideBoardAxis } from '@/composables/boardAxis';
+import { stockForBoards } from '@/utils/boardTrends';
 import DetailChartPane from '@/components/detail/DetailChartPane.vue';
 import { useTickerHistory } from '@/composables/useTickerHistory';
 import DetailSignalStrip from '@/components/detail/DetailSignalStrip.vue';
@@ -168,6 +172,19 @@ function handlePositionSaved(ev: {
 }
 
 // ── 左右滑动 / 按钮切换上一个、下一个标的 ──
+const boardStock = computed(() => stockForBoards(props.item));
+provideBoardAxis(() => boardStock.value);
+const boardsOpen = ref(true);
+try {
+  boardsOpen.value = localStorage.getItem('mobile.board.expanded') !== '0';
+} catch { /* Private browsing can disable storage. */ }
+function toggleBoards() {
+  boardsOpen.value = !boardsOpen.value;
+  try {
+    localStorage.setItem('mobile.board.expanded', boardsOpen.value ? '1' : '0');
+  } catch { /* Keep the in-memory preference. */ }
+}
+
 const neighbors = computed(() => resolveSwipeNeighbors(props.items ?? [], props.item?.key ?? null));
 
 const swipeTracker = createHorizontalSwipeTracker();
@@ -210,6 +227,7 @@ function goNext() {
 
 function shouldIgnoreSwipeTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
+  if (target.closest('.boards')) return true;
   const scrollStrip = target.closest('[data-swipe-ignore]');
   if (scrollStrip && scrollStrip.scrollWidth > scrollStrip.clientWidth + 1) return true;
   if (activePeriod.value !== 'minute' && target.closest('[data-chart-pan]')) return true;
@@ -444,6 +462,8 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
           :signal="effectiveSignal"
           :precision="precision"
         />
+        <BoardOverview v-if="boardStock" mobile :stock="boardStock" :source="mobileBoards"
+          :expanded="boardsOpen" @toggle="toggleBoards" />
         <DetailChartPane
           v-model:period="activePeriod"
           v-model:sub-indicator="activeSubIndicator"
@@ -540,6 +560,8 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
   flex-direction: column;
   gap: 6px;
 }
+.drawer-swipe-body:has(.boards) { overflow-y: auto; }
+.drawer-swipe-body:has(.boards) > :deep(.detail-chart-pane) { min-height: 300px; }
 .drawer-swipe-body {
   flex: 1;
   min-height: 0;

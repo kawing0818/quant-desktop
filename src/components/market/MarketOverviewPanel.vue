@@ -3,7 +3,7 @@ import { onMounted, onUnmounted } from 'vue';
 import { useMarketStore } from '@/stores/market';
 import { ChevronDown } from '@lucide/vue';
 import MarketOverviewSummary from './MarketOverviewSummary.vue';
-import MarketOverviewSectors from './MarketOverviewSectors.vue';
+import MarketOverviewBody from './MarketOverviewBody.vue';
 
 const market = useMarketStore();
 
@@ -50,14 +50,7 @@ onUnmounted(() => {
 
     <!-- 展开态 body -->
     <div v-if="market.expanded" class="overview-body">
-      <MarketOverviewSectors
-        :industry="market.overview?.industry ?? []"
-        :concept="market.overview?.concept ?? []"
-        :direction="market.direction"
-        :loading="market.loading"
-        :error="market.error"
-        @update:direction="market.setDirection"
-      />
+      <MarketOverviewBody />
     </div>
   </section>
 </template>
@@ -112,6 +105,8 @@ onUnmounted(() => {
 
 /* ── 展开体 ── */
 .overview-body {
+  max-height: 42vh;
+  overflow: auto;
   padding: var(--space-2) var(--space-4);
 }
 </style>
