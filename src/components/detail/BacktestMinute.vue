@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import { ChevronDown, ChevronUp, Maximize2, Minimize2 } from '@lucide/vue';
 import type { DailyBarItem, DailyBarSelection } from '@/types';
 import { useHistoricalMinute, formatSourceBadge } from '@/composables/useHistoricalMinute';
+import { useMarketRhythmOverlay } from '@/composables/useMarketRhythmOverlay';
 import { evaluateHistoricalIntradayReplay, matchTradeDay } from '@/utils/intradayReplay';
 import { formatSignedPct, type formatBacktestPanelData } from '@/utils/strategyFormat';
 import MinuteChart from './MinuteChart.vue';
@@ -33,6 +34,13 @@ const { data, loading, error, prevClose, dailyBars, retry } = useHistoricalMinut
   computed(() => (props.days === null && !props.selectedDay ? undefined : date.value)),
   history,
 );
+const { intradayBenchmarks } = useMarketRhythmOverlay({
+  code: computed(() => props.code),
+  market: computed(() => props.market),
+  enabled: computed(() => props.visible),
+  isMinute: true,
+  date,
+});
 const change = computed(() =>
   prevClose.value && bar.value ? (bar.value.close / prevClose.value - 1) * 100 : undefined,
 );
@@ -84,6 +92,7 @@ const notes = computed(() => {
         :historical-bars="data.bars"
         :historical-daily-bars="dailyBars"
         :volume-compare="data.volume_compare ?? null"
+        :overlay-benchmarks="intradayBenchmarks"
       />
       <div v-else-if="visible" class="state">
         <template v-if="loading || days === null">加载历史分时…</template>

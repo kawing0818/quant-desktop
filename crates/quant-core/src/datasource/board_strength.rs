@@ -18,7 +18,8 @@ use crate::strategy::universe::benchmark_index_for;
 use super::headers::{self, EASTMONEY_REFERER};
 use super::leading::IndexLeadingClient;
 use super::market::split_board_level;
-use super::market_clock::MarketSession;
+use super::hist_minute;
+use super::market_clock::{beijing_today_dash, MarketSession};
 use super::{cn_category, normalize_cn_code, split_cn_code, TtlCache};
 
 const EASTMONEY_SLIST_BASE: &str = "https://push2delay.eastmoney.com/api/qt/slist/get";
@@ -40,7 +41,7 @@ const WATCHLIST_SPT1_CONCURRENCY: usize = 4;
 
 const INDUSTRY_MAP_CACHE_MAX: usize = 512;
 const INDUSTRY_DAILY_CACHE_MAX: usize = 128;
-const INTRADAY_CACHE_MAX: usize = 16;
+const INTRADAY_CACHE_MAX: usize = 48;
 const ULIST_CACHE_MAX: usize = 512;
 
 const MIN_BASELINE_DAYS: usize = 40;
@@ -1895,10 +1896,13 @@ impl StockBoardClient {
     }
 
     /// Fetch intraday percentage curve ONLY for `"sh000001_leading"` and `"sh000001_weighted"`.
+    /// `date` selects a historical session (`YYYY-MM-DD`); omit it for the live trading day.
+    /// When leading data is missing, the overlay falls back to CSI 1000 (`sh000852`).
     pub async fn fetch_market_intraday(
         &self,
         id: &str,
         leading_client: &IndexLeadingClient,
+        date: Option<&str>,
     ) -> Result<Option<BenchmarkIntradayCurve>, AppError> {
         let trimmed = id.trim();
         let weighted = match trimmed {
@@ -1907,29 +1911,130 @@ impl StockBoardClient {
             _ => return Ok(None),
         };
 
-        let ttl = intraday_ttl(MarketSession::current());
-        let (fresh, stale) = self.intraday_cache.get_with_stale(trimmed, ttl);
+        let today = beijing_today_dash();
+        let hist_date = date
+            .map(str::trim)
+            .filter(|d| !d.is_empty() && *d != today);
+        let cache_key = match hist_date {
+            Some(d) => format!("{trimmed}:{d}"),
+            None => trimmed.to_string(),
+        };
+        let ttl = if hist_date.is_some() {
+            Duration::from_secs(3600)
+        } else {
+            intraday_ttl(MarketSession::current())
+        };
+        let (fresh, stale) = self.intraday_cache.get_with_stale(&cache_key, ttl);
         if fresh.is_some() {
             return Ok(fresh);
         }
 
-        match leading_client.fetch_leading("sh000001", "CN").await {
-            Ok(Some(curve)) => {
+        let leading_res = match hist_date {
+            Some(d) => leading_client.fetch_leading_on_date("sh000001", "CN", d).await,
+            None => leading_client.fetch_leading("sh000001", "CN").await,
+        };
+
+        match leading_res {
+            Ok(Some(mut curve)) => {
+                if curve.pre_close.filter(|v| v.is_finite() && *v > 0.0).is_none() {
+                    if let Some(d) = hist_date {
+                        curve.pre_close = index_prev_close(d).await;
+                    }
+                }
                 let converted = curve.to_intraday_pct_curve(weighted);
                 if let Some(ref c) = converted {
-                    self.intraday_cache.insert(trimmed.to_string(), c.clone());
+                    self.intraday_cache.insert(cache_key.clone(), c.clone());
+                    return Ok(converted);
                 }
-                Ok(converted.or(stale))
             }
-            Ok(None) => Ok(stale),
+            Ok(None) => {}
             Err(e) => {
                 if stale.is_some() {
                     return Ok(stale);
                 }
-                Err(e)
+                if hist_date.is_none() && weighted {
+                    return Err(e);
+                }
+                log::debug!("[market] leading curve failed ({trimmed} {hist_date:?}): {e}");
             }
         }
+
+        let session_date = hist_date.unwrap_or(today.as_str());
+        if !weighted {
+            if let Some(curve) = csi1000_curve_from_hist_minute(session_date).await {
+                self.intraday_cache.insert(cache_key.clone(), curve.clone());
+                return Ok(Some(curve));
+            }
+        } else if let Some(d) = hist_date {
+            if let Some(curve) = index_pct_curve_from_hist_minute(
+                "sh000001",
+                d,
+                "sh000001_weighted",
+                "上证指数",
+            )
+            .await
+            {
+                self.intraday_cache.insert(cache_key.clone(), curve.clone());
+                return Ok(Some(curve));
+            }
+        }
+        Ok(stale)
     }
+}
+
+async fn index_prev_close(date: &str) -> Option<f64> {
+    hist_minute::fetch_historical_minute("sh000001", "CN", date, None, None)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|data| data.prev_close)
+        .filter(|v| v.is_finite() && *v > 0.0)
+}
+
+async fn csi1000_curve_from_hist_minute(date: &str) -> Option<BenchmarkIntradayCurve> {
+    index_pct_curve_from_hist_minute("sh000852", date, "sh000852", "中证1000").await
+}
+
+async fn index_pct_curve_from_hist_minute(
+    code: &str,
+    date: &str,
+    id: &str,
+    name: &str,
+) -> Option<BenchmarkIntradayCurve> {
+    let data = hist_minute::fetch_historical_minute(code, "CN", date, None, None)
+        .await
+        .ok()
+        .flatten()?;
+    pct_curve_from_hist_minute(&data, id, name)
+}
+
+fn pct_curve_from_hist_minute(
+    data: &crate::domain::HistoricalMinuteData,
+    id: &str,
+    name: &str,
+) -> Option<BenchmarkIntradayCurve> {
+    let pre_close = data.prev_close.filter(|v| v.is_finite() && *v > 0.0)?;
+    let points: Vec<(String, f64)> = data
+        .bars
+        .iter()
+        .filter(|bar| bar.price.is_finite() && bar.price > 0.0 && bar.time.len() >= 16)
+        .map(|bar| {
+            (
+                bar.time[..16].to_string(),
+                ((bar.price - pre_close) / pre_close) * 100.0,
+            )
+        })
+        .collect();
+    if points.is_empty() {
+        return None;
+    }
+    Some(BenchmarkIntradayCurve {
+        id: id.to_string(),
+        name: name.to_string(),
+        date: data.date.clone(),
+        pre_close,
+        points,
+    })
 }
 
 /// Minimal dependency-free concurrent join over a small Vec of futures (<= 4 benchmarks).
@@ -2549,5 +2654,33 @@ mod tests {
         assert!(!validate_bk_code("BK"));
         assert!(!validate_bk_code("BK12ab"));
         assert!(!validate_bk_code("sh000001"));
+    }
+
+    #[test]
+    fn pct_curve_from_csi1000_hist_minutes_uses_prev_close() {
+        let data = crate::domain::HistoricalMinuteData {
+            code: "sh000852".into(),
+            market: "CN".into(),
+            date: "2026-12-18".into(),
+            prev_close: Some(7000.0),
+            interval_minutes: 1,
+            source: "tdx".into(),
+            bars: vec![crate::domain::MinuteData {
+                time: "2026-12-18 09:31".into(),
+                price: 7070.0,
+                open: 7070.0,
+                high: 7070.0,
+                low: 7070.0,
+                volume: 1,
+                avg_price: 7070.0,
+                leading_price: None,
+            }],
+            volume_compare: None,
+        };
+        let curve = pct_curve_from_hist_minute(&data, "sh000852", "中证1000").unwrap();
+        assert_eq!(curve.id, "sh000852");
+        assert_eq!(curve.name, "中证1000");
+        assert_eq!(curve.date, "2026-12-18");
+        assert!((curve.points[0].1 - 1.0).abs() < 1e-9);
     }
 }

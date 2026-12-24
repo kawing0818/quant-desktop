@@ -14,11 +14,13 @@ use std::time::Duration;
 
 use crate::domain::{AppError, BenchmarkIntradayCurve, MinuteData};
 use super::headers::{self, EASTMONEY_REFERER, THS_REFERER};
-use super::market_clock::{format_yyyymmdd_dash, MarketSession};
+use super::market_clock::{beijing_today_dash, format_yyyymmdd_dash, MarketSession};
 use super::{cn_category, split_cn_code, TtlCache};
 
 const EASTMONEY_TRENDS2_BASE: &str =
     "https://push2delay.eastmoney.com/api/qt/stock/trends2/get";
+const EASTMONEY_HIS_TRENDS2_BASE: &str =
+    "https://push2his.eastmoney.com/api/qt/stock/trends2/get";
 const THS_TIME_BASE: &str = "https://d.10jqka.com.cn/v6/time";
 
 /// Short per-request timeout so leading-indicator fetches never stall `get_intraday`.
@@ -202,6 +204,30 @@ fn finalize_curve(
     })
 }
 
+fn eastmoney_trend_row(item: &serde_json::Value) -> Option<(String, Option<f64>, Option<f64>)> {
+    let row = item.as_str()?;
+    let parts: Vec<&str> = row.split(',').collect();
+    if parts.len() < 8 {
+        return None;
+    }
+    let time_raw = parts[0].trim();
+    if time_raw.len() < 16 {
+        return None;
+    }
+    let time = time_raw[..16].to_string();
+    let close = parts[2]
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0);
+    let leading = parts[7]
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0);
+    Some((time, close, leading))
+}
+
 /// Parse Eastmoney `trends2/get` JSON payload into a `LeadingCurve` using field `f58` (index 7).
 fn parse_eastmoney_trends(body: &serde_json::Value) -> Option<LeadingCurve> {
     let pre_close = body.pointer("/data/preClose").and_then(|v| v.as_f64());
@@ -242,6 +268,71 @@ fn parse_eastmoney_trends(body: &serde_json::Value) -> Option<LeadingCurve> {
     }
 
     finalize_curve(points, weighted_points, &closes, pre_close)
+}
+
+/// Extract one trading day's leading/weighted curve from a multi-day Eastmoney `trends2` payload.
+///
+/// `ndays=5` on `push2his` is the public source that still carries `f58` leading prices.
+/// Previous-day last weighted close is preferred as that day's `pre_close`.
+fn parse_eastmoney_trends_on_date(body: &serde_json::Value, date: &str) -> Option<LeadingCurve> {
+    let trends = body.pointer("/data/trends")?.as_array()?;
+    if trends.is_empty() || date.len() < 10 {
+        return None;
+    }
+
+    let mut points = Vec::new();
+    let mut weighted_points = Vec::new();
+    let mut closes = Vec::new();
+    let mut prev_day_last_close: Option<f64> = None;
+
+    for item in trends {
+        let Some((time, close, leading)) = eastmoney_trend_row(item) else {
+            continue;
+        };
+        let row_date = &time[..10];
+        if row_date < date {
+            if let Some(c) = close {
+                prev_day_last_close = Some(c);
+            }
+            continue;
+        }
+        if row_date != date {
+            continue;
+        }
+        if let Some(c) = close {
+            closes.push(c);
+            weighted_points.push((time.clone(), c));
+        }
+        if let Some(leading) = leading {
+            points.push((time, leading));
+        }
+    }
+
+    if points.is_empty() && weighted_points.is_empty() {
+        return None;
+    }
+
+    let api_pre_close = body.pointer("/data/preClose").and_then(|v| v.as_f64());
+    let only_requested_day = trends.iter().all(|item| {
+        eastmoney_trend_row(item)
+            .map(|(time, _, _)| time.starts_with(date))
+            .unwrap_or(true)
+    });
+    let pre_close = prev_day_last_close.or_else(|| only_requested_day.then_some(api_pre_close).flatten());
+
+    if points.is_empty() {
+        return Some(LeadingCurve {
+            date: date.to_string(),
+            pre_close: pre_close.filter(|v| v.is_finite() && *v > 0.0),
+            points,
+            weighted_points,
+        });
+    }
+
+    finalize_curve(points, weighted_points, &closes, pre_close).map(|mut curve| {
+        curve.date = date.to_string();
+        curve
+    })
 }
 
 /// Parse 10jqka JSONP `quotebridge_v6_time_{code}_last({...})` response into a `LeadingCurve`.
@@ -416,6 +507,44 @@ impl IndexLeadingClient {
         }
     }
 
+    /// Fetch the leading/weighted curve for a specific trading day.
+    /// Today still uses the live `ndays=1` path; earlier days use Eastmoney `push2his` `ndays=5`.
+    pub async fn fetch_leading_on_date(
+        &self,
+        code: &str,
+        market: &str,
+        date: &str,
+    ) -> Result<Option<LeadingCurve>, AppError> {
+        let date = date.trim();
+        if date.is_empty() || date == beijing_today_dash() {
+            return self.fetch_leading(code, market).await;
+        }
+        let Some(target) = normalize_cn_index(code, market) else {
+            return Ok(None);
+        };
+        let cache_key = format!("{}:{date}", target.canonical);
+        let (fresh, stale_cached) = self.cache.get_with_stale(&cache_key, Duration::from_secs(3600));
+        if fresh.is_some() {
+            return Ok(fresh);
+        }
+        if self.last_error.get(&cache_key, ERROR_COOLDOWN).is_some() {
+            return Ok(stale_cached);
+        }
+
+        match Self::fetch_eastmoney_history(&target.eastmoney_secid, date).await {
+            Ok(Some(curve)) => Ok(Some(self.store_success(&cache_key, curve))),
+            Ok(None) => Ok(stale_cached),
+            Err(e) => {
+                self.last_error.insert(cache_key, ());
+                if stale_cached.is_some() {
+                    Ok(stale_cached)
+                } else {
+                    Err(e)
+                }
+            }
+        }
+    }
+
     fn store_success(&self, key: &str, curve: LeadingCurve) -> LeadingCurve {
         self.last_error.remove(key);
         self.cache.insert(key.to_string(), curve.clone());
@@ -429,6 +558,15 @@ impl IndexLeadingClient {
         let body: serde_json::Value =
             headers::http_get_json(&url, EASTMONEY_REFERER, "eastmoney", "领先指标", Some(REQUEST_TIMEOUT)).await?;
         Ok(parse_eastmoney_trends(&body))
+    }
+
+    async fn fetch_eastmoney_history(secid: &str, date: &str) -> Result<Option<LeadingCurve>, AppError> {
+        let url = format!(
+            "{EASTMONEY_HIS_TRENDS2_BASE}?secid={secid}&fields1=f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13&fields2=f51,f52,f53,f54,f55,f56,f57,f58&ndays=5&iscr=0"
+        );
+        let body: serde_json::Value =
+            headers::http_get_json(&url, EASTMONEY_REFERER, "eastmoney", "历史领先指标", Some(REQUEST_TIMEOUT)).await?;
+        Ok(parse_eastmoney_trends_on_date(&body, date))
     }
 
     async fn fetch_ths(ths_code: &str) -> Result<Option<LeadingCurve>, AppError> {
@@ -625,5 +763,29 @@ mod tests {
         assert_eq!(empty.latest_weighted_pct(), None);
         assert_eq!(empty.to_intraday_pct_curve(false), None);
         assert_eq!(empty.to_intraday_pct_curve(true), None);
+    }
+
+    #[test]
+    fn parses_eastmoney_history_for_one_day_using_previous_close() {
+        let body = serde_json::json!({
+            "data": {
+                "preClose": 3500.0,
+                "trends": [
+                    "2026-12-18 09:30,0.00,3625.95,3625.95,3625.95,1,1.00,3641.54",
+                    "2026-12-18 15:00,3620.00,3625.95,3626.00,3618.00,1,1.00,3640.10",
+                    "2026-12-21 09:30,3630.00,3631.20,3632.00,3629.00,1,1.00,3644.00",
+                    "2026-12-21 15:00,3631.20,3638.50,3640.00,3630.00,1,1.00,3650.20"
+                ]
+            }
+        });
+        let curve = parse_eastmoney_trends_on_date(&body, "2026-12-21").unwrap();
+        assert_eq!(curve.date, "2026-12-21");
+        assert_eq!(curve.pre_close, Some(3625.95));
+        assert_eq!(curve.points, vec![
+            ("2026-12-21 09:30".to_string(), 3644.00),
+            ("2026-12-21 15:00".to_string(), 3650.20),
+        ]);
+        assert_eq!(curve.weighted_points[1].1, 3638.50);
+        assert!(parse_eastmoney_trends_on_date(&body, "2026-12-22").is_none());
     }
 }

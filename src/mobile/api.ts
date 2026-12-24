@@ -526,9 +526,14 @@ export class MobileApiClient {
 
   fetchBenchmarkIntraday(
     id: string,
-    signal?: AbortSignal,
+    dateOrSignal?: string | AbortSignal,
+    maybeSignal?: AbortSignal,
   ): Promise<BenchmarkIntradayCurve | null> {
-    const qs = new URLSearchParams({ id }).toString();
+    const date = typeof dateOrSignal === 'string' ? dateOrSignal : undefined;
+    const signal = typeof dateOrSignal === 'string' ? maybeSignal : dateOrSignal;
+    const params: Record<string, string> = { id };
+    if (date) params.date = date;
+    const qs = new URLSearchParams(params).toString();
     return this.requestAuth<BenchmarkIntradayCurve | null>(`/api/market/benchmark-intraday?${qs}`, {
       method: 'GET',
       signal,

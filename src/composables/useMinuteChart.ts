@@ -1046,7 +1046,7 @@ export function useMinuteChart(options: {
   historicalDailyBars?: MaybeRef<KLineData[] | null | undefined>;
   /** 持仓成本价（仅实时模式生效；> 0 时在主图绘制水平橙色成本虚线并在顶部条展示实时盈亏） */
   positionCost?: MaybeRef<number | null | undefined>;
-  /** 叠加的大盘/板块当日分时涨跌幅对照曲线（按需开启时传入） */
+  /** 叠加的大盘/板块分时涨跌幅对照曲线（按需开启时传入，历史分时传入对应交易日曲线） */
   overlayBenchmarks?: MaybeRef<BenchmarkIntradayOverlay[] | undefined>;
 }) {
   const settings = useSettingsStore();
@@ -1509,7 +1509,6 @@ export function useMinuteChart(options: {
   }
 
   function activeBenchOverlays(): BenchmarkIntradayOverlay[] {
-    if (isHistoricalMode()) return [];
     const list = unref(options.overlayBenchmarks);
     return Array.isArray(list) ? list.filter((ov) => ov.curve.points.length > 0) : [];
   }

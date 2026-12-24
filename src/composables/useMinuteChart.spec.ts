@@ -189,6 +189,7 @@ function mountMinuteChart(opts?: {
   historicalBars?: Ref<MinuteData[] | null>;
   prevClose?: Ref<number | undefined>;
   positionCost?: Ref<number | null | undefined>;
+  overlayBenchmarks?: Ref<import('@/types').BenchmarkIntradayOverlay[]>;
 }) {
   const code = opts?.code ?? ref('sh600000');
   const market = ref('CN');
@@ -208,6 +209,7 @@ function mountMinuteChart(opts?: {
         volumeCompare: opts?.volumeCompare,
         historicalBars: opts?.historicalBars,
         positionCost: opts?.positionCost,
+        overlayBenchmarks: opts?.overlayBenchmarks,
       });
       return () => null;
     },
@@ -998,6 +1000,38 @@ describe('useMinuteChart 历史只读模式', () => {
     expect(mocks.createdIndicators.some((i) => i.name === 'MINUTE_AVG_PRICE')).toBe(true);
     expect(mocks.createdIndicators.some((i) => i.name === 'VOL' && i.paneId === 'minute_volume_pane')).toBe(true);
     expect(mocks.yAxes.some((a) => a.id === 'minute_percent')).toBe(true);
+  });
+
+  it('历史分时传入对应交易日大盘曲线时挂载 MINUTE_BENCH_OVERLAY', async () => {
+    const bars: MinuteData[] = [
+      { time: '2026-12-23 09:31', price: 10.2, open: 10.1, high: 10.3, low: 10.0, volume: 1000, avg_price: 10.1 },
+      { time: '2026-12-23 09:32', price: 10.4, open: 10.2, high: 10.5, low: 10.2, volume: 1200, avg_price: 10.2 },
+    ];
+    const historicalBars = ref<MinuteData[] | null>(bars);
+    const prevClose = ref<number | undefined>(10.0);
+    const overlayBenchmarks = ref([
+      {
+        id: 'sh000001_leading',
+        label: '上证领先',
+        kind: 'market' as const,
+        curve: {
+          id: 'sh000001_leading',
+          name: '上证领先',
+          date: '2026-12-23',
+          pre_close: 3600,
+          points: [
+            ['2026-12-23 09:31', 0.2],
+            ['2026-12-23 09:32', 0.4],
+          ] as [string, number][],
+        },
+      },
+    ]);
+
+    const { api } = mountMinuteChart({ historicalBars, prevClose, overlayBenchmarks });
+    api.initChart();
+    await api.loadData();
+
+    expect(mocks.createdIndicators.some((i) => i.name === 'MINUTE_BENCH_OVERLAY')).toBe(true);
   });
 
   it('切换交易日更新 historicalBars 与 prevClose 时自动重绘，不发网络请求', async () => {

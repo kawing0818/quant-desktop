@@ -157,6 +157,8 @@ pub struct OverviewQuery {
 #[derive(Debug, Deserialize)]
 pub struct BenchmarkIdQuery {
     pub id: String,
+    #[serde(default)]
+    pub date: Option<String>,
 }
 
 fn default_direction() -> String {
@@ -1270,7 +1272,7 @@ pub async fn market_benchmark_intraday(
 ) -> Response {
     match state
         .board_client
-        .fetch_market_intraday(&q.id, &state.leading_client)
+        .fetch_market_intraday(&q.id, &state.leading_client, q.date.as_deref())
         .await
     {
         Ok(curve) => (StatusCode::OK, Json(curve)).into_response(),

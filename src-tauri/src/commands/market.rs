@@ -75,15 +75,17 @@ pub async fn get_market_summary(
     Ok(summary)
 }
 
-/// 获取大盘（上证领先 / 上证加权）的当日分时涨跌幅对照曲线。
+/// 获取大盘（上证领先 / 上证加权）的分时涨跌幅对照曲线。
+/// `date` 为 `YYYY-MM-DD` 时取该历史交易日；缺省为当日实时曲线。
 #[tauri::command]
 pub async fn get_benchmark_intraday(
     id: String,
+    date: Option<String>,
     board_client: State<'_, Arc<StockBoardClient>>,
     leading_client: State<'_, Arc<IndexLeadingClient>>,
 ) -> Result<Option<BenchmarkIntradayCurve>, String> {
     board_client
-        .fetch_market_intraday(&id, &leading_client)
+        .fetch_market_intraday(&id, &leading_client, date.as_deref())
         .await
         .map_err(|e| {
             crate::logging::warn_throttled(

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue';
 import { formatSourceBadge, useHistoricalMinute } from '@/composables/useHistoricalMinute';
+import { useMarketRhythmOverlay } from '@/composables/useMarketRhythmOverlay';
+import { useSettingsStore } from '@/stores/settings';
 import { ChevronLeft, ChevronRight, CircleAlert, Clock, X } from '@lucide/vue';
 import type {
   DailyBarItem,
@@ -80,6 +82,27 @@ const displayCode = computed(() => {
 const dateLabel = computed(() =>
   currentDay.value ? formatDateWithWeekday(currentDay.value.date) : '',
 );
+
+const settings = useSettingsStore();
+const { canOverlayMarket, intradayBenchmarks } = useMarketRhythmOverlay({
+  code: computed(() => props.code),
+  market: computed(() => props.market),
+  enabled: computed(() => props.visible),
+  isMinute: true,
+  date: computed(() => (props.visible ? currentDay.value?.date : undefined)),
+});
+const marketModeShortLabel = computed(() =>
+  settings.chartCompareMarketMode === 'weighted' ? '加权' : '领先',
+);
+
+function toggleOverlayMarket() {
+  void settings.setChartOverlayMarket(!settings.chartOverlayMarket);
+}
+
+function toggleOverlayMarketMode() {
+  const next = settings.chartCompareMarketMode === 'leading' ? 'weighted' : 'leading';
+  void settings.setChartCompareMarketMode(next);
+}
 
 const precision = computed(() =>
   getQuotePrecision(props.code, currentDay.value?.close ?? 0),
@@ -303,6 +326,27 @@ onUnmounted(() => {
             </span>
             <MinuteSettingToggle kind="nearby-ma" compact />
             <MinuteSettingToggle v-if="data?.volume_compare" kind="compare-avg5" compact />
+            <div v-if="canOverlayMarket" class="hist-overlay-pair">
+              <button
+                type="button"
+                class="hist-overlay-btn"
+                :class="{ active: settings.chartOverlayMarket }"
+                :aria-pressed="settings.chartOverlayMarket"
+                title="按独立振幅比例叠加当日大盘走势（0% 中轴对齐），用于观察盘中节奏与抗跌承接"
+                @click="toggleOverlayMarket"
+              >
+                大盘线
+              </button>
+              <button
+                v-if="settings.chartOverlayMarket"
+                type="button"
+                class="hist-overlay-mode"
+                title="点击切换上证领先（黄线）/ 上证加权（白线）"
+                @click="toggleOverlayMarketMode"
+              >
+                {{ marketModeShortLabel }}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -340,6 +384,7 @@ onUnmounted(() => {
             :volume-compare="data.volume_compare ?? null"
             :historical-bars="data.bars"
             :historical-daily-bars="historicalDailyKlines"
+            :overlay-benchmarks="intradayBenchmarks"
           />
 
           <div v-else class="hist-state hist-empty">
@@ -551,6 +596,37 @@ onUnmounted(() => {
   gap: 6px;
   flex-shrink: 0;
   margin-left: auto;
+}
+
+.hist-overlay-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.hist-overlay-btn,
+.hist-overlay-mode {
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--color-border-0);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-family: var(--font-sans);
+  cursor: pointer;
+}
+
+.hist-overlay-btn.active,
+.hist-overlay-mode {
+  border-color: rgba(251, 146, 60, 0.45);
+  color: #fb923c;
+  background: rgba(251, 146, 60, 0.12);
+}
+
+.hist-overlay-mode {
+  padding: 0 5px;
+  font-size: 10px;
 }
 
 .hist-compare-badge {

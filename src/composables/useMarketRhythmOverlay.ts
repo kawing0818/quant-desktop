@@ -15,6 +15,8 @@ export function useMarketRhythmOverlay(options: {
   market: MaybeRef<string>;
   enabled?: MaybeRef<boolean>;
   isMinute: MaybeRef<boolean>;
+  /** 历史分时交易日 `YYYY-MM-DD`；缺省拉取当日实时大盘曲线 */
+  date?: MaybeRef<string | undefined>;
 }) {
   const settings = useSettingsStore();
   const curve = ref<BenchmarkIntradayCurve | null>(null);
@@ -36,6 +38,7 @@ export function useMarketRhythmOverlay(options: {
 
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let epoch = 0;
+  let lastTargetId: 'sh000001_leading' | 'sh000001_weighted' | null = null;
 
   function stopPolling() {
     if (pollTimer !== null) {
@@ -44,9 +47,24 @@ export function useMarketRhythmOverlay(options: {
     }
   }
 
+  function overlayDate(): string | undefined {
+    const date = unref(options.date)?.trim();
+    return date || undefined;
+  }
+
+  function todayDash(): string {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  }
+
   async function fetchCurve(id: 'sh000001_leading' | 'sh000001_weighted', gen: number) {
     try {
-      const res = await invoke<BenchmarkIntradayCurve | null>('get_benchmark_intraday', { id });
+      const date = overlayDate();
+      const res = await invoke<BenchmarkIntradayCurve | null>(
+        'get_benchmark_intraday',
+        date ? { id, date } : { id },
+      );
       if (gen !== epoch) return;
       curve.value = res ?? null;
     } catch (e) {
@@ -64,18 +82,21 @@ export function useMarketRhythmOverlay(options: {
     }
     const id = targetId.value;
     const gen = epoch;
-    // Clear stale curve when switching between leading / weighted so label never mismatches
-    if (curve.value && curve.value.id !== id) {
+    if (lastTargetId !== null && lastTargetId !== id) {
       curve.value = null;
     }
+    lastTargetId = id;
     void fetchCurve(id, gen);
-    pollTimer = setInterval(() => {
-      void fetchCurve(id, gen);
-    }, POLL_INTERVAL_MS);
+    const date = overlayDate();
+    if (!date || date === todayDash()) {
+      pollTimer = setInterval(() => {
+        void fetchCurve(id, gen);
+      }, POLL_INTERVAL_MS);
+    }
   }
 
   watch(
-    [shouldFetch, targetId],
+    [shouldFetch, targetId, () => overlayDate()],
     () => {
       syncPolling();
     },
@@ -90,9 +111,11 @@ export function useMarketRhythmOverlay(options: {
   const intradayBenchmarks = computed<BenchmarkIntradayOverlay[]>(() => {
     if (!shouldFetch.value || !curve.value || curve.value.points.length === 0) return [];
     const label =
-      curve.value.id === 'sh000001_weighted'
-        ? '上证加权'
-        : curve.value.name || (targetId.value === 'sh000001_weighted' ? '上证加权' : '上证领先');
+      curve.value.id === 'sh000852'
+        ? '中证1000'
+        : curve.value.id === 'sh000001_weighted'
+          ? '上证加权'
+          : curve.value.name || (targetId.value === 'sh000001_weighted' ? '上证加权' : '上证领先');
     return [
       {
         id: curve.value.id,
