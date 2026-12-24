@@ -16,6 +16,7 @@ dist-mobile/
 
 # Cargo workspace 构建产物。src-tauri/.gitignore 只覆盖 src-tauri/target。
 /target/
+/research-output/
 
 # Website build product — assembled from public/ and src-tauri/icons by
 # scripts/site-assets.mjs. Never edit by hand; it is regenerated and deleted.
