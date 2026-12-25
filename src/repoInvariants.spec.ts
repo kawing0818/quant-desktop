@@ -218,7 +218,8 @@ describe('repository invariants', () => {
 
       expect(parseCargoDepVersion(cargoToml, 'tauri-plugin-dialog')).toBe('~2.7');
       expect(pkg.dependencies?.['@tauri-apps/plugin-dialog']).toMatch(/^~2\.7\.\d+$/);
-      expect(pkg.dependencies?.['@tauri-apps/api']).toMatch(/^~2\.11\.\d+$/);
+      expect(pkg.dependencies?.['@tauri-apps/api']).toMatch(/^~2\.12\.\d+$/);
+      expect(pkg.dependencies?.['@tauri-apps/plugin-opener']).toMatch(/^~2\.7\.\d+$/);
       expect(parseCargoDepVersion(cargoToml, 'tauri-plugin-global-shortcut')).toBe('~2.3');
     });
 
