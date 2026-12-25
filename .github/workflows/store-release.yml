@@ -107,7 +107,6 @@ jobs:
       - name: Cache Rust build
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
           cache-on-failure: true
 
       - name: Cache Tauri tools (NSIS, WiX)
@@ -148,9 +147,12 @@ jobs:
           }
 
           # ── 1. 解包 MSI（msiexec /a 仅提取文件树，不执行安装）──
-          $msi = Get-ChildItem "src-tauri/target/release/bundle/msi" -Filter "*.msi" |
+          $meta = cargo metadata --manifest-path src-tauri/Cargo.toml --no-deps --format-version 1 | ConvertFrom-Json
+          $targetDir = if ($meta.target_directory) { $meta.target_directory } else { Join-Path $PWD "target" }
+          $msiDir = Join-Path $targetDir "release/bundle/msi"
+          $msi = Get-ChildItem $msiDir -Filter "*.msi" -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          if (-not $msi) { throw "No MSI found under src-tauri/target/release/bundle/msi" }
+          if (-not $msi) { throw "No MSI found under $msiDir" }
 
           # TARGETDIR 必须用反斜杠拼接（Join-Path）：msiexec 拒绝含正斜杠的
           # TARGETDIR，会以 1603 失败（"$PWD/xxx" 插值产生正斜杠）。

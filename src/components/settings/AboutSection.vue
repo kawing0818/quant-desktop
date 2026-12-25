@@ -34,14 +34,13 @@ onMounted(async () => {
 });
 
 // ── 外链与联系信息 ──
-const GITHUB_URL = 'https://github.com/Leaderxin/quant-desktop';
-const SITE_URL = 'https://leaderxin.github.io/quant-desktop/';
+const GITHUB_URL = 'https://github.com/kawing0818/quant-desktop';
+const SITE_URL = 'https://kawing0818.github.io/quant-desktop/';
 const CONTACT_EMAIL = 'shazhoulen@outlook.com';
-const QRCODE_URL = 'https://raw.githubusercontent.com/Leaderxin/quant-desktop/master/public/qrcode.png';
+const QRCODE_URL = 'https://raw.githubusercontent.com/kawing0818/quant-desktop/master/public/qrcode.png';
 const QRCODE_FALLBACK_URL = '/qrcode.png';
-const FORK_GITHUB_URL = 'https://github.com/kawing0818/quant-desktop';
-const RELEASES_URL = `${FORK_GITHUB_URL}/releases`;
-const CHANGELOG_URL = `${FORK_GITHUB_URL}/blob/master/CHANGELOG.md`;
+const RELEASES_URL = `${GITHUB_URL}/releases`;
+const CHANGELOG_URL = `${GITHUB_URL}/blob/master/CHANGELOG.md`;
 
 const qrSrc = ref(QRCODE_URL);
 const qrFailed = ref(false);
@@ -104,7 +103,7 @@ const recentEntries = computed(() => parseChangelog(changelogRaw).slice(0, RECEN
             QuantDesktop
             <span v-if="appVersion" class="hero-version">v{{ appVersion }}</span>
           </div>
-          <div class="hero-slogan">实时行情 · 多源切换 · 免费高效</div>
+          <div class="hero-slogan">实时行情 · 市场全景 · 策略复盘 · 云同步与手机端</div>
         </div>
       </div>
 

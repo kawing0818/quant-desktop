@@ -40,7 +40,7 @@ const ROOT_FILES = [['docs/privacy.html', 'privacy.html']];
 
 const SCREENSHOT_SRC = 'screenshots';
 const ENTRY = 'index.html';
-const SITE_URL = 'https://leaderxin.github.io/quant-desktop/';
+const SITE_URL = 'https://kawing0818.github.io/quant-desktop/';
 
 // Pages that must not appear in the sitemap. 404.html is an error page, and
 // privacy.html carries `noindex` — Search Console reports a noindex URL that is
@@ -389,7 +389,7 @@ function pageShell({ title, description, path, bodyAttrs, chrome, content }) {
 <meta property="og:image" content="${SITE_URL}og-cover.png" />
 <meta property="og:image:width" content="1200" />
 <meta property="og:image:height" content="630" />
-<meta property="og:image:alt" content="QuantDesktop —— 免费的 A 股桌面看盘工具，安装包不到 5 MB" />
+<meta property="og:image:alt" content="QuantDesktop 2.0 —— 免费的 A 股桌面看盘、策略复盘与跨端同步工具" />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:title" content="${title}" />
 <meta name="twitter:description" content="${description}" />
@@ -435,7 +435,7 @@ async function writeChangelog(chrome) {
     <h1 class="page-head__title">更新日志</h1>
     <p class="page-head__lede">
       每个版本改了什么。完整历史也在
-      <a href="https://github.com/Leaderxin/quant-desktop/blob/master/CHANGELOG.md">GitHub</a> 上。
+      <a href="https://github.com/kawing0818/quant-desktop/blob/master/CHANGELOG.md">GitHub</a> 上。
     </p>
   </header>
 

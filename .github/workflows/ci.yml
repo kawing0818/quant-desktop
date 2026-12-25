@@ -35,6 +35,9 @@ jobs:
       - name: Unit tests (vitest)
         run: npm test
 
+      - name: Build mobile PWA
+        run: npm run build:mobile
+
   backend:
     runs-on: windows-latest
     steps:
@@ -46,7 +49,6 @@ jobs:
       - name: Cache Rust build
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
           cache-on-failure: true
 
       - name: cargo check (default feature set)
@@ -72,7 +74,6 @@ jobs:
       - name: Cache Rust build
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
           cache-on-failure: true
 
       - name: Install Linux build dependencies

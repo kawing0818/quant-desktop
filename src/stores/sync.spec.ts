@@ -33,6 +33,23 @@ function mockRefreshCommands(overrides: Record<string, unknown> = {}) {
         return false;
       case 'set_window_theme':
         return undefined;
+      case 'get_positions':
+        return [];
+      case 'get_strategy_profiles':
+        return {
+          profiles: [],
+          eligible_count: 0,
+          skipped_non_a_count: 0,
+          high_confidence_count: 0,
+          medium_confidence_count: 0,
+          benchmark_regimes: {},
+          analyzing: false,
+          progress_done: 0,
+          progress_total: 0,
+          preference: 'balanced',
+        };
+      case 'get_live_signals':
+        return [];
       default:
         throw new Error(`unexpected command: ${cmd}`);
     }

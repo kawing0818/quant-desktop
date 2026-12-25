@@ -1,6 +1,6 @@
 # website/ — 官网
 
-独立零构建静态站（不进 Vite、无 npm 依赖），部署在 <https://leaderxin.github.io/quant-desktop/>。静态引用、顶栏/页脚 `chrome` 一致性、调色板同步、禁 webfont、JSON-LD/OG 校验与 `public/` 防污染均由 `scripts/site-assets.mjs` 自动拦截。
+独立零构建静态站（不进 Vite、无 npm 依赖），部署在 <https://kawing0818.github.io/quant-desktop/>。静态引用、顶栏/页脚 `chrome` 一致性、调色板同步、禁 webfont、JSON-LD/OG 校验与 `public/` 防污染均由 `scripts/site-assets.mjs` 自动拦截。
 
 ## 命令
 

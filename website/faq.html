@@ -3,49 +3,49 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>QuantDesktop 常见问题 —— 免费吗、要注册吗、数据从哪来</title>
-<meta name="description" content="关于 QuantDesktop 的常见问题：是否需要注册、会不会收集数据、行情数据来源、许可与商业使用、支持的系统，以及安装与升级。" />
+<title>QuantDesktop 常见问题 —— 免费吗、云同步怎么用、策略信号可靠吗</title>
+<meta name="description" content="关于 QuantDesktop 2.0 的常见问题：是否需要注册、自建云同步与手机 PWA、行情数据与策略回测来源、许可与系统支持。" />
 <meta name="robots" content="index, follow, max-image-preview:large" />
 <meta name="theme-color" content="#0d1117" />
-<link rel="canonical" href="https://leaderxin.github.io/quant-desktop/faq.html" />
+<link rel="canonical" href="https://kawing0818.github.io/quant-desktop/faq.html" />
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png" />
 <link rel="apple-touch-icon" sizes="180x180" href="favicon-180.png" />
 
 <meta property="og:type" content="website" />
 <meta property="og:site_name" content="QuantDesktop" />
 <meta property="og:locale" content="zh_CN" />
-<meta property="og:title" content="QuantDesktop 常见问题 —— 免费吗、要注册吗、数据从哪来" />
-<meta property="og:description" content="关于 QuantDesktop 的常见问题：是否需要注册、会不会收集数据、行情数据来源、许可与商业使用、支持的系统，以及安装与升级。" />
-<meta property="og:url" content="https://leaderxin.github.io/quant-desktop/faq.html" />
-<meta property="og:image" content="https://leaderxin.github.io/quant-desktop/og-cover.png" />
+<meta property="og:title" content="QuantDesktop 常见问题 —— 免费吗、云同步怎么用、策略信号可靠吗" />
+<meta property="og:description" content="关于 QuantDesktop 2.0 的常见问题：是否需要注册、自建云同步与手机 PWA、行情数据与策略回测来源、许可与系统支持。" />
+<meta property="og:url" content="https://kawing0818.github.io/quant-desktop/faq.html" />
+<meta property="og:image" content="https://kawing0818.github.io/quant-desktop/og-cover.png" />
 <meta property="og:image:width" content="1200" />
 <meta property="og:image:height" content="630" />
-<meta property="og:image:alt" content="QuantDesktop —— 免费的 A 股桌面看盘工具，安装包不到 5 MB" />
+<meta property="og:image:alt" content="QuantDesktop 2.0 —— 免费的 A 股桌面看盘、策略复盘与跨端同步工具" />
 <meta name="twitter:card" content="summary_large_image" />
-<meta name="twitter:title" content="QuantDesktop 常见问题 —— 免费吗、要注册吗、数据从哪来" />
-<meta name="twitter:description" content="关于 QuantDesktop 的常见问题：是否需要注册、会不会收集数据、行情数据来源、许可与商业使用、支持的系统，以及安装与升级。" />
-<meta name="twitter:image" content="https://leaderxin.github.io/quant-desktop/og-cover.png" />
+<meta name="twitter:title" content="QuantDesktop 常见问题 —— 免费吗、云同步怎么用、策略信号可靠吗" />
+<meta name="twitter:description" content="关于 QuantDesktop 2.0 的常见问题：是否需要注册、自建云同步与手机 PWA、行情数据与策略回测来源、许可与系统支持。" />
+<meta name="twitter:image" content="https://kawing0818.github.io/quant-desktop/og-cover.png" />
 
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@type": "FAQPage",
-  "@id": "https://leaderxin.github.io/quant-desktop/faq.html#faq",
+  "@id": "https://kawing0818.github.io/quant-desktop/faq.html#faq",
   "mainEntity": [
     {
       "@type": "Question",
       "name": "使用 QuantDesktop 需要注册账号吗？",
-      "acceptedAnswer": { "@type": "Answer", "text": "不需要。应用没有账号系统，下载装完直接就能用，也没有任何统计埋点。" }
+      "acceptedAnswer": { "@type": "Answer", "text": "桌面端默认不需要。应用没有官方账号系统，下载装完直接就能用，也没有任何统计埋点。仅当你主动部署并连接自己的 quant-server 云同步服务时，才需要在你自己的服务器上创建同步账号。" }
     },
     {
       "@type": "Question",
       "name": "QuantDesktop 会收集我的数据吗？",
-      "acceptedAnswer": { "@type": "Answer", "text": "不会。自选股、界面偏好、窗口位置全部保存在本机 SQLite 数据库，不上传任何服务器，卸载应用后随之删除。" }
+      "acceptedAnswer": { "@type": "Answer", "text": "不会。自选股、持仓记录、界面偏好与窗口位置默认全部保存在本机 SQLite 数据库，不上传任何第三方服务器；开启自建云同步后也只与你自己的服务器通信。" }
     },
     {
       "@type": "Question",
-      "name": "行情数据从哪里来？可靠吗？",
-      "acceptedAnswer": { "@type": "Answer", "text": "行情数据来自公开网络，两个数据源互为备份，其中一个异常时自动回退到另一个。数据仅供参考，不构成投资建议。" }
+      "name": "行情数据与策略回测从哪里来？可靠吗？",
+      "acceptedAnswer": { "@type": "Answer", "text": "行情数据来自公开网络，多数据源互为备份，异常时自动回退。V8 策略回测与盘中买卖点信号仅基于历史量价规则统计，仅供个人复盘研究参考，不构成任何投资建议。" }
     },
     {
       "@type": "Question",
@@ -55,12 +55,12 @@
     {
       "@type": "Question",
       "name": "QuantDesktop 真的完全免费吗？",
-      "acceptedAnswer": { "@type": "Answer", "text": "个人使用完全免费，没有内购、没有会员、没有功能墙。项目采用 PolyForm Noncommercial 非商业开源许可，商业使用需要获得作者授权。" }
+      "acceptedAnswer": { "@type": "Answer", "text": "个人使用完全免费，没有内购、没有会员、没有功能墙。项目采用 PolyForm Noncommercial 非商业开源许可，商业使用需要获得授权。" }
     },
     {
       "@type": "Question",
       "name": "可以用在公司或商业环境里吗？",
-      "acceptedAnswer": { "@type": "Answer", "text": "不可以直接商用。许可是 PolyForm Noncommercial 1.0.0，个人使用、学习、修改、分发免费，商业使用需先取得作者授权。它不是 MIT。" }
+      "acceptedAnswer": { "@type": "Answer", "text": "不可以直接商用。许可是 PolyForm Noncommercial 1.0.0，个人使用、学习、修改、分发免费，商业使用需先取得授权。它不是 MIT。" }
     },
     {
       "@type": "Question",
@@ -69,13 +69,13 @@
     },
     {
       "@type": "Question",
-      "name": "QuantDesktop 支持哪些操作系统？",
-      "acceptedAnswer": { "@type": "Answer", "text": "Windows 10 与 11、macOS（Intel 与 Apple Silicon），以及 Linux（glibc 2.35 及以上，Ubuntu 22.04 基线）。" }
+      "name": "QuantDesktop 支持哪些平台？",
+      "acceptedAnswer": { "@type": "Answer", "text": "GitHub Releases 提供 Windows 10 / 11 安装版与便携版；配合自建 quant-server 可在手机浏览器作为 PWA 使用；源码同时支持 macOS 与 Linux 构建运行。" }
     },
     {
       "@type": "Question",
       "name": "支持哪些市场？港股美股能看吗？",
-      "acceptedAnswer": { "@type": "Answer", "text": "目前覆盖沪深京三市的个股、指数与 ETF。港股与美股在规划中，尚未支持。" }
+      "acceptedAnswer": { "@type": "Answer", "text": "目前覆盖沪深京三市的个股、指数与场内 ETF（策略引擎同样支持 A 股与场内 ETF）。港股与美股在规划中，尚未完整支持。" }
     },
     {
       "@type": "Question",
@@ -90,7 +90,7 @@
     {
       "@type": "Question",
       "name": "关闭窗口后应用去哪里了？",
-      "acceptedAnswer": { "@type": "Answer", "text": "点关闭只是收进系统托盘，行情条和后台轮询继续运行。要彻底退出，右键托盘图标选「退出」。" }
+      "acceptedAnswer": { "@type": "Answer", "text": "点关闭只是收进系统托盘，行情条和后台轮询继续运行（新版本默认也开启静默启动，可在「设置 → 外观与通用」关闭）。要彻底退出，右键托盘图标选「退出」。" }
     }
   ]
 }
@@ -128,7 +128,7 @@
     </nav>
 
     <div class="nav__actions">
-      <a class="btn btn--ghost btn--sm nav__gh" href="https://github.com/Leaderxin/quant-desktop" target="_blank" rel="noopener">
+      <a class="btn btn--ghost btn--sm nav__gh" href="https://github.com/kawing0818/quant-desktop" target="_blank" rel="noopener">
         <svg class="icon" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>
         <span class="nav__gh-label">GitHub</span>
       </a>
@@ -154,7 +154,7 @@
     <h1 class="page-head__title">常见问题</h1>
     <p class="page-head__lede">
       关于数据来源、隐私、许可与安装的常见疑问。没找到答案的话，欢迎到
-      <a href="https://github.com/Leaderxin/quant-desktop/issues">GitHub Issues</a> 提问。
+      <a href="https://github.com/kawing0818/quant-desktop/issues">GitHub Issues</a> 提问。
     </p>
   </header>
 
@@ -164,13 +164,13 @@
       <h2>数据与隐私</h2>
 
       <h3>使用 QuantDesktop 需要注册账号吗？</h3>
-      <p>不需要。应用没有账号系统，下载装完直接就能用，也没有任何统计埋点。</p>
+      <p>桌面端默认不需要。应用没有官方账号系统，下载装完直接就能用，也没有任何统计埋点。仅当你主动部署并连接自己的 quant-server 云同步服务时，才需要在你自己的服务器上创建同步账号。</p>
 
       <h3>会收集我的数据吗？</h3>
-      <p>不会。自选股、界面偏好、窗口位置全部保存在本机 SQLite 数据库，不上传任何服务器，卸载应用后随之删除。</p>
+      <p>不会。自选股、持仓记录、界面偏好与窗口位置默认全部保存在本机 SQLite 数据库，不上传任何第三方服务器；开启自建云同步后也只与你自己的服务器通信。</p>
 
-      <h3>行情数据从哪里来？可靠吗？</h3>
-      <p>行情数据来自公开网络，两个数据源互为备份，其中一个异常时自动回退到另一个。数据仅供参考，不构成投资建议。</p>
+      <h3>行情数据与策略回测从哪里来？可靠吗？</h3>
+      <p>行情数据来自公开网络，多数据源互为备份，异常时自动回退。V8 策略回测与盘中买卖点信号仅基于历史量价规则统计，仅供个人复盘研究参考，不构成任何投资建议。</p>
 
       <h3>卸载后本地数据会残留吗？</h3>
       <p>Windows 下数据在 <code>%APPDATA%\quant-desktop</code>，便携版在程序目录的 <code>data</code> 子目录下；卸载应用不会自动删除这些文件，手动删掉该目录即可彻底清除。</p>
@@ -178,21 +178,21 @@
       <h2>费用与许可</h2>
 
       <h3>真的完全免费吗？</h3>
-      <p>个人使用完全免费，没有内购、没有会员、没有功能墙。项目采用 PolyForm Noncommercial 非商业开源许可，商业使用需要获得作者授权。</p>
+      <p>个人使用完全免费，没有内购、没有会员、没有功能墙。项目采用 PolyForm Noncommercial 非商业开源许可，商业使用需要获得授权。</p>
 
       <h3>可以用在公司或商业环境里吗？</h3>
-      <p>不可以直接商用。许可是 PolyForm Noncommercial 1.0.0，个人使用、学习、修改、分发免费，商业使用需先取得作者授权。<strong>它不是 MIT。</strong></p>
+      <p>不可以直接商用。许可是 PolyForm Noncommercial 1.0.0，个人使用、学习、修改、分发免费，商业使用需先取得授权。<strong>它不是 MIT。</strong></p>
 
       <h3>有广告或弹窗推广吗？</h3>
       <p>没有。应用不含任何广告、推送或第三方分析 SDK，不会推销理财产品，也没有需要关闭的启动页。</p>
 
       <h2>系统与使用</h2>
 
-      <h3>支持哪些操作系统？</h3>
-      <p>Windows 10 与 11、macOS（Intel 与 Apple Silicon），以及 Linux（glibc 2.35 及以上，Ubuntu 22.04 基线）。</p>
+      <h3>支持哪些平台？</h3>
+      <p>GitHub Releases 提供 Windows 10 / 11 安装版与便携版；配合自建 quant-server 可在手机浏览器作为 PWA 使用；源码同时支持 macOS 与 Linux 构建运行。</p>
 
       <h3>支持哪些市场？港股美股能看吗？</h3>
-      <p>目前覆盖沪深京三市的个股、指数与 ETF。港股与美股在规划中，尚未支持。</p>
+      <p>目前覆盖沪深京三市的个股、指数与场内 ETF（策略引擎同样支持 A 股与场内 ETF）。港股与美股在规划中，尚未完整支持。</p>
 
       <h3>刷新频率是多少？可以自己调吗？</h3>
       <p>按交易时段自动调节，不需要手动设置：开盘探测每 2 秒、正常交易 2 秒、盘前与午休 5 到 10 秒、连续无变化或节假日降到 30 秒。</p>
@@ -201,11 +201,11 @@
       <p>这是 SmartScreen 对未购买代码签名证书的独立软件的统一提示，不是报毒。点「更多信息」再点「仍要运行」即可；也可以改从 Microsoft Store 安装。</p>
 
       <h3>关闭窗口后应用去哪里了？</h3>
-      <p>点关闭只是收进系统托盘，行情条和后台轮询继续运行。要彻底退出，右键托盘图标选「退出」。</p>
+      <p>点关闭只是收进系统托盘，行情条和后台轮询继续运行（新版本默认也开启静默启动，可在「设置 → 外观与通用」关闭）。要彻底退出，右键托盘图标选「退出」。</p>
 
       <div class="note" style="margin-top: 44px">
         还有别的问题？到
-        <a href="https://github.com/Leaderxin/quant-desktop/issues">GitHub Issues</a>
+        <a href="https://github.com/kawing0818/quant-desktop/issues">GitHub Issues</a>
         提一个，或者看看 <a href="guide/">使用指南</a>。
       </div>
     </div>
@@ -228,10 +228,10 @@
       <div>
         <h4>项目</h4>
         <div class="footer__links">
-          <a href="https://github.com/Leaderxin/quant-desktop" target="_blank" rel="noopener">GitHub 仓库</a>
+          <a href="https://github.com/kawing0818/quant-desktop" target="_blank" rel="noopener">GitHub 仓库</a>
           <a href="download.html">下载安装</a>
           <a href="changelog.html">更新日志</a>
-          <a href="https://github.com/Leaderxin/quant-desktop/blob/master/LICENSE" target="_blank" rel="noopener">开源许可</a>
+          <a href="https://github.com/kawing0818/quant-desktop/blob/master/LICENSE" target="_blank" rel="noopener">开源许可</a>
         </div>
       </div>
 
@@ -255,7 +255,7 @@
       <p>
         行情数据来自第三方公开接口，仅供参考，不构成投资建议。投资有风险，入市需谨慎。
       </p>
-      <p>© 2026 Leaderxin · 基于 PolyForm Noncommercial License 1.0.0 开源</p>
+      <p>© 2026 QuantDesktop · 基于 PolyForm Noncommercial License 1.0.0 开源</p>
     </div>
   </div>
 </footer>

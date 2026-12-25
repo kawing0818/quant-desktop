@@ -26,7 +26,6 @@ jobs:
       - name: Cache Rust build
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
           cache-targets: true
           cache-on-failure: true
 
@@ -59,29 +58,38 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "${{ github.ref_name }}"
           releaseBody: ${{ steps.changelog.outputs.body }}
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           args: --target x86_64-pc-windows-msvc
 
       - name: Create portable zip (Windows)
+        id: portable
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $src = "src-tauri/target/x86_64-pc-windows-msvc/release"
+          $meta = cargo metadata --manifest-path src-tauri/Cargo.toml --no-deps --format-version 1 | ConvertFrom-Json
+          $targetDir = if ($meta.target_directory) { $meta.target_directory } else { Join-Path $PWD "target" }
+          $src = Join-Path $targetDir "x86_64-pc-windows-msvc/release"
+          $exe = Join-Path $src "quant-desktop.exe"
+          if (-not (Test-Path $exe)) { throw "quant-desktop.exe not found at $exe" }
           $ver = "${{ github.ref_name }}" -replace '^v', ''
           $staging = "portable/quant-desktop"
           $null = New-Item -ItemType Directory -Force -Path $staging
-          Copy-Item "$src/quant-desktop.exe" -Destination "$staging/"
-          $null = New-Item -ItemType File -Path "$staging/portable.dat"
+          Copy-Item $exe -Destination "$staging/"
+          $null = New-Item -ItemType File -Path "$staging/portable.dat" -Force
           $zipName = "quant-desktop_$($ver)_x64-portable.zip"
-          $null = New-Item -ItemType Directory -Force -Path "$src/bundle"
-          Compress-Archive -Path "$staging/*" -DestinationPath "$src/bundle/$zipName"
-          Write-Host "Portable zip created: $src/bundle/$zipName"
+          $bundleDir = Join-Path $src "bundle"
+          $null = New-Item -ItemType Directory -Force -Path $bundleDir
+          $zipPath = Join-Path $bundleDir $zipName
+          Compress-Archive -Path "$staging/*" -DestinationPath $zipPath -Force
+          Write-Host "Portable zip created: $zipPath"
+          "zip_path=$zipPath" >> $env:GITHUB_OUTPUT
 
       - name: Upload portable zip to release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           token: ${{ secrets.GITHUB_TOKEN }}
+          draft: true
           make_latest: false
-          files: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/quant-desktop_*_x64-portable.zip
+          files: ${{ steps.portable.outputs.zip_path }}

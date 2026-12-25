@@ -3,12 +3,12 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>QuantDesktop —— 免费开源的 A 股桌面看盘工具</title>
-<meta name="description" content="免费的 A 股桌面看盘工具，开源、无广告、无需注册。安装包不到 5 MB，悬浮行情条常驻桌面角落，余光一扫就能看盘。支持 Windows / macOS / Linux。" />
+<title>QuantDesktop 2.0 —— 免费开源的 A 股桌面看盘、复盘与跨端同步工具</title>
+<meta name="description" content="免费的 A 股桌面看盘与策略复盘工具，开源、无广告、默认无需注册。集成市场全景板块分时、V8 策略回测、悬浮行情条 2.0 与可选自建云同步和移动端 PWA。" />
 <!-- max-image-preview:large 让搜索结果能出大图；没有它 Google 只给缩略图 -->
 <meta name="robots" content="index, follow, max-image-preview:large" />
 <meta name="theme-color" content="#0d1117" />
-<link rel="canonical" href="https://leaderxin.github.io/quant-desktop/" />
+<link rel="canonical" href="https://kawing0818.github.io/quant-desktop/" />
 <!-- 以前直接挂 512×512 的 icon.png（203KB）当 favicon，而浏览器只要 32×32。
      多尺寸由 scripts/optimize-images.mjs 生成。 -->
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png" />
@@ -17,20 +17,20 @@
 <meta property="og:type" content="website" />
 <meta property="og:site_name" content="QuantDesktop" />
 <meta property="og:locale" content="zh_CN" />
-<meta property="og:title" content="QuantDesktop —— 免费开源的 A 股桌面看盘工具" />
-<meta property="og:description" content="让看盘更安静一点。安装包不到 5 MB，悬浮行情条常驻桌面角落，免费开源、无广告、无需注册。" />
-<meta property="og:url" content="https://leaderxin.github.io/quant-desktop/" />
+<meta property="og:title" content="QuantDesktop 2.0 —— 免费开源的 A 股桌面看盘、复盘与跨端同步工具" />
+<meta property="og:description" content="让看盘更安静一点。三工作区导航、市场全景板块分时、2.5 年策略回测复盘、悬浮行情条 2.0 与自建云同步手机 PWA。" />
+<meta property="og:url" content="https://kawing0818.github.io/quant-desktop/" />
 <!-- 专用 1200×630 卡片，不是拿截图缩放：截图比例 1.40:1，平台按 1.91:1
      居中取景会把顶部那排指数切掉。由 scripts/og-card.html 渲染，见
      scripts/optimize-images.mjs。 -->
-<meta property="og:image" content="https://leaderxin.github.io/quant-desktop/og-cover.png" />
+<meta property="og:image" content="https://kawing0818.github.io/quant-desktop/og-cover.png" />
 <meta property="og:image:width" content="1200" />
 <meta property="og:image:height" content="630" />
-<meta property="og:image:alt" content="QuantDesktop —— 免费的 A 股桌面看盘工具，安装包不到 5 MB" />
+<meta property="og:image:alt" content="QuantDesktop 2.0 —— 免费的 A 股桌面看盘、策略复盘与跨端同步工具" />
 <meta name="twitter:card" content="summary_large_image" />
-<meta name="twitter:title" content="QuantDesktop —— 免费开源的 A 股桌面看盘工具" />
-<meta name="twitter:description" content="让看盘更安静一点。安装包不到 5 MB，悬浮行情条常驻桌面角落，免费开源、无广告、无需注册。" />
-<meta name="twitter:image" content="https://leaderxin.github.io/quant-desktop/og-cover.png" />
+<meta name="twitter:title" content="QuantDesktop 2.0 —— 免费开源的 A 股桌面看盘、复盘与跨端同步工具" />
+<meta name="twitter:description" content="让看盘更安静一点。三工作区导航、市场全景板块分时、2.5 年策略回测复盘、悬浮行情条 2.0 与自建云同步手机 PWA。" />
+<meta name="twitter:image" content="https://kawing0818.github.io/quant-desktop/og-cover.png" />
 
 <!-- 结构化数据。这一段同时服务两件事：SEO 的富结果，以及 GEO —— 让 AI 检索
      问答直接拿到「这是什么、多少钱、支持哪些平台、这些问题的答案是什么」，
@@ -45,18 +45,18 @@
   "@graph": [
     {
       "@type": "SoftwareApplication",
-      "@id": "https://leaderxin.github.io/quant-desktop/#app",
+      "@id": "https://kawing0818.github.io/quant-desktop/#app",
       "name": "QuantDesktop",
       "applicationCategory": "FinanceApplication",
-      "applicationSubCategory": "股票行情看盘工具",
-      "operatingSystem": "Windows 10, Windows 11, macOS, Linux",
+      "applicationSubCategory": "股票行情看盘与复盘工具",
+      "operatingSystem": "Windows 10, Windows 11, macOS, Linux, Web PWA",
       "inLanguage": "zh-CN",
-      "description": "免费的桌面级 A 股实时行情工具。安装包不到 5 MB，提供实时行情、分时走势、多周期 K 线、五档盘口、板块涨跌排行，以及一枚常驻桌面的悬浮行情条。数据全部保存在本机，无需注册。",
-      "url": "https://leaderxin.github.io/quant-desktop/",
-      "downloadUrl": "https://github.com/Leaderxin/quant-desktop/releases/latest",
+      "description": "免费的桌面级 A 股实时行情与复盘工具。提供左侧工作区导航、市场全景板块分时、分时与多周期 K 线、策略引擎 V8 与 2.5 年历史回测工作台、持仓成本管理、悬浮行情条 2.0，以及可选自建云同步与移动端 PWA。默认无需注册，数据保存在本机。",
+      "url": "https://kawing0818.github.io/quant-desktop/",
+      "downloadUrl": "https://github.com/kawing0818/quant-desktop/releases/latest",
       "installUrl": "https://apps.microsoft.com/detail/9P46MZZDTTZ0",
-      "softwareHelp": "https://github.com/Leaderxin/quant-desktop/issues",
-      "license": "https://github.com/Leaderxin/quant-desktop/blob/master/LICENSE",
+      "softwareHelp": "https://github.com/kawing0818/quant-desktop/issues",
+      "license": "https://github.com/kawing0818/quant-desktop/blob/master/LICENSE",
       "isAccessibleForFree": true,
       "offers": {
         "@type": "Offer",
@@ -65,47 +65,43 @@
       },
       "author": {
         "@type": "Person",
-        "name": "Leaderxin",
-        "url": "https://github.com/Leaderxin"
+        "name": "kawing0818",
+        "url": "https://github.com/kawing0818"
       },
       "sameAs": [
-        "https://github.com/Leaderxin/quant-desktop",
+        "https://github.com/kawing0818/quant-desktop",
         "https://apps.microsoft.com/detail/9P46MZZDTTZ0"
       ],
       "screenshot": [
-        "https://leaderxin.github.io/quant-desktop/assets/screenshots/main-light.png",
-        "https://leaderxin.github.io/quant-desktop/assets/screenshots/main-dark.png",
-        "https://leaderxin.github.io/quant-desktop/assets/screenshots/market-overview.png",
-        "https://leaderxin.github.io/quant-desktop/assets/screenshots/detail-minute-depth.png",
-        "https://leaderxin.github.io/quant-desktop/assets/screenshots/index-kline.png"
+        "https://kawing0818.github.io/quant-desktop/assets/screenshots/main-light.png",
+        "https://kawing0818.github.io/quant-desktop/assets/screenshots/main-dark.png",
+        "https://kawing0818.github.io/quant-desktop/assets/screenshots/market-overview.png",
+        "https://kawing0818.github.io/quant-desktop/assets/screenshots/detail-minute-depth.png",
+        "https://kawing0818.github.io/quant-desktop/assets/screenshots/index-kline.png"
       ],
       "featureList": [
-        "14 个主流指数候选池，自由勾选与拖拽排序",
-        "全市场涨跌分布、两市成交额、行业与概念板块排行",
-        "1 分钟分时走势，含均价线与量能副图",
-        "日 / 周 / 月 / 1 / 5 / 15 / 30 / 60 分钟 K 线，主图 MA / BOLL、副图成交量 / MACD 可切换",
-        "五档盘口，3 秒静默刷新",
-        "悬浮行情条：始终置顶、自动轮播（间隔默认 3 秒，1–60 秒可调）、每屏 1–10 只可调、可设透明背景、位置自动记忆",
-        "自选分组：同一只股票可同时属于多个分组，各分组内顺序独立",
-        "自选表列显示与顺序、默认排序、涨跌配色均可配置",
-        "深色 / 浅色 / 跟随系统三种主题模式，主窗口、标题栏与行情条实时同步",
-        "红涨绿跌与绿涨红跌两套配色方案",
-        "双数据源互备，接口异常自动回退",
-        "按交易时段自适应轮询，节假日自动休眠",
-        "行情写入本地 SQLite，重启立即恢复上次报价",
-        "系统托盘常驻与开机自启"
+        "左侧图标导航栏：一键切换看盘、市场全景、复盘工作台与设置页",
+        "16 个主流指数候选池，自由勾选与调序；顶栏市场脉搏胶囊与 Ctrl+K 快捷搜股",
+        "独立市场全景工作台：全市场涨跌分布、预计全天成交额、行业与概念板块排行及板块涨跌幅分时联动",
+        "策略引擎 V8 与 2.5 年全屏回测工作台：三形态波段强弱雷达、自适应止盈止损、逐笔买卖规则与历史分时复盘",
+        "持仓成本与止盈止损管理、跨分组持仓视图与盘中买卖点提醒",
+        "增强分时与多周期 K 线：指数领先线、大盘对照叠加、今昨成交比近 5 日均量虚线、MA30/MA120、BOLL/MACD 与五档盘口",
+        "悬浮行情条 2.0：盯盘聚合并持仓与策略关注、双宽档、实心/半透明/全透明底板、按涨跌/量比/均线排序、悬停双图浮窗",
+        "可选自建云同步服务 quant-server 与移动端 PWA，跨设备同步自选、分组、持仓与偏好",
+        "精简 4 分区设置页，支持深色 / 浅色 / 跟随系统主题与红涨绿跌 / 绿涨红跌配色",
+        "双数据源互备与多源回退、按交易时段自适应轮询、本地 SQLite WAL 离线缓存、静默启动与全局老板键"
       ]
     },
     {
       "@type": "FAQPage",
-      "@id": "https://leaderxin.github.io/quant-desktop/#faq",
+      "@id": "https://kawing0818.github.io/quant-desktop/#faq",
       "mainEntity": [
         {
           "@type": "Question",
-          "name": "QuantDesktop 的行情数据从哪里来？可靠吗？",
+          "name": "QuantDesktop 的行情数据与策略信号从哪里来？可靠吗？",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "行情数据来自公开网络，双数据源互为备份，接口异常自动回退。数据仅供个人参考，不构成任何投资建议。"
+            "text": "行情数据来自公开网络，双数据源互为备份，接口异常自动回退；策略回测与盘中信号仅基于历史量价规则统计，仅供个人复盘参考，不构成任何投资建议。"
           }
         },
         {
@@ -113,7 +109,7 @@
           "name": "QuantDesktop 真的完全免费吗？",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "个人使用完全免费。项目采用 PolyForm Noncommercial 非商业开源许可，可以自由使用、学习和修改；商业使用需获得作者授权。"
+            "text": "个人使用完全免费。项目采用 PolyForm Noncommercial 非商业开源许可，可以自由使用、学习和修改；商业使用需获得授权。"
           }
         },
         {
@@ -121,26 +117,26 @@
           "name": "使用 QuantDesktop 需要注册账号吗？会收集用户数据吗？",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "不需要任何账号，也没有任何统计埋点。自选与配置只存储在本机 SQLite 数据库，不采集、不上传任何个人信息。"
+            "text": "桌面端默认不需要任何账号，也没有任何统计埋点，自选、持仓与配置只存在本机 SQLite 数据库。仅当你主动连接自己部署的 quant-server 时，数据才会同步到你自己的服务器。"
           }
         },
         {
           "@type": "Question",
-          "name": "QuantDesktop 支持哪些操作系统？",
+          "name": "QuantDesktop 支持哪些平台？",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Windows 10 / 11、macOS（Intel 与 Apple Silicon）以及 Linux（Ubuntu 22.04+ / glibc 2.35+ 基线）。"
+            "text": "GitHub Releases 提供 Windows 安装版与便携版；配合自建 quant-server 可在手机浏览器作为 PWA 使用；源码同时支持在 macOS 与 Linux 下构建运行。"
           }
         }
       ]
     },
     {
       "@type": "WebSite",
-      "@id": "https://leaderxin.github.io/quant-desktop/#website",
-      "url": "https://leaderxin.github.io/quant-desktop/",
+      "@id": "https://kawing0818.github.io/quant-desktop/#website",
+      "url": "https://kawing0818.github.io/quant-desktop/",
       "name": "QuantDesktop",
       "inLanguage": "zh-CN",
-      "about": { "@id": "https://leaderxin.github.io/quant-desktop/#app" }
+      "about": { "@id": "https://kawing0818.github.io/quant-desktop/#app" }
     }
   ]
 }
@@ -187,7 +183,7 @@
     </nav>
 
     <div class="nav__actions">
-      <a class="btn btn--ghost btn--sm nav__gh" href="https://github.com/Leaderxin/quant-desktop" target="_blank" rel="noopener">
+      <a class="btn btn--ghost btn--sm nav__gh" href="https://github.com/kawing0818/quant-desktop" target="_blank" rel="noopener">
         <svg class="icon" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>
         <span class="nav__gh-label">GitHub</span>
       </a>
@@ -215,24 +211,24 @@
   <div class="container">
     <p class="hero__meta">
       <span>A&#8209;SHARE</span><i>/</i>
-      <span>REAL&#8209;TIME</span><i>/</i>
-      <span>NATIVE&nbsp;DESKTOP</span><i>/</i>
-      <b>&lt;5&nbsp;MB</b>
+      <span>STRATEGY&nbsp;V8</span><i>/</i>
+      <span>SYNC&nbsp;&amp;&nbsp;PWA</span><i>/</i>
+      <b>2.0</b>
     </p>
 
     <img class="hero__icon" src="icon-128.png" alt="QuantDesktop 应用图标" width="92" height="92" />
     <h1 class="hero__title">
       <span class="hero__wordmark">QuantDesktop</span>
-      <span class="hero__title-sub">免费开源的 A 股桌面看盘工具</span>
+      <span class="hero__title-sub">免费开源的 A 股桌面看盘与策略复盘工作台</span>
     </h1>
     <p class="hero__tagline">让看盘更<em>安静</em>一点</p>
     <p class="hero__sub">
-      一枚悬浮行情条常驻桌面角落，余光一扫就知道自选股怎么样了 ——
-      不用切窗口，不用打开浏览器。
+      三工作区看盘、市场全景板块分时、2.5 年策略回测与悬浮行情条 2.0 ——
+      还能接入自建云同步服务，在手机 PWA 随时盯盘。
     </p>
 
     <div class="hero__cta">
-      <a class="btn btn--primary btn--lg" href="https://github.com/Leaderxin/quant-desktop/releases/latest" target="_blank" rel="noopener">
+      <a class="btn btn--primary btn--lg" href="https://github.com/kawing0818/quant-desktop/releases/latest" target="_blank" rel="noopener">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>
         下载最新版
       </a>
@@ -240,17 +236,17 @@
         <svg class="icon" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><path d="M3 3h8.5v8.5H3zM12.5 3H21v8.5h-8.5zM3 12.5h8.5V21H3zM12.5 12.5H21V21h-8.5z"/></svg>
         Microsoft Store
       </a>
-      <a class="btn btn--outline btn--lg" href="https://github.com/Leaderxin/quant-desktop" target="_blank" rel="noopener">
+      <a class="btn btn--outline btn--lg" href="https://github.com/kawing0818/quant-desktop" target="_blank" rel="noopener">
         <svg class="icon" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>
         查看源码
       </a>
     </div>
 
     <div class="hero__badges">
-      <a href="https://github.com/Leaderxin/quant-desktop/releases" target="_blank" rel="noopener"><img src="https://img.shields.io/github/v/release/Leaderxin/quant-desktop?style=flat-square&amp;label=version" alt="最新版本" loading="lazy" /></a>
-      <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey?style=flat-square" alt="支持平台：Windows、macOS、Linux" loading="lazy" />
-      <a href="https://github.com/Leaderxin/quant-desktop/blob/master/LICENSE" target="_blank" rel="noopener"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue?style=flat-square" alt="开源许可：PolyForm Noncommercial" loading="lazy" /></a>
-      <img src="https://img.shields.io/github/downloads/Leaderxin/quant-desktop/total?style=flat-square&amp;label=downloads" alt="累计下载量" loading="lazy" />
+      <a href="https://github.com/kawing0818/quant-desktop/releases" target="_blank" rel="noopener"><img src="https://img.shields.io/github/v/release/kawing0818/quant-desktop?style=flat-square&amp;label=version" alt="最新版本" loading="lazy" /></a>
+      <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Web%20PWA%20%7C%20macOS%20%7C%20Linux-lightgrey?style=flat-square" alt="支持平台：Windows、Web PWA、macOS、Linux" loading="lazy" />
+      <a href="https://github.com/kawing0818/quant-desktop/blob/master/LICENSE" target="_blank" rel="noopener"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue?style=flat-square" alt="开源许可：PolyForm Noncommercial" loading="lazy" /></a>
+      <img src="https://img.shields.io/github/downloads/kawing0818/quant-desktop/total?style=flat-square&amp;label=downloads" alt="累计下载量" loading="lazy" />
     </div>
 
     <!-- 产品导览轮播。首张是日间主题：深色站点上先给一张亮色截图，应用有
@@ -394,9 +390,9 @@
       <div class="highlight reveal">
         <div class="highlight__head">
           <span class="highlight__icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 7h6v6"/><path d="m22 7-8.5 8.5-5-5L2 17"/></svg></span>
-          <h3 class="highlight__title">专业看盘</h3>
+          <h3 class="highlight__title">看盘 + 策略复盘</h3>
         </div>
-        <p>实时行情、分时走势、多周期 K 线与指标、五档盘口、板块涨跌排行，一样不少。</p>
+        <p>实时行情、市场全景板块分时、多周期 K 线，外加 V8 策略引擎与 2.5 年历史回测工作台和持仓管理。</p>
       </div>
 
       <div class="highlight reveal">
@@ -404,23 +400,23 @@
           <span class="highlight__icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3"/><path d="M14 2v4M8 10v4M16 18v4"/></svg></span>
           <h3 class="highlight__title">高度可定制</h3>
         </div>
-        <p>指数、列表列、自选分组、行情条轮播范围、涨跌配色全部可调，改完回到看盘界面即生效。</p>
+        <p>16 个候选指数、多分组与批量调组、行情条双宽档与三档底板、均线警示和涨跌配色全部即改即生效。</p>
       </div>
 
       <div class="highlight reveal">
         <div class="highlight__head">
           <span class="highlight__icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8"/><path d="M10 19v-4"/><path d="M7 19h6"/><rect width="6" height="10" x="16" y="12" rx="2"/></svg></span>
-          <h3 class="highlight__title">三端覆盖</h3>
+          <h3 class="highlight__title">云同步 + 手机 PWA</h3>
         </div>
-        <p>Windows、macOS（Intel 与 Apple Silicon）、Linux 全平台支持，同一套体验。</p>
+        <p>可选部署私有 quant-server，多台电脑与手机 PWA 实时同步自选、分组、持仓与显示偏好，扫码即用。</p>
       </div>
 
       <div class="highlight reveal">
         <div class="highlight__head">
           <span class="highlight__icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg></span>
-          <h3 class="highlight__title">隐私安全</h3>
+          <h3 class="highlight__title">隐私完全可控</h3>
         </div>
-        <p>没有账号系统，不采集任何个人信息。自选与配置只存在你自己的电脑上。</p>
+        <p>无官方账号系统，不采集任何个人信息。数据默认只存本机 SQLite，云同步也只连接你自己的服务器。</p>
       </div>
     </div>
   </div>
@@ -439,12 +435,12 @@
     <article class="feature reveal">
       <div class="feature__text">
         <span class="feature__tag">市场全景</span>
-        <h3 class="feature__title">今天市场怎么样，一眼看完</h3>
-        <p class="feature__lead">不必逐个翻板块，也不用去别处找数据。</p>
+        <h3 class="feature__title">三工作区导航，市场与板块分时一眼看清</h3>
+        <p class="feature__lead">左侧图标导航栏一键切换看盘、市场、复盘与设置，顶栏常驻市场脉搏与 Ctrl+K 搜股。</p>
         <ul class="feature__list">
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>指数任你搭配</b> —— 14 个主流指数候选池自由勾选、拖拽排序，勾上就出现在顶栏</span></li>
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>涨跌速览</b> —— 上涨 / 下跌 / 平盘、涨停 / 跌停家数常驻主界面，市场情绪一眼看清</span></li>
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>概览面板</b> —— 两市成交额、全市场涨跌分布直方图、行业与概念板块排行</span></li>
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>16 个指数任你搭配</b> —— 自由勾选、调序，点击顶栏指数即看专属分时（含领先线）与 K 线</span></li>
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>独立市场全景工作台</b> —— 全市场涨跌分布、预计全天成交额、较昨同期放缩量与行业/概念领涨领跌榜</span></li>
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>板块涨跌幅分时联动</b> —— 盘中实时跟踪热门板块分时强弱，并可与个股分时对照观察</span></li>
         </ul>
       </div>
       <div class="feature__media">
@@ -463,15 +459,14 @@
     <!-- 2. Charts -->
     <article class="feature feature--reverse reveal" id="screens">
       <div class="feature__text">
-        <span class="feature__tag">专业图表</span>
-        <h3 class="feature__title">从分时到月 K，该有的周期都有</h3>
-        <p class="feature__lead">主图、副图指标一键切换，向左滑动还能翻更早的历史。</p>
+        <span class="feature__tag">图表与策略复盘</span>
+        <h3 class="feature__title">分时、多周期 K 线与 2.5 年策略回测</h3>
+        <p class="feature__lead">看盘细节拉满，还能切到全屏复盘工作台逐笔对照历史分时与买卖规则。</p>
         <ul class="feature__list">
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>分时走势</b> —— 1 分钟粒度 + 均价线 + 量能副图，打开期间每 5 秒增量刷新，不闪烁</span></li>
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>周期全覆盖</b> —— 日 / 周 / 月 / 1 / 5 / 15 / 30 / 60 分钟自由切换</span></li>
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>指标可切换</b> —— 主图 MA 均线 / BOLL 布林带，副图成交量（含均量线）/ MACD</span></li>
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>对称的涨跌幅刻度</b> —— 右轴价格、左轴涨跌幅，以昨收为中心，0.00% 正好落在中线上</span></li>
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>指数也有详情</b> —— 点击指数卡片，查看指数专属分时图与 K 线</span></li>
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>增强分时走势</b> —— 均价线、指数领先线、大盘线叠加、今昨成交比（含 5 日均量虚线）与最近日线均线芯片</span></li>
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>多周期 K 线</b> —— 日 / 周 / 月 / 1–60 分钟，日 K 盘中实时推进；主图 MA（含 MA30/MA120）/ BOLL，副图成交量 / MACD</span></li>
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>策略引擎 V8 与全屏复盘</b> —— 针对 A 股与 ETF 运行 2.5 年三形态波段强弱雷达回测，自适应止盈止损并支持历史分时复盘</span></li>
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>持仓成本与买卖点提醒</b> —— 维护持仓成本线与止盈止损，支持跨分组持仓视图与盘中实时信号提醒</span></li>
         </ul>
       </div>
       <div class="feature__media">
@@ -510,17 +505,17 @@
     <article class="feature reveal">
       <div class="feature__text">
         <span class="feature__tag feature__tag--hot">最受欢迎</span>
-        <h3 class="feature__title">悬浮行情条：上班族的「余光看盘」</h3>
+        <h3 class="feature__title">悬浮行情条 2.0：上班族的「余光看盘」</h3>
         <p class="feature__lead">
-          一枚常驻桌面的迷你行情条，始终置顶于所有窗口，无边框、不占任务栏。
-          把它拖到副屏边缘或任务栏旁，工作时余光一扫就够了 —— 它看起来就像桌面的一部分。
+          一枚常驻桌面的迷你盯盘条，始终置顶于所有窗口，无边框、不占任务栏。
+          2.0 升级为「盯盘」聚合视图 + 悬停双图浮窗，工作时余光一扫就能掌握持仓与信号。
         </p>
         <ul class="feature__list">
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>自动轮播</b>自选股（默认 3 秒/批）：名称 / 现价 / 涨跌幅，轮播间隔与每屏 1–10 只均可调</span></li>
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>轮播范围自定</b> —— 跨分组挑选播报标的、拖拽调整顺序，不需要的逐只关掉</span></li>
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>可设为透明背景</b> —— 底板、圆角与阴影一并去掉，只留数字浮在桌面上</span></li>
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>拖到哪儿，下次就在哪儿</b> —— 位置自动记忆，鼠标悬停自动暂停</span></li>
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>深浅主题实时同步</b>，单击行情条立即恢复主窗口</span></li>
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>盯盘页与策略分队</b> —— 合并持仓与策略关注标的，也可一键切换自选分组并按涨跌 / 量比 / 均线排序</span></li>
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>双宽档 + 三档底板</b> —— 舒适 324px / 紧凑 248px，支持实心、半透明（30%–90% 可调）与全透明</span></li>
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>悬停双图浮窗</b> —— 悬停标的自动弹出分时 + 日 K 并排浮窗，按工作区自动防遮挡</span></li>
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>迷你分时、均线与买卖点微标</b> —— 可选展示当日迷你曲线、较昨增缩量、最近日线均线警示与持仓盈亏</span></li>
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>独立快捷键与位置记忆</b> —— 记住停靠位置与显隐状态，支持多屏边界保护与独立全局显隐热键</span></li>
         </ul>
       </div>
       <div class="feature__media">
@@ -542,14 +537,14 @@
     <!-- 4. Watchlist -->
     <article class="feature feature--reverse reveal">
       <div class="feature__text">
-        <span class="feature__tag">自选管理</span>
-        <h3 class="feature__title">分组、列、排序，都按你的习惯来</h3>
-        <p class="feature__lead">输入 6 位代码即时搜索，覆盖沪深京三市个股、指数与 ETF。</p>
+        <span class="feature__tag">自选与云同步</span>
+        <h3 class="feature__title">多分组、批量导入，还能手机同步盯盘</h3>
+        <p class="feature__lead">Ctrl+K 即时搜索沪深京三市个股、指数与 ETF，支持 Excel/CSV 批量导入与私有云同步。</p>
         <ul class="feature__list">
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>自选分组</b> —— 双击标签就地重命名，右键菜单增删与调序；同一只股票可同时属于多个分组，在每个分组里的位置各自独立</span></li>
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>列随你挑</b> —— 显示哪些列、列的先后、默认按哪列排序都在设置里调；点列头即可临时改排</span></li>
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>市场标签</b>（沪A / 深A / 北A / 沪指 / ETF…）让同代码的指数与个股一眼可辨</span></li>
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>跨数据源智能回退</b> —— 一个源搜不到，自动换源再试</span></li>
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>自选多分组 + 批量调组</b> —— 同一只股票可同时属于多个分组，支持跨分组持仓视图与批量调整分组</span></li>
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>Excel / CSV 批量导入</b> —— 下载内置模板拖入即可批量匹配代码与名称，导入结果逐行反馈</span></li>
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>可选自建云同步与手机 PWA</b> —— 部署私有 quant-server，跨端同步自选、分组、持仓与设置，扫码即在手机看行情条与市场页</span></li>
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>市场标签与跨源回退</b> —— 沪A / 深A / 北A / 沪指 / ETF 一眼可辨，单源搜不到自动换源</span></li>
         </ul>
       </div>
       <div class="feature__media">
@@ -569,14 +564,14 @@
     <article class="feature reveal">
       <div class="feature__text">
         <span class="feature__tag">设置页</span>
-        <h3 class="feature__title">把界面调成你的样子</h3>
+        <h3 class="feature__title">精简 4 分区，桌面与手机端统一配置</h3>
         <p class="feature__lead">
-          六个分区横向排列：指数区、市场概览、自选列表、行情条、通用、关于。
-          点状态栏的齿轮进入，改完回到看盘界面即生效，不必重启。
+          设置页精简为「盯盘显示与行情条」「外观与通用」「云同步与手机 PWA」「关于与交流群」四栏，
+          点左侧导航栏齿轮即可进入，改动实时预览并立即生效。
         </p>
         <ul class="feature__list">
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span>排序项都能拖拽，也能用 <b>Alt + ↑ / ↓</b> 或每行按钮 —— 键盘一样排得动</span></li>
-          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span>说明文字常驻在每一行下方，不藏在悬停提示里</span></li>
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>桌面行情条与移动端共用显示开关</b> —— 迷你分时、增缩量、均线距离与策略微标一处配置双端同步</span></li>
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><b>实时外观预览</b> —— 调整行情条宽度、半透明浓度与字段开关时当场可见效果</span></li>
         </ul>
       </div>
       <div class="feature__media">
@@ -587,9 +582,9 @@
                       sizes="(max-width: 620px) calc(100vw - 36px), (max-width: 860px) calc(50vw - 24px), 288px"
                       srcset="assets/screenshots/settings-index-600.webp 600w, assets/screenshots/settings-index-1100.webp 1100w" />
               <img src="assets/screenshots/settings-index.png" loading="lazy"
-                   alt="设置页指数区：14 个候选指数勾选与拖拽排序" />
+                   alt="设置页顶栏指数配置：16 个候选指数勾选与排序" />
             </picture>
-            <figcaption>指数区</figcaption>
+            <figcaption>指数配置</figcaption>
           </figure>
           <figure>
             <picture>
@@ -597,9 +592,9 @@
                       sizes="(max-width: 620px) calc(100vw - 36px), (max-width: 860px) calc(50vw - 24px), 288px"
                       srcset="assets/screenshots/settings-ticker-600.webp 600w, assets/screenshots/settings-ticker-1100.webp 1100w" />
               <img src="assets/screenshots/settings-ticker.png" loading="lazy"
-                   alt="设置页行情条分区：显隐、透明背景、单次条数与轮播范围" />
+                   alt="设置页盯盘显示与行情条分区：双宽档、底板透明度与实时预览" />
             </picture>
-            <figcaption>行情条</figcaption>
+            <figcaption>盯盘显示与行情条</figcaption>
           </figure>
         </div>
       </div>
@@ -700,18 +695,18 @@
   <div class="container">
     <div class="section__head reveal">
       <span class="section__eyebrow"><span class="section__eyebrow-num">04</span>技术架构</span>
-      <h2 class="section__title">用 Tauri 2，而不是把浏览器打包进去</h2>
+      <h2 class="section__title">共享核心 quant-core + Tauri 2 + 可选私有服务</h2>
       <p class="section__desc">
-        Rust 后端负责行情抓取、SQLite 存储与自适应调度，Vue 3 驱动主窗口与悬浮行情条两个独立窗口。
+        Rust 共享核心同时驱动桌面原生客户端与自建同步服务，Vue 3 驱动主窗口、悬浮行情条、悬停浮窗与移动端 PWA。
       </p>
     </div>
 
     <table class="tech__table reveal">
       <tbody>
-        <tr><th scope="row">桌面框架</th><td>Tauri 2</td></tr>
-        <tr><th scope="row">后端</th><td>Rust · tokio · rusqlite · reqwest</td></tr>
-        <tr><th scope="row">前端</th><td>Vue 3 · Pinia · Naive UI · klinecharts</td></tr>
-        <tr><th scope="row">数据源</th><td>可插拔适配器架构</td></tr>
+        <tr><th scope="row">桌面框架</th><td>Tauri 2（原生 WebView，极低内存占用）</td></tr>
+        <tr><th scope="row">共享核心</th><td>crates/quant-core · 多源行情适配 · V8 策略回测引擎</td></tr>
+        <tr><th scope="row">桌面 / 服务端</th><td>Rust · tokio · rusqlite（WAL）· Axum（quant-server）</td></tr>
+        <tr><th scope="row">前端 / 移动端</th><td>Vue 3 · Pinia · Naive UI · klinecharts · Mobile PWA</td></tr>
       </tbody>
     </table>
 
@@ -736,9 +731,9 @@
       <span class="section__eyebrow"><span class="section__eyebrow-num">05</span>下载安装</span>
       <h2 class="section__title">三步开始看盘</h2>
       <p class="section__desc">
-        全部安装包都在 <a href="https://github.com/Leaderxin/quant-desktop/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>，
+        全部安装包都在 <a href="https://github.com/kawing0818/quant-desktop/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>，
         也可以从 Microsoft Store 安装（随商店自动更新）。
-        不确定选哪个？<a href="download.html">看各平台文件说明</a>。
+        不确定选哪个？<a href="download.html">看各平台与自建服务端说明</a>。
       </p>
     </div>
 
@@ -749,31 +744,31 @@
           <span>Windows</span>
         </div>
         <div class="dl__pkg">x64-setup.exe</div>
-        <div class="dl__size">约 5 MB · Windows 10 / 11</div>
-        <p class="dl__note">NSIS 安装版，推荐绝大多数人使用。也可以下载 <b>x64-portable.zip</b>（约 7 MB）解压即用，不写注册表。</p>
-        <a class="btn btn--primary" href="https://github.com/Leaderxin/quant-desktop/releases/latest" target="_blank" rel="noopener">下载 Windows 版</a>
+        <div class="dl__size">NSIS 安装版 · Windows 10 / 11</div>
+        <p class="dl__note">推荐绝大多数人使用，支持自动更新。也可以下载 <b>x64-portable.zip</b> 便携版解压即用，不写注册表。</p>
+        <a class="btn btn--primary" href="https://github.com/kawing0818/quant-desktop/releases/latest" target="_blank" rel="noopener">下载 Windows 版</a>
       </div>
 
       <div class="dl__card reveal">
         <div class="dl__os">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/></svg>
-          <span>macOS</span>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></svg>
+          <span>移动端 PWA + 云同步</span>
         </div>
-        <div class="dl__pkg">universal.dmg</div>
-        <div class="dl__size">约 16 MB · Intel 与 Apple Silicon 通用</div>
-        <p class="dl__note">一个安装包同时支持两种芯片，打开后把图标拖进「应用程序」即可。</p>
-        <a class="btn btn--outline" href="https://github.com/Leaderxin/quant-desktop/releases/latest" target="_blank" rel="noopener">下载 macOS 版</a>
+        <div class="dl__pkg">quant-server（Docker）</div>
+        <div class="dl__size">私有部署 · 跨设备同步</div>
+        <p class="dl__note">自建同步与行情代理服务，桌面端设置页扫码即可在手机使用行情条、市场全景与策略持仓。</p>
+        <a class="btn btn--outline" href="https://github.com/kawing0818/quant-desktop#6%EF%B8%8F%E2%83%A3-%E8%87%AA%E5%BB%BA%E4%BA%91%E5%90%8C%E6%AD%A5%E4%B8%8E%E7%A7%BB%E5%8A%A8%E7%AB%AF-pwaquant-server" target="_blank" rel="noopener">查看部署说明</a>
       </div>
 
       <div class="dl__card reveal">
         <div class="dl__os">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></svg>
-          <span>Linux</span>
+          <span>macOS / Linux</span>
         </div>
-        <div class="dl__pkg">amd64.deb / .rpm / AppImage</div>
-        <div class="dl__size">约 8 MB（AppImage 约 83 MB）· glibc 2.35+</div>
-        <p class="dl__note">Debian / Ubuntu 用 .deb，Fedora 等用 .rpm；AppImage 自带依赖，各发行版通用。</p>
-        <a class="btn btn--outline" href="https://github.com/Leaderxin/quant-desktop/releases/latest" target="_blank" rel="noopener">下载 Linux 版</a>
+        <div class="dl__pkg">源码构建（Tauri 2）</div>
+        <div class="dl__size">Intel / Apple Silicon · glibc 2.35+</div>
+        <p class="dl__note">完整支持跨平台原生编译，克隆仓库后运行 <code>npm run tauri:build</code> 即可生成本机安装包。</p>
+        <a class="btn btn--outline" href="https://github.com/kawing0818/quant-desktop" target="_blank" rel="noopener">前往源码仓库</a>
       </div>
     </div>
 
@@ -815,10 +810,10 @@
 
     <div class="faq__list">
       <details class="faq__item reveal">
-        <summary>行情数据从哪里来？可靠吗？</summary>
+        <summary>行情数据与策略信号从哪里来？可靠吗？</summary>
         <div class="faq__body">
-          行情数据来自公开网络，双数据源互为备份，接口异常自动回退。
-          数据仅供个人参考，不构成任何投资建议。
+          行情数据来自公开网络，双数据源互为备份，接口异常自动回退；策略回测与盘中信号仅基于历史量价规则统计，
+          仅供个人复盘参考，不构成任何投资建议。
         </div>
       </details>
 
@@ -826,23 +821,24 @@
         <summary>真的完全免费吗？</summary>
         <div class="faq__body">
           个人使用完全免费。项目采用
-          <a href="https://github.com/Leaderxin/quant-desktop/blob/master/LICENSE" target="_blank" rel="noopener">PolyForm Noncommercial</a>
-          非商业开源许可 —— 你可以自由使用、学习和修改，商业使用需获得作者授权。
+          <a href="https://github.com/kawing0818/quant-desktop/blob/master/LICENSE" target="_blank" rel="noopener">PolyForm Noncommercial</a>
+          非商业开源许可 —— 你可以自由使用、学习和修改，商业使用需获得授权。
         </div>
       </details>
 
       <details class="faq__item reveal">
         <summary>需要注册账号吗？会收集我的数据吗？</summary>
         <div class="faq__body">
-          不需要任何账号，也没有任何统计埋点。自选与配置只存储在本机 SQLite 数据库，不采集、不上传任何个人信息。
+          桌面端默认不需要任何账号，也没有任何统计埋点，自选、持仓与配置只存在本机 SQLite 数据库。
+          仅当你主动连接自己部署的 quant-server 时，数据才会同步到你自己的服务器。
           详见<a href="privacy.html">隐私说明</a>。
         </div>
       </details>
 
       <details class="faq__item reveal">
-        <summary>支持哪些系统？</summary>
+        <summary>支持哪些平台？</summary>
         <div class="faq__body">
-          Windows 10 / 11、macOS（Intel 与 Apple Silicon）、Linux（Ubuntu 22.04+ / glibc 2.35+ 基线）。
+          GitHub Releases 提供 Windows 安装版与便携版；配合自建 quant-server 可在手机浏览器作为 PWA 使用；源码同时支持在 macOS 与 Linux 下构建运行。
         </div>
       </details>
     </div>
@@ -872,10 +868,10 @@
       <div>
         <h4>项目</h4>
         <div class="footer__links">
-          <a href="https://github.com/Leaderxin/quant-desktop" target="_blank" rel="noopener">GitHub 仓库</a>
+          <a href="https://github.com/kawing0818/quant-desktop" target="_blank" rel="noopener">GitHub 仓库</a>
           <a href="download.html">下载安装</a>
           <a href="changelog.html">更新日志</a>
-          <a href="https://github.com/Leaderxin/quant-desktop/blob/master/LICENSE" target="_blank" rel="noopener">开源许可</a>
+          <a href="https://github.com/kawing0818/quant-desktop/blob/master/LICENSE" target="_blank" rel="noopener">开源许可</a>
         </div>
       </div>
 
@@ -899,7 +895,7 @@
       <p>
         行情数据来自第三方公开接口，仅供参考，不构成投资建议。投资有风险，入市需谨慎。
       </p>
-      <p>© 2026 Leaderxin · 基于 PolyForm Noncommercial License 1.0.0 开源</p>
+      <p>© 2026 QuantDesktop · 基于 PolyForm Noncommercial License 1.0.0 开源</p>
     </div>
   </div>
 </footer>

@@ -49,7 +49,7 @@ export const SECTOR_TOP_N_PRESETS: readonly number[] = [5, 10];
  * 把任意条数归到最近的预设档。
  *
  * 取值域收窄后，库里可能还留着老版本存的自定义值（8、20 之类）—— 分段控件拿它
- * 一个都匹配不上，会显示成「全都不选中」。设置页打开时用它对齐，见 MarketSection。
+ * 一个都匹配不上，会显示成「全都不选中」。设置页打开时用它对齐，见 GeneralSection。
  * 距离相等时取较小的一档（`<` 而不是 `<=`），7 归 5。
  */
 export function nearestTopNPreset(n: number): number {

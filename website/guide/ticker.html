@@ -4,10 +4,10 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>悬浮行情条怎么设置 —— QuantDesktop 使用指南</title>
-<meta name="description" content="QuantDesktop 悬浮行情条的完整用法：拖到哪儿、每屏显示几只、轮播哪些自选、怎么设成透明背景只留数字。" />
+<meta name="description" content="QuantDesktop 2.0 悬浮行情条用法：盯盘聚合页、双宽档、实心/半透明/全透明底板、悬停双图浮窗、均线警示与显隐快捷键。" />
 <meta name="robots" content="index, follow, max-image-preview:large" />
 <meta name="theme-color" content="#0d1117" />
-<link rel="canonical" href="https://leaderxin.github.io/quant-desktop/guide/ticker.html" />
+<link rel="canonical" href="https://kawing0818.github.io/quant-desktop/guide/ticker.html" />
 <link rel="icon" type="image/png" sizes="32x32" href="../favicon-32.png" />
 <link rel="apple-touch-icon" sizes="180x180" href="../favicon-180.png" />
 
@@ -15,16 +15,16 @@
 <meta property="og:site_name" content="QuantDesktop" />
 <meta property="og:locale" content="zh_CN" />
 <meta property="og:title" content="悬浮行情条怎么设置 —— QuantDesktop 使用指南" />
-<meta property="og:description" content="QuantDesktop 悬浮行情条的完整用法：拖到哪儿、每屏显示几只、轮播哪些自选、怎么设成透明背景只留数字。" />
-<meta property="og:url" content="https://leaderxin.github.io/quant-desktop/guide/ticker.html" />
-<meta property="og:image" content="https://leaderxin.github.io/quant-desktop/og-cover.png" />
+<meta property="og:description" content="QuantDesktop 2.0 悬浮行情条用法：盯盘聚合页、双宽档、实心/半透明/全透明底板、悬停双图浮窗、均线警示与显隐快捷键。" />
+<meta property="og:url" content="https://kawing0818.github.io/quant-desktop/guide/ticker.html" />
+<meta property="og:image" content="https://kawing0818.github.io/quant-desktop/og-cover.png" />
 <meta property="og:image:width" content="1200" />
 <meta property="og:image:height" content="630" />
-<meta property="og:image:alt" content="QuantDesktop —— 免费的 A 股桌面看盘工具，安装包不到 5 MB" />
+<meta property="og:image:alt" content="QuantDesktop 2.0 —— 免费的 A 股桌面看盘、策略复盘与跨端同步工具" />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:title" content="悬浮行情条怎么设置 —— QuantDesktop 使用指南" />
-<meta name="twitter:description" content="QuantDesktop 悬浮行情条的完整用法：拖到哪儿、每屏显示几只、轮播哪些自选、怎么设成透明背景只留数字。" />
-<meta name="twitter:image" content="https://leaderxin.github.io/quant-desktop/og-cover.png" />
+<meta name="twitter:description" content="QuantDesktop 2.0 悬浮行情条用法：盯盘聚合页、双宽档、实心/半透明/全透明底板、悬停双图浮窗、均线警示与显隐快捷键。" />
+<meta name="twitter:image" content="https://kawing0818.github.io/quant-desktop/og-cover.png" />
 
 <link rel="stylesheet" href="../styles.css" />
 <script>
@@ -58,7 +58,7 @@
     </nav>
 
     <div class="nav__actions">
-      <a class="btn btn--ghost btn--sm nav__gh" href="https://github.com/Leaderxin/quant-desktop" target="_blank" rel="noopener">
+      <a class="btn btn--ghost btn--sm nav__gh" href="https://github.com/kawing0818/quant-desktop" target="_blank" rel="noopener">
         <svg class="icon" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>
         <span class="nav__gh-label">GitHub</span>
       </a>
@@ -97,44 +97,43 @@
       <h2>它默认长什么样</h2>
       <p>
         首次启动后，行情条出现在屏幕右下角，无边框、不占任务栏、始终浮在其他窗口之上。
-        默认每 3 秒自动翻一页，一页显示 2 只自选，显示名称、现价和涨跌幅。
+        2.0 默认采用 324px 舒适宽版，提供「盯盘」（合并持仓与策略关注）与「自选」分组视图，
+        支持直接滚动查看并按默认 / 涨跌 / 量比 / 均线排序。
       </p>
-      <p>鼠标移上去它会暂停轮播，方便你停下来看清楚；移开继续。</p>
+      <p>鼠标悬停任意标的时，旁侧会弹出独立的分时 + 日 K 双图浮窗（可按需切为单图或关闭）。</p>
 
       <h2>把它拖到顺手的位置</h2>
       <p>
-        直接拖动行情条本体即可。位置会自动记住，下次启动还在原地。
-        如果换了显示器、或把窗口拖到了已经拔掉的屏幕上，启动时会自动拉回可见区域，不会出现「窗口不见了」的情况。
+        直接拖动行情条即可。位置会自动记住，下次启动还在原地。
+        默认开启「限制在屏幕内」，避免窗口被拖丢或被拔掉的副屏藏住；如果希望把它拖出边缘半隐藏，可在设置里关闭该选项。
       </p>
-      <p>单击行情条会立刻把主窗口叫回来 —— 这也是主窗口收进托盘之后最快的恢复方式。</p>
+      <p>单击行情条默认会唤醒主窗口（也可在设置里关掉，让它做纯展示）；右键标的还能直达复盘工作台、持仓编辑或置顶。</p>
 
-      <h2>决定播报哪几只、每屏几只、多久翻一页</h2>
+      <h2>桌面与手机端共用的盯盘显示</h2>
       <p>
-        打开设置页的「行情条」分区，三件事都在这里：
+        打开设置页的「盯盘显示与行情条」分区，下面这些开关会同时作用于桌面行情条与移动端 PWA：
       </p>
       <ul>
-        <li><strong>轮播间隔</strong> —— 预设 3 / 5 / 10 秒，也可以用「自定义」填 1–60 秒。</li>
-        <li><strong>每屏条数</strong> —— 预设 1 到 4，也可以用「自定义」填到 10。窗口高度会跟着内容走。</li>
-        <li><strong>轮播范围</strong> —— 跨分组挑选要播报的股票，还能拖拽调整播报顺序。不需要的逐只关掉即可。</li>
+        <li><strong>列表迷你分时走势</strong> —— 在股票行内展示当日分时曲线，可选「带刻度」或「纯曲线」。</li>
+        <li><strong>较昨增缩量</strong> —— 展示相对昨日同期的放量 / 缩量金额。</li>
+        <li><strong>最近均线距离</strong> —— 可选关闭 / 仅靠近时 / 始终显示，自定义乖离率阈值（0.1%–20%）。</li>
+        <li><strong>持仓盈亏与策略微标</strong> —— 显示持仓浮盈亏与盘中突破 / 回踩 / 止盈止损微标。</li>
       </ul>
-      <p>
-        轮播范围是一条<strong>跨分组的扁平列表</strong>，与你把股票放在哪个分组无关。
-        所以「只播报持仓那几只」这种需求，不需要为此单独建一个分组。
-      </p>
 
-      <h2>设成透明背景，只留数字</h2>
+      <h2>双宽档与三档底板透明度</h2>
       <p>
-        在「行情条」分区里打开「透明背景」。底板、圆角与阴影会<strong>一起</strong>去掉，
-        只剩数字浮在桌面上，看起来就像桌面本身的一部分。
+        在同一分区下方可以调整桌面窗口专属形态，并实时预览效果：
       </p>
-      <p>
-        浅色桌面上用浅色主题的数字，或者干脆配一张纯色壁纸，读起来最舒服。
-      </p>
+      <ul>
+        <li><strong>宽度</strong> —— 舒适 324px（信息层次与移动端一致）或紧凑 248px（更省桌面空间）。</li>
+        <li><strong>底板透明度</strong> —— 实心、半透明（30%–90% 连续可调，保留微毛玻璃圆角）或全透明（只留文字浮在桌面）。</li>
+        <li><strong>极简顶栏</strong> —— 一键隐藏顶部的市场概览与固定指数，只保留股票列表。</li>
+      </ul>
 
-      <h2>不要它了呢</h2>
+      <h2>不要它了或想快速隐藏</h2>
       <p>
-        设置页「行情条」分区里关掉「显示行情条」，或者右键托盘图标选「切换行情条」。
-        两种方式效果一样，都会记住你的选择，下次启动照旧。
+        在「更多窗口与快捷键选项」里可配置独立的「显示/隐藏快捷键」，也可以右键托盘图标切换显隐。
+        与老板键不同，这条快捷键只控制行情条本身。
       </p>
 
       <div class="note" style="margin-top: 44px">
@@ -161,10 +160,10 @@
       <div>
         <h4>项目</h4>
         <div class="footer__links">
-          <a href="https://github.com/Leaderxin/quant-desktop" target="_blank" rel="noopener">GitHub 仓库</a>
+          <a href="https://github.com/kawing0818/quant-desktop" target="_blank" rel="noopener">GitHub 仓库</a>
           <a href="../download.html">下载安装</a>
           <a href="../changelog.html">更新日志</a>
-          <a href="https://github.com/Leaderxin/quant-desktop/blob/master/LICENSE" target="_blank" rel="noopener">开源许可</a>
+          <a href="https://github.com/kawing0818/quant-desktop/blob/master/LICENSE" target="_blank" rel="noopener">开源许可</a>
         </div>
       </div>
 
@@ -188,7 +187,7 @@
       <p>
         行情数据来自第三方公开接口，仅供参考，不构成投资建议。投资有风险，入市需谨慎。
       </p>
-      <p>© 2026 Leaderxin · 基于 PolyForm Noncommercial License 1.0.0 开源</p>
+      <p>© 2026 QuantDesktop · 基于 PolyForm Noncommercial License 1.0.0 开源</p>
     </div>
   </div>
 </footer>
