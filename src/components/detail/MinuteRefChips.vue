@@ -6,6 +6,7 @@ import type { CostLineDisplay } from '@/utils/costLine';
 const props = defineProps<{
   nearbyMaItems: NearbyMaDisplayItem[];
   costDisplay: CostLineDisplay | null;
+  marketLabel?: string;
   /** 外层顶栏已展示持仓成本且画布内已画橙色成本线时，仅在成本超出纵轴可视范围时提示 ↑/↓ */
   hideInRangeCost?: boolean;
   compact?: boolean;
@@ -23,7 +24,7 @@ const showCostChip = computed(() => {
   return true;
 });
 
-const hasAny = computed(() => showCostChip.value || props.nearbyMaItems.length > 0);
+const hasAny = computed(() => showCostChip.value || props.nearbyMaItems.length > 0 || Boolean(props.marketLabel));
 
 function maChipTitle(ma: NearbyMaDisplayItem): string {
   const role = ma.side === 'upper' ? '上方最近均线' : '下方最近均线';
@@ -87,7 +88,10 @@ function costChipTitle(): string {
       <span v-else class="ma-dash" aria-hidden="true" />
       <span class="ma-label">{{ ma.label }}</span>
       <span class="ma-price">{{ ma.priceText }}</span>
-      <span v-if="ma.pctText" class="ma-pct">({{ ma.pctText }})</span>
+      <span v-if="ma.pctText && !compact" class="ma-pct">({{ ma.pctText }})</span>
+    </span>
+    <span v-if="marketLabel" class="nearby-ma-chip market-chip" title="已叠加当日大盘对照线（独立比例）">
+      <span class="ma-label">{{ marketLabel }}</span>
     </span>
   </div>
 </template>
@@ -113,7 +117,9 @@ function costChipTitle(): string {
 }
 
 .minute-ref-chips.compact {
-  gap: 4px;
+  flex-wrap: wrap;
+  row-gap: 1px;
+  column-gap: 5px;
   font-size: 10.5px;
 }
 
@@ -148,8 +154,14 @@ function costChipTitle(): string {
 
 .cost-chip {
   --ma-color: var(--color-cost-line);
-  background: color-mix(in srgb, var(--color-cost-line) 10%, transparent);
-  border-color: color-mix(in srgb, var(--color-cost-line) 28%, transparent);
+  background: transparent;
+  border-color: transparent;
+}
+
+.market-chip {
+  --ma-color: var(--color-warning);
+  background: transparent;
+  border-color: transparent;
 }
 
 .cost-chip:not(.is-out-of-range):hover {

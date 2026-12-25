@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 行情条：显示开关、快捷键、顶部固定指数与概览、外观、自选区参考条数。
+// 行情条与通用盯盘列表显示设置：精简核心两张卡片 + 实时预览 + 折叠高级选项。
 import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue';
 import { useSettingsStore } from '@/stores/settings';
 import {
@@ -16,12 +16,12 @@ import {
   type TickerChartStyle,
   type TickerNearbyMaMode,
   type TickerPlateMode,
+  type TickerWidthMode,
 } from '@/utils/prefs';
 import SparklinePreview from './SparklinePreview.vue';
 import MarketOverviewStrip from '@/components/market/MarketOverviewStrip.vue';
 import TickerIndices from '@/components/ticker/TickerIndices.vue';
-import TickerWatchSwitch from '@/components/ticker/TickerWatchSwitch.vue';
-import TickerItemRow, { type TickerStatusDot } from '@/components/ticker/TickerItemRow.vue';
+import TickerItemRow from '@/components/ticker/TickerItemRow.vue';
 import type { TickerMaRowData } from '@/components/ticker/TickerSubRows.vue';
 import type { MarketSummary } from '@/types';
 import { useTickerStockList } from '@/composables/useTickerStockList';
@@ -36,14 +36,19 @@ import SettingsRow from './SettingsRow.vue';
 import SegmentedControl from './SegmentedControl.vue';
 import HotkeyInput from './HotkeyInput.vue';
 import { NSwitch } from 'naive-ui';
-import { ArrowUpDown, CircleAlert } from '@lucide/vue';
+import { ArrowUpDown, ChevronDown, CircleAlert } from '@lucide/vue';
 
 const settings = useSettingsStore();
 
 const plateModeOptions: { value: TickerPlateMode; label: string }[] = [
-  { value: 'solid', label: '不透明' },
+  { value: 'solid', label: '实心' },
   { value: 'translucent', label: '半透明' },
   { value: 'clear', label: '全透明' },
+];
+
+const widthModeOptions: { value: TickerWidthMode; label: string }[] = [
+  { value: 'narrow', label: '紧凑 248px' },
+  { value: 'comfort', label: '舒适 324px' },
 ];
 
 // 滑条拖动时先改本地，预览立刻跟着走；落库去抖，避免每个像素都写一次 SQLite。
@@ -85,13 +90,14 @@ onBeforeUnmount(commitPlateOpacity);
 onDeactivated(commitPlateOpacity);
 
 const previewPlateStyle = computed(() => {
-  if (settings.tickerPlateMode !== 'translucent') return undefined;
+  const width = settings.tickerWidthMode === 'narrow' ? '248px' : '324px';
+  if (settings.tickerPlateMode !== 'translucent') return { width };
   return {
+    width,
     background: `color-mix(in srgb, var(--color-surface-1) ${plateOpacityDraft.value}%, transparent)`,
   };
 });
 
-/** 画法。默认带 x 轴线与刻度 —— 格子很小时「横轴是一整天」需要一条轴来说明。 */
 const chartStyleOptions: { value: TickerChartStyle; label: string }[] = [
   { value: 'axis', label: '带刻度' },
   { value: 'plain', label: '纯曲线' },
@@ -100,14 +106,35 @@ const chartStyleOptions: { value: TickerChartStyle; label: string }[] = [
 const nearbyMaModeOptions: { value: TickerNearbyMaMode; label: string }[] = [
   { value: 'off', label: '关闭' },
   { value: 'nearby', label: '仅靠近时' },
-  { value: 'always', label: '始终显示' },
+  { value: 'always', label: '始终' },
 ];
 
-type HoverDetailLayoutMode = 'dual' | 'single';
-const hoverDetailLayoutOptions: { value: HoverDetailLayoutMode; label: string }[] = [
-  { value: 'dual', label: '双图（日K+分时）' },
+type HoverMode = 'off' | 'single' | 'dual';
+const hoverModeOptions: { value: HoverMode; label: string }[] = [
+  { value: 'off', label: '关闭' },
   { value: 'single', label: '单图' },
+  { value: 'dual', label: '双图（日K+分时）' },
 ];
+
+const hoverMode = computed<HoverMode>(() => {
+  if (!settings.tickerHoverDetail) return 'off';
+  return settings.tickerHoverDetailDual ? 'dual' : 'single';
+});
+
+function setHoverMode(mode: HoverMode) {
+  if (mode === 'off') {
+    void settings.setTickerHoverDetail(false);
+    return;
+  }
+  if (!settings.tickerHoverDetail) void settings.setTickerHoverDetail(true);
+  void settings.setTickerHoverDetailDual(mode === 'dual');
+}
+
+const minimalTopBar = computed(() => !settings.tickerShowOverview && !settings.tickerShowIndices);
+function setMinimalTopBar(enabled: boolean) {
+  void settings.setTickerShowOverview(!enabled);
+  void settings.setTickerShowIndices(!enabled);
+}
 
 function usePresetOrCustomNumber(opts: {
   presets: readonly number[];
@@ -118,11 +145,9 @@ function usePresetOrCustomNumber(opts: {
 }) {
   type Mode = number | 'custom';
   const deriveMode = (n: number): Mode => (opts.presets.includes(n) ? n : 'custom');
-  // mode 是本地状态而不是 computed：刚点「自定义」时还没输入任何数字，需停在自定义态等用户填。
   const mode = ref<Mode>(deriveMode(opts.getValue()));
   const customText = ref(String(opts.getValue()));
 
-  // 反向同步：值从别处变了（另一窗口广播的设置，或提交后被夹取）时模式跟着走。
   watch(opts.getValue, (n) => {
     mode.value = deriveMode(n);
     customText.value = String(n);
@@ -130,11 +155,10 @@ function usePresetOrCustomNumber(opts: {
 
   function onModeChange(m: Mode) {
     mode.value = m;
-    if (m === 'custom') return; // 等用户在输入框里填，不在这里改设置
+    if (m === 'custom') return;
     void opts.setValue(m);
   }
 
-  /** 失焦/回车时提交。解析失败就回滚到当前值，不写库里一个 NaN。 */
   function commitCustom() {
     const n = opts.parse(customText.value);
     if (!Number.isFinite(n)) {
@@ -149,8 +173,6 @@ function usePresetOrCustomNumber(opts: {
   return { mode, customText, onModeChange, commitCustom };
 }
 
-// ── 均线警示阈值 ──
-// 与「列表高度」同一套交互：预设 1% / 2% / 3%，其余值走「自定义」（0.1–20%）。
 const thresholdPresets: readonly number[] = TICKER_NEARBY_MA_THRESHOLD_PRESETS;
 const nearbyMaThresholdOptions = [
   ...thresholdPresets.map((p) => ({ value: p as number, label: `${p}%` })),
@@ -172,10 +194,10 @@ const {
   clamp: clampTickerNearbyMaThreshold,
 });
 
-// ── 列表高度。旧值仍按原数字读取，非预设值显示在自定义输入框。 ──
 const itemOptions = [
-  ...TICKER_ITEMS_PRESETS.map(value => ({
-    value, label: value === 1 ? '最小' : value === 2 ? '标准' : `${value} 条`,
+  ...TICKER_ITEMS_PRESETS.map((value) => ({
+    value,
+    label: value === 1 ? '最小' : value === 2 ? '标准' : `${value} 条`,
   })),
   { value: 'custom' as const, label: '自定义' },
 ];
@@ -223,7 +245,6 @@ function previewMa(period: (typeof DAILY_MA_PERIODS)[number], value: number): Da
   };
 }
 
-/** 预览用的样例自选行。条数上限是 TICKER_ITEMS_MAX，所以这里保留完整样例池。 */
 const PREVIEW_ROWS: PreviewRow[] = [
   {
     name: '贵州茅台',
@@ -282,7 +303,6 @@ const PREVIEW_INDEX_ROWS: PreviewRow[] = [
   { name: '深证成指', price: '10845.60', pct: '+1.12%', delta: '+680亿', ma: previewMa(10, 10985.00) },
 ];
 
-/** 复用与行情条相同的 evaluateMaProximity 规则，让预览随模式与阈值实时联动。 */
 function previewMaOf(row: PreviewRow): TickerMaRowData | null {
   const mode = settings.tickerNearbyMaMode;
   if (mode === 'off') return null;
@@ -291,7 +311,7 @@ function previewMaOf(row: PreviewRow): TickerMaRowData | null {
   return {
     label: info.ma.label,
     priceText: info.ma.value.toFixed(2),
-    distanceText: formatMaDistance(info.distancePct),
+    distanceText: formatMaDistance(info.distancePct, 1),
     side: info.side,
     level: info.level,
     colorIndex: info.ma.colorIndex,
@@ -300,37 +320,71 @@ function previewMaOf(row: PreviewRow): TickerMaRowData | null {
 
 const previewIndexRows = computed(() =>
   settings.tickerShowIndices
-    ? PREVIEW_INDEX_ROWS.map(row => ({ ...row, changePct: Number.parseFloat(row.pct) })) : [],
+    ? PREVIEW_INDEX_ROWS.map((row) => ({ ...row, changePct: Number.parseFloat(row.pct) }))
+    : [],
 );
 
 const previewWatch = ref(true);
-const previewHoldings = PREVIEW_ROWS.filter(row => row.cost);
-const previewSignals = PREVIEW_ROWS.filter(row => !row.cost && row.watchSignal);
-const previewRows = computed(() => previewWatch.value ? [...previewHoldings, ...previewSignals] : PREVIEW_ROWS);
-const { stockListStyle, watchDelta, indicesExpanded } =
-  useTickerStockList(computed(() => previewIndexRows.value.length));
+const previewHoldings = PREVIEW_ROWS.filter((row) => row.cost);
+const previewSignals = PREVIEW_ROWS.filter((row) => !row.cost && row.watchSignal);
+const previewRows = computed(() => (previewWatch.value ? [...previewHoldings, ...previewSignals] : PREVIEW_ROWS));
+const { stockListStyle, indicesExpanded } = useTickerStockList(computed(() => previewIndexRows.value.length));
+
+const previewIndexSparklineSize = computed(() =>
+  settings.tickerWidthMode === 'narrow'
+    ? { width: 36, height: 16 }
+    : { width: 42, height: 18 },
+);
+
+function previewStockSparklineSize(hasMeta: boolean) {
+  if (settings.tickerWidthMode === 'comfort') {
+    return { width: 40, height: 22 };
+  }
+  return hasMeta ? { width: 48, height: 18 } : { width: 38, height: 18 };
+}
 
 function previewRowProps(row: PreviewRow) {
-  const position = formatTickerPositionDisplay(row.cost, Number(row.price), 2);
-  const statusDots: TickerStatusDot[] = [];
-  if (!previewWatch.value) {
-    if (position) statusDots.push({ tone: 'position', title: `持仓 · 成本 ${position.costText} (${position.pnlText})` });
-    const signal = row.focusBadge ?? row.watchSignal;
-    if (signal && settings.tickerSignalMode !== 'off') statusDots.push({ tone: signal.tone, title: signal.title });
-  }
+  const showSignal = previewWatch.value || settings.tickerSignalMode !== 'off';
+  const position = showSignal ? formatTickerPositionDisplay(row.cost, Number(row.price), 2) : null;
+  const ma = previewMaOf(row);
+  const compactBadge: CompactTickerBadge | null = !showSignal
+    ? null
+    : row.focusBadge
+      ?? (row.watchSignal
+        ? { text: row.watchSignal.shortTag, tone: row.watchSignal.tone, title: row.watchSignal.title }
+        : null);
+  const hasMeta = Boolean(position || ma || (settings.tickerShowTurnoverDelta && row.delta));
   return {
-    ma: previewMaOf(row),
+    ma,
     watchMode: previewWatch.value,
     deltaText: row.delta,
     deltaTone: rowTone(row.delta),
-    position: previewWatch.value ? position : null,
-    positionAlert: previewWatch.value ? row.focusBadge : null,
-    watchSignal: previewWatch.value ? row.watchSignal : null,
-    statusDots,
+    position,
+    positionAlert: previewWatch.value && position ? row.focusBadge ?? null : null,
+    watchSignal: previewWatch.value && !position ? row.watchSignal ?? null : null,
+    focusBadge: !previewWatch.value ? compactBadge : null,
+    hasMeta,
   };
 }
 
-/** 预览行的方向。以前价与涨跌都写死 up，跌的行会显示成红色，与实物不符。 */
+const previewViewRows = computed(() =>
+  previewRows.value.map((row) => ({
+    row,
+    ...previewRowProps(row),
+  })),
+);
+
+const previewNarrowSingleSpark = computed(() =>
+  settings.tickerWidthMode === 'narrow'
+  && settings.tickerChartEnabled
+  && previewViewRows.value.length > 0
+  && previewViewRows.value.every((e) => !e.hasMeta && !e.focusBadge && !e.positionAlert && !e.watchSignal),
+);
+
+const showPreviewColChart = computed(() =>
+  (settings.tickerChartEnabled && settings.tickerWidthMode === 'comfort') || previewNarrowSingleSpark.value,
+);
+
 function rowTone(pct: string): 'up' | 'down' {
   return pct.trim().startsWith('-') ? 'down' : 'up';
 }
@@ -338,87 +392,69 @@ function rowTone(pct: string): 'up' | 'down' {
 
 <template>
   <section class="panel">
-    <p class="panel-hint">桌面右下角悬浮的行情小窗：顶部固定指数，自选按分组展示并支持手动滚动。</p>
+    <p class="panel-hint">桌面行情条与移动端共用同一套「盯盘列表显示」开关，下方仅保留桌面窗口专属形态。</p>
 
+    <!-- Card 1: 通用盯盘列表显示（桌面行情条与移动端共用） -->
     <div class="card">
+      <div class="card-head">
+        <h3>通用盯盘列表显示</h3>
+        <span class="sync-unified-badge">桌面行情条 &amp; 移动端统一</span>
+      </div>
       <div class="card-body">
-        <SettingsRow title="显示行情条" description="与系统托盘菜单里的「显示/隐藏行情条」是同一个开关">
+        <SettingsRow
+          title="列表迷你分时走势"
+          description="在股票行内直接展示当日分时小曲线"
+        >
+          <SegmentedControl
+            v-if="settings.tickerChartEnabled"
+            :model-value="settings.tickerChartStyle"
+            :options="chartStyleOptions"
+            label="迷你分时线画法"
+            small
+            @update:model-value="settings.setTickerChartStyle($event)"
+          />
           <NSwitch
             size="small"
-            :value="settings.tickerVisible"
-            aria-label="显示行情条"
-            @update:value="settings.setTickerVisible($event)"
+            :value="settings.tickerChartEnabled"
+            aria-label="列表迷你分时走势"
+            @update:value="settings.setTickerChartEnabled($event)"
           />
         </SettingsRow>
 
         <SettingsRow
-          title="显示/隐藏快捷键"
-          description="全局快捷键，按下即可切换行情条显示或隐藏；退格/Delete 可清除"
-        >
-          <HotkeyInput
-            :model-value="settings.tickerHotkey"
-            label="行情条显示/隐藏快捷键"
-            @update:model-value="settings.setTickerHotkey($event)"
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          title="固定显示指数"
-          description="默认显示已勾选指数中前 3 个的涨跌幅，点击可展开全部指数"
-        >
-          <NSwitch
-            size="small"
-            :value="settings.tickerShowIndices"
-            aria-label="行情条固定显示指数"
-            @update:value="settings.setTickerShowIndices($event)"
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          title="显示市场概览"
-          description="在行情条顶部固定以两行显示两市成交额、较昨同期、盘中预计成交额及涨跌平家数"
-        >
-          <NSwitch
-            size="small"
-            :value="settings.tickerShowOverview"
-            aria-label="行情条显示市场概览"
-            @update:value="settings.setTickerShowOverview($event)"
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          title="显示放量/缩量资金"
-          description="在自选和展开的指数旁显示成交额较昨同期的增减，无成交额时显示量比。盯盘可单独点击末列开关，按需加载。"
+          title="较昨增缩量"
+          description="展示相对昨日同期的放量/缩量金额"
         >
           <NSwitch
             size="small"
             :value="settings.tickerShowTurnoverDelta"
-            aria-label="行情条显示放量缩量资金"
+            aria-label="较昨增缩量"
             @update:value="settings.setTickerShowTurnoverDelta($event)"
           />
         </SettingsRow>
 
         <SettingsRow
-          title="显示最近均线警示"
-          description="在自选标的下方显示离现价最近的日线均线及乖离率。盯盘个股保持单行。"
+          title="最近均线距离"
+          description="轻量标注距最近日线均线的支撑/压力距"
         >
           <SegmentedControl
             :model-value="settings.tickerNearbyMaMode"
             :options="nearbyMaModeOptions"
-            label="行情条最近均线显示方式"
+            label="最近均线距离"
             @update:model-value="settings.setTickerNearbyMaMode($event)"
           />
         </SettingsRow>
 
         <SettingsRow
           v-if="settings.tickerNearbyMaMode !== 'off'"
-          title="均线警示阈值"
-          :description="`仅靠近时模式按该阈值决定是否显示均线行（可选 ${TICKER_NEARBY_MA_THRESHOLD_MIN}–${TICKER_NEARBY_MA_THRESHOLD_MAX}%）；进入半值内（如 2% 档为 1% 内）触发触线粗边高亮`"
+          title="均线触发阈值"
+          :description="`仅靠近时按该距离显示（${TICKER_NEARBY_MA_THRESHOLD_MIN}–${TICKER_NEARBY_MA_THRESHOLD_MAX}%），半值内加粗高亮`"
         >
           <SegmentedControl
             :model-value="thresholdMode"
             :options="nearbyMaThresholdOptions"
-            label="行情条均线警示阈值"
+            label="均线触发阈值"
+            small
             @update:model-value="onThresholdModeChange"
           />
           <span v-if="thresholdMode === 'custom'" class="input-with-unit">
@@ -437,48 +473,46 @@ function rowTone(pct: string): 'up' | 'down' {
           </span>
         </SettingsRow>
 
-        <SettingsRow title="显示策略圆点" description="在自选等分组的股名旁标记策略信号。关闭后仍显示持仓圆点，盯盘页不受影响。">
+        <SettingsRow
+          title="持仓盈亏与策略微标"
+          description="展示持仓浮盈亏与突破/回踩/预警微标"
+        >
           <NSwitch
             size="small"
             :value="settings.tickerSignalMode !== 'off'"
-            aria-label="显示重点盯盘标记"
+            aria-label="持仓盈亏与策略微标"
             @update:value="settings.setTickerSignalMode($event ? 'active' : 'off')"
           />
         </SettingsRow>
+      </div>
+    </div>
 
+    <!-- Card 2: 桌面行情条窗口形态 -->
+    <div class="card">
+      <div class="card-head">
+        <h3>桌面行情条窗口形态</h3>
+      </div>
+      <div class="card-body">
         <SettingsRow
-          title="悬停显示行情图表"
-          description="鼠标悬停在行情条的股票或指数上时，弹出分时/K 线详情浮窗"
-        >
-          <NSwitch
-            size="small"
-            :value="settings.tickerHoverDetail"
-            aria-label="悬停行情条显示行情图表"
-            @update:value="settings.setTickerHoverDetail($event)"
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          v-if="settings.tickerHoverDetail"
-          title="悬停浮窗布局"
-          description="双图并排同时展示左栏日 K 线（支持切周/月/分钟 K）与右栏当日分时；浮窗顶部也可一键切换"
+          title="行情条宽度"
+          description="舒适 324px 展开三列与移动端同款层次；紧凑 248px 双行省空间"
         >
           <SegmentedControl
-            :model-value="settings.tickerHoverDetailDual ? 'dual' : 'single'"
-            :options="hoverDetailLayoutOptions"
-            label="悬停浮窗布局"
-            @update:model-value="settings.setTickerHoverDetailDual($event === 'dual')"
+            :model-value="settings.tickerWidthMode"
+            :options="widthModeOptions"
+            label="行情条宽度"
+            @update:model-value="settings.setTickerWidthMode($event)"
           />
         </SettingsRow>
 
         <SettingsRow
-          title="背景透明度"
-          description="不透明是实心底板。半透明只淡化底板，文字保持实色，圆角还在。全透明去掉底板、圆角与阴影，只留文字浮在桌面上"
+          title="底板透明度"
+          description="半透明保留微毛玻璃圆角，全透明只留文字浮于桌面"
         >
           <SegmentedControl
             :model-value="settings.tickerPlateMode"
             :options="plateModeOptions"
-            label="行情条背景透明度"
+            label="底板透明度"
             @update:model-value="settings.setTickerPlateMode($event)"
           />
         </SettingsRow>
@@ -486,7 +520,7 @@ function rowTone(pct: string): 'up' | 'down' {
         <SettingsRow
           v-if="settings.tickerPlateMode === 'translucent'"
           title="底板不透明度"
-          description="可在 30% 到 90% 之间调节。再淡底板就几乎看不见，不如直接选全透明"
+          description="30%–90% 精细调节半透明底板深浅"
         >
           <input
             class="plate-slider"
@@ -507,80 +541,31 @@ function rowTone(pct: string): 'up' | 'down' {
         </SettingsRow>
 
         <SettingsRow
-          title="点击唤醒主界面"
-          description="开启时点击行情条会叫出主界面；关闭后它只是纯展示，恢复主界面走托盘或老板键"
+          title="极简顶栏（隐藏市场概览与指数）"
+          description="开启后仅保留股票报价列表，最大化节省桌面高度"
         >
           <NSwitch
             size="small"
-            :value="settings.tickerClickWakes"
-            aria-label="点击行情条唤醒主界面"
-            @update:value="settings.setTickerClickWakes($event)"
+            :value="minimalTopBar"
+            aria-label="极简顶栏"
+            @update:value="setMinimalTopBar($event)"
           />
         </SettingsRow>
 
         <SettingsRow
-          title="限制在屏幕内"
-          description="开启时行情条始终留在显示器工作区内，任务栏与 Dock 也遮不住它；关闭后可以拖出屏幕边缘（例如只露出一半），位置同样会记住"
-        >
-          <NSwitch
-            size="small"
-            :value="settings.tickerKeepInScreen"
-            aria-label="限制行情条在屏幕内"
-            @update:value="settings.setTickerKeepInScreen($event)"
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          title="迷你分时线"
-          description="在自选和展开的指数右侧显示当日分时走势。盯盘个股始终使用单行。"
-        >
-          <NSwitch
-            size="small"
-            :value="settings.tickerChartEnabled"
-            aria-label="行情条迷你分时线"
-            @update:value="settings.setTickerChartEnabled($event)"
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          v-if="settings.tickerChartEnabled"
-          title="分时线刻度"
-          description="带刻度：底部多一条 x 轴线与刻度（早盘两个端点、11:30 后三个，不标文字），横轴范围更好辨认。纯曲线：只留 0% 虚线与价格线，更干净。"
+          title="悬停浮窗布局"
+          description="悬停标的弹出大浮窗，支持在浮窗内按需展开关联板块与钉住"
         >
           <SegmentedControl
-            :model-value="settings.tickerChartStyle"
-            :options="chartStyleOptions"
-            label="迷你分时线画法"
-            @update:model-value="settings.setTickerChartStyle($event)"
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          title="列表高度"
-          :description="`最小档至少 3 行，标准档至少 6 行（单行盯盘）。收起指数可显示更多股票。自定义按自选行数估算，最多 ${TICKER_ITEMS_MAX} 条。`"
-        >
-          <SegmentedControl
-            :model-value="itemsMode"
-            :options="itemOptions"
-            label="列表高度"
-            @update:model-value="onItemsModeChange"
-          />
-          <input
-            v-if="itemsMode === 'custom'"
-            v-model="customItemsText"
-            class="num-input"
-            type="text"
-            inputmode="numeric"
-            maxlength="2"
-            aria-label="自定义自选显示条数"
-            :placeholder="String(settings.tickerItemsPerPage)"
-            @blur="commitCustomItems"
-            @keydown.enter="commitCustomItems"
+            :model-value="hoverMode"
+            :options="hoverModeOptions"
+            label="悬停浮窗布局"
+            @update:model-value="setHoverMode"
           />
         </SettingsRow>
       </div>
 
-      <!-- 实景观感预览：按「市场概览 → 固定指数 → 分组切换栏 → 自选列表」分层展示 -->
+      <!-- 实时外观预览 -->
       <div class="preview-wrap">
         <div class="preview" :class="{ transparent: settings.tickerTransparent }">
           <div class="preview-pill" :class="{ bare: settings.tickerTransparent }" :style="previewPlateStyle">
@@ -600,6 +585,8 @@ function rowTone(pct: string): 'up' | 'down' {
               <TickerItemRow
                 v-for="row in previewIndexRows"
                 :key="row.name"
+                :width-mode="settings.tickerWidthMode"
+                :is-index="true"
                 :name="row.name"
                 :price-text="row.price"
                 :change-pct-text="row.pct"
@@ -614,6 +601,8 @@ function rowTone(pct: string): 'up' | 'down' {
                   <SparklinePreview
                     :chart-style="settings.tickerChartStyle"
                     :rising="rowTone(row.pct) === 'up'"
+                    :width="previewIndexSparklineSize.width"
+                    :height="previewIndexSparklineSize.height"
                   />
                 </template>
               </TickerItemRow>
@@ -625,36 +614,62 @@ function rowTone(pct: string): 'up' | 'down' {
                 <span v-if="!previewWatch" class="urgent-dot" role="img" aria-label="持仓预警" />
               </button>
               <button type="button" class="ticker-group-tab" :class="{ active: !previewWatch }" :aria-pressed="!previewWatch" @click="previewWatch = false">自选</button>
-              <TickerWatchSwitch v-if="previewWatch" v-model="watchDelta" />
-              <span v-else class="preview-group-count tabular-nums">
-                <ArrowUpDown :size="10" aria-hidden="true" />{{ PREVIEW_ROWS.length }}
+              <span class="preview-sort-pill">
+                <ArrowUpDown v-if="settings.tickerWidthMode === 'narrow'" :size="11" aria-hidden="true" />
+                <span v-else>排序 ▾</span>
               </span>
+              <span v-if="!previewWatch" class="preview-group-count tabular-nums">{{ PREVIEW_ROWS.length }}</span>
+            </div>
+
+            <div
+              class="ticker-col-header"
+              :class="{
+                'is-transparent': settings.tickerTransparent,
+                'with-chart': settings.tickerChartEnabled && settings.tickerWidthMode === 'comfort',
+                'is-narrow': settings.tickerWidthMode === 'narrow',
+                'with-narrow-spark': previewNarrowSingleSpark,
+              }"
+              aria-hidden="true"
+            >
+              <span class="ticker-col-left">{{ settings.tickerShowTurnoverDelta ? '标的 / 增缩量' : '标的' }}</span>
+              <span v-if="showPreviewColChart" class="ticker-col-chart">分时</span>
+              <span class="ticker-col-right">现价 / 涨跌幅</span>
             </div>
 
             <div
               :key="String(previewWatch)"
               ref="stockListEl"
               class="ticker-stock-list"
-              :class="{ 'is-watch': previewWatch, 'is-transparent': settings.tickerTransparent }"
+              :class="{ 'is-transparent': settings.tickerTransparent }"
               :style="stockListStyle"
             >
               <div ref="stockInnerEl" class="ticker-stock-inner">
                 <TickerItemRow
-                  v-for="row in previewRows"
-                  :key="row.name"
-                  :name="row.name"
-                  :price-text="row.price"
-                  :change-pct-text="row.pct"
-                  :tone="rowTone(row.pct)"
-                  :show-chart="!previewWatch && settings.tickerChartEnabled"
-                  :show-turnover-delta="previewWatch ? watchDelta : settings.tickerShowTurnoverDelta"
+                  v-for="entry in previewViewRows"
+                  :key="entry.row.name"
+                  :width-mode="settings.tickerWidthMode"
+                  :name="entry.row.name"
+                  :price-text="entry.row.price"
+                  :change-pct-text="entry.row.pct"
+                  :tone="rowTone(entry.row.pct)"
+                  :show-chart="settings.tickerChartEnabled"
+                  :show-turnover-delta="settings.tickerShowTurnoverDelta"
                   :transparent="settings.tickerTransparent"
-                  v-bind="previewRowProps(row)"
+                  :ma="entry.ma"
+                  :watch-mode="entry.watchMode"
+                  :delta-text="entry.deltaText"
+                  :delta-tone="entry.deltaTone"
+                  :position="entry.position"
+                  :position-alert="entry.positionAlert"
+                  :watch-signal="entry.watchSignal"
+                  :focus-badge="entry.focusBadge"
                 >
                   <template #chart>
                     <SparklinePreview
                       :chart-style="settings.tickerChartStyle"
-                      :rising="rowTone(row.pct) === 'up'"
+                      :rising="rowTone(entry.row.pct) === 'up'"
+                      :width="previewStockSparklineSize(entry.hasMeta).width"
+                      :height="previewStockSparklineSize(entry.hasMeta).height"
                     />
                   </template>
                 </TickerItemRow>
@@ -663,11 +678,96 @@ function rowTone(pct: string): 'up' | 'down' {
           </div>
         </div>
       </div>
-
-      <p class="card-foot">
-        行情条按自选分组展示，可在行情条上直接切换分组；分组顺序与组内自选顺序请在「自选列表」中调整。
-      </p>
     </div>
+
+    <!-- Card 3 (折叠): 窗口行为、高度与快捷键 -->
+    <details class="card more-card">
+      <summary class="more-summary">
+        <span>更多窗口与快捷键选项</span>
+        <span class="more-summary-right">
+          <span class="more-summary-hint">显隐开关 · 快捷键 · 列表高度 · 顶栏分项</span>
+          <ChevronDown :size="14" class="more-chevron" aria-hidden="true" />
+        </span>
+      </summary>
+      <div class="card-body">
+        <SettingsRow title="显示行情条" description="与系统托盘菜单「显示/隐藏行情条」同步">
+          <NSwitch
+            size="small"
+            :value="settings.tickerVisible"
+            aria-label="显示行情条"
+            @update:value="settings.setTickerVisible($event)"
+          />
+        </SettingsRow>
+
+        <SettingsRow title="显示/隐藏快捷键" description="全局切换行情条显示状态，退格键可清除">
+          <HotkeyInput
+            :model-value="settings.tickerHotkey"
+            label="行情条显示/隐藏快捷键"
+            @update:value="settings.setTickerHotkey($event)"
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          title="列表高度"
+          :description="`自选区参考展示条数，自定义上限 ${TICKER_ITEMS_MAX} 条`"
+        >
+          <SegmentedControl
+            :model-value="itemsMode"
+            :options="itemOptions"
+            label="列表高度"
+            small
+            @update:model-value="onItemsModeChange"
+          />
+          <input
+            v-if="itemsMode === 'custom'"
+            v-model="customItemsText"
+            class="num-input"
+            type="text"
+            inputmode="numeric"
+            maxlength="2"
+            aria-label="自定义自选显示条数"
+            :placeholder="String(settings.tickerItemsPerPage)"
+            @blur="commitCustomItems"
+            @keydown.enter="commitCustomItems"
+          />
+        </SettingsRow>
+
+        <SettingsRow title="顶栏分项显隐" description="单独控制市场概览与顶部固定指数的显示">
+          <div class="mini-toggles">
+            <button
+              type="button"
+              class="mini-chip"
+              :class="{ on: settings.tickerShowOverview }"
+              @click="settings.setTickerShowOverview(!settings.tickerShowOverview)"
+            >市场概览</button>
+            <button
+              type="button"
+              class="mini-chip"
+              :class="{ on: settings.tickerShowIndices }"
+              @click="settings.setTickerShowIndices(!settings.tickerShowIndices)"
+            >固定指数</button>
+          </div>
+        </SettingsRow>
+
+        <SettingsRow title="点击唤醒主界面" description="点击行情条条目时唤醒主窗口">
+          <NSwitch
+            size="small"
+            :value="settings.tickerClickWakes"
+            aria-label="点击行情条唤醒主界面"
+            @update:value="settings.setTickerClickWakes($event)"
+          />
+        </SettingsRow>
+
+        <SettingsRow title="限制在屏幕内" description="防止行情条被拖出显示器工作区或被任务栏遮挡">
+          <NSwitch
+            size="small"
+            :value="settings.tickerKeepInScreen"
+            aria-label="限制行情条在屏幕内"
+            @update:value="settings.setTickerKeepInScreen($event)"
+          />
+        </SettingsRow>
+      </div>
+    </details>
 
     <div v-if="settings.tickerHotkeyError" class="note">
       <CircleAlert :size="12" aria-hidden="true" />
@@ -678,9 +778,20 @@ function rowTone(pct: string): 'up' | 'down' {
 
 <style scoped src="../ticker/watchSections.css"></style>
 <style scoped>
-/* 棋盘格底：透明与否只有在「有东西可以透过去」时才看得出来 */
 .preview-wrap {
-  padding: 0 var(--space-4) var(--space-3);
+  padding: 6px 0 14px;
+}
+.sync-unified-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 16px;
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  white-space: nowrap;
 }
 .preview {
   display: flex;
@@ -702,26 +813,35 @@ function rowTone(pct: string): 'up' | 'down' {
 }
 .preview-pill {
   box-sizing: border-box;
-  width: 220px;
+  width: 324px;
   flex-shrink: 0;
-  /* 还原独立行情窗字号，隔离 .settings-page 的放大设置。 */
   --text-xs: 0.6875rem;
   --text-sm: 0.75rem;
-  border-radius: 7px;
+  border-radius: 10px;
   background: var(--color-surface-1);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--color-border-1);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
 }
-/* 透明模式下底板、圆角、阴影必须一起消失 —— 只去 background 会留一圈阴影脏边 */
 .preview-pill.bare {
   background: transparent;
+  border-color: transparent;
   border-radius: 0;
   box-shadow: none;
+}
+.preview-sort-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  padding: 0 4px;
+  height: 17px;
+  border-radius: var(--radius-sm);
+  font-size: 9.5px;
+  color: var(--color-text-tertiary);
 }
 .preview-group-count {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  margin-left: auto;
   padding-right: 1px;
   line-height: 15px;
   font-size: 9.5px;
@@ -751,5 +871,43 @@ function rowTone(pct: string): 'up' | 'down' {
   font-size: var(--text-xs);
   color: var(--color-text-secondary);
   text-align: right;
+}
+
+.more-summary-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.more-chevron {
+  color: var(--color-text-tertiary);
+  transition: transform var(--transition-fast);
+}
+details[open] .more-chevron {
+  transform: rotate(180deg);
+}
+
+.mini-toggles {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mini-chip {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--color-border-1);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+.mini-chip.on {
+  border-color: var(--color-accent);
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  font-weight: var(--font-weight-semibold);
 }
 </style>

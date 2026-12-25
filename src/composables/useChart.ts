@@ -34,6 +34,14 @@ const SUB_PANE_ID = 'sub_indicator_pane';
 const STRATEGY_OVERLAY_GROUP = 'quant_strategy_overlay';
 /** 持仓成本线独立 overlay 分组 ID：与策略开关解耦，在所有 K 线周期常驻 */
 const POSITION_COST_OVERLAY_GROUP = 'quant_position_cost_overlay';
+/** 十字光标焦点高亮 overlay 分组 ID：悬停时在当前 K 线收盘价绘制圆点与柔和列底色 */
+const CROSSHAIR_FOCUS_OVERLAY_GROUP = 'quant_crosshair_focus_overlay';
+
+interface CrosshairFocusExt {
+  dotColor: string;
+  colFill: string;
+  ringColor: string;
+}
 
 interface SignalMarkerExt {
   side: 'buy' | 'sell';
@@ -55,6 +63,8 @@ interface PriceLevelExt {
   pinOutOfRange?: boolean;
   /** 高对比度胶囊底色（未传时回退到色值半透明底） */
   tagBg?: string;
+  /** 右侧 Y 轴锚定实心价格标签（强调参考线在可视区间内时展示） */
+  axisPriceText?: string;
 }
 
 let strategyOverlaysRegistered = false;
@@ -88,6 +98,40 @@ function ensureStrategyOverlaysRegistered() {
     },
   });
 
+  registerOverlay<CrosshairFocusExt>({
+    name: 'quantCrosshairFocus',
+    totalStep: 2,
+    needDefaultPointFigure: false,
+    needDefaultXAxisFigure: false,
+    needDefaultYAxisFigure: false,
+    createPointFigures: ({ coordinates, bounding, overlay, chart }) => {
+      const pt = coordinates[0];
+      const ext = overlay.extendData;
+      if (!pt || !ext) return [];
+      if (pt.x < 0 || pt.x > bounding.width || pt.y < 0 || pt.y > bounding.height) return [];
+      const barW = Math.max(4, (chart?.getBarSpace?.()?.bar ?? 8) * 0.86);
+      return [
+        {
+          type: 'rect',
+          attrs: { x: pt.x - barW / 2, y: 0, width: barW, height: bounding.height },
+          styles: { style: 'fill', color: ext.colFill },
+          ignoreEvent: true,
+        },
+        {
+          type: 'circle',
+          attrs: { x: pt.x, y: pt.y, r: 4 },
+          styles: {
+            style: 'stroke_fill',
+            color: ext.dotColor,
+            borderColor: ext.ringColor,
+            borderSize: 1.4,
+          },
+          ignoreEvent: true,
+        },
+      ];
+    },
+  });
+
   registerOverlay<SignalMarkerExt>({
     name: 'quantSignalMarker',
     totalStep: 2,
@@ -104,6 +148,31 @@ function ensureStrategyOverlaysRegistered() {
       }
       const isBuy = ext.side === 'buy';
       const staggerPx = ext.stagger * 18;
+      // 单字母 B/S 使用原型风格圆形徽标；带收益率文字（S +9.8%）保留胶囊样式
+      if (ext.label.length <= 2) {
+        const cy = isBuy
+          ? Math.min(bounding.height - 11, pt.y + 12 + staggerPx)
+          : Math.max(ext.review ? reviewTopGap(bounding.width) : bounding.width < 460 ? 58 : 48, pt.y - 12 - staggerPx);
+        return [
+          {
+            type: 'circle',
+            attrs: { x: pt.x, y: cy, r: 7.5 },
+            styles: { style: 'fill', color: ext.color },
+            ignoreEvent: true,
+          },
+          {
+            type: 'text',
+            attrs: { x: pt.x, y: cy + 0.5, text: ext.label, align: 'center', baseline: 'middle' },
+            styles: {
+              style: 'fill',
+              color: ext.textColor,
+              size: 9.5,
+              weight: 700,
+            },
+            ignoreEvent: true,
+          },
+        ];
+      }
       // 文字气泡跟随箭头中心，仅在紧贴左右边界时微调避免文字被裁半
       const halfW = Math.max(10, ext.label.length * 3.3 + 5);
       const minX = halfW + 2;
@@ -140,7 +209,7 @@ function ensureStrategyOverlaysRegistered() {
             style: 'fill',
             color: ext.textColor,
             backgroundColor: ext.color,
-            borderRadius: 3,
+            borderRadius: 4,
             paddingLeft: 4,
             paddingRight: 4,
             paddingTop: 1,
@@ -160,6 +229,37 @@ function ensureStrategyOverlaysRegistered() {
     needDefaultPointFigure: false,
     needDefaultXAxisFigure: false,
     needDefaultYAxisFigure: false,
+    createYAxisFigures: ({ coordinates, bounding, overlay }) => {
+      const pt = coordinates[0];
+      const ext = overlay.extendData;
+      if (!pt || !ext || !ext.emphasized || !ext.axisPriceText) return [];
+      if (pt.y < 8 || pt.y > bounding.height - 8) return [];
+      return [
+        {
+          type: 'text',
+          attrs: {
+            x: 4,
+            y: pt.y,
+            text: ext.axisPriceText,
+            align: 'left',
+            baseline: 'middle',
+          },
+          styles: {
+            style: 'fill',
+            color: '#ffffff',
+            backgroundColor: ext.color,
+            borderRadius: 4,
+            paddingLeft: 5,
+            paddingRight: 5,
+            paddingTop: 2,
+            paddingBottom: 2,
+            size: 10,
+            weight: 600,
+          },
+          ignoreEvent: true,
+        },
+      ];
+    },
     createPointFigures: ({ coordinates, bounding, overlay }) => {
       const pt = coordinates[0];
       const ext = overlay.extendData;
@@ -173,19 +273,17 @@ function ensureStrategyOverlaysRegistered() {
         text: string,
         baseline: 'top' | 'bottom',
         bgAlpha: number,
-        borderAlpha: number,
       ) => ({
         type: 'text',
         attrs: { x: tagX, y, text, align: 'left', baseline },
         styles: {
-          style: 'stroke_fill',
+          style: 'fill',
           color: ext.color,
           backgroundColor: ext.tagBg ?? hexToRgba(ext.color, bgAlpha),
-          borderColor: hexToRgba(ext.color, borderAlpha),
-          borderSize: 1,
+          borderSize: 0,
           borderRadius: 3,
-          paddingLeft: 5,
-          paddingRight: 5,
+          paddingLeft: 4,
+          paddingRight: 4,
           paddingTop: 1,
           paddingBottom: 1,
           size: 10,
@@ -205,15 +303,13 @@ function ensureStrategyOverlaysRegistered() {
             isAbove ? topLimit + 2 : Math.max(topLimit + 16, bottomLimit),
             `${isAbove ? '↑' : '↓'} ${ext.label}`,
             isAbove ? 'top' : 'bottom',
-            0.16,
-            0.72,
+            0.14,
           ),
         ];
       }
 
-      // 虚线止于右侧内嵌 Y 轴刻度前（留约 52px 给刻度与十字线价格胶囊），
-      // 标签以高对比度描边胶囊放在左侧边缘，彻底避免遮挡右侧最新 K 线、Y 轴刻度与十字线。
-      const lineEndX = Math.max(80, bounding.width - 52);
+      // 独立右侧 Y 轴时虚线可贯穿整个主图宽；橙色实心价签通过 createYAxisFigures 绘制在右侧纵轴上
+      const lineEndX = Math.max(80, bounding.width - 2);
       const putBelow = pt.y < topLimit + 18;
       const emphasized = Boolean(ext.emphasized);
       return [
@@ -227,9 +323,9 @@ function ensureStrategyOverlaysRegistered() {
           },
           styles: {
             style: 'dashed',
-            color: hexToRgba(ext.color, emphasized ? 0.86 : 0.48),
-            size: emphasized ? 1.5 : 1,
-            dashedValue: emphasized ? [6, 3] : [3, 4],
+            color: hexToRgba(ext.color, emphasized ? 0.84 : 0.48),
+            size: emphasized ? 1.25 : 1,
+            dashedValue: emphasized ? [5, 3] : [3, 4],
           },
           ignoreEvent: true,
         },
@@ -237,8 +333,7 @@ function ensureStrategyOverlaysRegistered() {
           putBelow ? pt.y + 2 : pt.y - 2,
           ext.label,
           putBelow ? 'top' : 'bottom',
-          emphasized ? 0.18 : 0.12,
-          emphasized ? 0.72 : 0.45,
+          emphasized ? 0.14 : 0.09,
         ),
       ];
     },
@@ -315,7 +410,18 @@ export function useChart(options: {
   let hoveredTimestamp: number | null = null;
   const hoveredDay = ref<DailyBarItem | null>(null);
   let crosshairSubscribed = false;
+  let rangeSubscribed = false;
+  let lastFocusTimestamp: number | null = null;
+  const visibleBarCount = ref(56);
+  const viewModified = ref(false);
+  let defaultBarSpace = 0;
+  let defaultVisibleCount = 56;
+  let userInteractedView = false;
+  let suppressViewTrackUntil = 0;
   let dblclickEl: HTMLElement | null = null;
+  let touchDownX = 0;
+  let touchDownY = 0;
+  let touchDownActive = false;
   let lastTapTime = 0;
   let lastTapX = 0;
   let lastTapY = 0;
@@ -412,15 +518,148 @@ export function useChart(options: {
     }
   }
 
+  function syncCrosshairFocusOverlay(idx: number) {
+    if (!chart.value) return;
+    const ch = chart.value as unknown as {
+      removeOverlay?: (filter?: { groupId?: string }) => boolean;
+      createOverlay?: (value: unknown) => unknown;
+    };
+    const bar = idx >= 0 && idx < allData.value.length ? allData.value[idx] : null;
+    const ts = bar?.timestamp ?? null;
+    if (ts === lastFocusTimestamp) return;
+    lastFocusTimestamp = ts;
+    ch.removeOverlay?.({ groupId: CROSSHAIR_FOCUS_OVERLAY_GROUP });
+    if (!bar || !ch.createOverlay) return;
+    ensureStrategyOverlaysRegistered();
+    const colors = themeColors();
+    const prev = idx > 0 ? allData.value[idx - 1] : null;
+    const isUp = bar.close > bar.open || (bar.close === bar.open && (prev ? bar.close >= prev.close : true));
+    ch.createOverlay([
+      {
+        name: 'quantCrosshairFocus',
+        groupId: CROSSHAIR_FOCUS_OVERLAY_GROUP,
+        paneId: 'candle_pane',
+        lock: true,
+        points: [{ timestamp: bar.timestamp, value: bar.close }],
+        extendData: {
+          dotColor: isUp ? colors.up : colors.down,
+          colFill: hexToRgba(colors.lineColor, settings.theme === 'dark' ? 0.08 : 0.065),
+          ringColor: settings.theme === 'dark' ? '#161b22' : '#ffffff',
+        } satisfies CrosshairFocusExt,
+      },
+    ]);
+  }
+
+  function handleChartMouseLeave() {
+    hoveredBarIndex = null;
+    hoveredTimestamp = null;
+    syncCrosshairFocusOverlay(-1);
+    syncHoveredDay();
+  }
+
+  function readCurrentBarSpace(): number {
+    if (!chart.value) return 0;
+    const raw = (chart.value as unknown as {
+      getBarSpace?: () => { bar?: number } | number;
+    }).getBarSpace?.();
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw;
+    if (raw && typeof raw === 'object' && typeof raw.bar === 'number' && Number.isFinite(raw.bar) && raw.bar > 0) {
+      return raw.bar;
+    }
+    return 0;
+  }
+
+  function updateVisibleViewState() {
+    if (!chart.value || options.review || allData.value.length === 0) {
+      viewModified.value = false;
+      userInteractedView = false;
+      return;
+    }
+    const ch = chart.value as unknown as {
+      getVisibleRange?: () => { from: number; to: number; realFrom?: number; realTo?: number };
+    };
+    const range = ch.getVisibleRange?.();
+    if (!range || !Number.isFinite(range.from) || !Number.isFinite(range.to) || range.to <= range.from) {
+      return;
+    }
+    const count = Math.max(1, Math.round(range.to - range.from));
+    visibleBarCount.value = count;
+    if (!userInteractedView || Date.now() < suppressViewTrackUntil) {
+      viewModified.value = false;
+      return;
+    }
+    const pannedLeft = range.to < allData.value.length - 2;
+    const curSpace = readCurrentBarSpace();
+    const zoomed =
+      defaultBarSpace > 0 &&
+      curSpace > 0 &&
+      Math.abs(curSpace - defaultBarSpace) / defaultBarSpace > 0.03;
+    const modified = pannedLeft || zoomed;
+    viewModified.value = modified;
+    if (!modified) {
+      userInteractedView = false;
+    }
+  }
+
+  function handleUserViewInteraction() {
+    if (!chart.value || loading.value || options.review || allData.value.length === 0) return;
+    if (Date.now() < suppressViewTrackUntil) return;
+    if (defaultBarSpace <= 0) {
+      defaultBarSpace = readCurrentBarSpace();
+    }
+    userInteractedView = true;
+    updateVisibleViewState();
+  }
+
+  function zoomBy(scale: number) {
+    if (!chart.value) return;
+    suppressViewTrackUntil = 0;
+    if (defaultBarSpace <= 0) {
+      defaultBarSpace = readCurrentBarSpace();
+    }
+    chart.value.zoomAtCoordinate(scale);
+    if (!options.review && allData.value.length > 0) {
+      userInteractedView = true;
+      updateVisibleViewState();
+    }
+  }
+
+  function resetView() {
+    if (!chart.value) return;
+    suppressViewTrackUntil = Date.now() + 340;
+    userInteractedView = false;
+    viewModified.value = false;
+    if (defaultBarSpace > 0) {
+      chart.value.setBarSpace(defaultBarSpace);
+    }
+    scrollToLatest();
+    const ch = chart.value as unknown as {
+      getVisibleRange?: () => { from: number; to: number };
+    };
+    const range = ch.getVisibleRange?.();
+    if (range && Number.isFinite(range.to - range.from) && range.to > range.from) {
+      visibleBarCount.value = Math.max(1, Math.round(range.to - range.from));
+    } else {
+      visibleBarCount.value = defaultVisibleCount;
+    }
+  }
+
   function handleCrosshairChange(data: unknown) {
     const ch = data as {
       x?: number;
+      paneId?: string;
       dataIndex?: number;
       realDataIndex?: number;
       kLineData?: KCLineData;
       timestamp?: number;
     } | null | undefined;
-    if (!ch) return;
+    if (!ch || ch.paneId === '') {
+      hoveredBarIndex = null;
+      hoveredTimestamp = null;
+      syncCrosshairFocusOverlay(-1);
+      syncHoveredDay();
+      return;
+    }
 
     if (typeof ch.dataIndex === 'number' && ch.dataIndex >= 0) {
       hoveredBarIndex = ch.dataIndex;
@@ -439,6 +678,7 @@ export function useChart(options: {
       hoveredBarIndex = null;
       hoveredTimestamp = null;
     }
+    syncCrosshairFocusOverlay(resolveHoveredBarIndex());
     syncHoveredDay();
   }
 
@@ -618,6 +858,11 @@ export function useChart(options: {
     } else {
       ch.scrollToTimestamp?.(list[Math.min(rightEdgeIdx, list.length - 1)].timestamp, duration);
     }
+    if (!options.review && rightEdgeIdx < list.length - 2) {
+      suppressViewTrackUntil = 0;
+      userInteractedView = true;
+      viewModified.value = true;
+    }
     return true;
   }
 
@@ -626,6 +871,7 @@ export function useChart(options: {
     focusRequest++;
     showLatestMa = true;
     if (!chart.value) return;
+    suppressViewTrackUntil = Date.now() + 340;
     const ch = chart.value as unknown as {
       scrollToRealTime?: (animationDuration?: number) => void;
       scrollToDataIndex?: (index: number, animationDuration?: number) => void;
@@ -635,6 +881,15 @@ export function useChart(options: {
       ch.scrollToRealTime(duration);
     } else if (allData.value.length > 0) {
       ch.scrollToDataIndex?.(allData.value.length - 1, duration);
+    }
+    const curSpace = readCurrentBarSpace();
+    const stillZoomed =
+      defaultBarSpace > 0 &&
+      curSpace > 0 &&
+      Math.abs(curSpace - defaultBarSpace) / defaultBarSpace > 0.03;
+    if (!stillZoomed) {
+      userInteractedView = false;
+      viewModified.value = false;
     }
   }
 
@@ -646,17 +901,50 @@ export function useChart(options: {
     emitSelectionByIndex(idx);
   }
 
+  function updateHoveredIndexFromClientX(clientX: number): number {
+    const byPixel = resolveIndexFromClientX(clientX);
+    if (byPixel >= 0) {
+      hoveredBarIndex = byPixel;
+      hoveredTimestamp = allData.value[byPixel]?.timestamp ?? null;
+      syncHoveredDay();
+    }
+    return byPixel;
+  }
+
+  function handleChartTouchStart(e: TouchEvent) {
+    if (currentPeriod.value !== 'daily') {
+      touchDownActive = false;
+      return;
+    }
+    const touch = e.touches?.[0];
+    if (!touch || e.touches.length !== 1) {
+      touchDownActive = false;
+      return;
+    }
+    touchDownActive = true;
+    touchDownX = touch.clientX;
+    touchDownY = touch.clientY;
+    updateHoveredIndexFromClientX(touch.clientX);
+  }
+
   function handleChartTouchEnd(e: TouchEvent) {
-    if (!options.onSelectDailyBar) return;
     if (currentPeriod.value !== 'daily') return;
     const touch = e.changedTouches?.[0];
     if (!touch || e.touches.length > 0) return;
+    const isTap =
+      !touchDownActive ||
+      Math.abs(touch.clientX - touchDownX) + Math.abs(touch.clientY - touchDownY) <= 18;
+    touchDownActive = false;
+    if (!isTap) return;
+
+    const byPixel = updateHoveredIndexFromClientX(touch.clientX);
+    if (!options.onSelectDailyBar) return;
+
     const now = Date.now();
     const dx = Math.abs(touch.clientX - lastTapX);
     const dy = Math.abs(touch.clientY - lastTapY);
     if (now - lastTapTime <= 320 && dx + dy <= 28) {
       lastTapTime = 0;
-      const byPixel = resolveIndexFromClientX(touch.clientX);
       const idx = byPixel >= 0 ? byPixel : resolveHoveredBarIndex();
       emitSelectionByIndex(idx);
     } else {
@@ -671,12 +959,22 @@ export function useChart(options: {
       chart.value.subscribeAction('onCrosshairChange', handleCrosshairChange);
       crosshairSubscribed = true;
     }
+    if (chart.value && !rangeSubscribed) {
+      chart.value.subscribeAction('onVisibleRangeChange', updateVisibleViewState);
+      chart.value.subscribeAction('onZoom', handleUserViewInteraction);
+      chart.value.subscribeAction('onScroll', handleUserViewInteraction);
+      rangeSubscribed = true;
+    }
     const el = options.chartRef.value;
     if (el && dblclickEl !== el) {
       dblclickEl?.removeEventListener('dblclick', handleChartDblClick);
+      dblclickEl?.removeEventListener('touchstart', handleChartTouchStart);
       dblclickEl?.removeEventListener('touchend', handleChartTouchEnd);
+      dblclickEl?.removeEventListener('mouseleave', handleChartMouseLeave);
       el.addEventListener('dblclick', handleChartDblClick);
+      el.addEventListener('touchstart', handleChartTouchStart, { passive: true });
       el.addEventListener('touchend', handleChartTouchEnd, { passive: true });
+      el.addEventListener('mouseleave', handleChartMouseLeave);
       dblclickEl = el;
     }
   }
@@ -686,14 +984,24 @@ export function useChart(options: {
       chart.value.unsubscribeAction('onCrosshairChange', handleCrosshairChange);
       crosshairSubscribed = false;
     }
+    if (rangeSubscribed && chart.value) {
+      chart.value.unsubscribeAction('onVisibleRangeChange', updateVisibleViewState);
+      chart.value.unsubscribeAction('onZoom', handleUserViewInteraction);
+      chart.value.unsubscribeAction('onScroll', handleUserViewInteraction);
+      rangeSubscribed = false;
+    }
     if (dblclickEl) {
       dblclickEl.removeEventListener('dblclick', handleChartDblClick);
+      dblclickEl.removeEventListener('touchstart', handleChartTouchStart);
       dblclickEl.removeEventListener('touchend', handleChartTouchEnd);
+      dblclickEl.removeEventListener('mouseleave', handleChartMouseLeave);
       dblclickEl = null;
     }
+    lastFocusTimestamp = null;
     hoveredBarIndex = null;
     hoveredTimestamp = null;
     hoveredDay.value = null;
+    touchDownActive = false;
     lastTapTime = 0;
   }
 
@@ -859,6 +1167,7 @@ export function useChart(options: {
           emphasized: true,
           pinOutOfRange: true,
           tagBg,
+          axisPriceText: posCost.toFixed(precision),
         } satisfies PriceLevelExt,
       },
     ]);
@@ -960,7 +1269,7 @@ export function useChart(options: {
     const tagBg = settings.theme === 'dark' ? 'rgba(22, 27, 34, 0.88)' : 'rgba(255, 255, 255, 0.92)';
     const addLevel = (price: number | null | undefined, label: string, color: string) => {
       if (price == null || !Number.isFinite(price) || price <= 0) return;
-      const xOffset = resolvePriceLevelTagX(price, placedPrices);
+      const xOffset = resolvePriceLevelTagX(price, placedPrices, { closeRatio: 0.09, stepPx: 122 });
       placedPrices.push(price);
       overlays.push({
         name: 'quantPriceLevel',
@@ -1140,7 +1449,7 @@ export function useChart(options: {
     // 副图顶部同样留出图例行安全区，避免量柱/指标线顶到图例文字。
     chart.value.overrideYAxis({
       paneId: 'candle_pane',
-      gap: options.review ? { top: reviewTopGap(totalWidth), bottom: 24 } : { top: isNarrow ? 58 : 48, bottom: 14 },
+      gap: options.review ? { top: reviewTopGap(totalWidth), bottom: 24 } : { top: isNarrow ? 68 : 52, bottom: 14 },
     });
     chart.value.overrideYAxis({
       paneId: SUB_PANE_ID,
@@ -1299,6 +1608,27 @@ export function useChart(options: {
           chart.value.setPeriod(periodToKlinecharts(period));
           chart.value.setDataLoader(dataLoader);
           applySubPaneHeight();
+          if (!options.review && allData.value.length > 0) {
+            suppressViewTrackUntil = Date.now() + 340;
+            userInteractedView = false;
+            viewModified.value = false;
+            const paneW = (chart.value as unknown as {
+              getSize?: (paneId?: string, pos?: string) => { width: number } | null;
+            }).getSize?.('candle_pane', 'main')?.width ?? (options.chartRef.value?.clientWidth ? options.chartRef.value.clientWidth - 60 : 0);
+            if (paneW > 120) {
+              const targetCount = Math.min(allData.value.length, 56);
+              const space = Math.max(4, Math.min(18, paneW / Math.max(24, targetCount)));
+              chart.value.setBarSpace(space);
+              defaultBarSpace = readCurrentBarSpace() || space;
+              defaultVisibleCount = Math.round(paneW / defaultBarSpace);
+              visibleBarCount.value = defaultVisibleCount;
+            } else {
+              defaultBarSpace = readCurrentBarSpace();
+            }
+          } else {
+            userInteractedView = false;
+            viewModified.value = false;
+          }
           syncPrecisionCore(klineData.value);
           syncStrategyOverlays();
           syncPositionCostOverlay(true);
@@ -1468,10 +1798,14 @@ export function useChart(options: {
     error,
     klineData,
     hoveredDay,
+    visibleBarCount,
+    viewModified,
     getDailyBar,
     selectDailyBar,
     scrollToDate,
     scrollToLatest,
+    resetView,
+    zoomBy,
     initChart,
     loadData,
     disposeChart,

@@ -26,6 +26,7 @@ const inFlight = new Set<string>();
 export interface FormattedTickerDelta {
   text: string;
   tone: 'up' | 'down' | '';
+  turnoverDelta?: number | null;
 }
 
 function symbolKey(code: string, market: string): string {
@@ -148,7 +149,7 @@ export function useTickerTurnoverDelta(
       const text = formatCapitalDelta(turnover_delta, { compact: true });
       if (!text) return null;
       const tone = turnover_delta > 0 ? 'up' : turnover_delta < 0 ? 'down' : '';
-      return { text, tone };
+      return { text, tone, turnoverDelta: turnover_delta };
     }
     if (volume_ratio != null && Number.isFinite(volume_ratio)) {
       const tone = volume_ratio > 1 ? 'up' : volume_ratio < 1 ? 'down' : '';

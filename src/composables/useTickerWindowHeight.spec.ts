@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, nextTick, ref } from 'vue';
 import { invoke, type InvokeArgs } from '@tauri-apps/api/core';
+import type { TickerWidthMode } from '@/utils/prefs';
 
 /**
  * useTickerWindowHeight 的窗口同步行为测试。
@@ -24,6 +25,7 @@ const mocks = vi.hoisted(() => {
     // 「屏幕高 1080、窗口贴底」的右下角坐标。
     x: 1690,
     y: 1030,
+    width: 405, // 324 逻辑 × 1.25 缩放
     height: 50,
     scale: 1.25,
   };
@@ -107,7 +109,7 @@ function sizeCalls() {
   return vi
     .mocked(invoke)
     .mock.calls.filter(([cmd]) => cmd === 'set_ticker_size')
-    .map(([, args]) => args as { height: number });
+    .map(([, args]) => args as { height: number; widthMode?: TickerWidthMode });
 }
 
 const BOTTOM_EDGE = 1080; // 初始 y + height = 1030 + 50
@@ -116,7 +118,7 @@ describe('useTickerWindowHeight', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.getCurrentWindowThrows = false;
-    Object.assign(mocks.state, { x: 1690, y: 1030, height: 50, scale: 1.25 });
+    Object.assign(mocks.state, { x: 1690, y: 1030, width: 405, height: 50, scale: 1.25 });
     FakeResizeObserver.instances = [];
     rafQueue = [];
 
@@ -132,12 +134,20 @@ describe('useTickerWindowHeight', () => {
     // 保持 resolve undefined。
     vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
       if (cmd === 'set_ticker_size') {
-        const height = (args as { height?: number })?.height ?? 0;
+        const payload = args as { height?: number; widthMode?: TickerWidthMode } | undefined;
+        const height = payload?.height ?? 0;
         mocks.state.height = Math.round(height * mocks.state.scale);
+        if (payload?.widthMode !== undefined) {
+          const logicalWidth = payload.widthMode === 'narrow' ? 248 : 324;
+          mocks.state.width = Math.round(logicalWidth * mocks.state.scale);
+        }
       }
       return undefined;
     });
-    mocks.api.outerSize.mockImplementation(async () => ({ width: 288, height: mocks.state.height }));
+    mocks.api.outerSize.mockImplementation(async () => ({
+      width: mocks.state.width,
+      height: mocks.state.height,
+    }));
     mocks.api.scaleFactor.mockImplementation(async () => mocks.state.scale);
     mocks.api.outerPosition.mockImplementation(async () => ({ x: mocks.state.x, y: mocks.state.y }));
     mocks.api.setPosition.mockImplementation(async (p: { x: number; y: number }) => {
@@ -245,6 +255,44 @@ describe('useTickerWindowHeight', () => {
     const moves = mocks.api.setPosition.mock.calls.map(([p]) => (p as { y: number }).y);
     // 没有串行化时两条链都会减一次 19，第二次会读到已被推走的 y 再减一次。
     expect(moves.filter((y) => y === 1031)).toHaveLength(1);
+    expect(mocks.state.y + mocks.state.height).toBe(BOTTOM_EDGE);
+  });
+
+  it('widthMode 切换时透传给 set_ticker_size 并保持右/下边缘锚定', async () => {
+    const raw = { scrollHeight: 40 };
+    const content = ref(raw as unknown as HTMLElement);
+    const ready = ref(true);
+    const widthMode = ref<TickerWidthMode>('comfort');
+    const rightEdge = mocks.state.x + mocks.state.width; // 1690 + 405 = 2095
+
+    mountComposable(() => useTickerWindowHeight(content, { ready, widthMode }));
+    await flushAsync();
+
+    expect(sizeCalls()).toEqual([{ height: 40, widthMode: 'comfort' }]);
+    expect(mocks.state.x + mocks.state.width).toBe(rightEdge);
+    expect(mocks.state.y + mocks.state.height).toBe(BOTTOM_EDGE);
+
+    // 切到 narrow（324 -> 248 逻辑，405 -> 310 物理，缩小 95px）：x 应右移 95px 保持右缘不动
+    widthMode.value = 'narrow';
+    await nextTick();
+    await flushAsync();
+
+    expect(sizeCalls()).toContainEqual({ height: 40, widthMode: 'narrow' });
+    expect(mocks.state.width).toBe(310);
+    expect(mocks.state.x).toBe(1785);
+    expect(mocks.state.x + mocks.state.width).toBe(rightEdge);
+    expect(mocks.state.y + mocks.state.height).toBe(BOTTOM_EDGE);
+
+    // 切回 comfort 同时高度变高（40 -> 56 逻辑，50 -> 70 物理）：右缘和底缘同时锚定
+    raw.scrollHeight = 56;
+    widthMode.value = 'comfort';
+    await nextTick();
+    await flushAsync();
+
+    expect(sizeCalls()).toContainEqual({ height: 56, widthMode: 'comfort' });
+    expect(mocks.state.width).toBe(405);
+    expect(mocks.state.x).toBe(1690);
+    expect(mocks.state.x + mocks.state.width).toBe(rightEdge);
     expect(mocks.state.y + mocks.state.height).toBe(BOTTOM_EDGE);
   });
 });

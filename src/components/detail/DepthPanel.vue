@@ -56,20 +56,49 @@ const levels = computed(() => {
   const rawBids = depth.value ? [...depth.value.bids] : [];
   const rawAsks = depth.value ? [...depth.value.asks] : [];
 
-  // Sort: bids high→low, asks low→high
+  // Sort: bids high→low (买1..买5), asks low→high (卖1..卖5)
   rawBids.sort((a, b) => b.price - a.price);
   rawAsks.sort((a, b) => a.price - b.price);
 
-  const bids: (Level | null)[] = Array.from({ length: 5 }, (_, i) => rawBids[i] ?? null);
-  const asks: (Level | null)[] = Array.from({ length: 5 }, (_, i) => rawAsks[i] ?? null);
+  const bids = Array.from({ length: 5 }, (_, i) => ({
+    label: `买${i + 1}`,
+    level: rawBids[i] ?? null,
+  }));
+  // Reversed asks: 卖5 down to 卖1 so 卖1 sits closest to center spread
+  const asks = Array.from({ length: 5 }, (_, i) => {
+    const rank = 5 - i;
+    return {
+      label: `卖${rank}`,
+      level: rawAsks[rank - 1] ?? null,
+    };
+  });
 
-  // Max volume across all levels for bar scaling
+  const bidVols = bids.map((r) => r.level?.volume ?? 0);
+  const askVols = asks.map((r) => r.level?.volume ?? 0);
+  const totalBidVol = bidVols.reduce((sum, v) => sum + v, 0);
+  const totalAskVol = askVols.reduce((sum, v) => sum + v, 0);
+  const totalVol = totalBidVol + totalAskVol;
+  const weibi = totalVol > 0 ? ((totalBidVol - totalAskVol) / totalVol) * 100 : null;
+
   const allVols = [...bids, ...asks]
+    .map((r) => r.level)
     .filter((l): l is Level => l !== null)
-    .map(l => l.volume);
+    .map((l) => l.volume);
   const maxVol = Math.max(...allVols, 1);
 
-  return { bids, asks, maxVol };
+  return { bids, asks, maxVol, weibi };
+});
+
+const weibiText = computed(() => {
+  const w = levels.value.weibi;
+  if (w == null || !Number.isFinite(w)) return '';
+  return `委比 ${w >= 0 ? '+' : ''}${w.toFixed(1)}%`;
+});
+
+const weibiTone = computed(() => {
+  const w = levels.value.weibi;
+  if (w == null || Math.abs(w) < 0.05) return 'flat';
+  return w > 0 ? 'up' : 'down';
 });
 
 function barWidth(vol: number, max: number): string {
@@ -79,54 +108,51 @@ function barWidth(vol: number, max: number): string {
 
 <template>
   <div class="depth-panel">
-    <div class="depth-title">五档盘口</div>
+    <div class="depth-head">
+      <span class="depth-title">五档盘口</span>
+      <span v-if="weibiText" class="depth-weibi tabular-nums" :class="weibiTone">
+        {{ weibiText }}
+      </span>
+    </div>
 
     <div v-if="loading" class="depth-placeholder">加载中...</div>
     <div v-else-if="error" class="depth-placeholder error">{{ error }}</div>
 
-    <div v-else class="depth-body">
-      <!-- Bids (buy side) -->
-      <div class="depth-side bids">
-        <div class="depth-side-header">
-          <span>买价</span>
-          <span>买量</span>
-        </div>
+    <div v-else class="depth-list tabular-nums">
+      <!-- Top section: Asks 卖5 → 卖1 -->
+      <div
+        v-for="row in levels.asks"
+        :key="row.label"
+        class="depth-line"
+      >
         <div
-          v-for="(level, i) in levels.bids"
-          :key="'b' + i"
-          class="depth-row bid-row"
-        >
-          <span class="depth-bar-wrap">
-            <span
-              class="depth-bar bid-bar"
-              :style="{ width: level ? barWidth(level.volume, levels.maxVol) : '0' }"
-            ></span>
-          </span>
-          <span class="depth-price bid-price">{{ level ? level.price.toFixed(getPricePrecision(level.price)) : '--' }}</span>
-          <span class="depth-vol">{{ level ? formatVolume(level.volume) : '--' }}</span>
-        </div>
+          class="bar ask-bar"
+          :style="{ width: row.level ? barWidth(row.level.volume, levels.maxVol) : '0' }"
+        />
+        <span class="depth-rank">{{ row.label }}</span>
+        <span class="depth-price ask-price">
+          {{ row.level ? row.level.price.toFixed(getPricePrecision(row.level.price)) : '--' }}
+        </span>
+        <span class="depth-vol">{{ row.level ? formatVolume(row.level.volume) : '--' }}</span>
       </div>
 
-      <!-- Asks (sell side) -->
-      <div class="depth-side asks">
-        <div class="depth-side-header">
-          <span>卖价</span>
-          <span>卖量</span>
-        </div>
+      <div class="depth-sep" aria-hidden="true" />
+
+      <!-- Bottom section: Bids 买1 → 买5 -->
+      <div
+        v-for="row in levels.bids"
+        :key="row.label"
+        class="depth-line"
+      >
         <div
-          v-for="(level, i) in levels.asks"
-          :key="'a' + i"
-          class="depth-row ask-row"
-        >
-          <span class="depth-bar-wrap">
-            <span
-              class="depth-bar ask-bar"
-              :style="{ width: level ? barWidth(level.volume, levels.maxVol) : '0' }"
-            ></span>
-          </span>
-          <span class="depth-price ask-price">{{ level ? level.price.toFixed(getPricePrecision(level.price)) : '--' }}</span>
-          <span class="depth-vol">{{ level ? formatVolume(level.volume) : '--' }}</span>
-        </div>
+          class="bar bid-bar"
+          :style="{ width: row.level ? barWidth(row.level.volume, levels.maxVol) : '0' }"
+        />
+        <span class="depth-rank">{{ row.label }}</span>
+        <span class="depth-price bid-price">
+          {{ row.level ? row.level.price.toFixed(getPricePrecision(row.level.price)) : '--' }}
+        </span>
+        <span class="depth-vol">{{ row.level ? formatVolume(row.level.volume) : '--' }}</span>
       </div>
     </div>
   </div>
@@ -137,19 +163,40 @@ function barWidth(vol: number, max: number): string {
   flex: 1;
   display: flex;
   flex-direction: column;
-  min-width: 280px;
-  padding: 10px var(--space-3);
-  background: var(--color-surface-2);
+  gap: 6px;
+  min-width: 0;
+  min-height: 230px;
+  padding: 11px 12px;
+  background: var(--color-surface-1);
   border: 1px solid var(--color-border-0);
-  border-radius: var(--radius-md);
+  border-radius: 10px;
+  box-shadow: var(--shadow-sm);
+}
+
+.depth-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .depth-title {
-  font-size: var(--text-sm);
+  font-size: 12px;
   font-weight: var(--font-weight-semibold);
-  margin-bottom: var(--space-2);
   color: var(--color-text-primary);
 }
+
+.depth-weibi {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+}
+
+.depth-weibi.up { color: var(--color-up); }
+.depth-weibi.down { color: var(--color-down); }
+.depth-weibi.flat { color: var(--color-text-tertiary); }
 
 .depth-placeholder {
   flex: 1;
@@ -161,89 +208,86 @@ function barWidth(vol: number, max: number): string {
 }
 .depth-placeholder.error { color: var(--color-error); }
 
-.depth-body {
+.depth-list {
   flex: 1;
   display: flex;
-  gap: var(--space-4);
-  align-content: flex-start;
-}
-
-.depth-side {
-  flex: 1;
-  min-width: 0;
-}
-
-.depth-side-header {
-  display: flex;
-  justify-content: space-between;
-  font-size: var(--text-xs);
-  color: var(--color-text-tertiary);
-  padding: 2px 0 4px;
-  border-bottom: 1px solid var(--color-border-0);
-  margin-bottom: 2px;
-}
-
-.depth-row {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 22px;
-  padding: 0 4px;
-  font-size: var(--text-xs);
+  flex-direction: column;
+  gap: 3px;
   font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  border-radius: 2px;
 }
 
-.depth-bar-wrap {
-  position: absolute;
-  left: 0;
-  top: 0;
-  height: 100%;
-  width: 100%;
-  z-index: 0;
+.depth-line {
+  position: relative;
+  display: grid;
+  grid-template-columns: 28px 1fr auto;
+  align-items: center;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  overflow: hidden;
 }
-.depth-bar {
+
+.depth-line .bar {
   position: absolute;
   right: 0;
   top: 2px;
   bottom: 2px;
-  border-radius: 2px;
-  opacity: 0.12;
+  border-radius: 3px;
+  opacity: 0.14;
   transition: width var(--transition-fast);
+  z-index: 0;
 }
 .bid-bar { background: var(--color-up); }
 .ask-bar { background: var(--color-down); }
 
-.depth-price {
-  position: relative;
-  z-index: 1;
-  font-weight: var(--font-weight-medium);
-}
+.depth-rank,
+.depth-price,
 .depth-vol {
   position: relative;
   z-index: 1;
+}
+
+.depth-rank {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+}
+
+.depth-price {
+  font-weight: var(--font-weight-semibold);
+}
+.bid-price { color: var(--color-up); }
+.ask-price { color: var(--color-down); }
+
+.depth-vol {
+  text-align: right;
   color: var(--color-text-secondary);
 }
 
-.bid-price { color: var(--color-up); }
-.ask-price { color: var(--color-down); }
+.depth-sep {
+  height: 1px;
+  background: var(--color-border-0);
+  margin: 4px 0;
+  flex-shrink: 0;
+}
 
 /* 矮视口（1080p @150% 全屏）压缩行高，让五档盘口与右侧图表同屏 */
 @media (max-height: 820px) {
   .depth-panel {
-    padding: 8px 12px;
+    min-height: 204px;
+    padding: 8px 10px;
+    gap: 4px;
   }
-  .depth-title {
-    margin-bottom: 4px;
+  .depth-list {
+    gap: 2px;
   }
-  .depth-side-header {
-    padding: 1px 0 3px;
-    margin-bottom: 1px;
+  .depth-line {
+    height: 19px;
+    font-size: 11px;
   }
-  .depth-row {
-    height: 20px;
+  .depth-sep {
+    margin: 3px 0;
   }
 }
 </style>

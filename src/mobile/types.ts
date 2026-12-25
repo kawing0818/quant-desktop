@@ -121,3 +121,32 @@ export interface MobilePositionMutateResponse {
   position: StockPosition | null;
   signal: LiveSignal | null;
 }
+
+export interface MobileSearchStockResult {
+  code: string;
+  market: string;
+  name: string;
+  category: string;
+  price?: number | null;
+  change_pct?: number | null;
+}
+
+export interface MobileWatchlistAddResponse {
+  version: number;
+  added: boolean;
+  code: string;
+  market: string;
+  name: string;
+  group_name: string;
+}
+
+export interface MobileWatchlistGroupMemberResponse {
+  version: number;
+  changed: boolean;
+  groups: string[];
+}
+
+export interface MobileWatchlistRemoveResponse {
+  version: number;
+  removed: boolean;
+}

@@ -152,9 +152,11 @@ const notes = computed(() => {
   grid-template-rows: subgrid;
   min-width: 0;
   min-height: 0;
-}
-.leg + .leg {
-  border-left: 1px solid var(--rule);
+  background: var(--color-surface-1);
+  border: 1px solid var(--color-border-0);
+  border-radius: 10px;
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
 }
 header,
 button,
@@ -233,7 +235,11 @@ button:hover strong,
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  margin: 0 9px 5px;
+  margin: 0 10px 6px;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-0);
+  border-radius: 7px;
+  overflow: hidden;
 }
 .state {
   margin: auto;

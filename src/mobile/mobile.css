@@ -1,21 +1,50 @@
 /* Mobile PWA base overrides on top of src/assets/styles/variables.css */
 
 html,
-body {
+html body {
+  width: 100%;
   height: 100%;
-  overflow: hidden;
+  height: 100dvh;
   margin: 0;
   padding: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
-  background-color: var(--color-surface-0);
+  background-color: var(--color-surface-1);
   color: var(--color-text-primary);
 }
 
 #app {
-  height: 100dvh;
+  width: 100%;
+  height: 100%;
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  background-color: var(--color-surface-1);
+}
+
+/*
+ * iOS Standalone PWA (`apple-mobile-web-app-capable="yes"` + `black-translucent`
+ * + `viewport-fit=cover`) cold-start bug: `100%`, `100dvh`, and `position: fixed; inset: 0`
+ * are sized to WebKit's shortened layout viewport (screen height minus top status bar),
+ * leaving a ~55px blank strip below the bottom nav bar.
+ * Explicitly forcing `height: 100vh` in standalone/fullscreen mode fills the true
+ * physical screen down to the bottom edge.
+ */
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  html,
+  html body,
+  #app {
+    height: 100vh;
+    min-height: 100vh;
+  }
+}
+
+html.is-standalone,
+html.is-standalone body,
+html.is-standalone #app {
+  height: 100vh;
+  min-height: 100vh;
 }
 
 button,
@@ -33,4 +62,20 @@ input {
 
 .flat {
   color: var(--color-text-secondary);
+}
+
+/* Subtle slim scrollbar on desktop/Windows preview & mobile webviews */
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--color-border-1) 80%, transparent);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-text-tertiary);
 }

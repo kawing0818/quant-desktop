@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, computed, onErrorCaptured } from 'vue';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { NConfigProvider, darkTheme, lightTheme, NMessageProvider } from 'naive-ui';
+import { NConfigProvider, darkTheme, lightTheme, NMessageProvider, NNotificationProvider } from 'naive-ui';
 import { buildNaiveThemeOverrides } from '@/utils/naiveTheme';
 import { useSettingsStore } from '@/stores/settings';
 import { useWatchlistStore } from '@/stores/watchlist';
@@ -134,16 +134,18 @@ function handleRetry() {
 <template>
   <NConfigProvider :theme="settings.theme === 'dark' ? darkTheme : lightTheme" :theme-overrides="themeOverrides">
     <NMessageProvider>
-      <!-- 自选分组的删除确认是自建的 NModal 卡片（见 DeleteGroupDialog.vue），
-           不再依赖 NDialogProvider；全局只剩消息通道这一层。 -->
-      <AppLayout
-        :init-error="initError"
-        :init-ready="initReady"
-        :quote-error="quote.error"
-        :app-error="appError"
-        @retry="handleRetry"
-        @dismiss-app-error="appError = null"
-      />
+      <NNotificationProvider placement="bottom-right" :max="3">
+        <!-- 自选分组的删除确认是自建的 NModal 卡片（见 DeleteGroupDialog.vue），
+             不再依赖 NDialogProvider；消息与可撤销通知走这里。 -->
+        <AppLayout
+          :init-error="initError"
+          :init-ready="initReady"
+          :quote-error="quote.error"
+          :app-error="appError"
+          @retry="handleRetry"
+          @dismiss-app-error="appError = null"
+        />
+      </NNotificationProvider>
     </NMessageProvider>
     <UpdateDialog />
   </NConfigProvider>

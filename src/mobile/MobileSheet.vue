@@ -4,7 +4,7 @@ const openSheetStack: symbol[] = [];
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 
 const props = withDefaults(
   defineProps<{
@@ -38,6 +38,127 @@ const emit = defineEmits<{
 }>();
 
 const sheetId = Symbol('MobileSheet');
+const panelRef = ref<HTMLElement | null>(null);
+
+// ── Pull-Down-to-Dismiss Gesture (Top Handle & Header Region, Touch + Mouse) ──
+const PULL_ZONE_PX = 90;
+const PULL_LOCK_PX = 10;
+const PULL_CLOSE_PX = 52;
+const PULL_FLICK_PX = 30;
+const PULL_FLICK_VELOCITY = 0.35;
+
+const pullOffsetY = ref(0);
+const pullDragging = ref(false);
+let activePointerId: number | null = null;
+let pullStartX = 0;
+let pullStartY = 0;
+let pullStartTime = 0;
+let pullState: 'idle' | 'pending' | 'down' | 'cancelled' = 'idle';
+let suppressClickUntil = 0;
+let windowListenersAttached = false;
+
+function detachPullWindowListeners() {
+  if (!windowListenersAttached || typeof window === 'undefined') return;
+  window.removeEventListener('pointermove', onWindowPointerMove);
+  window.removeEventListener('pointerup', onWindowPointerEnd);
+  window.removeEventListener('pointercancel', onWindowPointerCancel);
+  window.removeEventListener('touchmove', onWindowTouchMove);
+  windowListenersAttached = false;
+}
+
+function resetPull() {
+  detachPullWindowListeners();
+  activePointerId = null;
+  pullState = 'idle';
+  pullDragging.value = false;
+  pullOffsetY.value = 0;
+}
+
+function shouldIgnorePullTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return true;
+  if (target.closest('input, textarea, select, canvas, [data-chart-pan]')) return true;
+  return false;
+}
+
+function onPanelPointerDown(e: PointerEvent) {
+  if (!props.closable || !props.open) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  if (shouldIgnorePullTarget(e.target)) return;
+  const panel = panelRef.value;
+  if (!panel) return;
+  const rect = panel.getBoundingClientRect();
+  const inHandle = e.target instanceof Element && Boolean(e.target.closest('.m-sheet-handle-hit'));
+  if (!inHandle && e.clientY - rect.top > PULL_ZONE_PX) return;
+
+  activePointerId = e.pointerId;
+  pullStartX = e.clientX;
+  pullStartY = e.clientY;
+  pullStartTime = Date.now();
+  pullState = 'pending';
+  pullDragging.value = false;
+  pullOffsetY.value = 0;
+
+  if (!windowListenersAttached && typeof window !== 'undefined') {
+    window.addEventListener('pointermove', onWindowPointerMove);
+    window.addEventListener('pointerup', onWindowPointerEnd);
+    window.addEventListener('pointercancel', onWindowPointerCancel);
+    window.addEventListener('touchmove', onWindowTouchMove, { passive: false });
+    windowListenersAttached = true;
+  }
+}
+
+function onWindowTouchMove(e: TouchEvent) {
+  if (pullState === 'down' && e.cancelable) {
+    e.preventDefault();
+  }
+}
+
+function onWindowPointerMove(e: PointerEvent) {
+  if (activePointerId !== e.pointerId || pullState === 'idle' || pullState === 'cancelled') return;
+  const dx = e.clientX - pullStartX;
+  const dy = e.clientY - pullStartY;
+  if (pullState === 'pending') {
+    if (Math.hypot(dx, dy) < PULL_LOCK_PX) return;
+    if (dy > PULL_LOCK_PX && Math.abs(dy) > Math.abs(dx) * 1.15) {
+      pullState = 'down';
+      pullDragging.value = true;
+    } else {
+      pullState = 'cancelled';
+      detachPullWindowListeners();
+      return;
+    }
+  }
+  if (pullState === 'down') {
+    pullOffsetY.value = Math.max(0, Math.min(300, dy));
+  }
+}
+
+function onWindowPointerEnd(e: PointerEvent) {
+  if (activePointerId !== e.pointerId) return;
+  const wasDown = pullState === 'down';
+  const dy = e.clientY - pullStartY;
+  const elapsed = Math.max(1, Date.now() - pullStartTime);
+  const velocity = dy / elapsed;
+  resetPull();
+  if (!wasDown) return;
+  suppressClickUntil = Date.now() + 200;
+  if (dy > PULL_CLOSE_PX || (dy > PULL_FLICK_PX && velocity >= PULL_FLICK_VELOCITY)) {
+    tryClose();
+  }
+}
+
+function onWindowPointerCancel(e: PointerEvent) {
+  if (activePointerId !== e.pointerId) return;
+  resetPull();
+}
+
+function onPanelClickCapture(e: MouseEvent) {
+  if (Date.now() < suppressClickUntil) {
+    e.preventDefault();
+    e.stopPropagation();
+    suppressClickUntil = 0;
+  }
+}
 
 function tryClose() {
   if (props.closable) emit('close');
@@ -59,6 +180,7 @@ function registerSheet() {
 }
 
 function unregisterSheet() {
+  resetPull();
   const idx = openSheetStack.indexOf(sheetId);
   if (idx >= 0) openSheetStack.splice(idx, 1);
   if (typeof window !== 'undefined') {
@@ -83,6 +205,12 @@ const panelStyle = computed(() => ({
   ...(props.padding ? { '--sheet-pad': props.padding } : {}),
   ...(props.gap ? { '--sheet-gap': props.gap } : {}),
   ...(props.handleMargin ? { '--sheet-handle-m': props.handleMargin } : {}),
+  ...(pullDragging.value
+    ? {
+        transform: `translate3d(0, ${Math.round(pullOffsetY.value)}px, 0)`,
+        transition: 'none',
+      }
+    : {}),
 }));
 </script>
 
@@ -96,14 +224,20 @@ const panelStyle = computed(() => ({
         @click.self="tryClose"
       >
         <div
+          ref="panelRef"
           class="m-sheet-panel"
-          :class="[`surface-${surface}`, { 'is-clip': overflowHidden }]"
+          :class="[`surface-${surface}`, { 'is-clip': overflowHidden, 'is-pulling': pullDragging }]"
           :style="panelStyle"
           role="dialog"
           aria-modal="true"
           :aria-label="label"
+          @pointerdown="onPanelPointerDown"
+          @click.capture="onPanelClickCapture"
+          @dragstart.prevent
         >
-          <div class="m-sheet-handle" aria-hidden="true" />
+          <div class="m-sheet-handle-hit" aria-hidden="true">
+            <div class="m-sheet-handle" />
+          </div>
           <slot name="header" />
           <slot />
           <slot name="footer" />
@@ -123,9 +257,21 @@ const panelStyle = computed(() => ({
   justify-content: flex-end;
 }
 
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  .m-sheet-backdrop {
+    height: 100vh;
+    min-height: 100vh;
+  }
+}
+
+:global(html.is-standalone) .m-sheet-backdrop {
+  height: 100vh;
+  min-height: 100vh;
+}
+
 .m-sheet-panel {
   --sheet-h: auto;
-  --sheet-max-h: 92dvh;
+  --sheet-max-h: 92%;
   --sheet-bg: var(--color-surface-1);
   --sheet-pad: 8px 14px calc(14px + env(safe-area-inset-bottom, 0px));
   --sheet-gap: 10px;
@@ -148,6 +294,21 @@ const panelStyle = computed(() => ({
 
 .m-sheet-panel.is-clip {
   overflow: hidden;
+}
+
+.m-sheet-panel.is-pulling {
+  will-change: transform;
+}
+
+.m-sheet-handle-hit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 0 6px;
+  margin: -4px 0 -4px;
+  touch-action: none;
+  cursor: grab;
+  flex-shrink: 0;
 }
 
 .m-sheet-handle {

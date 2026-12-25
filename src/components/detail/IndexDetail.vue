@@ -126,14 +126,16 @@ const statCards = computed(() => {
   left: 0;
   right: 0;
   z-index: 10;
-  border-top: 1px solid var(--color-border, rgba(255,255,255,0.08));
   background: var(--color-surface-1);
+  border: 1px solid var(--color-border-0);
+  border-left: none;
+  border-right: none;
   padding: 12px 16px;
   height: min(560px, calc(100vh - 160px));
   display: flex;
   flex-direction: column;
   overflow-y: auto;
-  box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+  box-shadow: var(--shadow-md);
 }
 
 .detail-header {
@@ -211,9 +213,10 @@ const statCards = computed(() => {
   flex-direction: column;
   gap: 2px;
   padding: 8px 10px;
-  border-radius: var(--radius-md);
+  border-radius: 10px;
   background: var(--color-surface-2);
   border: 1px solid var(--color-border-0);
+  box-shadow: var(--shadow-sm);
   transition: background var(--transition-fast);
 }
 

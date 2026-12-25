@@ -28,7 +28,7 @@ const emit = defineEmits<{
 
 const chartRef = ref<HTMLElement | null>(null);
 
-const { loading, error, hoveredDay, getDailyBar, selectDailyBar, scrollToDate, scrollToLatest, initChart, loadData } = useChart({
+const { loading, error, hoveredDay, visibleBarCount, viewModified, getDailyBar, selectDailyBar, scrollToDate, scrollToLatest, resetView, zoomBy, initChart, loadData } = useChart({
   chartRef,
   review: props.review,
   code: computed(() => props.code),
@@ -82,6 +82,8 @@ defineExpose({
   selectDailyBar: selectDailyBarReady,
   scrollToDate: scrollToDateReady,
   scrollToLatest,
+  resetView,
+  zoomBy,
 });
 
 onMounted(() => {
@@ -104,6 +106,15 @@ watch(() => [props.code, props.market, props.period], () => {
       <button class="chart-retry-btn" @click="loadData(period)" aria-label="重新加载K线数据">重试</button>
     </div>
     <div ref="chartRef" class="chart-container"></div>
+    <button
+      v-if="viewModified && !review && !loading && !error"
+      type="button"
+      class="kline-reset-btn tabular-nums"
+      title="复位到最新 K 线视图"
+      @click="resetView"
+    >
+      ↺ 复位 ({{ visibleBarCount }}根)
+    </button>
   </div>
 </template>
 
@@ -115,5 +126,32 @@ watch(() => [props.code, props.market, props.period], () => {
   flex: 1;
   min-height: 120px;
   position: relative;
+}
+
+.kline-reset-btn {
+  position: absolute;
+  right: 68px;
+  top: 62px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 99px;
+  border: 1px solid var(--color-border-1);
+  background: var(--color-surface-1);
+  color: var(--color-accent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: var(--font-weight-medium);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.kline-reset-btn:hover {
+  background: var(--color-accent-dim);
+  border-color: var(--color-accent);
 }
 </style>

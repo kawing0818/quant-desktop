@@ -1,4 +1,4 @@
-const CACHE_NAME = 'quant-mobile-v3';
+const CACHE_NAME = 'quant-mobile-v4';
 
 self.addEventListener('install', () => {
   self.skipWaiting();

@@ -14,13 +14,13 @@
 /* ── Tokens（深色为默认，与应用一致） ── */
 :root {
   /* Surfaces — 与应用 variables.css 同值 */
-  --surface-0: #0d1117;
-  --surface-1: #161b22;
-  --surface-2: #1c2333;
-  --surface-3: #252d3f;
+  --surface-0: #090c11;
+  --surface-1: #0f131b;
+  --surface-2: #151b26;
+  --surface-3: #1c2433;
 
   /* Page atmosphere — 站点特有。终端感来自“有纵深的底”，不是一块纯色。 */
-  --page-top: #0d1117;
+  --page-top: #090c11;
   --page-bottom: #05080c;
   --grid-line: rgba(255, 255, 255, 0.028);
   --grid-size: 64px;
@@ -37,17 +37,17 @@
      轮播未选中的圆点）：#6e7681 在 #0d1117 上 4.12:1、#8b949e 在纯白上
      3.08:1 —— 够 WCAG 对图形要求的 3:1，但够不上小字号的 4.5:1，
      所以正文级的灰一律用 --text-2。 */
-  --text-1: #e6edf3;
-  --text-2: #8b949e;
-  --text-3: #6e7681;
+  --text-1: #eef2f7;
+  --text-2: #98a4b8;
+  --text-3: #637085;
 
   /* A 股约定：红涨绿跌。站内只作点缀，不承担语义。 */
-  --up: #f85149;
-  --down: #3fb950;
-  --accent: #58a6ff;
-  --accent-dim: rgba(88, 166, 255, 0.12);
-  --glow-accent: rgba(88, 166, 255, 0.32);
-  --glow-up: rgba(248, 81, 73, 0.22);
+  --up: #f04e58;
+  --down: #1dc98a;
+  --accent: #4c8dff;
+  --accent-dim: rgba(76, 141, 255, 0.14);
+  --glow-accent: rgba(76, 141, 255, 0.32);
+  --glow-up: rgba(240, 78, 88, 0.22);
 
   /* 主按钮。深色主题下强调色是亮蓝，标签用近黑；浅色主题下强调色是深蓝，
      标签必须反过来用白 —— 写死深色标签压在 #0969da 上只有 3.68:1。 */
@@ -95,32 +95,32 @@
 }
 
 [data-theme="light"] {
-  --surface-0: #ffffff;
-  --surface-1: #f6f8fa;
-  --surface-2: #eef1f5;
-  --surface-3: #e2e5ea;
+  --surface-0: #f3f5f8;
+  --surface-1: #ffffff;
+  --surface-2: #f7f9fc;
+  --surface-3: #eef2f7;
 
-  --page-top: #ffffff;
+  --page-top: #f3f5f8;
   --page-bottom: #eef2f7;
   --grid-line: rgba(15, 23, 42, 0.045);
 
-  --hairline: rgba(15, 23, 42, 0.1);
-  --hairline-strong: rgba(15, 23, 42, 0.2);
+  --hairline: rgba(15, 23, 42, 0.08);
+  --hairline-strong: rgba(15, 23, 42, 0.16);
   --sheen: inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --card-fill: linear-gradient(180deg, #ffffff, #f8fafc);
   --card-fill-hover: linear-gradient(180deg, #ffffff, #f1f5f9);
   --band: rgba(15, 23, 42, 0.022);
 
-  --text-1: #1f2328;
-  --text-2: #656d76;
-  --text-3: #8b949e;
+  --text-1: #0f172a;
+  --text-2: #526075;
+  --text-3: #8794a8;
 
-  --up: #d1242f;
-  --down: #1a7f64;
-  --accent: #0969da;
-  --accent-dim: rgba(9, 105, 218, 0.09);
-  --glow-accent: rgba(9, 105, 218, 0.18);
-  --glow-up: rgba(209, 36, 47, 0.12);
+  --up: #d92b3a;
+  --down: #0c9a6a;
+  --accent: #2563eb;
+  --accent-dim: rgba(37, 99, 235, 0.09);
+  --glow-accent: rgba(37, 99, 235, 0.18);
+  --glow-up: rgba(217, 43, 58, 0.12);
 
   --btn-accent-a: #1a72d0;
   --btn-accent-b: #0969da;

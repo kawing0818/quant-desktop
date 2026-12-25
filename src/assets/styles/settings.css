@@ -21,30 +21,28 @@
 }
 
 /* ── 内容列宽度 ──
-   居中限宽 1000px（CC Switch 设置窗口的原生宽度）。不限宽的话，宽窗口下
-   「标签在左、控件在右」的行中间会拉出上千像素的空档；左对齐限宽又会让
-   右侧整条死白。居中 + Tab 条同一套外边距（见 SettingsPage.vue）保证
-   两者右缘在任何窗口宽度下都对齐。窄于 1000px 的窗口自然回退为铺满。 */
+   与右侧 .set-container 左对齐限宽 780px，保证「标签在左、控件在右」的行距舒展且可读。 */
 .settings-page .panel {
-  max-width: 1000px;
-  margin-inline: auto;
+  max-width: 780px;
+  margin-inline: 0;
 }
 
-/* ── 分区说明 ──
-   分区名由顶部的分区 Tab 承载，内容区不再有页面级大标题，只留一行说明。 */
+/* ── 分区说明 ── */
 .settings-page .panel-hint {
-  margin: 0 0 var(--space-3);
-  font-size: var(--text-xs);
-  line-height: 1.6;
-  color: var(--color-text-tertiary);
+  margin: -6px 0 14px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
 }
 
-/* ── 卡片 ── */
+/* ── 卡片（对齐原型 .set-card 舒展层次） ── */
 .settings-page .card {
-  margin-bottom: var(--space-4);
+  margin-bottom: 14px;
+  padding: 4px 18px;
   background: var(--color-surface-1);
   border: 1px solid var(--color-border-0);
-  border-radius: var(--radius-lg);
+  border-radius: 11px;
+  box-shadow: var(--shadow-sm);
   overflow: hidden;
 }
 .settings-page .card-head {
@@ -52,14 +50,15 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  padding: var(--space-2) var(--space-4);
-  border-bottom: 1px solid var(--color-border-0);
+  padding: 13px 0 5px;
+  border-bottom: none;
 }
 .settings-page .card-head h3 {
   margin: 0;
-  font-size: var(--text-sm);
-  font-weight: var(--font-weight-medium);
+  font-size: 14px;
+  font-weight: var(--font-weight-bold);
   color: var(--color-text-primary);
+  letter-spacing: -0.01em;
 }
 .settings-page .card-head .meta {
   font-family: var(--font-mono);
@@ -67,17 +66,17 @@
   color: var(--color-text-tertiary);
 }
 .settings-page .card-body {
-  padding: var(--space-2) var(--space-4);
+  padding: 0;
 }
-/* 装列表的卡片体：列表行自带内边距，外层再留 16px 会显得松散 */
+/* 装列表的卡片体：保留适度上下留白 */
 .settings-page .card-body.flush {
-  padding: var(--space-2);
+  padding: 6px 0;
 }
 .settings-page .card-foot {
   margin: 0;
-  padding: var(--space-2) var(--space-4) var(--space-3);
+  padding: 6px 0 12px;
   font-size: var(--text-xs);
-  line-height: 1.6;
+  line-height: 1.55;
   color: var(--color-text-tertiary);
 }
 .settings-page .card-foot .warn {
@@ -196,8 +195,8 @@
 .settings-page .chips {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
+  gap: 8px;
+  padding: 6px 0 12px;
 }
 .settings-page .chip {
   display: inline-flex;
@@ -224,7 +223,39 @@
 }
 .settings-page .empty-note {
   margin: 0;
-  padding: var(--space-3) var(--space-4);
+  padding: 6px 0 12px;
   font-size: var(--text-xs);
   color: var(--color-text-tertiary);
+}
+
+/* ── 折叠高级设置区 ── */
+.settings-page .more-card {
+  padding: 0 18px;
+}
+.settings-page .more-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 13px 0;
+  font-size: 13.5px;
+  font-weight: var(--font-weight-bold);
+  color: var(--color-text-primary);
+  cursor: pointer;
+  user-select: none;
+}
+.settings-page .more-summary::-webkit-details-marker {
+  display: none;
+}
+.settings-page .more-summary-hint {
+  font-size: 11.5px;
+  font-weight: var(--font-weight-normal);
+  color: var(--color-text-tertiary);
+}
+.settings-page .more-card[open] .more-summary {
+  border-bottom: 1px solid var(--color-border-0);
+}
+.settings-page .more-card[open] {
+  padding-bottom: 4px;
 }

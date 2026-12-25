@@ -4,7 +4,7 @@
   display: flex;
   flex-direction: column;
   max-height: 1200px;
-  padding: var(--space-1) var(--space-2);
+  padding: 8px 9px;
 }
 .ticker-content > :not(.ticker-stock-list),
 .preview-pill > :not(.ticker-stock-list) {
@@ -15,8 +15,8 @@
   align-items: center;
   gap: 3px;
   margin-bottom: 3px;
-  padding-bottom: 3px;
-  border-bottom: 1px solid var(--color-border-0);
+  padding-bottom: 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border-0) 72%, transparent);
 }
 .ticker-group-bar.is-transparent {
   border-bottom-color: rgba(128, 128, 128, 0.24);
@@ -26,15 +26,15 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  height: 18px;
-  padding: 0 6px;
+  height: 22px;
+  padding: 0 7px;
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  border-radius: 6px;
   background: transparent;
   color: var(--color-text-tertiary);
   font-family: var(--font-sans);
-  font-size: 10px;
-  line-height: 15px;
+  font-size: 11px;
+  line-height: 18px;
   white-space: nowrap;
   cursor: pointer;
   transition: color var(--transition-fast), background var(--transition-fast), opacity var(--transition-fast);
@@ -59,10 +59,77 @@
   background: var(--color-down);
 }
 
+/* ── 列表列头（标的 / 分时 / 现价·涨跌幅），与行内 CSS Grid 像素级对齐 ── */
+.ticker-col-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 104px;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 5px;
+  margin-bottom: 1px;
+  font-size: 10px;
+  line-height: 18px;
+  color: var(--color-text-tertiary);
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border-0) 45%, transparent);
+}
+.ticker-col-header.with-chart {
+  grid-template-columns: minmax(0, 1fr) 40px 104px;
+  gap: 3px;
+}
+.ticker-col-header.is-narrow {
+  grid-template-columns: minmax(0, 1fr) 104px;
+  gap: 4px;
+}
+.ticker-col-header.is-narrow.with-narrow-spark {
+  grid-template-columns: minmax(0, 1fr) 38px 104px;
+  gap: 4px;
+}
+.ticker-col-header.is-transparent {
+  border-bottom-color: rgba(128, 128, 128, 0.2);
+}
+.ticker-col-left {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ticker-col-chart {
+  text-align: center;
+  white-space: nowrap;
+}
+.ticker-col-right {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  text-align: right;
+  white-space: nowrap;
+}
+.col-sort-btn {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0 1px;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: color var(--transition-fast);
+}
+.col-sort-btn:hover {
+  color: var(--color-text-primary);
+}
+.col-sort-btn.active {
+  color: var(--color-accent);
+  font-weight: var(--font-weight-semibold);
+}
+
 /* ── 自选滚动区（固定视口高度，内容超出时内部滚动） ── */
 .ticker-stock-list {
-  --stock-row-height: 18px;
-  --stock-chart-height: 34px;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: contain;
@@ -70,9 +137,6 @@
   /* 将滚动条和间距放进外层右侧留白，保持指数与个股等宽。 */
   margin-right: -6px;
   padding-right: 2px;
-}
-.ticker-stock-list.is-watch {
-  scroll-snap-type: y mandatory;
 }
 .ticker-stock-list::-webkit-scrollbar {
   width: 4px;
@@ -91,8 +155,9 @@
   background: rgba(128, 128, 128, 0.38);
 }
 .ticker-stock-inner {
-  /* 覆盖式滚动条不占 gutter，仍将行情列限制在底板内边距之内。 */
-  max-width: 204px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   position: relative;
   display: flex;
   flex-direction: column;

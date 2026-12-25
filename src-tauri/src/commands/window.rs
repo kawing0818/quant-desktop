@@ -41,13 +41,22 @@ pub fn set_ticker_visible(
 /// 成一组，中间被 WM 的手势插一步就可能把尺寸锁死在旧值上。实现单点在
 /// `crate::set_ticker_size`，与启动/显示路径共用一份。
 #[tauri::command]
-pub fn set_ticker_size(app: tauri::AppHandle, height: u32) -> Result<(), String> {
+pub fn set_ticker_size(
+    app: tauri::AppHandle,
+    db: State<'_, Arc<Database>>,
+    height: u32,
+    width_mode: Option<String>,
+) -> Result<(), String> {
     let window = app
         .get_webview_window("ticker")
         .ok_or_else(|| "Ticker window not found".to_string())?;
+    let width = width_mode
+        .as_deref()
+        .map(|m| crate::window_bounds::ticker_width_for_mode(Some(m)))
+        .unwrap_or_else(|| crate::window_bounds::ticker_width_for_db(&db));
     crate::set_ticker_size(
         &window,
-        crate::window_bounds::TICKER_WIDTH,
+        width,
         height.clamp(24, crate::window_bounds::TICKER_HEIGHT_MAX),
     );
     Ok(())
@@ -88,6 +97,12 @@ pub fn resize_ticker_detail(app: tauri::AppHandle, dual: bool, expanded: bool) -
         log::warn!("[window] resize_ticker_detail({}) failed: {}", dual, e);
         e
     })
+}
+
+/// 同步悬浮详情窗钉住状态。
+#[tauri::command]
+pub fn set_ticker_detail_pinned(app: tauri::AppHandle, pinned: bool) {
+    crate::set_ticker_detail_pinned(&app, pinned);
 }
 
 /// 延时隐藏悬浮详情窗（供指针跨出行情条/浮窗时留出移入间隙）。
@@ -141,6 +156,22 @@ pub fn open_strategy_in_main(
         e
     })?;
     crate::events::emit_or_warn(&app, "open-strategy", OpenStrategyPayload { code, market });
+    Ok(())
+}
+
+/// 唤出主窗口并直达主界面的个股详情抽屉（供行情条悬停浮窗「主窗」按钮一键跳转）。
+#[tauri::command]
+pub fn open_stock_detail_in_main(
+    app: tauri::AppHandle,
+    code: String,
+    market: String,
+) -> Result<(), String> {
+    crate::hide_ticker_detail_now(&app);
+    crate::show_main_window(&app).map_err(|e| {
+        log::warn!("[window] open_stock_detail_in_main show_main_window failed: {}", e);
+        e
+    })?;
+    crate::events::emit_or_warn(&app, "open-stock-detail", OpenStrategyPayload { code, market });
     Ok(())
 }
 

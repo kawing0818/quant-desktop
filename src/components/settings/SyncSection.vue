@@ -439,7 +439,7 @@ function handleLogout() {
 .sync-form-actions {
   display: flex;
   justify-content: flex-end;
-  padding: var(--space-3) 0 var(--space-1);
+  padding: 12px 0;
   border-top: 1px solid var(--color-border-0);
 }
 
@@ -480,7 +480,7 @@ function handleLogout() {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-3) 0 var(--space-1);
+  padding: 12px 0;
   border-top: 1px solid var(--color-border-0);
 }
 .sync-actions .btn {
@@ -525,7 +525,7 @@ function handleLogout() {
   display: flex;
   align-items: center;
   gap: var(--space-4);
-  padding: var(--space-2) 0;
+  padding: 8px 0 12px;
 }
 .qr-box {
   flex-shrink: 0;

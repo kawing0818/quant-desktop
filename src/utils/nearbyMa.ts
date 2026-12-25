@@ -626,9 +626,10 @@ export function evaluateMaProximity(
   };
 }
 
-/** 格式化均线乖离率百分比（消除 `-0.00%` 显示抖动）。 */
-export function formatMaDistance(pct: number): string {
-  if (Math.abs(pct) < 0.005) return '0.00%';
+/** 格式化均线乖离率百分比（消除 `-0.00%` / `-0.0%` 显示抖动）。 */
+export function formatMaDistance(pct: number, decimals = 2): string {
+  const zeroCutoff = 0.5 * Math.pow(10, -decimals);
+  if (Math.abs(pct) < zeroCutoff) return `${(0).toFixed(decimals)}%`;
   const sign = pct > 0 ? '+' : '';
-  return `${sign}${pct.toFixed(2)}%`;
+  return `${sign}${pct.toFixed(decimals)}%`;
 }

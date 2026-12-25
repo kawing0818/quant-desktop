@@ -12,10 +12,9 @@ use serde::{Deserialize, Serialize};
 use crate::domain::KLineData;
 
 pub use backtest::{
-    backtest_strategy, compute_trend_summary, select_best_strategy, select_best_strategy_for,
-    ActiveOpenTradeSnapshot, ConfidenceLevel, StrategyEvalResult, StrategyPreference, TradeRecord,
-    TrendContextSummary, EVAL_WINDOW_DAYS, MIN_BARS_FOR_BACKTEST, ONE_YEAR_EVAL_DAYS,
-    PRIOR_STRENGTH, PRIOR_WIN_RATE, ROUND_TRIP_COST_RATE,
+    backtest_strategy, select_best_strategy, select_best_strategy_for, ActiveOpenTradeSnapshot,
+    ConfidenceLevel, StrategyEvalResult, StrategyPreference, TradeRecord, TrendContextSummary,
+    EVAL_WINDOW_DAYS, MIN_BARS_FOR_BACKTEST, PRIOR_STRENGTH, PRIOR_WIN_RATE, ROUND_TRIP_COST_RATE,
 };
 pub use indicators::IndicatorSeries;
 pub use intraday::{
@@ -39,8 +38,7 @@ pub use strength::{
     StrengthLiveTail, StrengthSeries, StrengthTag,
 };
 pub use templates::{
-    AttentionTier, ExitReason, FactorScore, RadarSetup, RadarStatus, StageDiagnosis, StockStage,
-    StrategyId,
+    AttentionTier, ExitReason, FactorScore, RadarSetup, RadarStatus, StockStage, StrategyId,
 };
 pub use universe::{
     benchmark_index_for, is_cn_etf, is_eligible_a_share, is_strategy_eligible, limit_rate_for,
@@ -61,7 +59,7 @@ pub fn sector_is_strong(bars: Option<&[KLineData]>, live_pct: Option<f64>) -> Op
 /// 策略回测引擎版本号：升级策略模板、评级口径或字段结构时递增，用于自动失效桌面端/服务端旧缓存。
 pub const STRATEGY_ENGINE_VERSION: u32 = 8;
 
-/// 单只 A 股或场内 ETF 的 2.5 年统一策略画像（落盘 `strategy_profiles` 并返回给前端策略工作台）。
+/// 单只 A 股或场内 ETF 的近 2.5 年雷达策略回测画像（落盘 `strategy_profiles` 并返回给前端）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StockStrategyProfile {
     pub code: String,
@@ -100,7 +98,7 @@ pub struct StockStrategyProfile {
     /// 各客观强弱状态发生后 5 日统计表现
     #[serde(default)]
     pub strength_stats: Vec<StrengthEventStat>,
-    /// 当前趋势段、回调分期与 N 字止损诊断（严格无未来函数）
+    /// 旧版趋势回调分期摘要（保留反序列化兼容，V8 不再产出）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trend_summary: Option<TrendContextSummary>,
     /// 统一策略评估结果（长度为 1，含逐笔交易明细与当前模拟持仓快照）
@@ -148,7 +146,7 @@ impl<'a> StockEvalContext<'a> {
     }
 }
 
-/// 策略工作台汇总响应（含自动排除非支持标的的透明统计）。
+/// 策略回测画像汇总响应（含自动排除非支持标的的透明统计）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StrategyOverviewResponse {
     pub profiles: Vec<StockStrategyProfile>,
@@ -165,20 +163,11 @@ pub struct StrategyOverviewResponse {
 }
 
 /// Sort strategy profiles consistently across desktop & server:
-/// `stage priority (PullbackReady > WaitBWave > WaitPullback > TrendBroken), confidence DESC, profit_factor DESC, win_rate DESC`.
+/// `confidence DESC, profit_factor DESC, win_rate DESC`.
 pub fn sort_profiles_by_rank(profiles: &mut [StockStrategyProfile]) {
-    let stage_rank = |p: &StockStrategyProfile| -> u8 {
-        match p.stage() {
-            StockStage::PullbackReady => 4,
-            StockStage::WaitBWave => 3,
-            StockStage::WaitPullback => 2,
-            StockStage::TrendBroken => 1,
-        }
-    };
     profiles.sort_by(|a, b| {
-        stage_rank(b)
-            .cmp(&stage_rank(a))
-            .then_with(|| b.confidence.cmp(&a.confidence))
+        b.confidence
+            .cmp(&a.confidence)
             .then_with(|| {
                 b.profit_factor
                     .partial_cmp(&a.profit_factor)
@@ -250,7 +239,7 @@ impl StrategyOverviewResponse {
     }
 }
 
-/// 对单只 A 股或场内 ETF 运行统一策略「趋势分时回调」2.5 年回测。
+/// 对单只 A 股或场内 ETF 运行 V8 三形态雷达策略近 2.5 年回测。
 pub fn evaluate_stock_profile_with_context(
     code: &str,
     market: &str,
@@ -280,7 +269,6 @@ pub fn evaluate_stock_profile_with_context(
         &regimes,
         StrategyId::TrendPullback,
     );
-    let trend_summary = compute_trend_summary(bars, &ind, &eval);
 
     let last_bar_date = bars
         .last()
@@ -317,7 +305,7 @@ pub fn evaluate_stock_profile_with_context(
             ctx.industry_name.clone()
         },
         strength_stats,
-        trend_summary,
+        trend_summary: None,
         all_strategies: vec![eval],
     }
 }
@@ -397,14 +385,14 @@ mod tests {
     }
 
     #[test]
-    fn overview_build_counts_and_sorts_by_stage_then_rank() {
+    fn overview_build_counts_and_sorts_by_rank() {
         let resp = StrategyOverviewResponse::build(
             vec![
-                dummy_profile("broken", StockStage::TrendBroken, ConfidenceLevel::High, 3.0, 70.0),
-                dummy_profile("wait_pb", StockStage::WaitPullback, ConfidenceLevel::Medium, 2.0, 65.0),
-                dummy_profile("wait_b", StockStage::WaitBWave, ConfidenceLevel::Low, 1.0, 40.0),
-                dummy_profile("ready_lo", StockStage::PullbackReady, ConfidenceLevel::High, 1.5, 62.0),
-                dummy_profile("ready_hi", StockStage::PullbackReady, ConfidenceLevel::High, 2.5, 60.0),
+                dummy_profile("high_lo", StockStage::TrendBroken, ConfidenceLevel::High, 1.5, 62.0),
+                dummy_profile("med", StockStage::WaitPullback, ConfidenceLevel::Medium, 2.0, 65.0),
+                dummy_profile("low", StockStage::WaitBWave, ConfidenceLevel::Low, 1.0, 40.0),
+                dummy_profile("high_hi", StockStage::PullbackReady, ConfidenceLevel::High, 3.0, 70.0),
+                dummy_profile("high_mid", StockStage::PullbackReady, ConfidenceLevel::High, 2.5, 60.0),
             ],
             5,
             2,
@@ -418,6 +406,6 @@ mod tests {
         assert_eq!(resp.eligible_count, 5);
         assert_eq!(resp.skipped_non_a_count, 2);
         let codes: Vec<&str> = resp.profiles.iter().map(|p| p.code.as_str()).collect();
-        assert_eq!(codes, vec!["ready_hi", "ready_lo", "wait_b", "wait_pb", "broken"]);
+        assert_eq!(codes, vec!["high_hi", "high_mid", "high_lo", "med", "low"]);
     }
 }

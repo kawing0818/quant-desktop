@@ -79,6 +79,8 @@ pub mod keys {
     pub const TICKER_SORT_MODE: &str = "ticker_sort_mode";
     /// 行情条分组视图模式：策略自动分队 "stage"（默认） / 手动自选分组 "group"。
     pub const TICKER_GROUP_MODE: &str = "ticker_group_mode";
+    /// 行情条宽度档位："narrow"（248px） / "comfort"（324px，默认）。
+    pub const TICKER_WIDTH_MODE: &str = "ticker_width_mode";
     pub const WATCHLIST_COLUMNS: &str = "watchlist_columns";
     pub const WATCHLIST_DEFAULT_SORT: &str = "watchlist_default_sort";
     pub const COLOR_SCHEME: &str = "color_scheme";
@@ -508,6 +510,8 @@ impl Database {
         (keys::TICKER_SORT_MODE, "default"),
         // 行情条分组视图模式：默认策略自动分队（stage），可切手动自选分组（group）。
         (keys::TICKER_GROUP_MODE, "stage"),
+        // 行情条宽度档位：默认舒适宽（comfort = 324px），可切紧凑窄（narrow = 248px）。
+        (keys::TICKER_WIDTH_MODE, "comfort"),
         // 自选列表
         (keys::WATCHLIST_COLUMNS, DEFAULT_WATCHLIST_COLUMNS_JSON),
         (keys::WATCHLIST_DEFAULT_SORT, ""),
@@ -2477,6 +2481,7 @@ mod tests {
                 "ticker_signal_alert_mode",
                 "ticker_sort_mode",
                 "ticker_group_mode",
+                "ticker_width_mode",
                 "watchlist_columns",
                 "watchlist_default_sort",
                 "color_scheme",
@@ -2621,6 +2626,16 @@ mod tests {
             .map(|(_, v)| *v)
             .expect("ticker_group_mode 应在默认值表里");
         assert_eq!(v, "stage", "行情条默认按策略自动分队");
+    }
+
+    #[test]
+    fn ticker_width_mode_defaults_to_comfort() {
+        let v = Database::DEFAULT_SETTINGS
+            .iter()
+            .find(|(k, _)| *k == keys::TICKER_WIDTH_MODE)
+            .map(|(_, v)| *v)
+            .expect("ticker_width_mode 应在默认值表里");
+        assert_eq!(v, "comfort", "行情条宽度默认舒适档");
     }
 
     /// 画法默认带刻度（`axis`）—— 拼错的值只会静默退回默认，症状是

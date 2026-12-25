@@ -220,7 +220,7 @@ export function renderSparklineCanvas(
     return false;
   }
 
-  const points = sparklineCanvasPoints(series.bars, series.range, width, series.xSpanMinutes);
+  const points = sparklineCanvasPoints(series.bars, series.range, width, series.xSpanMinutes, height);
   const lastPoint = points[points.length - 1];
   const showDot = lastPoint && (series.prevClose > 0 || options.dotWithoutPrevClose);
 
@@ -228,7 +228,7 @@ export function renderSparklineCanvas(
     ctx,
     {
       style: options.style,
-      baselineY: series.prevClose > 0 ? sparklineBaselineY() : null,
+      baselineY: series.prevClose > 0 ? sparklineBaselineY(height) : null,
       points,
       dot: showDot ? { x: lastPoint.x, y: lastPoint.y, rising: series.rising } : null,
       width,
@@ -335,13 +335,34 @@ export const SPARKLINE_DOT_RADIUS = 1.5;
 /** 画布总高 —— 两种样式同一个值，切换不动窗口 */
 export const SPARKLINE_CANVAS_HEIGHT = 30;
 
+/** 按画布高度计算纵向几何；默认 30px 时精确返回导出常量，更矮尺寸时等比收缩不裁切。 */
+function resolveVerticalGeometry(height: number) {
+  if (height === SPARKLINE_CANVAS_HEIGHT) {
+    return {
+      padTop: SPARKLINE_PAD_TOP,
+      plotHeight: SPARKLINE_PLOT_HEIGHT,
+      curvePadY: SPARKLINE_CURVE_PADDING_Y,
+      axisY: SPARKLINE_AXIS_Y,
+      tickHeight: SPARKLINE_TICK_HEIGHT,
+    };
+  }
+  const padTop = height >= 26 ? SPARKLINE_PAD_TOP : 1;
+  const tickHeight = SPARKLINE_TICK_HEIGHT;
+  const bottomMargin = height >= 26 ? 3 : 1;
+  const axisY = Math.max(padTop + 4, height - tickHeight - bottomMargin);
+  const plotHeight = Math.max(4, axisY - padTop - 1);
+  const curvePadY = plotHeight >= 14 ? SPARKLINE_CURVE_PADDING_Y : 1;
+  return { padTop, plotHeight, curvePadY, axisY, tickHeight };
+}
+
 /**
  * 0% 线（昨收）在画布上的 y。
  *
  * 纵轴以昨收为中心，所以这条线永远在曲线区的正中间。
  */
-export function sparklineBaselineY(): number {
-  return SPARKLINE_PAD_TOP + SPARKLINE_PLOT_HEIGHT / 2;
+export function sparklineBaselineY(height = SPARKLINE_CANVAS_HEIGHT): number {
+  const { padTop, plotHeight } = resolveVerticalGeometry(height);
+  return padTop + plotHeight / 2;
 }
 
 /**
@@ -355,16 +376,18 @@ export function sparklineCanvasPoints(
   range: { from: number; to: number } | null,
   width: number,
   xSpanMinutes = SESSION_MINUTES,
+  height = SPARKLINE_CANVAS_HEIGHT,
 ): SparklinePoint[] {
   if (!range) return [];
+  const { padTop, plotHeight, curvePadY } = resolveVerticalGeometry(height);
   return sparklinePoints(
     bars,
     range,
     width,
-    SPARKLINE_PLOT_HEIGHT,
-    SPARKLINE_CURVE_PADDING_Y,
+    plotHeight,
+    curvePadY,
     xSpanMinutes,
-  ).map((p) => ({ x: p.x, y: p.y + SPARKLINE_PAD_TOP }));
+  ).map((p) => ({ x: p.x, y: p.y + padTop }));
 }
 
 /**
@@ -423,6 +446,7 @@ export function paintTickerSparkline(
   dpr: number,
 ) {
   const { width, height } = input;
+  const { padTop, axisY, tickHeight } = resolveVerticalGeometry(height);
   // 线宽/坐标都用 CSS 像素：物理像素的部分交给各处 setTransform(1,…) 的参考线。
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
@@ -432,7 +456,7 @@ export function paintTickerSparkline(
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.strokeStyle = palette.baseline;
     ctx.lineWidth = Math.max(1, Math.round(dpr));
-    const y = Math.round(SPARKLINE_AXIS_Y * dpr) + 0.5;
+    const y = Math.round(axisY * dpr) + 0.5;
     // 轴线与刻度是背景网格，压到刚好看得见：再亮就会和曲线抢注意力。
     ctx.globalAlpha = 0.28;
     ctx.beginPath();
@@ -445,7 +469,7 @@ export function paintTickerSparkline(
     for (const tick of axisTickPositions(width, input.xSpanMinutes)) {
       const x = Math.round(tick * dpr) + 0.5;
       ctx.moveTo(x, y);
-      ctx.lineTo(x, Math.round((SPARKLINE_AXIS_Y + SPARKLINE_TICK_HEIGHT) * dpr) + 0.5);
+      ctx.lineTo(x, Math.round((axisY + tickHeight) * dpr) + 0.5);
     }
     ctx.stroke();
     ctx.restore();
@@ -463,17 +487,17 @@ export function paintTickerSparkline(
   // 用渐变而不是整块半透明色，靠近轴线处自然收掉，不会在底部留一条硬边。
   const points = input.points;
   if (points.length >= 2) {
-    const gradient = ctx.createLinearGradient(0, SPARKLINE_PAD_TOP, 0, SPARKLINE_AXIS_Y);
+    const gradient = ctx.createLinearGradient(0, padTop, 0, axisY);
     gradient.addColorStop(0, withAlpha(lineColor, 0.16));
     gradient.addColorStop(1, withAlpha(lineColor, 0.01));
     ctx.save();
     ctx.beginPath();
-    ctx.moveTo(points[0].x, SPARKLINE_AXIS_Y);
+    ctx.moveTo(points[0].x, axisY);
     ctx.lineTo(points[0].x, points[0].y);
     for (let i = 1; i < points.length; i++) {
       ctx.lineTo(points[i].x, points[i].y);
     }
-    ctx.lineTo(points[points.length - 1].x, SPARKLINE_AXIS_Y);
+    ctx.lineTo(points[points.length - 1].x, axisY);
     ctx.closePath();
     ctx.fillStyle = gradient;
     ctx.fill();

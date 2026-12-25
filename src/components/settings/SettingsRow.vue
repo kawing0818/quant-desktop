@@ -28,9 +28,9 @@ defineProps<{
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
-  min-height: 40px;
-  padding: var(--space-2) 0;
+  gap: 16px;
+  min-height: 44px;
+  padding: 13px 0;
 }
 /* 行之间才画分割线；同一分区由卡片分组区隔，卡片内部连续的行不画线会糊成一片 */
 .settings-row + .settings-row {
@@ -38,15 +38,18 @@ defineProps<{
 }
 .row-label {
   min-width: 0;
+  flex: 1;
 }
 .row-title {
-  font-size: var(--text-sm);
+  font-size: 13.5px;
+  font-weight: var(--font-weight-bold);
   color: var(--color-text-primary);
+  line-height: 1.38;
 }
 .row-desc {
-  margin-top: 1px;
-  font-size: var(--text-xs);
-  line-height: 1.6;
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.45;
   color: var(--color-text-tertiary);
 }
 .row-control {

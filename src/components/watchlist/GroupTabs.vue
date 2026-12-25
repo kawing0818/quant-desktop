@@ -6,7 +6,6 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { NDropdown } from 'naive-ui';
 import { useWatchlistStore } from '@/stores/watchlist';
-import { useStrategyStore } from '@/stores/strategy';
 import { GROUP_NAME_MAX_LEN } from '@/utils/prefs';
 import {
   computeGroupRemovalImpact,
@@ -17,7 +16,6 @@ import {
 } from '@/utils/watchGroups';
 import { moveByStep } from '@/utils/dragSort';
 import { reorderByDrop, useDragReorder } from '@/composables/useDragReorder';
-import { summarizeGroupSignals, type GroupSignalSummary } from '@/utils/strategyFormat';
 import { ChevronLeft, ChevronRight, Plus } from '@lucide/vue';
 import DeleteGroupDialog from './DeleteGroupDialog.vue';
 import type { WatchGroup, WatchItem } from '@/types';
@@ -25,8 +23,10 @@ import type { WatchGroup, WatchItem } from '@/types';
 const props = withDefaults(defineProps<{
   signalsFilterActive?: boolean;
   draggingWatchIds?: number[];
+  compact?: boolean;
 }>(), {
   draggingWatchIds: () => [],
+  compact: false,
 });
 
 const emit = defineEmits<{
@@ -35,21 +35,6 @@ const emit = defineEmits<{
 }>();
 
 const watchlist = useWatchlistStore();
-const strategyStore = useStrategyStore();
-
-const groupSignalMap = computed<Map<number, GroupSignalSummary>>(() => {
-  const map = new Map<number, GroupSignalSummary>();
-  for (const g of watchlist.groups) {
-    map.set(
-      g.id,
-      summarizeGroupSignals(
-        watchlist.itemsOfGroup(g.id),
-        (code, market) => strategyStore.getSignal(code, market),
-      ),
-    );
-  }
-  return map;
-});
 
 function handleSelectGroup(id: number) {
   watchlist.activeGroupId = id;
@@ -500,7 +485,7 @@ watch(
 </script>
 
 <template>
-  <div class="group-tabs-wrap">
+  <div class="group-tabs-wrap" :class="{ compact: props.compact }">
     <div class="group-tabs-row">
       <div class="group-tabs-scroller">
         <div
@@ -555,12 +540,6 @@ watch(
                 @dragend="onGroupDragEnd"
               >
                 {{ g.name }}
-                <span
-                  v-if="(groupSignalMap.get(g.id)?.actionableCount ?? 0) > 0"
-                  class="group-sig-dot"
-                  :class="`tone-${groupSignalMap.get(g.id)!.topTone}`"
-                  aria-hidden="true"
-                />
                 <span class="cnt">{{ g.watch_ids.length }}</span>
                 <span
                   v-if="watchDropGroupId === g.id && watchDropMode"
@@ -609,9 +588,16 @@ watch(
           @blur="commitEdit"
         />
       </div>
-      <button v-else class="group-add" type="button" @click="startCreate">
+      <button
+        v-else
+        class="group-add"
+        type="button"
+        :title="props.compact ? '新建分组' : undefined"
+        :aria-label="props.compact ? '新建分组' : undefined"
+        @click="startCreate"
+      >
         <Plus :size="11" aria-hidden="true" />
-        新建分组
+        <template v-if="!props.compact">新建分组</template>
       </button>
     </div>
 
@@ -738,30 +724,29 @@ watch(
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 10px;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
   flex-shrink: 0;
-  border: none;
-  border-bottom: 2px solid transparent;
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
   background: transparent;
-  color: var(--color-text-tertiary);
+  color: var(--color-text-secondary);
   font-family: var(--font-sans);
-  font-size: var(--text-sm);
+  font-size: 12px;
+  font-weight: var(--font-weight-medium);
   white-space: nowrap;
   cursor: pointer;
-  transition: color var(--transition-fast), background var(--transition-fast);
+  transition: color var(--transition-fast), background var(--transition-fast), border-color var(--transition-fast);
 }
 .group-tab:hover {
   background: var(--color-bg-elevated);
-  color: var(--color-text-secondary);
+  color: var(--color-text-primary);
 }
-/* 当前分组用下划线 + 文字色，不只靠颜色 */
 .group-tab.active {
+  background: var(--color-accent-dim);
   color: var(--color-accent);
-  font-weight: var(--font-weight-medium);
-  border-bottom-color: var(--color-accent);
+  font-weight: var(--font-weight-semibold);
 }
 .group-tab.dragging {
   opacity: 0.4;
@@ -804,20 +789,14 @@ watch(
   outline-offset: -2px;
 }
 .group-tab .cnt {
-  min-width: 18px;
-  height: 15px;
-  padding: 0 5px;
-  border-radius: var(--radius-full);
-  background: var(--color-surface-2);
-  color: var(--color-text-tertiary);
+  color: inherit;
+  opacity: 0.72;
   font-family: var(--font-mono);
-  font-size: 10px;
-  line-height: 15px;
-  text-align: center;
+  font-size: 10.5px;
+  line-height: 1;
 }
 .group-tab.active .cnt {
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
+  opacity: 0.85;
 }
 .group-sig-dot {
   width: 5px;
@@ -857,25 +836,51 @@ watch(
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  height: 26px;
-  padding: 0 8px;
+  height: 24px;
+  padding: 0 7px;
   flex-shrink: 0;
-  border: 1px dashed var(--color-border-1);
-  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  border-radius: 6px;
   background: transparent;
   color: var(--color-text-tertiary);
   font-family: var(--font-sans);
-  font-size: var(--text-xs);
+  font-size: 11.5px;
   cursor: pointer;
-  transition: color var(--transition-fast), border-color var(--transition-fast);
+  transition: color var(--transition-fast), background var(--transition-fast);
 }
 .group-add:hover {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
+  background: var(--color-bg-elevated);
+  color: var(--color-text-primary);
 }
 .group-add:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 1px;
+}
+
+/* 紧凑侧栏模式（桌面看盘左栏） */
+.group-tabs-wrap.compact .group-tabs-row {
+  gap: 3px;
+}
+.group-tabs-wrap.compact .group-tab {
+  height: 26px;
+  padding: 0 8px;
+  gap: 4px;
+  font-size: 12px;
+}
+.group-tabs-wrap.compact .group-add {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  justify-content: center;
+}
+.group-tabs-wrap.compact .group-input {
+  width: 76px;
+  height: 24px;
+  font-size: 11.5px;
+}
+.group-tabs-wrap.compact .tabs-scroll-btn {
+  width: 18px;
+  height: 18px;
 }
 
 .edit-error {

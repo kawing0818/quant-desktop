@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { Wallet } from '@lucide/vue';
+import { Wallet, X } from '@lucide/vue';
 import { formatSignedPct } from '@/utils/strategyFormat';
 
 const props = withDefaults(
@@ -10,19 +10,24 @@ const props = withDefaults(
     precision: number;
     density?: 'desktop' | 'compact' | 'mobile';
     showCostPrefix?: boolean;
+    pnlOnly?: boolean;
     title?: string;
+    clearable?: boolean;
   }>(),
   {
     costPrice: null,
     pnlPct: null,
     density: 'desktop',
     showCostPrefix: true,
+    pnlOnly: false,
     title: undefined,
+    clearable: false,
   },
 );
 
 const emit = defineEmits<{
   click: [];
+  clear: [];
 }>();
 
 const hasPosition = computed(
@@ -40,7 +45,42 @@ const pnlClass = computed(() => {
 </script>
 
 <template>
+  <span
+    v-if="hasPosition && clearable"
+    class="pos-split-pill tabular-nums"
+    :class="[`density-${density}`]"
+  >
+    <button
+      type="button"
+      class="pos-split-main"
+      :title="resolvedTitle"
+      @click="emit('click')"
+    >
+      <template v-if="pnlOnly">
+        <span class="pos-pill-pnl" :class="pnlClass">
+          {{ pnlPct != null ? `持 ${formatSignedPct(pnlPct, 1)}` : `持 ${costPrice!.toFixed(precision)}` }}
+        </span>
+      </template>
+      <template v-else>
+        <span>{{ showCostPrefix ? `持仓 ${costPrice!.toFixed(precision)}` : `成本 ${costPrice!.toFixed(precision)}` }}</span>
+        <span v-if="pnlPct != null" class="pos-pill-pnl" :class="pnlClass">
+          ({{ formatSignedPct(pnlPct, 1) }})
+        </span>
+      </template>
+    </button>
+    <button
+      type="button"
+      class="pos-split-clear"
+      title="快速清除持仓"
+      aria-label="快速清除持仓"
+      @click.stop="emit('clear')"
+    >
+      <X :size="11" aria-hidden="true" />
+    </button>
+  </span>
+
   <button
+    v-else
     type="button"
     class="pos-pill-btn tabular-nums"
     :class="[`density-${density}`, { 'has-pos': hasPosition }]"
@@ -59,16 +99,41 @@ const pnlClass = computed(() => {
 </template>
 
 <style scoped>
-.pos-pill-btn {
-  --pill-h: 22px;
+.pos-pill-btn,
+.pos-split-pill {
+  --pill-h: 24px;
   --pill-px: 8px;
-  --pill-gap: 5px;
-  --pill-radius: var(--radius-sm);
+  --pill-gap: 4px;
+  --pill-radius: 7px;
   --pill-bg: transparent;
-  --pill-fs: 11px;
-  --pill-fw: var(--font-weight-normal);
-  --pill-active-alpha: 10%;
-  --pill-active-border: 42%;
+  --pill-fs: 11.5px;
+  --pill-fw: var(--font-weight-semibold);
+  --pill-active-alpha: 13%;
+  --pill-active-border: 30%;
+}
+
+.pos-pill-btn.density-compact,
+.pos-split-pill.density-compact {
+  --pill-h: 24px;
+  --pill-px: 7px;
+  --pill-gap: 4px;
+  --pill-fs: 11.5px;
+}
+
+.pos-pill-btn.density-mobile,
+.pos-split-pill.density-mobile {
+  --pill-h: 24px;
+  --pill-px: 8px;
+  --pill-gap: 4px;
+  --pill-radius: 7px;
+  --pill-bg: color-mix(in srgb, var(--color-cost-line) 13%, transparent);
+  --pill-fs: 11.5px;
+  --pill-fw: 600;
+  --pill-active-alpha: 13%;
+  --pill-active-border: 30%;
+}
+
+.pos-pill-btn {
   display: inline-flex;
   align-items: center;
   gap: var(--pill-gap);
@@ -86,23 +151,6 @@ const pnlClass = computed(() => {
   transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
 }
 
-.pos-pill-btn.density-compact {
-  --pill-px: 7px;
-  --pill-gap: 4px;
-}
-
-.pos-pill-btn.density-mobile {
-  --pill-h: 30px;
-  --pill-px: 9px;
-  --pill-gap: 4px;
-  --pill-radius: var(--radius-full);
-  --pill-bg: var(--color-surface-2);
-  --pill-fs: 11.5px;
-  --pill-fw: 500;
-  --pill-active-alpha: 12%;
-  --pill-active-border: 48%;
-}
-
 .pos-pill-btn:hover {
   border-color: var(--color-cost-line);
   color: var(--color-cost-line);
@@ -118,6 +166,64 @@ const pnlClass = computed(() => {
 
 .pos-pill-btn.has-pos svg {
   color: var(--color-cost-line);
+}
+
+/* ── Split pill (hasPosition && clearable) ── */
+.pos-split-pill {
+  display: inline-flex;
+  align-items: stretch;
+  height: var(--pill-h);
+  border: 1px solid color-mix(in srgb, var(--color-cost-line) var(--pill-active-border), transparent);
+  border-radius: var(--pill-radius);
+  background: color-mix(in srgb, var(--color-cost-line) var(--pill-active-alpha), transparent);
+  overflow: hidden;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.pos-split-main {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pill-gap);
+  padding: 0 var(--pill-px);
+  border: none;
+  background: transparent;
+  color: var(--color-cost-line);
+  font-family: var(--font-mono);
+  font-size: var(--pill-fs);
+  font-weight: var(--font-weight-semibold);
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+
+.pos-split-main svg {
+  color: var(--color-cost-line);
+  flex-shrink: 0;
+}
+
+.pos-split-main:hover {
+  background: color-mix(in srgb, var(--color-cost-line) 14%, transparent);
+}
+
+.pos-split-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  padding: 0;
+  border: none;
+  border-left: 1px solid color-mix(in srgb, var(--color-cost-line) 28%, transparent);
+  background: transparent;
+  color: var(--color-cost-line);
+  opacity: 0.8;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
+}
+
+.pos-split-clear:hover {
+  background: var(--color-error-bg);
+  color: var(--color-error);
+  opacity: 1;
 }
 
 .pos-pill-pnl {

@@ -39,10 +39,27 @@ const DEFAULT_MARGIN: i32 = 10;
 /// Consumers needing *physical* pixels (e.g. `window_bounds` sizing) must
 /// multiply by the relevant monitor's `scale_factor()` — the raw value
 /// undersizes the window at DPI ≠ 100%.
-pub const TICKER_WIDTH: u32 = 220;
+pub const TICKER_WIDTH_NARROW: u32 = 248;
+pub const TICKER_WIDTH_COMFORT: u32 = 324;
+pub const TICKER_WIDTH: u32 = 324;
+const _: () = assert!(TICKER_WIDTH == TICKER_WIDTH_COMFORT);
 pub const TICKER_HEIGHT: u32 = 40;
 /// 行情条窗口逻辑高度上限（兼容最多 20 条 + 迷你分时 + 均线副行 + 市场概览）。
 pub const TICKER_HEIGHT_MAX: u32 = 1200;
+
+/// 按宽度档位解析行情条逻辑宽度：仅 `"narrow"` 用窄版 248px，其余（含缺键/坏值）默认舒适版 324px。
+pub(crate) fn ticker_width_for_mode(raw: Option<&str>) -> u32 {
+    match raw {
+        Some("narrow") => TICKER_WIDTH_NARROW,
+        _ => TICKER_WIDTH_COMFORT,
+    }
+}
+
+/// 从数据库读取 `ticker_width_mode` 并解析为行情条逻辑宽度。
+pub(crate) fn ticker_width_for_db(db: &Database) -> u32 {
+    let raw = db.get_setting(keys::TICKER_WIDTH_MODE).ok().flatten();
+    ticker_width_for_mode(raw.as_deref())
+}
 
 pub(crate) fn work_area_of(monitor: &tauri::Monitor) -> WorkArea {
     let wa = monitor.work_area();
@@ -330,8 +347,9 @@ pub(crate) fn restore_ticker_position(
                 .map(|m| m.scale_factor())
         })
         .unwrap_or_else(|| window.scale_factor().unwrap_or(1.0));
+    let logical_width = ticker_width_for_db(db);
     let size = (
-        (TICKER_WIDTH as f64 * scale).round().max(1.0) as u32,
+        (logical_width as f64 * scale).round().max(1.0) as u32,
         (logical_height as f64 * scale).round().max(1.0) as u32,
     );
 
@@ -568,15 +586,29 @@ fn bottom_right_in(area: &WorkArea, size: (u32, u32), margin: i32) -> (i32, i32)
 
 /// 悬浮详情窗相对锚点窗口（行情条）的智能定位（物理像素）。
 ///
-/// 优先级：上方（默认贴在右下角时最自然） → 下方 → 左侧 → 右侧 → 工作区并集兜底钳制。
+/// - 竖条行情条（高度 >= 120px）：优先贴在行情条**左侧**（靠右停靠时）或**右侧**（靠左停靠时），
+///   与行情条底缘对齐，视线与鼠标横移最短；两侧都放不下时再退回上方 / 下方。
+/// - 极矮单行条（高度 < 120px）：沿用上方 → 下方 → 左侧 → 右侧优先级。
 /// 每个方向都先按锚点对齐并沿垂直轴夹入所在工作区，只要整块浮窗被工作区并集
 /// 完整覆盖即采用 —— 保证不遮挡行情条、也不超出屏幕或钻进任务栏。
+#[cfg(test)]
 pub(crate) fn resolve_popover_position(
     anchor_pos: (i32, i32),
     anchor_size: (u32, u32),
     popup_size: (u32, u32),
     areas: &[WorkArea],
     gap: i32,
+) -> Option<(i32, i32)> {
+    resolve_popover_position_aligned(anchor_pos, anchor_size, popup_size, areas, gap, false)
+}
+
+pub(crate) fn resolve_popover_position_aligned(
+    anchor_pos: (i32, i32),
+    anchor_size: (u32, u32),
+    popup_size: (u32, u32),
+    areas: &[WorkArea],
+    gap: i32,
+    align_top: bool,
 ) -> Option<(i32, i32)> {
     if areas.is_empty() {
         return None;
@@ -606,15 +638,26 @@ pub(crate) fn resolve_popover_position(
 
     // 上/下摆放时优先与锚点右缘对齐（默认右下角时视觉最稳），再夹进工作区水平范围。
     let align_x = (ax + aw - pw).clamp(host.x as i64, (host_right - pw).max(host.x as i64));
-    // 左/右摆放时优先与锚点底缘对齐，再夹进工作区垂直范围。
-    let align_y = (ay + ah - ph).clamp(host.y as i64, (host_bottom - ph).max(host.y as i64));
+    // 左/右摆放时：市场概览位于行情条顶部，优先与锚点顶缘对齐；个股默认与锚点底缘对齐。
+    let preferred_y = if align_top { ay } else { ay + ah - ph };
+    let align_y = preferred_y.clamp(host.y as i64, (host_bottom - ph).max(host.y as i64));
 
-    let candidates = [
-        (align_x, ay - ph - g), // 上方
-        (align_x, ay + ah + g), // 下方
-        (ax - pw - g, align_y), // 左侧
-        (ax + aw + g, align_y), // 右侧
-    ];
+    let left_pos = (ax - pw - g, align_y);
+    let right_pos = (ax + aw + g, align_y);
+    let above_pos = (align_x, ay - ph - g);
+    let below_pos = (align_x, ay + ah + g);
+
+    let prefer_side = ah >= 120;
+    let host_mid_x = host.x as i64 + host.w as i64 / 2;
+    let candidates = if prefer_side {
+        if cx >= host_mid_x {
+            [left_pos, right_pos, above_pos, below_pos]
+        } else {
+            [right_pos, left_pos, above_pos, below_pos]
+        }
+    } else {
+        [above_pos, below_pos, left_pos, right_pos]
+    };
 
     for (x, y) in candidates {
         let rect = Rect { x, y, w: pw, h: ph };
@@ -624,7 +667,8 @@ pub(crate) fn resolve_popover_position(
     }
 
     // 四个方向都放不下（极小屏幕等）：退回最小位移钳制。
-    clamp_rect((align_x as i32, (ay - ph - g) as i32), popup_size, areas)
+    let fallback = candidates[0];
+    clamp_rect((fallback.0 as i32, fallback.1 as i32), popup_size, areas)
 }
 
 /// 按行情条所在屏幕的工作区与 DPI 限制逻辑尺寸。
@@ -641,12 +685,32 @@ pub(crate) fn fit_popover(app: &tauri::AppHandle, requested: (u32, u32)) -> (u32
         let dy = axis_distance(center.1 as i64, a.y as i64, a.y as i64 + a.h as i64);
         dx * dx + dy * dy
     }) else { return requested };
+
+    let work_w = (area.w as f64 / scale).floor() as u32;
+    let work_h = (area.h as f64 / scale).floor() as u32;
+    let anchor_logical_h = size.height as f64 / scale;
+
+    if anchor_logical_h >= 120.0 {
+        let left_space = ((pos.x - area.x).max(0) as f64 / scale - 8.0).floor().max(0.0) as u32;
+        let right_space = ((area.x + area.w as i32 - pos.x - size.width as i32).max(0) as f64 / scale - 8.0)
+            .floor()
+            .max(0.0) as u32;
+        let max_side = left_space.max(right_space);
+        // 侧边空间足以舒适展示浮窗时按侧边可用宽收敛，避免因宽出几十像素被迫跳到上方
+        let fit_w = if max_side >= 480 {
+            requested.0.min(max_side).min(work_w)
+        } else {
+            requested.0.min(work_w)
+        };
+        let fit_h = requested.1.min(work_h.saturating_sub(8).max(320));
+        return (fit_w, fit_h);
+    }
+
     let above = pos.y - area.y;
     let below = area.h as i32 - above - size.height as i32;
-    let available = (above.max(below) as f64 / scale - 6.).floor() as u32;
-    let height = (area.h as f64 / scale) as u32;
-    let limit = if available >= 480 { available.min(height) } else { height };
-    (requested.0.min((area.w as f64 / scale) as u32), requested.1.min(limit))
+    let available = (above.max(below) as f64 / scale - 6.).floor().max(0.0) as u32;
+    let limit = if available >= 480 { available.min(work_h) } else { work_h };
+    (requested.0.min(work_w), requested.1.min(limit))
 }
 
 /// 把悬浮详情窗摆放到行情条旁边（按锚点所在显示器的缩放换算物理尺寸）。
@@ -654,6 +718,7 @@ pub(crate) fn position_popover_near(
     anchor: &tauri::WebviewWindow,
     popup: &tauri::WebviewWindow,
     logical_size: (u32, u32),
+    align_top: bool,
 ) {
     let Ok(pos) = anchor.outer_position() else {
         return;
@@ -673,12 +738,13 @@ pub(crate) fn position_popover_near(
         (logical_size.1 as f64 * scale).round().max(1.0) as u32,
     );
     let gap = (6.0 * scale).round() as i32;
-    if let Some((x, y)) = resolve_popover_position(
+    if let Some((x, y)) = resolve_popover_position_aligned(
         (pos.x, pos.y),
         (size.width, size.height),
         popup_phys,
         &areas,
         gap,
+        align_top,
     ) {
         let _ = popup.set_position(tauri::PhysicalPosition::new(x, y));
     }
@@ -951,6 +1017,30 @@ mod tests {
     }
 
     #[test]
+    fn ticker_width_for_mode_resolves_narrow_comfort_and_fallback() {
+        assert_eq!(ticker_width_for_mode(Some("narrow")), TICKER_WIDTH_NARROW);
+        assert_eq!(ticker_width_for_mode(Some("comfort")), TICKER_WIDTH_COMFORT);
+        assert_eq!(ticker_width_for_mode(None), TICKER_WIDTH_COMFORT);
+        assert_eq!(ticker_width_for_mode(Some("")), TICKER_WIDTH_COMFORT);
+        assert_eq!(ticker_width_for_mode(Some("bogus")), TICKER_WIDTH_COMFORT);
+    }
+
+    #[test]
+    fn ticker_width_for_db_reads_setting_and_defaults_to_comfort() {
+        let (dir, db) = temp_db("width-mode");
+        assert_eq!(ticker_width_for_db(&db), TICKER_WIDTH_COMFORT);
+
+        db.set_setting(keys::TICKER_WIDTH_MODE, "narrow").unwrap();
+        assert_eq!(ticker_width_for_db(&db), TICKER_WIDTH_NARROW);
+
+        db.set_setting(keys::TICKER_WIDTH_MODE, "invalid").unwrap();
+        assert_eq!(ticker_width_for_db(&db), TICKER_WIDTH_COMFORT);
+
+        drop(db);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn saved_position_round_trips_and_bad_values_are_ignored() {
         let (dir, db) = temp_db("position");
 
@@ -1205,6 +1295,18 @@ mod tests {
     }
 
     #[test]
+    fn popover_prefers_left_or_right_beside_tall_vertical_ticker() {
+        let areas = [area(0, 0, 1920, 1040)];
+        // 竖条行情条贴在右下角 (1586, 580) 大小 324×450，双图浮窗 1160×500 应紧贴其左侧底缘对齐
+        let left_beside = resolve_popover_position((1586, 580), (324, 450), (1160, 500), &areas, 6);
+        assert_eq!(left_beside, Some((420, 530)));
+
+        // 竖条行情条贴在左下角 (10, 580) 大小 324×450，浮窗应紧贴其右侧底缘对齐
+        let right_beside = resolve_popover_position((10, 580), (324, 450), (1160, 500), &areas, 6);
+        assert_eq!(right_beside, Some((340, 530)));
+    }
+
+    #[test]
     fn main_window_restores_normal_and_left_snapped_positions() {
         let primary = area(0, 0, 1920, 1040);
         let areas = [primary];
@@ -1328,5 +1430,16 @@ mod tests {
                 maximized: false,
             }
         );
+    }
+
+    #[test]
+    fn popover_overview_aligns_top_with_tall_ticker() {
+        let areas = [area(0, 0, 1920, 1040)];
+        // 靠右高竖条行情条：市场概览位于顶部，align_top=true 时应与行情条顶缘对齐
+        let pos = resolve_popover_position_aligned((1640, 320), (260, 620), (780, 468), &areas, 6, true);
+        assert_eq!(pos, Some((1640 - 780 - 6, 320)));
+        // 普通个股（align_top=false）仍与底缘对齐
+        let pos_bottom = resolve_popover_position_aligned((1640, 320), (260, 620), (780, 468), &areas, 6, false);
+        assert_eq!(pos_bottom, Some((1640 - 780 - 6, 320 + 620 - 468)));
     }
 }

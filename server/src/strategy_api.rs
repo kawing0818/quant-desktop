@@ -661,7 +661,7 @@ impl ServerStrategyEngine {
     }
 
     /// Lightweight background 1-min intraday microstructure refresh (30s TTL, concurrency 3)
-    /// for held positions and `PullbackReady` stocks so Mobile Ticker Bar receives real
+    /// for held positions and active focus stocks so Mobile Ticker Bar receives real
     /// intraday radar signals automatically.
     pub fn refresh_intraday_background(
         self: &Arc<Self>,
@@ -673,7 +673,7 @@ impl ServerStrategyEngine {
         }
         let ttl = INTRADAY_TTL_TRADING;
         let today = beijing_today_dash();
-        let mut stale: Vec<(String, String, String, f64, Option<f64>, Vec<f64>, Vec<f64>, Option<f64>)> = Vec::new();
+        let mut stale: Vec<(String, String, String, Option<f64>)> = Vec::new();
         {
             let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
             if !st.index_status.is_some_and(|(_, at)| at.elapsed() < ttl) {
@@ -688,20 +688,11 @@ impl ServerStrategyEngine {
                     })
                     .map(|b| b.close)
                 {
-                    stale.push((
-                        key,
-                        "sh000852".into(),
-                        "CN".into(),
-                        pc,
-                        None,
-                        vec![],
-                        vec![],
-                        None,
-                    ));
+                    stale.push((key, "sh000852".into(), "CN".into(), Some(pc)));
                 }
             }
             let max_count = stale.len() + MAX_INTRADAY_TARGETS;
-            for (code, market, vr) in targets {
+            for (code, market, _) in targets {
                 if stale.len() >= max_count {
                     break;
                 }
@@ -722,22 +713,7 @@ impl ServerStrategyEngine {
                 if bars.is_empty() {
                     continue;
                 }
-                let lh = st.live_histories.get(&key);
-                let prev_close = lh
-                    .and_then(|h| h.prev_bar_close(None))
-                    .unwrap_or_else(|| bars.last().map(|b| b.close).unwrap_or(0.0));
-                let prev_ma5 = lh
-                    .map(|h| h.prev_closes_for_ma5(None).to_vec())
-                    .unwrap_or_default();
-                let prev_ma10 = lh
-                    .map(|h| h.prev_closes_for_ma10(None).to_vec())
-                    .unwrap_or_default();
-                let support_ma = st
-                    .profiles
-                    .get(&key)
-                    .and_then(|(p, _)| p.trend_summary.as_ref())
-                    .and_then(|t| t.support_ma_price);
-                stale.push((key, code, market, prev_close, support_ma, prev_ma5, prev_ma10, vr));
+                stale.push((key, code, market, None));
             }
         }
         if stale.is_empty() {
@@ -760,7 +736,7 @@ impl ServerStrategyEngine {
         let sem = Arc::new(Semaphore::new(INTRADAY_REFRESH_CONCURRENCY));
         tokio::spawn(async move {
             let mut handles = Vec::with_capacity(to_run.len());
-            for (key, code, market, prev_close, support_ma, prev_ma5, prev_ma10, vr) in to_run {
+            for (key, code, market, index_prev_close) in to_run {
                 let eng = Arc::clone(&engine);
                 let ds = Arc::clone(&ds);
                 let sem = Arc::clone(&sem);
@@ -771,24 +747,18 @@ impl ServerStrategyEngine {
                         .fetch_minute_with_fallback(&code, &market, |_, _, _| {})
                         .await;
                     if code == "sh000852" {
-                        if let Some(status) =
-                            compute_index_intraday_status(&bars, &today_c, prev_close)
-                        {
+                        if let Some(status) = compute_index_intraday_status(
+                            &bars,
+                            &today_c,
+                            index_prev_close.unwrap_or(0.0),
+                        ) {
                             eng.shared
                                 .write()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .index_status = Some((status, Instant::now()));
                         }
                     } else if !bars.is_empty() {
-                        let snap = analyze_intraday_patterns(
-                            &bars,
-                            &today_c,
-                            prev_close,
-                            support_ma,
-                            &prev_ma5,
-                            &prev_ma10,
-                            vr,
-                        );
+                        let snap = analyze_intraday_patterns(&bars, &today_c);
                         let mut st = eng.shared.write().unwrap_or_else(|e| e.into_inner());
                         st.intraday_snapshots.insert(key.clone(), (snap, Instant::now()));
                     }
@@ -1075,7 +1045,7 @@ pub(crate) fn load_user_sync_payload(state: &AppState, user_id: i64) -> SyncPayl
 pub(crate) fn collect_intraday_snapshots(
     state: &AppState,
     symbols: impl IntoIterator<Item = (String, String)>,
-    volume_ratios: &HashMap<String, f64>,
+    _volume_ratios: &HashMap<String, f64>,
     today: &str,
 ) -> HashMap<String, IntradayPatternSnapshot> {
     let mut map = HashMap::new();
@@ -1088,30 +1058,7 @@ pub(crate) fn collect_intraday_snapshots(
         let cache_key = format!("intraday:{}", key);
         if let Some(bars) = state.market_cache.get_arc::<Vec<MinuteData>>(&cache_key) {
             if !bars.is_empty() {
-                let (prev_close, support_ma, prev_ma5, prev_ma10) = {
-                    let st = state.strategy_engine.shared.read().unwrap_or_else(|e| e.into_inner());
-                    let lh = st.live_histories.get(&key);
-                    let pc = lh
-                        .and_then(|h| h.prev_bar_close(None))
-                        .unwrap_or_else(|| bars.first().map(|b| b.price).unwrap_or(0.0));
-                    let pm5 = lh.map(|h| h.prev_closes_for_ma5(None).to_vec()).unwrap_or_default();
-                    let pm10 = lh.map(|h| h.prev_closes_for_ma10(None).to_vec()).unwrap_or_default();
-                    let sma = st
-                        .profiles
-                        .get(&key)
-                        .and_then(|(p, _)| p.trend_summary.as_ref())
-                        .and_then(|t| t.support_ma_price);
-                    (pc, sma, pm5, pm10)
-                };
-                let snap = analyze_intraday_patterns(
-                    &bars,
-                    today,
-                    prev_close,
-                    support_ma,
-                    &prev_ma5,
-                    &prev_ma10,
-                    volume_ratios.get(&key).copied(),
-                );
+                let snap = analyze_intraday_patterns(&bars, today);
                 if snap.bar_count > 0 {
                     map.insert(key, snap);
                 }
@@ -1674,7 +1621,7 @@ mod tests {
             name: "贵州茅台".to_string(),
             benchmark_code: "sh000001".to_string(),
             best_strategy: StrategyId::TrendPullback,
-            best_strategy_name: "顺势回踩".to_string(),
+            best_strategy_name: StrategyId::TrendPullback.display_name().to_string(),
             confidence: ConfidenceLevel::High,
             win_rate: 65.0,
             shrunk_win_rate: 58.0,

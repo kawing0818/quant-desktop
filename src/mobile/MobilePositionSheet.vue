@@ -94,7 +94,7 @@ function parseInput(e: Event): number | null {
           </strong>
         </span>
         <span v-if="form.autoNStopPrice.value !== null" class="pos-ref">
-          自动N字止损 {{ form.autoNStopPrice.value.toFixed(form.precision.value) }}
+          自动防线 {{ form.autoNStopPrice.value.toFixed(form.precision.value) }}
         </span>
       </div>
 
@@ -132,20 +132,14 @@ function parseInput(e: Event): number | null {
           </label>
         </div>
 
-        <div v-if="form.isStrategyEligible.value" class="pos-grid">
-          <label class="pos-field">
-            <span class="pos-label">买入日期（可选）</span>
-            <input v-model="form.entryDate.value" type="date" :max="form.today.value" class="pos-input tabular-nums" />
-          </label>
-          <label class="pos-confirm">
-            <input v-model="form.partialTpDone.value" type="checkbox" />
-            已止盈减仓 4 成
-          </label>
-        </div>
+        <label v-if="form.isStrategyEligible.value" class="pos-field">
+          <span class="pos-label">买入日期（可选）</span>
+          <input v-model="form.entryDate.value" type="date" :max="form.today.value" class="pos-input tabular-nums" />
+        </label>
 
         <div class="pos-field">
           <div class="pos-label-row">
-            <span class="pos-label">N字止损价（元，优先于百分比止损）</span>
+            <span class="pos-label">手动止损价（元，优先于百分比止损）</span>
             <button
               v-if="form.autoNStopPrice.value !== null"
               type="button"
@@ -161,7 +155,7 @@ function parseInput(e: Event): number | null {
             inputmode="decimal"
             step="any"
             min="0.001"
-            :placeholder="form.autoNStopPrice.value !== null ? `留空按自动 ${form.autoNStopPrice.value.toFixed(form.precision.value)}` : '留空按买入日计算'"
+            :placeholder="form.autoNStopPrice.value !== null ? `留空按自动 ${form.autoNStopPrice.value.toFixed(form.precision.value)}` : '留空按成本 -7% / 自动防线'"
             class="pos-input tabular-nums"
             @input="form.stopLossPrice.value = parseInput($event)"
           />
@@ -177,7 +171,7 @@ function parseInput(e: Event): number | null {
               step="0.5"
               min="0.5"
               max="30"
-              placeholder="无N字价时生效"
+              placeholder="无手动价时生效"
               class="pos-input tabular-nums"
               @input="form.stopLossPct.value = parseInput($event)"
             />
@@ -195,7 +189,7 @@ function parseInput(e: Event): number | null {
               step="1"
               min="1"
               max="100"
-              placeholder="默认破MA10退出"
+              placeholder="默认顺风破MA10 / 震荡破MA5"
               class="pos-input tabular-nums"
               @input="form.takeProfitPct.value = parseInput($event)"
             />
@@ -207,7 +201,7 @@ function parseInput(e: Event): number | null {
 
         <p class="pos-hint">
           <template v-if="form.isStrategyEligible.value">
-            手动止损价优先，其次为止损百分比。自动止损固定在买入时的结构低点，补录用买入日日线。无低点时按成本回撤 10%（ETF 6%）提示。缺买入日期时暂停 5 日和均线退出判断。
+            止损优先顺序：手动止损价 &gt; 止损百分比 &gt; 成本下方 7% 与买入日结构低点较高者。未设自定义止盈时，顺风浮盈 ≥ 8% 破 MA10（或回落成本 +1%）止盈，震荡浮盈 ≥ 6% 破 MA5 止盈；高浮盈盘中冲高回落破均价提示减仓。
           </template>
           <template v-else>
             保存后会实时写入云端并同步到桌面端，行情条与分时 / 全周期 K 线图将自动展示浮盈亏与成本线。
@@ -278,8 +272,6 @@ function parseInput(e: Event): number | null {
   color: var(--color-error);
   font-size: 12px;
 }
-.pos-confirm { display: flex; align-items: center; gap: 5px; font-size: 12px; cursor: pointer; }
-.pos-confirm input { accent-color: var(--color-accent); }
 .pos-form { display: flex; flex-direction: column; gap: 10px; }
 .pos-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .pos-grid .pos-input { box-sizing: border-box; min-width: 0; width: 100%; }

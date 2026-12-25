@@ -27,11 +27,11 @@ const hasDelta = computed(() => metrics.value.delta !== null && Boolean(metrics.
   <span class="overview-summary" :class="`is-${variant}`">
     <span class="summary-turnover tabular-nums">
       <span class="summary-group">
-        <span class="summary-label">两市成交额</span>
+        <span class="summary-label">{{ variant === 'popover' ? '两市' : '两市成交额' }}</span>
         <span class="turnover-value">{{ metrics.turnoverText }}</span>
       </span>
       <span v-if="hasDelta" class="summary-group summary-delta">
-        <span class="summary-label">较昨同期</span>
+        <span v-if="variant !== 'popover'" class="summary-label">较昨同期</span>
         <span class="delta-value" :class="metrics.deltaClass">{{ metrics.deltaText }}</span>
       </span>
       <span
@@ -46,11 +46,12 @@ const hasDelta = computed(() => metrics.value.delta !== null && Boolean(metrics.
 
     <span v-if="metrics.breadthAvailable" class="summary-breadth">
       <span class="breadth-counts tabular-nums">
-        <span class="up">涨 {{ metrics.up }}</span>
-        <span class="flat">平 {{ metrics.flat }}</span>
-        <span class="down">跌 {{ metrics.down }}</span>
+        <span class="up">涨{{ variant === 'popover' ? '' : ' ' }}{{ metrics.up }}</span>
+        <span class="flat">平{{ variant === 'popover' ? '' : ' ' }}{{ metrics.flat }}</span>
+        <span class="down">跌{{ variant === 'popover' ? '' : ' ' }}{{ metrics.down }}</span>
       </span>
       <span
+        v-if="variant !== 'popover'"
         class="breadth-bar"
         role="img"
         :aria-label="`上涨${metrics.up}家，下跌${metrics.down}家，平盘${metrics.flat}家`"

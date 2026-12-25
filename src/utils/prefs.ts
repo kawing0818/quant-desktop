@@ -223,6 +223,14 @@ export function parseTickerGroupMode(raw: string | undefined): TickerGroupMode {
   return raw === 'group' ? 'group' : 'stage';
 }
 
+/** 行情条宽度档位：`narrow` 248px / `comfort` 324px（默认）。 */
+export const TICKER_WIDTH_MODES = ['narrow', 'comfort'] as const;
+export type TickerWidthMode = (typeof TICKER_WIDTH_MODES)[number];
+
+export function parseTickerWidthMode(raw: string | undefined): TickerWidthMode {
+  return raw === 'narrow' ? 'narrow' : 'comfort';
+}
+
 /**
  * 解析设置里的 JSON 数组。任何异常（缺键、非法 JSON、类型不符）都退回 `fallback`
  * 而不是抛出 —— 设置值可能被手工改坏或来自旧版本，一个坏键不该让整个界面白屏。

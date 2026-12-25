@@ -11,8 +11,9 @@ import { useUpdaterStore } from '@/stores/updater';
 import { useUpdateCheck } from '@/composables/useUpdateCheck';
 import { parseChangelog } from '@/utils/changelog';
 import { openExternal } from '@/utils/external';
+import { NPopover } from 'naive-ui';
 import SettingsRow from './SettingsRow.vue';
-import { ShoppingBag, Star } from '@lucide/vue';
+import { Globe, Mail, MessageCircle, ShoppingBag, Star } from '@lucide/vue';
 // 应用图标直接取 tauri 打包用的那套（src-tauri/icons/），不再单独存一份 ——
 // 两份拷贝迟早漂移，v1 的旧 logo.svg 就是这么漏在 src/assets 里的。
 import iconUrl from '../../../src-tauri/icons/128x128.png';
@@ -32,11 +33,26 @@ onMounted(async () => {
   }
 });
 
-// ── 外链 ──
+// ── 外链与联系信息 ──
 const GITHUB_URL = 'https://github.com/Leaderxin/quant-desktop';
+const SITE_URL = 'https://leaderxin.github.io/quant-desktop/';
+const CONTACT_EMAIL = 'shazhoulen@outlook.com';
+const QRCODE_URL = 'https://raw.githubusercontent.com/Leaderxin/quant-desktop/master/public/qrcode.png';
+const QRCODE_FALLBACK_URL = '/qrcode.png';
 const FORK_GITHUB_URL = 'https://github.com/kawing0818/quant-desktop';
 const RELEASES_URL = `${FORK_GITHUB_URL}/releases`;
 const CHANGELOG_URL = `${FORK_GITHUB_URL}/blob/master/CHANGELOG.md`;
+
+const qrSrc = ref(QRCODE_URL);
+const qrFailed = ref(false);
+
+function onQrError() {
+  if (qrSrc.value !== QRCODE_FALLBACK_URL) {
+    qrSrc.value = QRCODE_FALLBACK_URL;
+  } else {
+    qrFailed.value = true;
+  }
+}
 // 商店产品页 / 评分页走 ms-windows-store: 协议直开商店客户端；
 // 网页版留作协议未注册时（精简版 Windows 等）的兜底。
 const STORE_WEB_URL = 'https://apps.microsoft.com/detail/9P46MZZDTTZ0';
@@ -151,6 +167,58 @@ const recentEntries = computed(() => parseChangelog(changelogRaw).slice(0, RECEN
     </div>
 
     <div class="card">
+      <div class="card-head"><h3>联系与交流</h3></div>
+      <div class="card-body">
+        <SettingsRow title="官方网站" description="下载安装包、查看使用指南、常见问题与更新日志">
+          <a
+            class="contact-link-btn"
+            :href="SITE_URL"
+            target="_blank"
+            rel="noopener noreferrer"
+            @click.prevent="openExternal(SITE_URL)"
+          >
+            <Globe :size="13" aria-hidden="true" />
+            访问官网
+          </a>
+        </SettingsRow>
+
+        <SettingsRow title="商务合作与反馈" description="功能建议、问题反馈或合作联系邮箱">
+          <a class="contact-link-btn" :href="`mailto:${CONTACT_EMAIL}`">
+            <Mail :size="13" aria-hidden="true" />
+            {{ CONTACT_EMAIL }}
+          </a>
+        </SettingsRow>
+
+        <SettingsRow title="微信交流群" description="扫码加入用户交流群，获取版本更新与使用答疑">
+          <NPopover trigger="click" placement="top-end" :show-arrow="true">
+            <template #trigger>
+              <button class="qr-trigger-btn" type="button" aria-label="查看微信交流群二维码">
+                <MessageCircle :size="13" aria-hidden="true" />
+                点击入群
+              </button>
+            </template>
+            <div class="qr-popover">
+              <template v-if="!qrFailed">
+                <img
+                  :src="qrSrc"
+                  alt="微信群二维码"
+                  class="qr-image"
+                  @error="onQrError"
+                />
+                <p v-if="qrSrc === QRCODE_FALLBACK_URL" class="qr-tip">
+                  在线二维码加载失败，已显示本地版本
+                </p>
+              </template>
+              <div v-else class="qr-placeholder">
+                <p class="qr-tip">二维码加载失败，请稍后重试</p>
+              </div>
+            </div>
+          </NPopover>
+        </SettingsRow>
+      </div>
+    </div>
+
+    <div class="card">
       <div class="card-head"><h3>支持这个项目</h3></div>
       <div class="card-body">
         <p class="support-copy">
@@ -178,7 +246,7 @@ const recentEntries = computed(() => parseChangelog(changelogRaw).slice(0, RECEN
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
+  padding: 14px 0;
   border-bottom: 1px solid var(--color-border-0);
 }
 .hero-logo {
@@ -268,6 +336,7 @@ const recentEntries = computed(() => parseChangelog(changelogRaw).slice(0, RECEN
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  padding: 6px 0 8px;
 }
 .log-entry {
   padding-left: var(--space-2);
@@ -329,7 +398,7 @@ const recentEntries = computed(() => parseChangelog(changelogRaw).slice(0, RECEN
 
 /* ── 支持项目 ── */
 .support-copy {
-  margin: 0 0 var(--space-3);
+  margin: 6px 0 var(--space-3);
   font-size: var(--text-sm);
   line-height: 1.7;
   color: var(--color-text-secondary);
@@ -338,6 +407,7 @@ const recentEntries = computed(() => parseChangelog(changelogRaw).slice(0, RECEN
   display: flex;
   gap: var(--space-3);
   flex-wrap: wrap;
+  padding-bottom: 12px;
 }
 .support-btn {
   display: inline-flex;
@@ -371,5 +441,65 @@ const recentEntries = computed(() => parseChangelog(changelogRaw).slice(0, RECEN
 .support-btn.primary:hover {
   filter: brightness(1.1);
   color: #fff;
+}
+
+/* ── 联系与交流 ── */
+.contact-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border-1);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), color var(--transition-fast);
+}
+.contact-link-btn:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+.qr-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--color-accent);
+  color: #fff;
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  transition: filter var(--transition-fast);
+}
+.qr-trigger-btn:hover {
+  filter: brightness(1.12);
+}
+.qr-popover {
+  padding: 8px;
+  text-align: center;
+}
+.qr-image {
+  display: block;
+  width: min(260px, calc(100vw - 80px));
+  height: 260px;
+  border-radius: var(--radius-sm);
+  object-fit: contain;
+}
+.qr-tip {
+  margin: 6px 0 0;
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+}
+.qr-placeholder {
+  padding: 16px 12px;
 }
 </style>

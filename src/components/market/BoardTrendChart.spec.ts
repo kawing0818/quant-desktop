@@ -82,3 +82,32 @@ it('曲线和列表双向高亮，锁定跨分时光标和刷新保留，取消�
     app.unmount();
   }
 });
+
+it('移动端内联模式最多绘制 6 条曲线并与右侧标注一一对应不交叉', async () => {
+  const curves: Curve[] = Array.from({ length: 12 }, (_, i) => {
+    const pct = 5 - i;
+    return {
+      board: { code: `cls${i}`, name: `板块${i}`, industry: i % 2 === 0 },
+      related: false,
+      stale: false,
+      points: [[0, 0], [120, pct * 0.6], [240, pct]],
+    };
+  });
+  const host = document.createElement('div');
+  const app = createApp({ render: () => h(BoardTrendChart, { curves, stock: false, mobile: true }) });
+  app.mount(host);
+  try {
+    await nextTick();
+    const svg = host.querySelector('svg')!;
+    const drawnCurves = svg.querySelectorAll('g[stroke] path');
+    const inlineLabels = svg.querySelectorAll('.mobile-inline-labels g[data-board]');
+    expect(drawnCurves.length).toBe(6);
+    expect(inlineLabels.length).toBe(6);
+    const labelCodes = Array.from(inlineLabels).map((el) => el.getAttribute('data-board'));
+    // 包含领涨与领跌代表，且总数严格为 6
+    expect(labelCodes).toContain('cls0');
+    expect(labelCodes).toContain('cls11');
+  } finally {
+    app.unmount();
+  }
+});

@@ -37,6 +37,7 @@ export const SYNCABLE_SETTING_KEYS: ReadonlySet<string> = new Set([
   'ticker_signal_alert_mode',
   'ticker_sort_mode',
   'ticker_group_mode',
+  'ticker_width_mode',
   'watchlist_columns',
   'watchlist_default_sort',
   'color_scheme',

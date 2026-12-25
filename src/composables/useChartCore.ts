@@ -116,32 +116,34 @@ export function useChartCore(options: {
     // 多条均线配色。MA5/10/20/30/60/120 按顺序取前六个；分时均价线固定取第 2 个（与 MA10 同色），
     // 两张图的黄线含义对得上。前三个色槽同时服务于 VOL/BOLL/MACD/KDJ/RSI，保持不变。
     const lineColors = isDark
-      ? ['#F1F1F1', '#FFD302', '#E454CE', '#4C9AFF', '#32CD32', '#01C5C4']
-      : ['#333333', '#CC8800', '#B8308F', '#1D6FD8', '#1E8C4A', '#0A8A8A'];
+      ? ['#e2e8f0', '#f59e0b', '#e879f9', '#60a5fa', '#34d399', '#2dd4bf']
+      : ['#334155', '#b45309', '#a21caf', '#2563eb', '#15803d', '#0f766e'];
+    const accent = rootStyle.getPropertyValue('--color-accent').trim() || (isDark ? '#4c8dff' : '#2563eb');
     return {
       up,
       down,
       noChange,
       sansFont,
       monoFont,
-      lineColor: isDark ? '#58a6ff' : '#0969da',
-      avgLineColor: lineColors[1],
-      gridHColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.06)',
-      gridVColor: isDark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.04)',
-      axisColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.1)',
-      tickColor: isDark ? '#8b949e' : '#656d76',
-      tooltipBg: isDark ? 'rgba(22,27,34,0.95)' : 'rgba(255,255,255,0.95)',
-      tooltipText: isDark ? '#c9d1d9' : '#24292f',
-      separatorColor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)',
-      crosshairBg: isDark ? 'rgba(22,27,34,0.9)' : 'rgba(31,35,40,0.85)',
-      crosshairText: isDark ? '#c9d1d9' : '#e6edf3',
+      lineColor: accent,
+      avgLineColor: isDark ? '#f59e0b' : '#b45309',
+      gridHColor: isDark ? 'rgba(255,255,255,0.055)' : 'rgba(15,23,42,0.065)',
+      gridVColor: isDark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.04)',
+      axisColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.09)',
+      tickColor: isDark ? '#8b949e' : '#64748b',
+      tooltipBg: isDark ? 'rgba(22,27,34,0.95)' : 'rgba(255,255,255,0.96)',
+      tooltipText: isDark ? '#e2e8f0' : '#0f172a',
+      separatorColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.09)',
+      crosshairLine: isDark ? 'rgba(148,163,184,0.65)' : 'rgba(100,116,139,0.58)',
+      crosshairBg: accent,
+      crosshairText: '#ffffff',
       // 副图指标配色 — 柱子跟随涨跌令牌（含配色方案），透明度随深/浅主题微调
       indicatorBarUp: hexToRgba(up, isDark ? 0.7 : 0.72),
       indicatorBarDown: hexToRgba(down, isDark ? 0.7 : 0.72),
       indicatorBarNoChange: hexToRgba(noChange, 0.6),
       // 量比柱低透明度
-      volumeBarUp: hexToRgba(up, isDark ? 0.5 : 0.55),
-      volumeBarDown: hexToRgba(down, isDark ? 0.5 : 0.55),
+      volumeBarUp: hexToRgba(up, isDark ? 0.56 : 0.6),
+      volumeBarDown: hexToRgba(down, isDark ? 0.56 : 0.6),
       volumeBarNoChange: hexToRgba(noChange, isDark ? 0.45 : 0.5),
       lineColors,
     };
@@ -203,8 +205,8 @@ export function useChartCore(options: {
     const width = options.chartRef.value?.clientWidth ?? 0;
     const isNarrow = width > 0 && width < 460;
     return {
-      tipSize: isNarrow ? 10 : 10.5,
-      tipGap: isNarrow ? 5 : 7,
+      tipSize: isNarrow ? 9.5 : 10,
+      tipGap: isNarrow ? 4 : 6,
     };
   }
 
@@ -216,25 +218,24 @@ export function useChartCore(options: {
     chart.value.setStyles({
       grid: {
         show: true,
-        horizontal: { show: true, color: c.gridHColor, size: 1, dashedValue: [2, 2] },
-        vertical: { show: true, color: c.gridVColor, size: 1, dashedValue: [2, 2] },
+        horizontal: { show: true, style: 'solid', color: c.gridHColor, size: 1 },
+        vertical: { show: false, color: c.gridVColor, size: 1, dashedValue: [2, 2] },
       },
       candle: {
         type: 'area',
         bar: makeCandleBarStyle(c),
-        area: { lineSize: 1.5, lineColor: '#58a6ff' },
+        area: { lineSize: 1.65, lineColor: c.lineColor },
         tooltip: {
+          showRule: 'follow_cross',
           offsetLeft: 6,
           offsetTop: 3,
-          offsetRight: 6,
+          offsetRight: 8,
           offsetBottom: 2,
-          // 分时折线只画每分钟收盘价，图例报这一分钟的现价、相对昨收涨跌幅、均价和成交量。
-          // 开高低收是 1 分钟 K 的字段，摆在这里会被读成当天的汇总价。
-          // 均价并入这一行；指标自身那行在 useMinuteChart 里用空短名关掉。
-          // 标题自带尾空格：klinecharts 把 title 和 value 直接拼在一起。
+          // 分时折线只画每分钟收盘价，悬停十字时展示这一分钟现价、涨跌幅、均价与成交量；
+          // 空闲时保持主图区洁净（对照原型，不与价格曲线和刻度叠字）。
           legend: {
             size: tipSize,
-            family: c.sansFont,
+            family: c.monoFont,
             weight: 'normal',
             color: c.tooltipText,
             marginLeft: 0,
@@ -298,20 +299,20 @@ export function useChartCore(options: {
         bars: [
           { upColor: c.indicatorBarUp, downColor: c.indicatorBarDown, noChangeColor: c.indicatorBarNoChange },
         ],
-        lines: c.lineColors.map(color => ({ style: 'solid', smooth: false, size: 1, color })),
+        lines: c.lineColors.map(color => ({ style: 'solid', smooth: false, size: 1.1, color })),
         lastValueMark: { show: false },
         tooltip: {
           showRule: 'always',
           offsetLeft: 6,
           offsetTop: 2,
-          offsetRight: 6,
+          offsetRight: 8,
           offsetBottom: 2,
           title: {
             show: true,
             showName: true,
             showParams: false,
             size: tipSize,
-            family: c.sansFont,
+            family: c.monoFont,
             weight: 'normal',
             color: c.tickColor,
             marginLeft: 0,
@@ -321,7 +322,7 @@ export function useChartCore(options: {
           },
           legend: {
             size: tipSize,
-            family: c.sansFont,
+            family: c.monoFont,
             weight: 'normal',
             color: c.tooltipText,
             marginLeft: 0,
@@ -333,23 +334,31 @@ export function useChartCore(options: {
       },
       xAxis: {
         show: true,
-        size: 'auto',
+        size: 20,
         axisLine: { show: true, color: c.axisColor, size: 1 },
         tickLine: { show: false },
-        tickText: { size: 10, color: c.tickColor, family: c.sansFont, marginStart: 0, marginEnd: 0 },
+        tickText: { size: 10, color: c.tickColor, family: c.monoFont, marginStart: 4, marginEnd: 4 },
       },
       yAxis: {
         show: true,
         size: 'auto',
         axisLine: { show: false },
         tickLine: { show: false },
-        tickText: { size: 10, color: c.tickColor, family: c.sansFont },
+        tickText: { size: 10, color: c.tickColor, family: c.monoFont },
       },
       separator: { size: 1, color: c.separatorColor, fill: false, activeBackgroundColor: 'rgba(255,255,255,0.02)' },
       crosshair: {
         show: true,
-        horizontal: { show: true, line: { show: true, color: c.lineColor, size: 1 }, text: { show: true, size: 10, color: c.crosshairText, family: c.monoFont, backgroundColor: c.crosshairBg, paddingLeft: 4, paddingTop: 2, paddingRight: 4, paddingBottom: 2 } as any }, // backgroundColor 不在 StateTextStyle 中
-        vertical: { show: true, line: { show: true, color: c.lineColor, size: 1 }, text: { show: true, size: 10, color: c.crosshairText, family: c.monoFont, backgroundColor: c.crosshairBg, paddingLeft: 4, paddingTop: 2, paddingRight: 4, paddingBottom: 2 } as any },
+        horizontal: {
+          show: true,
+          line: { show: true, style: 'dashed', dashedValue: [3, 3], color: c.crosshairLine, size: 1 },
+          text: { show: true, size: 10, weight: 600, color: c.crosshairText, family: c.monoFont, backgroundColor: c.crosshairBg, borderRadius: 4, paddingLeft: 5, paddingTop: 2, paddingRight: 5, paddingBottom: 2 } as any,
+        },
+        vertical: {
+          show: true,
+          line: { show: true, style: 'dashed', dashedValue: [3, 3], color: c.crosshairLine, size: 1 },
+          text: { show: true, size: 10, weight: 600, color: c.crosshairText, family: c.monoFont, backgroundColor: c.crosshairBg, borderRadius: 4, paddingLeft: 6, paddingTop: 2, paddingRight: 6, paddingBottom: 2 } as any,
+        },
       },
     });
   }
@@ -366,13 +375,13 @@ export function useChartCore(options: {
         area: { lineSize: 1.5, lineColor: '#58a6ff' },
         tooltip: {
           offsetLeft: 6,
-          offsetTop: 3,
-          offsetRight: 6,
+          offsetTop: 4,
+          offsetRight: 8,
           offsetBottom: 2,
           showRule: options.review ? 'follow_cross' : 'always',
           legend: {
             size: tipSize,
-            family: c.sansFont,
+            family: c.monoFont,
             weight: 'normal',
             color: c.tooltipText,
             marginLeft: 0,
@@ -396,8 +405,8 @@ export function useChartCore(options: {
           // 可视范围内的最高/最低价标识：klinecharts 按当前视口重算，滚动、缩放后
           // 自动跟着换位置。颜色跟纵轴刻度一致，不借用涨跌色 —— 最高点不一定是
           // 上涨那根，染成红/绿会被误读成方向。
-          high: { show: true, color: c.tickColor, textSize: 10, textFamily: c.sansFont },
-          low: { show: true, color: c.tickColor, textSize: 10, textFamily: c.sansFont },
+          high: { show: true, color: c.tickColor, textSize: 9.5, textFamily: c.monoFont },
+          low: { show: true, color: c.tickColor, textSize: 9.5, textFamily: c.monoFont },
           last: { show: false, upColor: c.up, downColor: c.down, noChangeColor: c.noChange, extendTexts: [] },
         },
       },
@@ -461,9 +470,11 @@ export function useChartCore(options: {
 
     const isNew = !chart.value;
     if (isNew) {
+      // K 线使用独立右侧价格纵轴（inside: false）彻底避免刻度与蜡烛/量柱重叠；
+      // 分时图保持 inside: true 全宽绘制，对齐原型视觉布局。
       chart.value = init(options.chartRef.value, {
         locale: 'zh-CN',
-        layout: { yAxis: { inside: true } },
+        layout: { yAxis: { inside: period === 'minute' } },
       });
       if (!chart.value) {
         error.value = '图表初始化失败';

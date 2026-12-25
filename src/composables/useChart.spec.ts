@@ -1188,4 +1188,66 @@ describe('K 线蜡烛涨跌色（resolveCandleColor）', () => {
     await Promise.resolve();
     expect(removeOverlay).toHaveBeenCalledWith({ groupId: 'quant_position_cost_overlay' });
   });
+
+  it('初始加载或容器缩放触发 onVisibleRangeChange 时不误显复位按钮，仅用户缩放/平移后才显示并可复位', async () => {
+    vi.useFakeTimers();
+    try {
+      const bars = Array.from({ length: 120 }, (_, i) => {
+        const d = new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10);
+        return bar(d, 10 + i * 0.05);
+      });
+      let currentBarSpace = 10;
+      let currentRange = { from: 49, to: 120 }; // 71 bars visible vs default 56
+
+      const ch = mocks.chart as Record<string, ReturnType<typeof vi.fn>>;
+      ch.getSize = vi.fn(() => ({ width: 560, height: 300 }));
+      ch.setBarSpace = vi.fn((s: number) => {
+        currentBarSpace = s;
+      });
+      ch.getBarSpace = vi.fn(() => ({ bar: currentBarSpace }));
+      ch.getVisibleRange = vi.fn(() => currentRange);
+      ch.zoomAtCoordinate = vi.fn((scale: number) => {
+        currentBarSpace = currentBarSpace * scale;
+        currentRange = { from: 75, to: 120 };
+      });
+      ch.scrollToRealTime = vi.fn(() => {
+        currentRange = { from: 49, to: 120 };
+      });
+
+      invokeMock.mockResolvedValue(bars);
+      const { api } = mountChart();
+      api.initChart('daily');
+      await api.loadData('daily');
+
+      // 初始加载后即使 klinecharts 报告 71 根可见（与理论 56 根不同），也不应显示复位按钮
+      mocks.state.actionListeners.get('onVisibleRangeChange')?.forEach((cb) => cb({}));
+      expect(api.viewModified.value).toBe(false);
+      expect(api.visibleBarCount.value).toBe(71);
+
+      // 超过加载保护窗口后，容器尺寸变化引发 onVisibleRangeChange 仍不应误触复位按钮
+      vi.advanceTimersByTime(500);
+      currentRange = { from: 35, to: 120 };
+      mocks.state.actionListeners.get('onVisibleRangeChange')?.forEach((cb) => cb({}));
+      expect(api.viewModified.value).toBe(false);
+
+      // 用户真正向左平移（onScroll）时才显示复位按钮
+      currentRange = { from: 20, to: 90 };
+      mocks.state.actionListeners.get('onScroll')?.forEach((cb) => cb({}));
+      expect(api.viewModified.value).toBe(true);
+
+      // 复位后恢复隐藏
+      api.resetView();
+      expect(api.viewModified.value).toBe(false);
+
+      // 点击放大按钮（zoomBy）后立即显示复位按钮
+      api.zoomBy(1.25);
+      expect(api.viewModified.value).toBe(true);
+      expect(api.visibleBarCount.value).toBe(45);
+
+      api.resetView();
+      expect(api.viewModified.value).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

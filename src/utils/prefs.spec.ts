@@ -30,6 +30,7 @@ import {
   parseTickerPlateMode,
   parseTickerSignalMode,
   parseTickerSignalAlertMode,
+  parseTickerWidthMode,
   clampTickerPlateOpacity,
   TICKER_PLATE_OPACITY_DEFAULT,
 } from './prefs';
@@ -51,6 +52,16 @@ describe('parseTickerSignalAlertMode', () => {
     expect(parseTickerSignalAlertMode('strong')).toBe('strong');
     expect(parseTickerSignalAlertMode('actionable')).toBe('actionable');
     expect(parseTickerSignalAlertMode('bogus')).toBe('strong');
+  });
+});
+
+describe('parseTickerWidthMode', () => {
+  it('默认 comfort，识别 narrow / comfort，缺键与坏值退回 comfort', () => {
+    expect(parseTickerWidthMode(undefined)).toBe('comfort');
+    expect(parseTickerWidthMode('')).toBe('comfort');
+    expect(parseTickerWidthMode('comfort')).toBe('comfort');
+    expect(parseTickerWidthMode('narrow')).toBe('narrow');
+    expect(parseTickerWidthMode('bogus')).toBe('comfort');
   });
 });
 

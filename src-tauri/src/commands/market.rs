@@ -102,6 +102,7 @@ pub async fn get_benchmark_intraday(
 #[tauri::command]
 pub async fn get_board_trends(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     db: State<'_, Arc<Database>>,
     client: State<'_, tokio::sync::Mutex<BoardTrends>>,
     detail: State<'_, Arc<crate::TickerDetailState>>,
@@ -111,12 +112,14 @@ pub async fn get_board_trends(
 ) -> Result<Snapshot, String> {
     let mut client = client.lock().await;
     // 快速划过多只股票时，跳过排队期间已经失效的查询。用户的固定和刷新操作仍执行。
-    if let Some(code) = stock.as_deref().filter(|_| !refresh && pin.is_none()) {
-        let current = detail.target.lock().unwrap_or_else(|e| e.into_inner());
-        if !detail.visible.load(std::sync::atomic::Ordering::SeqCst)
-            || current.as_ref().is_none_or(|t| t.kind != "stock" || t.code != code)
-        {
-            return Err("悬停目标已切换".into());
+    if window.label() == "ticker-detail" {
+        if let Some(code) = stock.as_deref().filter(|_| !refresh && pin.is_none()) {
+            let current = detail.target.lock().unwrap_or_else(|e| e.into_inner());
+            if !detail.visible.load(std::sync::atomic::Ordering::SeqCst)
+                || current.as_ref().is_none_or(|t| t.kind != "stock" || t.code != code)
+            {
+                return Err("悬停目标已切换".into());
+            }
         }
     }
     sync_pool(&app, &db, &mut client, Some((stock.as_deref(), refresh, pin)))

@@ -16,6 +16,7 @@ import { onMounted, onUnmounted, watch, type Ref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { PhysicalPosition, getCurrentWindow, type Window } from '@tauri-apps/api/window';
+import type { TickerWidthMode } from '@/utils/prefs';
 
 /** 兜底下限：内容还没渲染出来时别把窗口压成 0。 */
 const MIN_HEIGHT = 24;
@@ -40,6 +41,13 @@ export interface TickerWindowHeightOptions {
    * 在自选列表首次加载完成或初始化失败后翻成 true。
    */
   ready?: Ref<boolean>;
+  /**
+   * 行情条宽度档位（`narrow` / `comfort`）。
+   *
+   * 提供时同步透传给 `set_ticker_size`，并在宽度变化时按物理宽度差反向修正
+   * x 坐标，将右边缘钉在原地（与底边缘锚定保持一致）。
+   */
+  widthMode?: Ref<TickerWidthMode>;
 }
 
 /**
@@ -69,6 +77,7 @@ export function useTickerWindowHeight(
   const appWindow = current;
 
   const ready = options?.ready;
+  const widthMode = options?.widthMode;
   const isReady = () => ready === undefined || ready.value;
 
   let unlistenScale: UnlistenFn | null = null;
@@ -77,6 +86,7 @@ export function useTickerWindowHeight(
   let retryTicks = 0;
   let syncRaf = 0;
   let lastApplied = 0;
+  let lastAppliedWidthMode: TickerWidthMode | undefined;
   /** 已写回 `ticker_height` 的高度，避免强制同步时重复写库。 */
   let lastPersisted = 0;
   let disposed = false;
@@ -128,56 +138,78 @@ export function useTickerWindowHeight(
   }
 
   /**
-   * 把窗口高度设成当前内容高度。
+   * 把窗口尺寸设成当前内容高度（及可选宽度档位）。
    *
-   * 行情条贴在屏幕右下角，但改尺寸以左上角为锚伸缩：长高会把下边缘
-   * 推出屏幕，压矮则让窗口悬在半空。所以改完尺寸后按「物理高度差」把
-   * y 反向挪回去，把下边缘钉在原地（新位置会被 window_bounds 的去抖 worker
-   * 照常存进 SQLite）。行情条无窗口装饰（inner == outer），outerSize 量
-   * 到的就是命令设的那个高度。
+   * 行情条贴在屏幕右下角，但改尺寸以左上角为锚伸缩：长高/变宽会把下/右边缘
+   * 推出屏幕，压矮/变窄则让窗口脱离原贴边位置。所以改完尺寸后按「物理宽高差」
+   * 把 (x, y) 反向挪回去，把右/下边缘钉在原地（新位置会被 window_bounds 的去抖
+   * worker 照常钳制并存进 SQLite）。行情条无窗口装饰（inner == outer），
+   * outerSize 量到的就是命令设的尺寸。
    */
   async function applyOnce(force = false) {
     const target = measure();
     if (target <= 0) return;
     if (!isReady()) return;
-    if (!force && Math.abs(target - lastApplied) < EPSILON) return;
-    // 预读当前物理高度：改尺寸一旦生效窗口矩形就变了，位移量得拿改之前的算。
-    let prevHeight: number | null = null;
+    const currentWidthMode = widthMode?.value;
+    const widthChanged = widthMode !== undefined && currentWidthMode !== lastAppliedWidthMode;
+    if (!force && !widthChanged && Math.abs(target - lastApplied) < EPSILON) return;
+    // 预读当前物理宽高：改尺寸一旦生效窗口矩形就变了，位移量得拿改之前的算。
+    let prevSize: { width: number; height: number } | null = null;
     try {
-      prevHeight = (await appWindow.outerSize()).height;
+      const s = await appWindow.outerSize();
+      prevSize = { width: s.width, height: s.height };
     } catch {
-      // 读不到就只改高度、放弃锚定
+      // 读不到就只改尺寸、放弃锚定
     }
     try {
-      // 只调高度，宽度由后端按 `window_bounds::TICKER_WIDTH` 单点给（见文件头）。
+      // 宽度像素由后端按 `window_bounds::ticker_width_for_mode` 单点映射。
       // 走 IPC 而不是 `setSize`：后端那一步会把 min/max 尺寸提示一起钉成同一个
       // 值，窗口因此不可被用户/WM 缩放 —— 直接在 webview 里 setSize 就绕过了它。
-      await invoke('set_ticker_size', { height: Math.round(target) });
+      const payload =
+        widthMode !== undefined
+          ? { height: Math.round(target), widthMode: currentWidthMode }
+          : { height: Math.round(target) };
+      await invoke('set_ticker_size', payload);
       lastApplied = target;
+      if (widthMode !== undefined) {
+        lastAppliedWidthMode = currentWidthMode;
+      }
     } catch (e) {
       // IPC 层面失败（比如窗口正在销毁），静默跳过
       console.debug('[ticker] height sync skipped:', e);
       return;
     }
-    if (prevHeight !== null) {
+    if (prevSize !== null) {
       try {
-        // 用改尺寸之后的真实高度差，而不是 target × scale 的估算：
+        // 用改尺寸之后的真实宽高差，而不是 target × scale 的估算：
         // 125%/150% 下取整方向未必一致，估算值会累积出 1px 漂移。
-        let afterHeight = (await appWindow.outerSize()).height;
-        if (afterHeight === prevHeight) {
+        const afterSize = await appWindow.outerSize();
+        let afterHeight = afterSize.height;
+        const afterWidth = afterSize.width;
+        let cachedScale: number | null = null;
+        const getScale = async () => {
+          if (cachedScale === null) {
+            cachedScale = await appWindow.scaleFactor();
+          }
+          return cachedScale;
+        };
+        if (afterHeight === prevSize.height) {
           // 个别平台读回来的仍是旧值，退回按缩放估算（与旧实现一致）。
-          const scale = await appWindow.scaleFactor();
+          const scale = await getScale();
           afterHeight = Math.round(target * scale);
         }
-        const growth = afterHeight - prevHeight;
-        if (growth !== 0) {
+        const widthGrowth = afterWidth - prevSize.width;
+        const heightGrowth = afterHeight - prevSize.height;
+        if (widthGrowth !== 0 || heightGrowth !== 0) {
           const pos = await appWindow.outerPosition();
-          await appWindow.setPosition(new PhysicalPosition(pos.x, pos.y - growth));
+          await appWindow.setPosition(
+            new PhysicalPosition(pos.x - widthGrowth, pos.y - heightGrowth),
+          );
         }
         // 后端把 min/max 钉成了同一个值（禁止用户缩放）。如果哪一天某个平台
         // 连**我们的**改尺寸也一起夹住，症状是窗口底部永久多出一截空白 ——
         // 那是一年前在 Linux 上踩过的坑，这里留一条能查的记录，而不是靠肉眼发现。
-        const scale = await appWindow.scaleFactor().catch(() => 1);
+        const scale = await getScale().catch(() => 1);
         const wanted = Math.round(target * scale);
         if (Math.abs(afterHeight - wanted) > 1) {
           console.warn(
@@ -254,6 +286,13 @@ export function useTickerWindowHeight(
     });
   }
 
+  if (widthMode) {
+    // 宽度档位切换时立刻下发新宽度并锚定右边缘；随后的内容重排会由 ResizeObserver 补齐高度。
+    watch(widthMode, () => {
+      if (isReady()) void apply(true);
+    });
+  }
+
   onMounted(() => {
     // 内容自身尺寸变化（字体加载完成、从"暂无自选"切到两行行情等）
     observerRef = new ResizeObserver(() => scheduleSync());
@@ -296,5 +335,6 @@ export function useTickerWindowHeight(
     pending = false;
     pendingForce = false;
     lastApplied = 0;
+    lastAppliedWidthMode = undefined;
   });
 }

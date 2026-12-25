@@ -13,9 +13,13 @@ import type {
   AuthRefreshResponse,
   AuthUser,
   MobilePositionMutateResponse,
+  MobileSearchStockResult,
   MobileStockStrategyDetail,
   MobileStrategyBundle,
   MobileTickerFeed,
+  MobileWatchlistAddResponse,
+  MobileWatchlistGroupMemberResponse,
+  MobileWatchlistRemoveResponse,
 } from './types';
 
 export const STORAGE_KEYS = {
@@ -27,6 +31,9 @@ export const STORAGE_KEYS = {
   activeGroupName: 'qd_mobile_active_group',
   tickerSortMode: 'qd_mobile_ticker_sort',
   tickerGroupModeOverride: 'qd_mobile_ticker_group_mode',
+  watchPrefMode: 'qd_mobile_watch_pref_mode',
+  watchPrefOverrides: 'qd_mobile_watch_pref_overrides',
+  themeOverride: 'qd_mobile_theme_override',
 } as const;
 
 export class ApiError extends Error {
@@ -555,6 +562,57 @@ export class MobileApiClient {
     return this.requestAuth<BenchmarkIntradayCurve | null>(`/api/market/benchmark-intraday?${qs}`, {
       method: 'GET',
       signal,
+    });
+  }
+
+  searchStocks(keyword: string, signal?: AbortSignal): Promise<MobileSearchStockResult[]> {
+    const qs = new URLSearchParams({ keyword }).toString();
+    return this.requestAuth<MobileSearchStockResult[]>(`/api/market/search?${qs}`, {
+      method: 'GET',
+      signal,
+    });
+  }
+
+  addWatchStock(payload: {
+    code: string;
+    market?: string;
+    name: string;
+    groupName?: string;
+  }): Promise<MobileWatchlistAddResponse> {
+    return this.requestAuth<MobileWatchlistAddResponse>('/api/watchlist/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        code: payload.code,
+        market: payload.market ?? 'CN',
+        name: payload.name,
+        group_name: payload.groupName,
+      }),
+    });
+  }
+
+  setWatchStockGroupMember(payload: {
+    code: string;
+    market?: string;
+    groupName: string;
+    member: boolean;
+  }): Promise<MobileWatchlistGroupMemberResponse> {
+    return this.requestAuth<MobileWatchlistGroupMemberResponse>('/api/watchlist/group', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        code: payload.code,
+        market: payload.market ?? 'CN',
+        group_name: payload.groupName,
+        member: payload.member,
+      }),
+    });
+  }
+
+  removeWatchStock(code: string, market = 'CN'): Promise<MobileWatchlistRemoveResponse> {
+    const qs = new URLSearchParams({ code, market }).toString();
+    return this.requestAuth<MobileWatchlistRemoveResponse>(`/api/watchlist/item?${qs}`, {
+      method: 'DELETE',
     });
   }
 }

@@ -83,20 +83,14 @@ async function onClearClick() {
           </strong>
         </span>
         <span v-if="form.autoNStopPrice.value !== null" class="pos-hint-chip">
-          自动N字止损 {{ form.autoNStopPrice.value.toFixed(form.precision.value) }}
+          自动防线 {{ form.autoNStopPrice.value.toFixed(form.precision.value) }}
         </span>
       </div>
 
       <div class="pos-form">
-        <div v-if="form.isStrategyEligible.value" class="pos-row-2">
-          <label class="pos-field">
-            <span class="pos-label">买入日期（可选）</span>
-            <input v-model="form.entryDate.value" type="date" :max="form.today.value" class="pos-date tabular-nums" />
-          </label>
-          <label class="pos-confirm">
-            <input v-model="form.partialTpDone.value" type="checkbox" />
-            已止盈减仓 4 成
-          </label>
+        <div v-if="form.isStrategyEligible.value" class="pos-field">
+          <label class="pos-label">买入日期（可选）</label>
+          <input v-model="form.entryDate.value" type="date" :max="form.today.value" class="pos-date tabular-nums" />
         </div>
 
         <div class="pos-field">
@@ -128,7 +122,7 @@ async function onClearClick() {
 
           <div class="pos-field">
             <div class="pos-label-row">
-              <label class="pos-label">N字止损价（元）</label>
+              <label class="pos-label">手动止损价（元）</label>
               <button
                 v-if="form.autoNStopPrice.value !== null"
                 type="button"
@@ -143,7 +137,7 @@ async function onClearClick() {
               :min="0.001"
               :step="form.priceStep.value"
               :precision="form.precision.value"
-              :placeholder="form.autoNStopPrice.value !== null ? `自动 ${form.autoNStopPrice.value.toFixed(form.precision.value)}` : '留空按买入日计算'"
+              :placeholder="form.autoNStopPrice.value !== null ? `自动 ${form.autoNStopPrice.value.toFixed(form.precision.value)}` : '留空按成本 -7% / 自动防线'"
               size="small"
               clearable
               style="width: 100%"
@@ -160,7 +154,7 @@ async function onClearClick() {
               :max="30"
               :step="0.5"
               :precision="1"
-              placeholder="无N字价时生效"
+              placeholder="无手动价时生效"
               size="small"
               clearable
               style="width: 100%"
@@ -178,7 +172,7 @@ async function onClearClick() {
               :max="100"
               :step="1"
               :precision="1"
-              placeholder="默认破MA10退出"
+              placeholder="默认顺风破MA10 / 震荡破MA5"
               size="small"
               clearable
               style="width: 100%"
@@ -191,7 +185,7 @@ async function onClearClick() {
 
         <p class="pos-note">
           <template v-if="form.isStrategyEligible.value">
-            手动止损价优先，其次为止损百分比。自动止损固定在买入时的结构低点，补录用买入日日线。无低点时按成本回撤 10%（ETF 6%）提示。缺买入日期时暂停 5 日和均线退出判断。
+            止损优先顺序：手动止损价 &gt; 止损百分比 &gt; 成本下方 7% 与买入日结构低点较高者。未设自定义止盈时，顺风浮盈 ≥ 8% 破 MA10（或回落成本 +1%）止盈，震荡浮盈 ≥ 6% 破 MA5 止盈；高浮盈盘中冲高回落破均价提示减仓。
           </template>
           <template v-else>
             录入持仓后，将在行情条、自选表及分时 / 全周期 K 线图中自动跟踪浮盈亏并叠加成本线。
@@ -251,8 +245,6 @@ async function onClearClick() {
 .pos-quote-bar strong.up { color: var(--color-up); }
 .pos-quote-bar strong.down { color: var(--color-down); }
 .pos-hint-chip { margin-left: auto; color: var(--color-text-tertiary); font-family: var(--font-mono); }
-.pos-confirm { display: flex; align-items: center; gap: 5px; font-size: 12px; cursor: pointer; }
-.pos-confirm input { accent-color: var(--color-accent); }
 .pos-date { box-sizing: border-box; min-width: 0; width: 100%; height: 28px; background: transparent; color: inherit; font: inherit; border: 1px solid var(--color-border-1); border-radius: 4px; padding: 0 6px; }
 .pos-form { display: flex; flex-direction: column; gap: 10px; }
 .pos-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }

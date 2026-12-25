@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
@@ -71,6 +71,10 @@ pub fn build_router(state: AppState, static_dir: &Path) -> Router {
             "/api/market/benchmark-intraday",
             get(market_api::market_benchmark_intraday),
         )
+        .route("/api/market/search", get(market_api::market_search))
+        .route("/api/watchlist/add", post(market_api::watchlist_add))
+        .route("/api/watchlist/group", put(market_api::watchlist_group_member))
+        .route("/api/watchlist/item", delete(market_api::watchlist_remove))
         // A-share & ETF Strategy Backtest, Live Signals, Preference & Positions
         .route("/api/strategy/overview", get(strategy_api::strategy_overview))
         .route("/api/strategy/refresh", post(strategy_api::strategy_refresh))
@@ -835,5 +839,234 @@ mod tests {
         let j1 = read_json(r1).await;
         assert_eq!(j1["preference"], "balanced");
         assert_eq!(j1["overview"]["preference"], "balanced");
+    }
+
+    #[tokio::test]
+    async fn watchlist_add_updates_sync_snapshot_and_group_membership() {
+        let (app, _) = test_app(true);
+
+        let reg_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/auth/register")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"username": "frank", "password": "password123"})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let token = read_json(reg_res).await["access_token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Seed initial snapshot with two groups
+        let put_init = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/sync/snapshot")
+                    .header("authorization", format!("Bearer {}", token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "base_version": 0,
+                            "payload": {
+                                "schema_version": 1,
+                                "watchlist": {
+                                    "items": [{"code": "sh600519", "market": "CN", "name": "贵州茅台"}],
+                                    "groups": [
+                                        {"name": "主线趋势", "sort_order": 0, "members": [["sh600519", "CN"]]},
+                                        {"name": "核心ETF", "sort_order": 1, "members": []}
+                                    ]
+                                },
+                                "settings": {"theme": "dark"}
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put_init.status(), StatusCode::OK);
+
+        // Add new stock into 核心ETF
+        let add1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/watchlist/add")
+                    .header("authorization", format!("Bearer {}", token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "code": "sh512480",
+                            "market": "CN",
+                            "name": "半导体ETF",
+                            "group_name": "核心ETF"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(add1.status(), StatusCode::OK);
+        let j1 = read_json(add1).await;
+        assert_eq!(j1["version"], 2);
+        assert_eq!(j1["added"], true);
+        assert_eq!(j1["group_name"], "核心ETF");
+
+        // Adding same stock to same group again is idempotent
+        let add2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/watchlist/add")
+                    .header("authorization", format!("Bearer {}", token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "code": "sh512480",
+                            "market": "CN",
+                            "name": "半导体ETF",
+                            "group_name": "核心ETF"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(add2.status(), StatusCode::OK);
+        let j2 = read_json(add2).await;
+        assert_eq!(j2["version"], 2);
+        assert_eq!(j2["added"], false);
+
+        // Snapshot reflects new item and group membership
+        let snap = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/sync/snapshot")
+                    .header("authorization", format!("Bearer {}", token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let js = read_json(snap).await;
+        assert_eq!(js["version"], 2);
+        assert_eq!(js["payload"]["watchlist"]["items"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            js["payload"]["watchlist"]["groups"][1]["members"][0][0],
+            "sh512480"
+        );
+
+        // Toggle sh512480 into 主线趋势 as well
+        let grp_add = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/watchlist/group")
+                    .header("authorization", format!("Bearer {}", token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "code": "sh512480",
+                            "market": "CN",
+                            "group_name": "主线趋势",
+                            "member": true
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(grp_add.status(), StatusCode::OK);
+        let jga = read_json(grp_add).await;
+        assert_eq!(jga["version"], 3);
+        assert_eq!(jga["changed"], true);
+        assert_eq!(jga["groups"].as_array().unwrap().len(), 2);
+
+        // Removing from 核心ETF succeeds because 主线趋势 remains
+        let grp_rm = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/watchlist/group")
+                    .header("authorization", format!("Bearer {}", token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "code": "sh512480",
+                            "market": "CN",
+                            "group_name": "核心ETF",
+                            "member": false
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(grp_rm.status(), StatusCode::OK);
+        let jgr = read_json(grp_rm).await;
+        assert_eq!(jgr["version"], 4);
+        assert_eq!(jgr["groups"], serde_json::json!(["主线趋势"]));
+
+        // Removing from last group is rejected with 400
+        let grp_last = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/watchlist/group")
+                    .header("authorization", format!("Bearer {}", token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "code": "sh512480",
+                            "market": "CN",
+                            "group_name": "主线趋势",
+                            "member": false
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(grp_last.status(), StatusCode::BAD_REQUEST);
+
+        // Remove sh512480 completely from watchlist
+        let rm = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/api/watchlist/item?code=sh512480&market=CN")
+                    .header("authorization", format!("Bearer {}", token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rm.status(), StatusCode::OK);
+        let jrm = read_json(rm).await;
+        assert_eq!(jrm["version"], 5);
+        assert_eq!(jrm["removed"], true);
     }
 }

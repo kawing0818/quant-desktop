@@ -22,15 +22,15 @@ const BASE_TABS: readonly SwitcherOption[] = [
   { key: 'minute', label: '分时' },
   { key: 'daily', label: '日K' },
   { key: 'weekly', label: '周K' },
-  { key: 'monthly', label: '月K' },
+  { key: '60min', label: '60分' },
+  { key: '15min', label: '15分' },
 ];
 
 const MINUTE_OPTIONS: readonly SwitcherOption[] = [
-  { key: '1min', label: '1分' },
-  { key: '5min', label: '5分' },
-  { key: '15min', label: '15分' },
+  { key: 'monthly', label: '月K' },
   { key: '30min', label: '30分' },
-  { key: '60min', label: '60分' },
+  { key: '5min', label: '5分' },
+  { key: '1min', label: '1分' },
 ];
 
 const visibleTabs = computed(() =>

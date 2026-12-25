@@ -7,7 +7,9 @@ use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use quant_core::datasource::hist_minute::is_hist_minute_complete;
-use quant_core::domain::{HistoricalMinuteData, KLineData, MinuteData, SyncPayload};
+use quant_core::domain::{
+    HistoricalMinuteData, KLineData, MinuteData, SyncPayload, SyncWatchGroup, SyncWatchItem,
+};
 use quant_core::strategy::{StockPosition, StockStrategyProfile};
 use rusqlite::{params, Connection, OptionalExtension, Result as SqliteResult, Row, Transaction};
 
@@ -593,6 +595,280 @@ impl ServerDb {
 
         tx.commit()?;
         Ok((new_version, value.to_string()))
+    }
+
+    /// Atomically add a stock to the user's watchlist (and target group) inside
+    /// `user_sync_state.payload_json` and increment `version` so desktop auto-sync pulls it.
+    pub fn mutate_user_watchlist_add(
+        &self,
+        user_id: i64,
+        code: &str,
+        market: &str,
+        name: &str,
+        group_name: Option<&str>,
+    ) -> SqliteResult<(i64, bool, String)> {
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction()?;
+
+        let current: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT version, payload_json FROM user_sync_state WHERE user_id = ?1",
+                params![user_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+
+        let (current_version, mut payload) = match current {
+            Some((v, raw)) => {
+                let parsed = serde_json::from_str::<serde_json::Value>(&raw)
+                    .map(|val| SyncPayload::from_json_value_compat(&val))
+                    .unwrap_or_default();
+                (v, parsed)
+            }
+            None => (0, SyncPayload::default()),
+        };
+
+        let mut changed = false;
+        let already_in_items = payload
+            .watchlist
+            .items
+            .iter()
+            .any(|it| it.code == code && it.market.eq_ignore_ascii_case(market));
+        if !already_in_items {
+            payload.watchlist.items.push(SyncWatchItem {
+                code: code.to_string(),
+                market: market.to_string(),
+                name: name.to_string(),
+            });
+            changed = true;
+        }
+
+        // Ensure at least one group exists
+        if payload.watchlist.groups.is_empty() {
+            let existing_members = payload
+                .watchlist
+                .items
+                .iter()
+                .map(|it| (it.code.clone(), it.market.clone()))
+                .collect();
+            let default_name = group_name
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("自选")
+                .to_string();
+            payload.watchlist.groups.push(SyncWatchGroup {
+                name: default_name,
+                sort_order: 0,
+                members: existing_members,
+            });
+            changed = true;
+        }
+
+        let requested_group = group_name.map(str::trim).filter(|s| !s.is_empty());
+        let target_idx = if let Some(gn) = requested_group {
+            if let Some(idx) = payload.watchlist.groups.iter().position(|g| g.name == gn) {
+                idx
+            } else {
+                let next_order = payload
+                    .watchlist
+                    .groups
+                    .iter()
+                    .map(|g| g.sort_order)
+                    .max()
+                    .unwrap_or(-1)
+                    + 1;
+                payload.watchlist.groups.push(SyncWatchGroup {
+                    name: gn.to_string(),
+                    sort_order: next_order,
+                    members: Vec::new(),
+                });
+                changed = true;
+                payload.watchlist.groups.len() - 1
+            }
+        } else {
+            0
+        };
+
+        let resolved_group_name = payload.watchlist.groups[target_idx].name.clone();
+        let already_in_group = payload.watchlist.groups[target_idx]
+            .members
+            .iter()
+            .any(|(c, m)| c == code && m.eq_ignore_ascii_case(market));
+        if !already_in_group {
+            payload.watchlist.groups[target_idx]
+                .members
+                .push((code.to_string(), market.to_string()));
+            changed = true;
+        }
+
+        let new_version = if changed {
+            let payload_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+            let v = current_version + 1;
+            let _ = upsert_sync_state_tx(&tx, user_id, v, &payload_json)?;
+            v
+        } else {
+            current_version
+        };
+
+        tx.commit()?;
+        Ok((new_version, changed, resolved_group_name))
+    }
+
+    /// Atomically add or remove a stock from a specific watchlist group inside
+    /// `user_sync_state.payload_json` (refusing to remove from its last remaining group).
+    pub fn mutate_user_watchlist_group_member(
+        &self,
+        user_id: i64,
+        code: &str,
+        market: &str,
+        group_name: &str,
+        member: bool,
+    ) -> Result<(i64, bool, Vec<String>), String> {
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+
+        let current: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT version, payload_json FROM user_sync_state WHERE user_id = ?1",
+                params![user_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        let (current_version, mut payload) = match current {
+            Some((v, raw)) => {
+                let parsed = serde_json::from_str::<serde_json::Value>(&raw)
+                    .map(|val| SyncPayload::from_json_value_compat(&val))
+                    .unwrap_or_default();
+                (v, parsed)
+            }
+            None => return Err("尚未同步自选数据".to_string()),
+        };
+
+        let target_idx = payload
+            .watchlist
+            .groups
+            .iter()
+            .position(|g| g.name == group_name)
+            .ok_or_else(|| format!("未找到分组「{}」", group_name))?;
+
+        let belongs_count = payload
+            .watchlist
+            .groups
+            .iter()
+            .filter(|g| {
+                g.members
+                    .iter()
+                    .any(|(c, m)| c == code && m.eq_ignore_ascii_case(market))
+            })
+            .count();
+
+        let in_target = payload.watchlist.groups[target_idx]
+            .members
+            .iter()
+            .any(|(c, m)| c == code && m.eq_ignore_ascii_case(market));
+
+        let mut changed = false;
+        if member {
+            if !in_target {
+                payload.watchlist.groups[target_idx]
+                    .members
+                    .push((code.to_string(), market.to_string()));
+                changed = true;
+            }
+        } else if in_target {
+            if belongs_count <= 1 {
+                return Err("至少保留一个所属分组".to_string());
+            }
+            payload.watchlist.groups[target_idx]
+                .members
+                .retain(|(c, m)| !(c == code && m.eq_ignore_ascii_case(market)));
+            changed = true;
+        }
+
+        let groups_after: Vec<String> = payload
+            .watchlist
+            .groups
+            .iter()
+            .filter(|g| {
+                g.members
+                    .iter()
+                    .any(|(c, m)| c == code && m.eq_ignore_ascii_case(market))
+            })
+            .map(|g| g.name.clone())
+            .collect();
+
+        let new_version = if changed {
+            let payload_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+            let v = current_version + 1;
+            let _ = upsert_sync_state_tx(&tx, user_id, v, &payload_json)
+                .map_err(|e| e.to_string())?;
+            v
+        } else {
+            current_version
+        };
+
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok((new_version, changed, groups_after))
+    }
+
+    /// Atomically remove a stock from `watchlist.items` and all group member lists inside
+    /// `user_sync_state.payload_json` and increment `version`.
+    pub fn mutate_user_watchlist_remove(
+        &self,
+        user_id: i64,
+        code: &str,
+        market: &str,
+    ) -> SqliteResult<(i64, bool)> {
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction()?;
+
+        let current: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT version, payload_json FROM user_sync_state WHERE user_id = ?1",
+                params![user_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+
+        let (current_version, mut payload) = match current {
+            Some((v, raw)) => {
+                let parsed = serde_json::from_str::<serde_json::Value>(&raw)
+                    .map(|val| SyncPayload::from_json_value_compat(&val))
+                    .unwrap_or_default();
+                (v, parsed)
+            }
+            None => return Ok((0, false)),
+        };
+
+        let prev_items = payload.watchlist.items.len();
+        payload
+            .watchlist
+            .items
+            .retain(|it| !(it.code == code && it.market.eq_ignore_ascii_case(market)));
+        let mut changed = payload.watchlist.items.len() != prev_items;
+
+        for g in &mut payload.watchlist.groups {
+            let prev_len = g.members.len();
+            g.members
+                .retain(|(c, m)| !(c == code && m.eq_ignore_ascii_case(market)));
+            if g.members.len() != prev_len {
+                changed = true;
+            }
+        }
+
+        let new_version = if changed {
+            let payload_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+            let v = current_version + 1;
+            let _ = upsert_sync_state_tx(&tx, user_id, v, &payload_json)?;
+            v
+        } else {
+            current_version
+        };
+
+        tx.commit()?;
+        Ok((new_version, changed))
     }
 }
 

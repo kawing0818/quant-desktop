@@ -178,13 +178,15 @@ const menuStyle = computed(() => ({
 
 <style scoped>
 .tab-switcher {
-  --sw-pad: 3px 12px;
-  --sw-fs: var(--text-xs);
+  --sw-pad: 3px 10px;
+  --sw-fs: 11.5px;
   display: inline-flex;
+  align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: var(--radius-md);
+  border-radius: 7px;
   background: var(--color-surface-2);
+  border: 1px solid var(--color-border-0);
   width: fit-content;
   flex-shrink: 0;
 }
@@ -197,13 +199,14 @@ const menuStyle = computed(() => ({
 .switcher-tab {
   padding: var(--sw-pad);
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: 5px;
   background: transparent;
   color: var(--color-text-tertiary);
   font-size: var(--sw-fs);
+  font-weight: var(--font-weight-medium);
   font-family: var(--font-sans);
   cursor: pointer;
-  transition: background var(--transition-fast), color var(--transition-fast);
+  transition: background var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
   line-height: 1.4;
   white-space: nowrap;
 }
@@ -213,9 +216,10 @@ const menuStyle = computed(() => ({
 }
 
 .switcher-tab.active {
-  background: var(--color-accent-dim);
+  background: var(--color-surface-1);
   color: var(--color-accent);
-  font-weight: var(--font-weight-medium);
+  font-weight: var(--font-weight-semibold);
+  box-shadow: var(--shadow-sm);
 }
 
 .switcher-more {

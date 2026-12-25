@@ -9,20 +9,26 @@ export function useTickerStockList(indexCount: Ref<number>) {
   const stockInnerEl = useTemplateRef<HTMLElement>('stockInnerEl');
   const isStockOverflowing = ref(false);
   const indicesExpanded = ref(false);
-  const watchDelta = ref(false);
-  watch(() => settings.tickerShowTurnoverDelta, () => { watchDelta.value = false; });
+
+  const hasMeta = computed(() =>
+    settings.tickerShowTurnoverDelta
+    || settings.tickerNearbyMaMode !== 'off'
+    || settings.tickerSignalMode !== 'off',
+  );
+
   const stockListFixedHeight = computed(() => computeFixedStockListHeight({
     rows: settings.tickerItemsPerPage,
     showChart: settings.tickerChartEnabled,
     nearbyMaMode: settings.tickerNearbyMaMode,
+    widthMode: settings.tickerWidthMode,
+    hasMeta: hasMeta.value,
     foldedIndices: indicesExpanded.value ? 0 : indexCount.value,
   }));
+
   const stockListStyle = computed(() => {
     const height = stockListFixedHeight.value;
     if (height === null) return undefined;
-    // 盯盘始终按整行均分，避免自选有分时图或均线时露出半行。
-    const rows = Math.max(1, Math.floor(height / 18));
-    return { height: `${height}px`, '--watch-row-height': `${height / rows}px` };
+    return { height: `${height}px` };
   });
 
   watch([stockListEl, stockInnerEl], ([list, inner], _, onCleanup) => {
@@ -42,7 +48,11 @@ export function useTickerStockList(indexCount: Ref<number>) {
   }, { flush: 'post' });
 
   return {
-    stockListEl, stockInnerEl, stockListFixedHeight, stockListStyle, isStockOverflowing,
-    indicesExpanded, watchDelta,
+    stockListEl,
+    stockInnerEl,
+    stockListFixedHeight,
+    stockListStyle,
+    isStockOverflowing,
+    indicesExpanded,
   };
 }

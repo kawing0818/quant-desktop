@@ -48,7 +48,25 @@ mod windows_util {
     const SWP_NOACTIVATE: u32 = 0x0010;
     const SWP_FRAMECHANGED: u32 = 0x0020;
 
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct POINT {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct RECT {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
     extern "system" {
+        fn GetCursorPos(lpPoint: *mut POINT) -> i32;
+        fn GetWindowRect(hwnd: HWND, lpRect: *mut RECT) -> i32;
         fn GetWindowLongPtrW(hwnd: HWND, nIndex: i32) -> isize;
         fn SetWindowLongPtrW(hwnd: HWND, nIndex: i32, dwNewLong: isize) -> isize;
         fn SetWindowPos(
@@ -60,6 +78,20 @@ mod windows_util {
             cy: i32,
             uFlags: u32,
         ) -> i32;
+    }
+
+    /// Check whether the physical OS mouse cursor currently lies inside `hwnd`
+    /// (expanded by `margin` pixels to bridge thin transparent borders).
+    pub unsafe fn cursor_in_window(hwnd: isize, margin: i32) -> bool {
+        let mut pt = POINT::default();
+        let mut rc = RECT::default();
+        if GetCursorPos(&mut pt) == 0 || GetWindowRect(hwnd as HWND, &mut rc) == 0 {
+            return false;
+        }
+        pt.x >= rc.left - margin
+            && pt.x <= rc.right + margin
+            && pt.y >= rc.top - margin
+            && pt.y <= rc.bottom + margin
     }
 
     /// Set WS_EX_TOOLWINDOW (and clear WS_EX_APPWINDOW) on a window identified
@@ -108,6 +140,40 @@ fn apply_tool_window_style(window: &tauri::WebviewWindow) {
         }
     }
     let _ = window; // suppress unused warning on non-Windows
+}
+
+fn cursor_in_window_rect(window: &tauri::WebviewWindow, margin: i32) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use raw_window_handle::HasWindowHandle;
+        if let Ok(handle) = window.window_handle() {
+            if let raw_window_handle::RawWindowHandle::Win32(h) = handle.as_raw() {
+                return unsafe { windows_util::cursor_in_window(h.hwnd.get() as isize, margin) };
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, margin);
+        false
+    }
+}
+
+fn cursor_in_ticker_or_detail(app: &tauri::AppHandle, detail_visible: bool) -> bool {
+    if let Some(ticker) = app.get_webview_window("ticker") {
+        if ticker.is_visible().unwrap_or(false) && cursor_in_window_rect(&ticker, 4) {
+            return true;
+        }
+    }
+    if detail_visible {
+        if let Some(popup) = app.get_webview_window("ticker-detail") {
+            if popup.is_visible().unwrap_or(false) && cursor_in_window_rect(&popup, 4) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// 直接向 xdg-desktop-portal 读系统配色方案（Linux 专用）。
@@ -344,6 +410,7 @@ impl TickerContextState {
 pub struct TickerDetailState {
     pub target: std::sync::Mutex<Option<TickerDetailTarget>>,
     pub visible: std::sync::atomic::AtomicBool,
+    pub pinned: std::sync::atomic::AtomicBool,
     pub hide_generation: AtomicU64,
     /// 上一次应用到 `ticker-detail` 的逻辑尺寸（宽 × 高），用于在双图/单图切换时按需调整尺寸。
     pub last_size: std::sync::Mutex<(u32, u32)>,
@@ -356,6 +423,7 @@ impl TickerDetailState {
         Self {
             target: std::sync::Mutex::new(None),
             visible: std::sync::atomic::AtomicBool::new(false),
+            pinned: std::sync::atomic::AtomicBool::new(false),
             hide_generation: AtomicU64::new(0),
             last_size: std::sync::Mutex::new((0, 0)),
             op_lock: tokio::sync::Mutex::new(()),
@@ -367,10 +435,10 @@ impl TickerDetailState {
 pub const TICKER_DETAIL_DUAL_WIDTH: u32 = 1160;
 pub const TICKER_DETAIL_DUAL_HEIGHT: u32 = 500;
 pub const TICKER_DETAIL_SINGLE_WIDTH: u32 = 560;
-pub const TICKER_DETAIL_SINGLE_HEIGHT: u32 = 420;
-pub const TICKER_DETAIL_OVERVIEW_WIDTH: u32 = 760;
-pub const TICKER_DETAIL_OVERVIEW_HEIGHT_COMPACT: u32 = 408;
-pub const TICKER_DETAIL_OVERVIEW_HEIGHT_EXPANDED: u32 = 480;
+pub const TICKER_DETAIL_SINGLE_HEIGHT: u32 = 468;
+pub const TICKER_DETAIL_OVERVIEW_WIDTH: u32 = 780;
+pub const TICKER_DETAIL_OVERVIEW_HEIGHT_COMPACT: u32 = 468;
+pub const TICKER_DETAIL_OVERVIEW_HEIGHT_EXPANDED: u32 = 520;
 
 /// 解析浮窗双图开关：仅 `"0"` 为单图，缺键或坏值均按默认双图。
 fn parse_ticker_detail_dual(raw: Option<&str>) -> bool {
@@ -414,7 +482,7 @@ fn ticker_detail_size_for_target(target: &TickerDetailTarget, db: &Database) -> 
             .unwrap_or(5);
         ticker_detail_overview_size(top_n)
     } else {
-        let expanded = db.get_setting(keys::TICKER_BOARD_EXPANDED).ok().flatten().as_deref() != Some("0");
+        let expanded = db.get_setting(keys::TICKER_BOARD_EXPANDED).ok().flatten().as_deref() == Some("1");
         stock_detail_size(target, should_ticker_detail_dual(db), expanded)
     }
 }
@@ -436,6 +504,7 @@ fn apply_ticker_detail_geometry(
     state: &TickerDetailState,
     target_size: (u32, u32),
     always_reposition: bool,
+    align_top: bool,
 ) {
     let prev_size = {
         let mut guard = state.last_size.lock().unwrap_or_else(|e| e.into_inner());
@@ -449,7 +518,7 @@ fn apply_ticker_detail_geometry(
 
     if size_changed && growing {
         if let Some(ref ticker) = ticker {
-            window_bounds::position_popover_near(ticker, popup, target_size);
+            window_bounds::position_popover_near(ticker, popup, target_size, align_top);
         }
         set_ticker_size(popup, target_size.0, target_size.1);
     } else {
@@ -458,7 +527,7 @@ fn apply_ticker_detail_geometry(
         }
         if size_changed || always_reposition {
             if let Some(ref ticker) = ticker {
-                window_bounds::position_popover_near(ticker, popup, target_size);
+                window_bounds::position_popover_near(ticker, popup, target_size, align_top);
             }
         }
     }
@@ -471,7 +540,7 @@ pub fn resize_ticker_detail(app: &tauri::AppHandle, dual: bool, expanded: bool) 
     let Some(target) = target.filter(|t| t.kind != "overview") else { return Ok(()) };
     let target_size = window_bounds::fit_popover(app, stock_detail_size(&target, dual, expanded));
     if let Some(popup) = app.get_webview_window("ticker-detail") {
-        apply_ticker_detail_geometry(app, &popup, &state, target_size, true);
+        apply_ticker_detail_geometry(app, &popup, &state, target_size, true, false);
     } else {
         let mut guard = state.last_size.lock().unwrap_or_else(|e| e.into_inner());
         *guard = target_size;
@@ -548,12 +617,13 @@ pub async fn show_ticker_detail(
         return Ok(());
     }
 
+    let align_top = target.kind == "overview";
     if newly_created {
         if let Some(ticker) = app.get_webview_window("ticker") {
-            window_bounds::position_popover_near(&ticker, &popup, target_size);
+            window_bounds::position_popover_near(&ticker, &popup, target_size, align_top);
         }
     } else {
-        apply_ticker_detail_geometry(app, &popup, &state, target_size, true);
+        apply_ticker_detail_geometry(app, &popup, &state, target_size, true, align_top);
     }
 
     let was_visible = state.visible.swap(true, Ordering::SeqCst);
@@ -578,20 +648,47 @@ pub async fn show_ticker_detail(
     Ok(())
 }
 
+/// 同步悬浮详情窗钉住状态（钉住期间移出行情条也不会触发自动隐藏）。
+pub fn set_ticker_detail_pinned(app: &tauri::AppHandle, pinned: bool) {
+    let state = app.state::<Arc<TickerDetailState>>();
+    state.pinned.store(pinned, Ordering::SeqCst);
+    if pinned {
+        state.hide_generation.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 /// 取消尚未触发的延时隐藏（指针移入浮窗时调用）。
 pub fn cancel_hide_ticker_detail(app: &tauri::AppHandle) {
     let state = app.state::<Arc<TickerDetailState>>();
     state.hide_generation.fetch_add(1, Ordering::SeqCst);
 }
 
-/// 延时隐藏悬浮详情窗：若 `delay_ms` 内没有新的 show / cancel，则真正隐藏。
+/// 延时隐藏悬浮详情窗：若 `delay_ms` 内没有新的 show / cancel，则检查物理光标是否
+/// 仍停留在行情条或浮窗内（屏蔽 Windows 透明/resize 触发的伪 `mouseleave`），
+/// 确认已移出两窗后再真正隐藏。
 pub fn schedule_hide_ticker_detail(app: &tauri::AppHandle, delay_ms: u64) {
     let state = app.state::<Arc<TickerDetailState>>().inner().clone();
+    if state.pinned.load(Ordering::SeqCst) {
+        return;
+    }
     let gen = state.hide_generation.fetch_add(1, Ordering::SeqCst) + 1;
     let handle = app.clone();
     let delay = delay_ms.clamp(50, 2000);
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        loop {
+            if state.hide_generation.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            let is_visible = state.visible.load(Ordering::SeqCst);
+            if state.pinned.load(Ordering::SeqCst) || !is_visible {
+                return;
+            }
+            if !cursor_in_ticker_or_detail(&handle, is_visible) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(220)).await;
+        }
         if state.hide_generation.load(Ordering::SeqCst) != gen {
             return;
         }
@@ -603,6 +700,7 @@ pub fn schedule_hide_ticker_detail(app: &tauri::AppHandle, delay_ms: u64) {
 pub fn hide_ticker_detail_now(app: &tauri::AppHandle) {
     let state = app.state::<Arc<TickerDetailState>>();
     state.hide_generation.fetch_add(1, Ordering::SeqCst);
+    state.pinned.store(false, Ordering::SeqCst);
     let was_visible = state.visible.swap(false, Ordering::SeqCst);
     if let Some(popup) = app.get_webview_window("ticker-detail") {
         let _ = popup.hide();
@@ -973,7 +1071,7 @@ pub fn set_ticker_visible(
     // 用配置里的 40px 建窗会让前端的长高补偿把窗口一路往上推（见
     // saved_ticker_height 的注释）。
     let height = saved_ticker_height(db);
-    set_ticker_size(&window, crate::window_bounds::TICKER_WIDTH, height);
+    set_ticker_size(&window, window_bounds::ticker_width_for_db(db), height);
 
     window.show().map_err(|e| e.to_string())?;
     let _ = window.set_always_on_top(true);
@@ -1448,7 +1546,7 @@ pub fn run() {
                 let initial_ticker_height = saved_ticker_height(&db);
                 set_ticker_size(
                     &ticker,
-                    crate::window_bounds::TICKER_WIDTH,
+                    window_bounds::ticker_width_for_db(&db),
                     initial_ticker_height,
                 );
 
@@ -1550,11 +1648,13 @@ pub fn run() {
             commands::window::set_window_theme,
             commands::window::show_ticker_detail,
             commands::window::resize_ticker_detail,
+            commands::window::set_ticker_detail_pinned,
             commands::window::schedule_hide_ticker_detail,
             commands::window::cancel_hide_ticker_detail,
             commands::window::hide_ticker_detail_now,
             commands::window::get_ticker_detail_target,
             commands::window::open_strategy_in_main,
+            commands::window::open_stock_detail_in_main,
             commands::window::open_position_in_main,
             commands::window::show_ticker_context_menu,
             commands::window::show_ticker_sort_menu,

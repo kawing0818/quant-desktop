@@ -12,7 +12,7 @@ const emit = defineEmits<{
 }>();
 
 const OVERLAYS: readonly SwitcherOption[] = [
-  { key: 'MA', label: '均线' },
+  { key: 'MA', label: 'MA' },
   { key: 'BOLL', label: 'BOLL' },
 ];
 </script>

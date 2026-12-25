@@ -1,4 +1,4 @@
-// src/stores/strategy.ts — 自选 A 股 1 年策略回测画像、实时买卖信号与持仓成本 Store
+// src/stores/strategy.ts — 自选 A 股/场内 ETF 近 2.5 年策略回测画像、实时买卖信号与持仓成本 Store
 //
 // 主窗口、行情条与悬停详情浮窗共用：
 // - 实时信号来自 Rust 侧 `StrategyEngine` 统一推送的 `signals-updated` 事件，三端完全同口径；

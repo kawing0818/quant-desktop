@@ -145,11 +145,11 @@ const turnoverLineTitle = computed(() => {
 .overview-strip {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding-bottom: 4px;
+  gap: 3px;
+  padding: 2px 2px 7px;
   margin-bottom: 4px;
   border-bottom: 1px solid var(--color-border-0);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.35;
 }
 .overview-strip.is-transparent {
@@ -216,7 +216,7 @@ const turnoverLineTitle = computed(() => {
 }
 .ov-val {
   color: var(--color-text-primary);
-  font-weight: var(--font-weight-semibold);
+  font-weight: 700;
   font-family: var(--font-mono);
 }
 .is-mobile .ov-val {
@@ -249,9 +249,9 @@ const turnoverLineTitle = computed(() => {
 
 .ov-breadth-bar {
   display: flex;
-  height: 2px;
+  height: 3px;
   margin-top: 2px;
-  border-radius: 2px;
+  border-radius: 99px;
   overflow: hidden;
   background: var(--color-surface-2);
   gap: 1px;
@@ -278,33 +278,33 @@ const turnoverLineTitle = computed(() => {
 .ov-breadth-counts { display: inline-flex; align-items: baseline; gap: 5px; }
 .is-mobile .ov-breadth-counts { gap: 8px; }
 .overview-strip:not(.is-mobile) .ov-thermo-inline {
-  padding: 0 4px;
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--th-color) 10%, transparent);
-  font-size: 9.5px;
-  line-height: 14px;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 11px;
+  line-height: 1.25;
 }
 .is-mobile .ov-thermo-inline { padding: 1px 5px; border-radius: 5px; background: var(--color-surface-2); }
 .ov-thermo-inline {
   --th-color: var(--color-text-tertiary);
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
   overflow: hidden;
 }
 .ov-thermo-inline.thermo-bull { --th-color: var(--color-up); }
 .ov-thermo-inline.thermo-bear { --th-color: var(--color-down); }
 .ov-thermo-dot {
-  width: 4px;
-  height: 4px;
+  width: 5px;
+  height: 5px;
   border-radius: 9999px;
-  background: color-mix(in srgb, var(--th-color) 82%, transparent);
+  background: var(--th-color);
   flex-shrink: 0;
 }
 .ov-thermo-state {
-  color: color-mix(in srgb, var(--th-color) 76%, var(--color-text-secondary));
-  font-weight: var(--font-weight-medium);
+  color: var(--th-color);
+  font-weight: 600;
   flex-shrink: 0;
 }
 .ov-thermo-sep {

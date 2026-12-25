@@ -4,37 +4,68 @@ import { computeFixedStockListHeight } from './tickerScroll';
 
 describe('computeFixedStockListHeight', () => {
   it.each([
-    // 图表、均线、1 档、2 档、10 条、20 条。
-    [false, 'off',     54, 108, 180, 360],
-    [true,  'off',     72, 110, 376, 756],
-    [false, 'nearby',  54, 108, 316, 636],
-    [true,  'nearby',  54, 108, 476, 956],
-    [false, 'always',  54, 108, 433, 873],
-    [true,  'always',  54, 113, 593, 1193],
-  ] as const)('图表 %s、均线 %s：紧凑档位保留最小高度，自选仍按行计', (showChart, nearbyMaMode, one, two, ten, twenty) => {
-    const height = (rows: number) => computeFixedStockListHeight({ rows, showChart, nearbyMaMode })!;
-    expect([1, 2, 10, 20].map(height)).toEqual([one, two, ten, twenty]);
-    const presets = TICKER_ITEMS_PRESETS.map(height);
-    expect(new Set(presets).size).toBe(presets.length);
-    for (let n = 2; n <= 20; n++) {
-      expect(height(n)).toBeGreaterThanOrEqual(height(n - 1));
+    // widthMode, hasMeta, showChart, [1, 2, 8, 12, 20]
+    ['comfort', false, false, [93, 186, 248, 372, 620]],
+    ['comfort', false, true,  [93, 186, 248, 372, 620]],
+    ['narrow',  false, false, [93, 186, 248, 372, 620]],
+    ['narrow',  false, true,  [93, 186, 248, 372, 620]],
+    ['comfort', true,  false, [93, 186, 368, 552, 920]],
+    ['comfort', true,  true,  [93, 186, 368, 552, 920]],
+    ['narrow',  true,  false, [93, 186, 368, 552, 920]],
+    ['narrow',  true,  true,  [93, 186, 384, 576, 960]],
+  ] as const)(
+    '宽度 %s、副行 %s、图表 %s：预设档位互异且随条数单调不降',
+    (widthMode, hasMeta, showChart, expected) => {
+      const height = (rows: number) => computeFixedStockListHeight({
+        rows,
+        showChart,
+        nearbyMaMode: hasMeta ? 'always' : 'off',
+        widthMode,
+        hasMeta,
+      })!;
+      expect([1, 2, 8, 12, 20].map(height)).toEqual(expected);
+      const presets = TICKER_ITEMS_PRESETS.map(height);
+      expect(new Set(presets).size).toBe(presets.length);
+      for (let n = 2; n <= 20; n++) {
+        expect(height(n)).toBeGreaterThanOrEqual(height(n - 1));
+      }
+    },
+  );
+
+  it('舒适模式有副行时切换迷你分时线零高度跳动', () => {
+    for (const rows of [1, 2, 6, 8, 12, 20]) {
+      const withoutChart = computeFixedStockListHeight({
+        rows,
+        showChart: false,
+        nearbyMaMode: 'always',
+        widthMode: 'comfort',
+        hasMeta: true,
+      });
+      const withChart = computeFixedStockListHeight({
+        rows,
+        showChart: true,
+        nearbyMaMode: 'always',
+        widthMode: 'comfort',
+        hasMeta: true,
+      });
+      expect(withChart).toBe(withoutChart);
     }
   });
 
-  it('收起 3 个指数时 8 行变 10 行，展开前后总高度一致', () => {
-    const options = { rows: 8, showChart: false, nearbyMaMode: 'off' } as const;
-    const expanded = computeFixedStockListHeight(options)!;
-    const folded = computeFixedStockListHeight({ ...options, foldedIndices: 3 })!;
-    expect(folded).toBe(10 * 18);
-    expect(folded + 18).toBe(expanded + 3 * 18);
-    expect(computeFixedStockListHeight({ ...options, foldedIndices: 1 })).toBe(expanded);
+  it('未传 hasMeta 时按 nearbyMaMode !== off 兼容推导', () => {
+    expect(computeFixedStockListHeight({ rows: 8, showChart: false, nearbyMaMode: 'off' })).toBe(248);
+    expect(computeFixedStockListHeight({ rows: 8, showChart: false, nearbyMaMode: 'nearby' })).toBe(368);
+    expect(computeFixedStockListHeight({ rows: 8, showChart: true, nearbyMaMode: 'always' })).toBe(368);
   });
 
-  it('带图指数收起时计入每行间距', () => {
-    const options = { rows: 8, showChart: true, nearbyMaMode: 'always' } as const;
+  it('收起指数时回收展开指数行与折叠条的高度差，总窗口高度不变', () => {
+    const options = { rows: 8, showChart: false, nearbyMaMode: 'off', widthMode: 'comfort', hasMeta: false } as const;
     const expanded = computeFixedStockListHeight(options)!;
-    const folded = computeFixedStockListHeight({ ...options, foldedIndices: 3 })!;
-    expect(folded + 18).toBe(expanded + 3 * 34 + 2 * 4);
+    const folded3 = computeFixedStockListHeight({ ...options, foldedIndices: 3 })!;
+    const folded1 = computeFixedStockListHeight({ ...options, foldedIndices: 1 })!;
+    expect(folded3 - expanded).toBe(3 * 29 - 22);
+    expect(folded3 + 22).toBe(expanded + 3 * 29);
+    expect(folded1 - expanded).toBe(1 * 29 - 22);
   });
 
   it.each([0, -2, NaN, Infinity])('非法或非正条数 %s 返回 null', (rows) => {

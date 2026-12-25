@@ -588,6 +588,35 @@ describe('派生配置的解析与兜底', () => {
     expect(emitMock).not.toHaveBeenCalled();
   });
 
+  it('ticker_width_mode 默认 comfort，非法值回落 comfort，支持写入与远端同步', async () => {
+    expect((await load({})).tickerWidthMode).toBe('comfort');
+    expect((await load({ ticker_width_mode: 'comfort' })).tickerWidthMode).toBe('comfort');
+    expect((await load({ ticker_width_mode: 'narrow' })).tickerWidthMode).toBe('narrow');
+    expect((await load({ ticker_width_mode: 'bogus' })).tickerWidthMode).toBe('comfort');
+
+    const store = await load({});
+    invokeMock.mockResolvedValueOnce(undefined);
+    emitMock.mockClear();
+
+    await store.setTickerWidthMode('narrow');
+    expect(store.tickerWidthMode).toBe('narrow');
+    expect(invokeMock).toHaveBeenCalledWith('set_setting', {
+      key: 'ticker_width_mode',
+      value: 'narrow',
+    });
+    expect(emitMock).toHaveBeenCalledWith('settings-changed', {
+      key: 'ticker_width_mode',
+      value: 'narrow',
+    });
+
+    invokeMock.mockClear();
+    emitMock.mockClear();
+    store.applyRemoteSetting('ticker_width_mode', 'comfort');
+    expect(store.tickerWidthMode).toBe('comfort');
+    expect(invokeMock).not.toHaveBeenCalled();
+    expect(emitMock).not.toHaveBeenCalled();
+  });
+
   it('indexPool 从后端拉取（名字来自后端常量，前端不另抄一份）', async () => {
     const store = await load({});
     expect(store.indexPool).toEqual([['s_sh000001', '上证指数'], ['s_sz399001', '深证成指']]);

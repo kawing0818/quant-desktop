@@ -18,6 +18,7 @@ import {
 } from '@/utils/format';
 import { formatVolumeCompareBadge } from '@/utils/volumeCompare';
 import { evaluateHistoricalIntradayReplay } from '@/utils/intradayReplay';
+import { createHorizontalSwipeTracker, type SwipeDirection } from '@/mobile/detailSwipe';
 import MinuteChart from './MinuteChart.vue';
 import MinuteSettingToggle from './MinuteSettingToggle.vue';
 
@@ -203,17 +204,205 @@ function detachKeyListener() {
   keyListenerAttached = false;
 }
 
+// ── 移动端手势：顶部下拉关闭 + 左右滑切交易日（同时兼容触控与鼠标指针） ──
+const dialogRef = ref<HTMLElement | null>(null);
+const daySwipeTracker = createHorizontalSwipeTracker({ longPressMs: 320 });
+const gestureOffsetX = ref(0);
+const gestureOffsetY = ref(0);
+const gestureMode = ref<'none' | 'down' | 'x'>('none');
+const gestureDir = ref<SwipeDirection | null>(null);
+const gestureReady = ref(false);
+let gesturePointerId: number | null = null;
+let gestureStartX = 0;
+let gestureStartY = 0;
+let gestureStartTime = 0;
+let gestureNearTop = false;
+let gestureSuppressClickUntil = 0;
+let gestureListenersAttached = false;
+
+function detachGestureListeners() {
+  if (!gestureListenersAttached || typeof window === 'undefined') return;
+  window.removeEventListener('pointermove', onDialogPointerMove);
+  window.removeEventListener('pointerup', onDialogPointerEnd);
+  window.removeEventListener('pointercancel', onDialogPointerCancel);
+  window.removeEventListener('touchmove', onDialogTouchMove);
+  gestureListenersAttached = false;
+}
+
+function resetGesture() {
+  detachGestureListeners();
+  daySwipeTracker.cancel();
+  gesturePointerId = null;
+  gestureMode.value = 'none';
+  gestureOffsetX.value = 0;
+  gestureOffsetY.value = 0;
+  gestureDir.value = null;
+  gestureReady.value = false;
+  gestureNearTop = false;
+}
+
+function isMobileSheetViewport(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth <= 640;
+}
+
+function onDialogPointerDown(e: PointerEvent) {
+  resetGesture();
+  if (!props.visible || !isMobileSheetViewport()) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  if (e.target instanceof Element && e.target.closest('input, select, textarea')) return;
+  const el = dialogRef.value;
+  if (!el) return;
+  const rect = el.getBoundingClientRect();
+  gesturePointerId = e.pointerId;
+  gestureStartX = e.clientX;
+  gestureStartY = e.clientY;
+  gestureStartTime = Date.now();
+  gestureNearTop =
+    (e.target instanceof Element && Boolean(e.target.closest('.hist-sheet-handle-hit'))) ||
+    e.clientY - rect.top <= 88;
+  daySwipeTracker.start(e.clientX, e.clientY, gestureStartTime);
+  if (!gestureListenersAttached && typeof window !== 'undefined') {
+    window.addEventListener('pointermove', onDialogPointerMove);
+    window.addEventListener('pointerup', onDialogPointerEnd);
+    window.addEventListener('pointercancel', onDialogPointerCancel);
+    window.addEventListener('touchmove', onDialogTouchMove, { passive: false });
+    gestureListenersAttached = true;
+  }
+}
+
+function onDialogTouchMove(e: TouchEvent) {
+  if (gestureMode.value !== 'none' && e.cancelable) {
+    e.preventDefault();
+  }
+}
+
+function onDialogPointerMove(e: PointerEvent) {
+  if (gesturePointerId !== e.pointerId) return;
+  const dx = e.clientX - gestureStartX;
+  const dy = e.clientY - gestureStartY;
+
+  if (gestureMode.value === 'none') {
+    if (gestureNearTop && dy > 10 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+      gestureMode.value = 'down';
+      daySwipeTracker.cancel();
+      gestureOffsetY.value = Math.max(0, Math.min(280, dy));
+      return;
+    }
+    const res = daySwipeTracker.move(e.clientX, e.clientY, Date.now(), {
+      hasPrev: hasPrev.value,
+      hasNext: hasNext.value,
+    });
+    if (res.locked) {
+      gestureMode.value = 'x';
+      gestureOffsetX.value = res.offsetX;
+      gestureDir.value = res.direction;
+      gestureReady.value = res.ready;
+    }
+    return;
+  }
+
+  if (gestureMode.value === 'down') {
+    gestureOffsetY.value = Math.max(0, Math.min(280, dy));
+  } else if (gestureMode.value === 'x') {
+    const res = daySwipeTracker.move(e.clientX, e.clientY, Date.now(), {
+      hasPrev: hasPrev.value,
+      hasNext: hasNext.value,
+    });
+    if (res.locked) {
+      gestureOffsetX.value = res.offsetX;
+      gestureDir.value = res.direction;
+      gestureReady.value = res.ready;
+    }
+  }
+}
+
+function onDialogPointerEnd(e: PointerEvent) {
+  if (gesturePointerId !== e.pointerId) return;
+  const prevMode = gestureMode.value;
+  const dy = e.clientY - gestureStartY;
+  const elapsed = Math.max(1, Date.now() - gestureStartTime);
+  const dir =
+    prevMode === 'x'
+      ? daySwipeTracker.end(e.clientX, e.clientY, Date.now(), {
+          hasPrev: hasPrev.value,
+          hasNext: hasNext.value,
+        })
+      : null;
+  resetGesture();
+
+  if (prevMode !== 'none') {
+    gestureSuppressClickUntil = Date.now() + 180;
+  }
+  if (prevMode === 'down') {
+    if (dy > 52 || (dy > 30 && dy / elapsed >= 0.35)) {
+      emit('close');
+    }
+    return;
+  }
+  if (dir === 'prev') goPrev();
+  else if (dir === 'next') goNext();
+}
+
+function onDialogPointerCancel(e: PointerEvent) {
+  if (gesturePointerId !== e.pointerId) return;
+  resetGesture();
+}
+
+function onDialogClickCapture(e: MouseEvent) {
+  if (Date.now() < gestureSuppressClickUntil) {
+    e.preventDefault();
+    e.stopPropagation();
+    gestureSuppressClickUntil = 0;
+  }
+}
+
+const dialogGestureStyle = computed(() => {
+  if (gestureMode.value === 'down') {
+    return {
+      transform: `translate3d(0, ${Math.round(gestureOffsetY.value)}px, 0)`,
+      transition: 'none',
+    };
+  }
+  if (gestureMode.value === 'x') {
+    return {
+      transform: `translate3d(${Math.round(gestureOffsetX.value * 0.4)}px, 0, 0)`,
+      transition: 'none',
+    };
+  }
+  return undefined;
+});
+
+const daySwipeHint = computed<{ label: string; ready: boolean; side: 'left' | 'right' } | null>(() => {
+  if (gestureMode.value !== 'x' || !gestureDir.value || Math.abs(gestureOffsetX.value) < 18) return null;
+  if (gestureDir.value === 'prev') {
+    return {
+      label: hasPrev.value ? '上一交易日' : '已是最早交易日',
+      ready: hasPrev.value && gestureReady.value,
+      side: 'left',
+    };
+  }
+  return {
+    label: hasNext.value ? '下一交易日' : '已是最新交易日',
+    ready: hasNext.value && gestureReady.value,
+    side: 'right',
+  };
+});
+
 watch(
   () => props.visible,
   (vis) => {
     if (vis) attachKeyListener();
-    else detachKeyListener();
+    else {
+      detachKeyListener();
+      resetGesture();
+    }
   },
   { immediate: true },
 );
 
 onUnmounted(() => {
   detachKeyListener();
+  resetGesture();
 });
 </script>
 
@@ -227,7 +416,17 @@ onUnmounted(() => {
       :aria-label="`${name || displayCode} ${currentDay.date} 历史分时`"
       @click.self="emit('close')"
     >
-      <div class="hist-dialog">
+      <div
+        ref="dialogRef"
+        class="hist-dialog"
+        :style="dialogGestureStyle"
+        @pointerdown="onDialogPointerDown"
+        @click.capture="onDialogClickCapture"
+        @dragstart.prevent
+      >
+        <div class="hist-sheet-handle-hit" aria-hidden="true">
+          <div class="hist-sheet-handle" />
+        </div>
         <header class="hist-header">
           <div class="hist-title-group">
             <span class="hist-name">{{ name || displayCode }}</span>
@@ -393,6 +592,17 @@ onUnmounted(() => {
             <p class="hist-state-desc">
               免费源覆盖近 5 日腾讯 / 近 ~90 日通达信 1 分钟 / 近 ~2 年 5 分钟，更早日期可通过云端归档或付费源扩展查看。
             </p>
+          </div>
+
+          <div
+            v-if="daySwipeHint"
+            class="hist-swipe-pill"
+            :class="[`side-${daySwipeHint.side}`, { 'is-ready': daySwipeHint.ready }]"
+            aria-live="polite"
+          >
+            <ChevronLeft v-if="daySwipeHint.side === 'left'" :size="13" aria-hidden="true" />
+            <span>{{ daySwipeHint.label }}</span>
+            <ChevronRight v-if="daySwipeHint.side === 'right'" :size="13" aria-hidden="true" />
           </div>
         </div>
       </div>
@@ -681,11 +891,42 @@ onUnmounted(() => {
 }
 
 .hist-body {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   padding: 8px 10px 10px;
+}
+
+.hist-sheet-handle-hit {
+  display: none;
+}
+
+.hist-swipe-pill {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 6;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 11px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-1);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: var(--shadow-md);
+}
+.hist-swipe-pill.side-left { left: 10px; }
+.hist-swipe-pill.side-right { right: 10px; }
+.hist-swipe-pill.is-ready {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: #ffffff;
 }
 
 .hist-state {
@@ -743,18 +984,50 @@ onUnmounted(() => {
 
 @media (max-width: 640px) {
   .hist-backdrop {
-    padding: 0;
     align-items: flex-end;
+    padding: 0;
+  }
+
+  @media (display-mode: standalone), (display-mode: fullscreen) {
+    .hist-backdrop {
+      height: 100vh;
+      min-height: 100vh;
+    }
+  }
+
+  :global(html.is-standalone) .hist-backdrop {
+    height: 100vh;
+    min-height: 100vh;
   }
 
   .hist-dialog {
-    width: 100vw;
-    height: 92dvh;
+    width: 100%;
+    max-width: 100%;
+    height: 86dvh;
+    max-height: 86dvh;
     border-radius: 16px 16px 0 0;
     border-left: none;
     border-right: none;
     border-bottom: none;
     padding-bottom: env(safe-area-inset-bottom, 0px);
+    touch-action: pan-y;
+    transition: transform 170ms ease-out;
+  }
+
+  .hist-sheet-handle-hit {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 0 2px;
+    touch-action: none;
+    flex-shrink: 0;
+  }
+
+  .hist-sheet-handle {
+    width: 36px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--color-border-1);
   }
 
   .hist-header {

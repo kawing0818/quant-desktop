@@ -7,28 +7,28 @@ import type { GlobalThemeOverrides } from 'naive-ui';
 export function buildNaiveThemeOverrides(isDark: boolean): GlobalThemeOverrides {
   const c = isDark
     ? {
-        border0: '#1e293b',
-        textPrimary: '#e6edf3',
-        textTertiary: '#6e7681',
-        primary: '#58a6ff',
-        primaryHover: '#79b8ff',
-        primaryPressed: '#388bfd',
-        error: '#f85149',
-        errorHover: '#ff7b72',
-        errorPressed: '#d13a33',
-        accentDim: 'rgba(88, 166, 255, 0.12)',
+        border0: 'rgba(255, 255, 255, 0.08)',
+        textPrimary: '#eef2f7',
+        textTertiary: '#637085',
+        primary: '#4c8dff',
+        primaryHover: '#6ba2ff',
+        primaryPressed: '#3474e6',
+        error: '#f04e58',
+        errorHover: '#f56c75',
+        errorPressed: '#d63741',
+        accentDim: 'rgba(76, 141, 255, 0.14)',
       }
     : {
-        border0: '#d0d7de',
-        textPrimary: '#1f2328',
-        textTertiary: '#8b949e',
-        primary: '#0969da',
-        primaryHover: '#2180e0',
-        primaryPressed: '#085bb8',
-        error: '#d1242f',
-        errorHover: '#e5484d',
-        errorPressed: '#a40e26',
-        accentDim: 'rgba(9, 105, 218, 0.08)',
+        border0: 'rgba(15, 23, 42, 0.09)',
+        textPrimary: '#0f172a',
+        textTertiary: '#8794a8',
+        primary: '#2563eb',
+        primaryHover: '#3b82f6',
+        primaryPressed: '#1d4ed8',
+        error: '#d92b3a',
+        errorHover: '#e54855',
+        errorPressed: '#b91c2b',
+        accentDim: 'rgba(37, 99, 235, 0.09)',
       };
 
   return {

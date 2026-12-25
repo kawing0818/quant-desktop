@@ -1,37 +1,46 @@
-import type { TickerNearbyMaMode } from './prefs';
+import type { TickerNearbyMaMode, TickerWidthMode } from './prefs';
 
 export interface FixedStockListHeightOptions {
   rows: number;
   showChart: boolean;
   nearbyMaMode: TickerNearbyMaMode;
   foldedIndices?: number;
+  widthMode?: TickerWidthMode;
+  hasMeta?: boolean;
 }
 
-// 与 TickerItemRow、TickerSubRows 和 TickerIndices 的桌面尺寸保持一致。
-const MA_HEIGHT = 19;
-const ROW_HEIGHT = 18;
+// 与新版统一 TickerItemRow（单行 31px / 舒适两行 46px / 紧凑带图两行 48px）与 TickerIndices（29px 展开 / 22px 折叠）对齐。
+const SINGLE_ROW_HEIGHT = 31;
+const COMFORT_META_ROW_HEIGHT = 46;
+const NARROW_META_ROW_HEIGHT = 46;
+const NARROW_META_CHART_ROW_HEIGHT = 48;
+const INDEX_ROW_HEIGHT = 29;
+const INDEX_FOLDED_HEIGHT = 22;
 
 /** 切换分组时固定窗口高度。收起指数时把省下的空间全部交给股票列表。 */
 export function computeFixedStockListHeight({
-  rows, showChart, nearbyMaMode, foldedIndices = 0,
+  rows,
+  showChart,
+  nearbyMaMode,
+  foldedIndices = 0,
+  widthMode = 'comfort',
+  hasMeta,
 }: FixedStockListHeightOptions): number | null {
   const count = Math.floor(rows);
   if (!Number.isFinite(count) || count < 1) return null;
 
-  const always = nearbyMaMode === 'always';
-  const nearby = nearbyMaMode === 'nearby';
-  const row = (showChart ? 34 : ROW_HEIGHT) + (always ? MA_HEIGHT : nearby ? 10 : 0);
-  const gap = always ? 7 : nearby || showChart ? 4 : 0;
-  // 沿用最小、标准两档的紧凑窗口高度。仅靠近时也要放得下一条完整均线。
-  const minimum = count === 1 ? 3 : 6;
-  const compact = count * row + (count - 1) * gap;
-  const minHeight = minimum * ROW_HEIGHT;
-  // 不带均线时可精确对齐自选整行，避免底部被裁掉。
-  const base = nearbyMaMode === 'off'
-    ? Math.max(count, Math.ceil((minHeight + gap) / (row + gap))) * (row + gap) - gap
-    : Math.max(compact, minHeight);
+  const resolvedHasMeta = hasMeta ?? nearbyMaMode !== 'off';
+  const rowHeight = !resolvedHasMeta
+    ? SINGLE_ROW_HEIGHT
+    : widthMode === 'narrow'
+      ? (showChart ? NARROW_META_CHART_ROW_HEIGHT : NARROW_META_ROW_HEIGHT)
+      : COMFORT_META_ROW_HEIGHT;
+
+  // 最小档至少 3 个单行高度，标准档及以上至少 6 个单行高度，保证全部预设档位严格递增且互不重叠。
+  const minHeight = (count === 1 ? 3 : 6) * SINGLE_ROW_HEIGHT;
+  const base = Math.max(count * rowHeight, minHeight);
   const freed = foldedIndices > 0
-    ? foldedIndices * (showChart ? 38 : ROW_HEIGHT) - (showChart ? 4 : 0) - ROW_HEIGHT
+    ? foldedIndices * INDEX_ROW_HEIGHT - INDEX_FOLDED_HEIGHT
     : 0;
   return base + freed;
 }

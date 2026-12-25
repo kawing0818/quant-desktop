@@ -56,6 +56,8 @@ const props = withDefaults(
     allowMinuteFallback?: boolean;
     canOverlayMarket?: boolean;
     intradayBenchmarks?: BenchmarkIntradayOverlay[];
+    hideToolbar?: boolean;
+    paneSubtitle?: string;
   }>(),
   {
     name: '',
@@ -86,6 +88,8 @@ const props = withDefaults(
     allowMinuteFallback: true,
     canOverlayMarket: false,
     intradayBenchmarks: () => [],
+    hideToolbar: false,
+    paneSubtitle: undefined,
   },
 );
 
@@ -150,6 +154,13 @@ watch(effectivePeriod, (p) => {
   }
 });
 
+const marketOverlayLabel = computed(() => {
+  if (!props.intradayBenchmarks || props.intradayBenchmarks.length === 0) return '';
+  return props.intradayBenchmarks[0]?.label ?? '';
+});
+
+const showFramedHeader = computed(() => props.hideToolbar && props.framed && isMinute.value);
+
 const hoveredShortDate = computed(() => hoveredDailyBar.value?.date?.slice(5) ?? '');
 
 function handleHoverDay(day: DailyBarItem | null) {
@@ -169,12 +180,16 @@ function scrollToLatest() {
   klineChartRef.value?.scrollToLatest();
 }
 
-defineExpose({ selectDailyBar, scrollToDate, scrollToLatest });
+function zoomBy(scale: number) {
+  klineChartRef.value?.zoomBy(scale);
+}
+
+defineExpose({ selectDailyBar, scrollToDate, scrollToLatest, zoomBy });
 </script>
 
 <template>
-  <div class="detail-chart-pane" :class="{ compact, framed }">
-    <div class="dcp-toolbar" :data-swipe-ignore="swipeSafe ? '' : undefined">
+  <div class="detail-chart-pane" :class="{ compact, framed, 'hide-toolbar': hideToolbar }">
+    <div v-if="!hideToolbar" class="dcp-toolbar" :data-swipe-ignore="swipeSafe ? '' : undefined">
       <div class="dcp-toolbar-group">
         <span v-if="fixedPeriod === 'minute'" class="dcp-pane-pill">分时</span>
         <ChartSwitcher
@@ -255,12 +270,11 @@ defineExpose({ selectDailyBar, scrollToDate, scrollToLatest });
           v-if="isDaily && showHistoryBtn"
           type="button"
           class="dcp-hist-btn tabular-nums"
-          :disabled="!hoveredDailyBar"
           title="查看该交易日历史分时图（也可双击K线）"
           @click="selectDailyBar(hoveredDailyBar?.date)"
         >
           <History :size="12" aria-hidden="true" />
-          <span>{{ compact ? (hoveredShortDate || '分时') : hoveredShortDate ? `${hoveredShortDate}分时` : '查分时' }}</span>
+          <span>{{ hoveredShortDate ? `查 ${hoveredShortDate} 分时` : '查分时' }}</span>
         </button>
 
         <span v-if="isDaily && showDailyHint" class="dcp-hint">双击K线看分时</span>
@@ -273,6 +287,19 @@ defineExpose({ selectDailyBar, scrollToDate, scrollToLatest });
       </div>
     </div>
 
+    <div v-else-if="(paneSubtitle || isMinute) && !framed" class="dcp-subhead">
+      <span v-if="paneSubtitle" class="dcp-subtitle">{{ paneSubtitle }}</span>
+      <MinuteRefChips
+        v-if="isMinute"
+        compact
+        :hide-in-range-cost="hideInRangeCost"
+        :nearby-ma-items="minuteRefState.nearbyMaItems"
+        :cost-display="minuteRefState.costDisplay"
+        @hover-ma="minuteChartRef?.setHoveredNearbyMa($event)"
+        @hover-cost="minuteChartRef?.setHoveredPositionCost($event)"
+      />
+    </div>
+
     <slot name="above-chart" />
 
     <div
@@ -281,40 +308,57 @@ defineExpose({ selectDailyBar, scrollToDate, scrollToLatest });
       :data-chart-pan="swipeSafe ? '' : undefined"
       :title="chartTitle"
     >
-      <MinuteChart
-        v-if="isMinute"
-        ref="minuteChartRef"
-        :code="code"
-        :market="market"
-        :name="name"
-        :prev-close="prevClose"
-        :volume-compare="volumeCompare"
-        :position-cost="positionCost"
-        :overlay-benchmarks="intradayBenchmarks"
-        hide-ref-bar
-        :hide-in-range-cost="hideInRangeCost"
-        @ref-state="minuteRefState = $event"
-      />
-      <KLineChart
-        v-else
-        :key="isDaily ? dailyCount : undefined"
-        ref="klineChartRef"
-        :code="code"
-        :market="market"
-        :name="name"
-        :period="effectivePeriod"
-        :sub-indicator="subIndicator"
-        :main-overlay="mainOverlay"
-        :live-quote="liveQuote"
-        :strategy-trades="strategyTrades"
-        :live-signal="liveSignal"
-        :position-cost="positionCost"
-        :show-signals="showSignals"
-        :daily-count="dailyCount"
-        @select-day="emit('selectDay', $event)"
-        @hover-day="handleHoverDay"
-      />
-      <slot name="chart-overlay" />
+      <div v-if="showFramedHeader" class="dcp-framed-head">
+        <div class="dcp-head-top">
+          <span class="dcp-subtitle">{{ paneSubtitle || '当日分时 · 均价线' }}</span>
+          <span class="dcp-head-hint">{{ swipeSafe ? '点按/滑动十字查价' : '移动光标同步联动板块' }}</span>
+        </div>
+        <MinuteRefChips
+          compact
+          :hide-in-range-cost="false"
+          :nearby-ma-items="minuteRefState.nearbyMaItems"
+          :cost-display="minuteRefState.costDisplay"
+          :market-label="marketOverlayLabel"
+          @hover-ma="minuteChartRef?.setHoveredNearbyMa($event)"
+          @hover-cost="minuteChartRef?.setHoveredPositionCost($event)"
+        />
+      </div>
+      <div class="dcp-canvas-wrap">
+        <MinuteChart
+          v-if="isMinute"
+          ref="minuteChartRef"
+          :code="code"
+          :market="market"
+          :name="name"
+          :prev-close="prevClose"
+          :volume-compare="volumeCompare"
+          :position-cost="positionCost"
+          :overlay-benchmarks="intradayBenchmarks"
+          hide-ref-bar
+          :hide-in-range-cost="hideInRangeCost"
+          @ref-state="minuteRefState = $event"
+        />
+        <KLineChart
+          v-else
+          :key="isDaily ? dailyCount : undefined"
+          ref="klineChartRef"
+          :code="code"
+          :market="market"
+          :name="name"
+          :period="effectivePeriod"
+          :sub-indicator="subIndicator"
+          :main-overlay="mainOverlay"
+          :live-quote="liveQuote"
+          :strategy-trades="strategyTrades"
+          :live-signal="liveSignal"
+          :position-cost="positionCost"
+          :show-signals="showSignals"
+          :daily-count="dailyCount"
+          @select-day="emit('selectDay', $event)"
+          @hover-day="handleHoverDay"
+        />
+        <slot name="chart-overlay" />
+      </div>
     </div>
   </div>
 </template>
@@ -485,12 +529,69 @@ defineExpose({ selectDailyBar, scrollToDate, scrollToLatest });
   flex-direction: column;
 }
 
-.dcp-viewport.framed {
-  background: var(--color-surface-0);
-  border: 1px solid var(--color-border-0);
-  border-radius: var(--radius-md);
-  padding: 4px 6px 6px;
+.dcp-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 22px;
+  padding: 0 2px;
+  flex-shrink: 0;
   overflow: hidden;
+}
+
+.dcp-subtitle {
+  font-size: 11px;
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.dcp-viewport.framed {
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-0);
+  border-radius: 8px;
+  padding: 0;
+  overflow: hidden;
+}
+
+.dcp-framed-head {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 2px;
+  min-height: 40px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--color-border-0);
+  background: var(--color-surface-2);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.dcp-head-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dcp-head-hint {
+  font-size: 10.5px;
+  color: var(--color-text-tertiary);
+  opacity: 0.8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dcp-canvas-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 @media (max-width: 1180px) {

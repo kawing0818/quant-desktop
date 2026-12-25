@@ -292,7 +292,7 @@ pub struct LiveSignal {
     pub strength_context: Option<StrengthContext>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub factors: Vec<FactorScore>,
-    // ── Unified 「趋势分时回调」 stage & intraday microstructure fields ──
+    // ── Stage & intraday microstructure fields ──
     #[serde(default)]
     pub stage: StockStage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -348,7 +348,6 @@ struct LiveTailState {
     prior_len: usize,
     prev_bar_close: f64,
     nearby_ma_sums: [Option<f64>; 6],
-    recent: Vec<f64>,
     atr_sum: Option<f64>,
     peak25: f64,
     peak_age: u16,
@@ -392,7 +391,6 @@ impl LiveTailState {
             prior_len: m,
             prev_bar_close: closes.last().copied().unwrap_or_default(),
             nearby_ma_sums,
-            recent: closes[m.saturating_sub(9)..].to_vec(),
             atr_sum: prev.map(|x| x * 13.0).or(partial),
             peak25,
             peak_age,
@@ -510,27 +508,6 @@ impl PreparedLiveHistory {
             return [None; 6];
         }
         self.select_tail(prev_close).nearby_ma_sums
-    }
-
-    /// Last 4 completed daily closes for intraday live MA5 evaluation.
-    #[inline]
-    pub fn prev_closes_for_ma5(&self, prev_close: Option<f64>) -> &[f64] {
-        let tail = self.select_tail(prev_close);
-        &tail.recent[tail.recent.len().saturating_sub(4)..]
-    }
-
-    /// Last 9 completed daily closes for intraday live MA10 evaluation.
-    #[inline]
-    pub fn prev_closes_for_ma10(&self, prev_close: Option<f64>) -> &[f64] {
-        let tail = self.select_tail(prev_close);
-        &tail.recent
-    }
-
-    /// Previous completed daily close.
-    #[inline]
-    pub fn prev_bar_close(&self, prev_close: Option<f64>) -> Option<f64> {
-        let tail = self.select_tail(prev_close);
-        (tail.prior_len > 0 && tail.prev_bar_close > 0.0).then_some(tail.prev_bar_close)
     }
 }
 
@@ -1692,7 +1669,7 @@ mod tests {
             position_pnl_pct: None,
             has_position: false,
             reason: "test".to_string(),
-            badge_text: "买·1h均".to_string(),
+            badge_text: "平台突破".to_string(),
             strength_context: None,
             factors: vec![],
             stage: StockStage::PullbackReady,

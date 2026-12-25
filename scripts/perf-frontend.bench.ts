@@ -22,8 +22,9 @@ import {
   sparklineCanvasPoints,
 } from '../src/utils/tickerSparkline';
 import {
-  formatTickerSignal,
-  sortItemsBySignal,
+  buildTickerWatchSections,
+  formatCompactTickerBadge,
+  formatWatchSignalSubrow,
   summarizeGroupSignals,
 } from '../src/utils/strategyFormat';
 
@@ -142,8 +143,8 @@ const watchStocks100 = STOCK_CODES_100.map((code, i) => {
     market: 'CN',
     name: `合成股${i + 1}`,
     kind,
-    strategy: i % 2 === 0 ? 'trend_pullback' : 'ma_trend_swing',
-    strategy_name: i % 2 === 0 ? '顺势回踩' : '均线波段',
+    strategy: 'trend_pullback',
+    strategy_name: '趋势分时回调',
     confidence: i % 3 === 0 ? 'high' : 'medium',
     win_rate: 52 + (i % 25),
     oos_win_rate: 48 + (i % 20),
@@ -157,8 +158,8 @@ const watchStocks100 = STOCK_CODES_100.map((code, i) => {
     market_regime: 'bullish',
     position_pnl_pct: i % 6 === 0 ? 3.2 : null,
     has_position: i % 6 === 0,
-    reason: '均线支撑缩量企稳',
-    badge_text: kind === 'buy' ? '买·回踩' : kind === 'stop_loss' ? '止损' : '观望',
+    reason: '缩量回踩MA20后放量企稳',
+    badge_text: kind === 'buy' ? '回踩企稳' : kind === 'stop_loss' ? '触及止损' : '观望',
     updated_at: QUOTE_TS_SEC,
   };
   signalsMap.set(`CN:${code}`, sig);
@@ -168,7 +169,10 @@ const watchStocks100 = STOCK_CODES_100.map((code, i) => {
 const groups5 = Array.from({ length: 5 }, (_, g) =>
   watchStocks100.filter((_, i) => i % 5 === g || (i % 10 === g && g < 3)),
 );
-const recentKeys = new Set<string>([`CN:${STOCK_CODES_100[0]}`, `CN:${STOCK_CODES_100[3]}`]);
+const heldSet = new Set<string>(
+  STOCK_CODES_100.filter((_, i) => i % 6 === 0).map((code) => `CN:${code}`),
+);
+const hasPosition = (code: string, market = 'CN') => heldSet.has(`${market}:${code}`);
 const getSignal = (code: string, market = 'CN') => signalsMap.get(`${market}:${code}`);
 
 const cachedPriorByStock = dailyBarsByStock.map((s) => ({
@@ -233,17 +237,20 @@ describe('quant-desktop frontend hot utils', () => {
     sink = acc;
   });
 
-  bench('4. summarizeGroupSignals + sortItemsBySignal + formatTickerSignal (100 x 5 groups)', () => {
+  bench('4. summarizeGroupSignals + buildTickerWatchSections + radar badges (100 x 5 groups)', () => {
     let acc = 0;
     for (let g = 0; g < groups5.length; g++) {
       const summary = summarizeGroupSignals(groups5[g], getSignal);
-      const sorted = sortItemsBySignal(groups5[g], getSignal, recentKeys);
-      acc += summary.actionableCount + sorted.length;
+      const watch = buildTickerWatchSections(groups5[g], watchStocks100, hasPosition, getSignal);
+      acc += summary.actionableCount + watch.positions.length + watch.signals.length;
     }
     for (let i = 0; i < watchStocks100.length; i++) {
       const st = watchStocks100[i];
-      const disp = formatTickerSignal(getSignal(st.code, st.market), 'always');
-      if (disp) acc += disp.badge.length;
+      const sig = getSignal(st.code, st.market);
+      const badge = formatCompactTickerBadge(sig);
+      const sub = formatWatchSignalSubrow(sig, 2);
+      if (badge) acc += badge.text.length;
+      if (sub) acc += sub.rightText.length;
     }
     sink = acc;
   });

@@ -121,6 +121,10 @@ export interface TickerSparklineOptions {
   price?: MaybeRef<number | null | undefined>;
   /** 报价时间（Unix 秒）；用于拒绝缓存里的上一交易日旧报价 */
   quoteTime?: MaybeRef<number | undefined>;
+  /** 动态画布宽度（CSS px），变化时在 nextTick 后触发 HiDPI 重绘 */
+  width?: MaybeRef<number | undefined>;
+  /** 动态画布高度（CSS px），变化时在 nextTick 后触发 HiDPI 重绘 */
+  height?: MaybeRef<number | undefined>;
 }
 
 export function useTickerSparkline(options: TickerSparklineOptions) {
@@ -341,7 +345,7 @@ export function useTickerSparkline(options: TickerSparklineOptions) {
       alreadyCompleted: true,
     });
     // 坐标只算一次：末端圆点直接复用最后一个点，别再对同一批数据重映射一遍。
-    const points = sparklineCanvasPoints(series.bars, series.range, cssWidth, series.xSpanMinutes);
+    const points = sparklineCanvasPoints(series.bars, series.range, cssWidth, series.xSpanMinutes, cssHeight);
     const dotPoint = points[points.length - 1];
     if (!palette) palette = readSparklinePalette();
 
@@ -350,7 +354,7 @@ export function useTickerSparkline(options: TickerSparklineOptions) {
       {
         style: unref(options.style),
         // 昨收是猜出来的（新股首日）时给 null：那条线本身就没有意义。
-        baselineY: series.prevClose > 0 ? sparklineBaselineY() : null,
+        baselineY: series.prevClose > 0 ? sparklineBaselineY(cssHeight) : null,
         points,
         dot:
           series.prevClose > 0 && dotPoint
@@ -440,6 +444,14 @@ export function useTickerSparkline(options: TickerSparklineOptions) {
       () => unref(options.price ?? 0),
     ],
     () => scheduleDraw(),
+  );
+
+  // 动态尺寸变化（如舒适 46×22 与紧凑 48×18/38×18 切换）需等 DOM 样式更新后重绘。
+  watch(
+    [() => unref(options.width), () => unref(options.height)],
+    () => {
+      void nextTick(() => scheduleDraw());
+    },
   );
 
   // canvas 读不了 var()：主题/配色/透明切换后必须重绘。等一帧让

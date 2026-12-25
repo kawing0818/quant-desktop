@@ -307,10 +307,7 @@ type MinuteBarWithCompare = KCLineData & VolumeCompareFields;
 
 /**
  * 均价线指标：价格类指标（series: 'price'），画在 candle pane 上，与价格线共用纵轴。
- *
- * VWAP 不在这里算：`MinuteData.avg_price` 在两个适配器里都只是 bar 的开盘价（见
- * minuteBars.cumulativeAvgPrices 的注释），真正的当日累计均价在前端一次算好放在
- * bar 的 `avgPrice` 上 —— 这里只负责把算好的值喂给 klinecharts。
+ * 同时负责绘制原型风格的 4 小时竖向浅虚线、最新价蓝圆点及十字查价圆点。
  */
 registerIndicator({
   name: AVG_PRICE_INDICATOR,
@@ -321,6 +318,75 @@ registerIndicator({
     dataList.map((bar) => ({
       avgPrice: typeof bar.avgPrice === 'number' ? bar.avgPrice : bar.close,
     })),
+  draw: (params) => {
+    const { ctx, chart, bounding, xAxis, yAxis, indicator } = params;
+    const dataList = chart.getDataList?.() ?? [];
+    if (dataList.length === 0) return false;
+    const ext = (indicator.extendData ?? {}) as {
+      accentColor?: string;
+      dividerColor?: string;
+      ringColor?: string;
+      crosshairIndex?: number | null;
+      barMinutes?: number;
+    };
+
+    // 1. 4 小时竖向浅虚线（10:30 / 11:30-13:00 / 14:00），贯穿主图对齐成交量副图
+    const barMinutes = ext.barMinutes ?? 1;
+    const barSpace = chart.getBarSpace?.()?.bar ?? 0;
+    if (barSpace > 0 && sessionFits(bounding.width, barMinutes)) {
+      const { dividers } = hourlyPartitionCoords(0, bounding.width, barSpace, barMinutes);
+      ctx.save();
+      ctx.strokeStyle = ext.dividerColor ?? 'rgba(148, 163, 184, 0.16)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      for (const x of dividers) {
+        const lx = Math.round(x) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(lx, bounding.top + 4);
+        ctx.lineTo(lx, bounding.top + bounding.height);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 2. 最新价端点圆点 + 十字光标焦点圆点（与原型保持一致）
+    const accent = ext.accentColor ?? '#2563eb';
+    const lastIdx = dataList.length - 1;
+    const lastBar = dataList[lastIdx];
+    if (lastBar && Number.isFinite(lastBar.close)) {
+      const lx = xAxis.convertToPixel(lastIdx);
+      const ly = yAxis.convertToPixel(lastBar.close);
+      if (Number.isFinite(lx) && Number.isFinite(ly)) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(lx, ly, 2.8, 0, Math.PI * 2);
+        ctx.fillStyle = accent;
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    const chIdx = ext.crosshairIndex;
+    if (typeof chIdx === 'number' && chIdx >= 0 && chIdx < dataList.length) {
+      const bar = dataList[chIdx];
+      if (bar && Number.isFinite(bar.close)) {
+        const cx = xAxis.convertToPixel(chIdx);
+        const cy = yAxis.convertToPixel(bar.close);
+        if (Number.isFinite(cx) && Number.isFinite(cy)) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+          ctx.fillStyle = accent;
+          ctx.fill();
+          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = ext.ringColor ?? '#ffffff';
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+    return false;
+  },
 });
 
 /**
@@ -607,7 +673,7 @@ registerIndicator<Record<string, never>, unknown, PositionCostExtendData>({
       color: data.color,
       bg: data.tagBg,
       alpha: data.emphasized ? 1 : data.faded ? 0.14 : 0.96,
-      borderAlpha: data.emphasized ? 0.95 : 0.55,
+      borderAlpha: data.emphasized ? 0.85 : undefined,
     });
 
     ctx.restore();
@@ -704,58 +770,19 @@ registerIndicator<Record<string, never>, unknown, MinuteBenchOverlayExtendData>(
       }
       ctx.stroke();
 
-      // 取悬停或最新有效点用于顶部图例胶囊
-      const sampleIdx =
-        data.crosshairIndex !== null &&
-        data.crosshairIndex >= 0 &&
-        data.crosshairIndex < aligned.length &&
-        aligned[data.crosshairIndex] !== null
-          ? data.crosshairIndex
-          : lastValidIdx;
-      if (sampleIdx >= 0) {
-        const pt = aligned[sampleIdx];
+      // 仅绘制独立比例大盘对比曲线（图例已上提至分时图头部信息条，不再在主图曲线上方叠加遮挡胶囊）
+      if (lastValidIdx >= 0) {
+        const pt = aligned[lastValidIdx];
         if (pt) {
           legendItems.push({
             color: marketColor,
-            text: `${ov.label} ${formatSignedExcess(pt.pct)} · 独立比例`,
+            text: `${ov.label} ${formatSignedExcess(pt.pct)}`,
           });
         }
       }
     }
     ctx.restore();
-
-    // 2. 在顶部主图例下方、左侧 % 刻度右侧绘制紧凑非重叠胶囊
-    if (legendItems.length > 0) {
-      ctx.save();
-      ctx.font = '600 9.5px "JetBrains Mono", "Cascadia Code", Consolas, Menlo, monospace';
-      const leftInset = Math.max(50, Math.ceil(ctx.measureText('+10.00%').width) + 12);
-      const pillH = 14;
-      const padX = 5;
-      const gap = 5;
-      const pillY = Math.round(topLimit + 2);
-      let cursorX = Math.round(bounding.left + leftInset);
-      const maxX = Math.round(bounding.left + bounding.width - 48);
-
-      for (const item of legendItems) {
-        const w = Math.ceil(ctx.measureText(item.text).width) + padX * 2;
-        if (cursorX + w > maxX) break;
-        drawRefTagPill(ctx, {
-          x: cursorX,
-          y: pillY,
-          width: w,
-          height: pillH,
-          radius: 3,
-          padX,
-          text: item.text,
-          color: item.color,
-          bg: data.tagBg,
-          alpha: 0.94,
-          borderAlpha: 0.42,
-        });
-        cursorX += w + gap;
-      }
-      ctx.restore();
-    }
+    void legendItems;
 
     return true;
   },
@@ -994,9 +1021,6 @@ registerIndicator<Record<string, never>, unknown, HourlyVolExtendData>({
       drawRoundedRect(ctx, pillX + 0.5, pillY + 0.5, pillW - 1, PILL_H - 1, PILL_RADIUS);
       ctx.fillStyle = data.badgeBg;
       ctx.fill();
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = data.badgeBorder;
-      ctx.stroke();
 
       const textY = pillY + PILL_H / 2 + 0.5;
       const textX = pillX + PILL_PAD_X;
@@ -1194,8 +1218,8 @@ export function useMinuteChart(options: {
       c.overrideIndicator(compareCumIndicatorConfig() as any);
     }
 
-    // 右轴：今/昨累计成交量（股 → 紧凑手/万/亿）；顶部留足图例安全区并过滤顶区刻度避免压字
-    // 必须显式指定 id，否则 overrideYAxis 会按 paneId 广播覆盖同 pane 的左轴（比值轴）
+    // 右轴：今/昨累计成交量（股 → 紧凑手/万/亿）；与原型保持一致，右轴不画与曲线重叠的刻度字
+    // （今/昨/比/较昨已完整显示在副图顶栏，左轴保留清晰的 2.000/1.200/0.400 比值刻度）。
     c.overrideYAxis({
       id: COMPARE_CUM_AXIS_ID,
       paneId: COMPARE_PANE_ID,
@@ -1213,11 +1237,7 @@ export function useMinuteChart(options: {
         displayTo: cumMax,
         displayRange: cumMax,
       }),
-      createTicks: (params: AxisCreateTicksParams) =>
-        filterSubPaneTicks(params.defaultTicks, params.bounding.height, {
-          topSafePx: 20,
-          bottomSafePx: 6,
-        }),
+      createTicks: () => [],
       displayValueToText: (value: number) => formatVolumeCompact(value),
     } as YAxisOverride & { displayValueToText: (value: number) => string });
 
@@ -1356,6 +1376,7 @@ export function useMinuteChart(options: {
   let emphasizedCost = false;
   let lastRenderedCostSig = '';
   let benchCrosshairIndex: number | null = null;
+  let minuteCrosshairIndex: number | null = null;
   let lastRenderedBenchSig = '';
   let crosshairSubscribed = false;
   let hoverBoundEl: HTMLElement | null = null;
@@ -1650,23 +1671,33 @@ export function useMinuteChart(options: {
     } else {
       link?.clear('minute');
     }
-    const hasBench = activeBenchOverlays().length > 0;
-    if (hasBench) {
-      let nextBenchIdx: number | null = null;
-      if (cr && cr.paneId === CANDLE_PANE && typeof cr.x === 'number' && chart.value) {
-        const raw = (chart.value as unknown as {
-          convertFromPixel?: (
-            coord: { x: number; y?: number },
-            filter?: { paneId?: string },
-          ) => { dataIndex?: number } | Array<{ dataIndex?: number }>;
-        }).convertFromPixel?.({ x: cr.x }, { paneId: CANDLE_PANE });
-        const pt = Array.isArray(raw) ? raw[0] : raw;
-        if (pt && typeof pt.dataIndex === 'number' && Number.isFinite(pt.dataIndex) && pt.dataIndex >= 0) {
-          nextBenchIdx = pt.dataIndex;
-        }
+    if (cr && cr.paneId === CANDLE_PANE && typeof cr.x === 'number' && chart.value) {
+      const raw = (chart.value as unknown as {
+        convertFromPixel?: (
+          coord: { x: number; y?: number },
+          filter?: { paneId?: string },
+        ) => { dataIndex?: number } | Array<{ dataIndex?: number }>;
+      }).convertFromPixel?.({ x: cr.x }, { paneId: CANDLE_PANE });
+      const pt = Array.isArray(raw) ? raw[0] : raw;
+      const nextIdx =
+        pt && typeof pt.dataIndex === 'number' && Number.isFinite(pt.dataIndex) && pt.dataIndex >= 0
+          ? pt.dataIndex
+          : null;
+      if (nextIdx !== minuteCrosshairIndex) {
+        minuteCrosshairIndex = nextIdx;
+        syncAvgPriceOverlay();
       }
-      if (nextBenchIdx !== benchCrosshairIndex) {
-        benchCrosshairIndex = nextBenchIdx;
+      if (activeBenchOverlays().length > 0 && nextIdx !== benchCrosshairIndex) {
+        benchCrosshairIndex = nextIdx;
+        syncBenchOverlayIndicator();
+      }
+    } else {
+      if (minuteCrosshairIndex !== null) {
+        minuteCrosshairIndex = null;
+        syncAvgPriceOverlay();
+      }
+      if (benchCrosshairIndex !== null && activeBenchOverlays().length > 0) {
+        benchCrosshairIndex = null;
         syncBenchOverlayIndicator();
       }
     }
@@ -1692,6 +1723,10 @@ export function useMinuteChart(options: {
   function handleChartMouseLeave() {
     options.boardLink?.clear('minute');
     updateTagFade(false, false, false);
+    if (minuteCrosshairIndex !== null) {
+      minuteCrosshairIndex = null;
+      syncAvgPriceOverlay();
+    }
     if (benchCrosshairIndex !== null) {
       benchCrosshairIndex = null;
       if (activeBenchOverlays().length > 0) {
@@ -1901,7 +1936,11 @@ export function useMinuteChart(options: {
         height: params.bounding.height,
         formatValue,
       });
-      return ticks.length > 0 ? ticks : params.defaultTicks;
+      // 高主图最多保留 5 档对称刻度，避免出现 9 档密排遮挡分时价格线
+      const cleanTicks = ticks.length === 9
+        ? [ticks[0], ticks[2], ticks[4], ticks[6], ticks[8]]
+        : ticks;
+      return cleanTicks.length > 0 ? cleanTicks : params.defaultTicks;
     };
 
     const minutePriceTicks = (params: AxisCreateTicksParams): AxisTick[] => {
@@ -1953,17 +1992,36 @@ export function useMinuteChart(options: {
     }
   }
 
-  // ---- 主图：价格线配色 + 均价线 + 副图高度 ----
+  // ---- 主图：价格线配色（与原型一致使用主题蓝曲线 + 轻渐变）+ 均价线 + 副图高度 ----
 
   let installedLineColor = '';
 
   function minuteLineColor(colors: ReturnType<typeof themeColors>): string {
-    const prev = prevCloseValue();
-    const last = klineData.value[klineData.value.length - 1];
-    if (prev <= 0 || !last || !Number.isFinite(last.close)) return colors.lineColor;
-    if (last.close > prev) return colors.up;
-    if (last.close < prev) return colors.down;
-    return colors.noChange;
+    return colors.lineColor;
+  }
+
+  function avgPriceExtendData() {
+    const colors = themeColors();
+    const isDark = settings.theme === 'dark';
+    return {
+      accentColor: colors.lineColor,
+      dividerColor: isDark ? 'rgba(201, 209, 217, 0.14)' : 'rgba(15, 23, 42, 0.08)',
+      ringColor: isDark ? '#161b22' : '#ffffff',
+      crosshairIndex: minuteCrosshairIndex,
+      barMinutes: rawBars.length > 0 ? inferBarMinutes(rawBars) : 1,
+    };
+  }
+
+  function syncAvgPriceOverlay() {
+    const c = chart.value;
+    if (!c) return;
+    if (c.getIndicators({ paneId: CANDLE_PANE, name: AVG_PRICE_INDICATOR }).length === 0) return;
+    c.overrideIndicator({
+      name: AVG_PRICE_INDICATOR,
+      paneId: CANDLE_PANE,
+      extendData: avgPriceExtendData(),
+      styles: { lines: [{ color: themeColors().avgLineColor, size: 1.25 }] },
+    } as any);
   }
 
   function applyMinuteLineStyle(force = false) {
@@ -1975,11 +2033,11 @@ export function useMinuteChart(options: {
     c.setStyles({
       candle: {
         area: {
-          lineSize: 1.5,
+          lineSize: 1.65,
           lineColor: color,
           backgroundColor: [
-            { offset: 0, color: hexToRgba(color, 0.02) },
-            { offset: 1, color: hexToRgba(color, 0.18) },
+            { offset: 0, color: hexToRgba(color, 0.01) },
+            { offset: 1, color: hexToRgba(color, 0.17) },
           ],
         },
       },
@@ -2084,7 +2142,8 @@ export function useMinuteChart(options: {
         name: AVG_PRICE_INDICATOR,
         paneId: CANDLE_PANE,
         shortName: '',
-        styles: { lines: [{ color: themeColors().avgLineColor, size: 1 }] },
+        extendData: avgPriceExtendData(),
+        styles: { lines: [{ color: themeColors().avgLineColor, size: 1.25 }] },
       } as any, true);
     }
     if (c.getIndicators({ paneId: VOLUME_PANE_ID, name: 'VOL' }).length === 0) {
@@ -2113,11 +2172,7 @@ export function useMinuteChart(options: {
     const c = chart.value;
     if (!c) return;
     applyMinuteLineStyle(true);
-    c.overrideIndicator({
-      name: AVG_PRICE_INDICATOR,
-      paneId: CANDLE_PANE,
-      styles: { lines: [{ color: themeColors().avgLineColor, size: 1 }] },
-    } as any);
+    syncAvgPriceOverlay();
     if (c.getIndicators({ paneId: VOLUME_PANE_ID, name: 'VOL' }).length > 0) {
       c.overrideIndicator(volIndicatorConfig(VOLUME_PANE_ID, [], { shareVolumeText: true }) as any);
     }
@@ -2335,6 +2390,7 @@ export function useMinuteChart(options: {
     applySessionAxis();
     applyPriceScale(true);
     applyMinuteLineStyle(true);
+    syncAvgPriceOverlay();
     syncHourlyVolumeIndicator(true);
     syncNearbyMaIndicator(forceNearbyMaSync);
     syncPositionCostIndicator();

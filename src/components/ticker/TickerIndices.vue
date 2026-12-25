@@ -43,7 +43,8 @@ const summaries = computed(() => props.rows.map(({ name, changePct }) => ({
           {{ s.short }} <b class="tabular-nums" :class="s.tone">{{ s.text }}</b>
         </span>
       </template>
-      <ChevronDown :size="11" aria-hidden="true" />
+      <span v-else class="collapse-label">收起指数</span>
+      <ChevronDown :size="12" aria-hidden="true" />
     </button>
   </div>
 </template>
@@ -51,40 +52,59 @@ const summaries = computed(() => props.rows.map(({ name, changePct }) => ({
 <style scoped>
 .indices {
   display: flex;
+  flex-direction: column;
   margin-bottom: 4px;
-  padding-bottom: 3px;
-  border-bottom: 1px solid var(--color-border-0);
+  padding-bottom: 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border-0) 72%, transparent);
 }
-.expanded-rows { flex: 1; min-width: 0; --stock-row-height: 18px; --stock-chart-height: 34px; }
+.expanded-rows {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
 button {
   display: flex;
   width: 100%;
-  height: 18px;
+  height: 24px;
   align-items: center;
   justify-content: space-between;
   color: var(--color-text-secondary);
   background: transparent;
   border: none;
   border-radius: var(--radius-sm);
-  padding: 0;
-  font: 10px var(--font-sans);
+  padding: 0 2px;
+  font: 11px var(--font-sans);
   white-space: nowrap;
   cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 .expanded button:hover, .summary:hover { background: var(--color-accent-dim); color: var(--color-accent); }
-.expanded button { width: 12px; height: auto; justify-content: center; }
-.expanded svg { transform: rotate(180deg); }
+.expanded button {
+  width: 100%;
+  height: 21px;
+  margin-top: 2px;
+  justify-content: center;
+  gap: 3px;
+  padding: 0 6px;
+  color: var(--color-text-tertiary);
+}
+.expanded svg { transform: rotate(180deg); transition: transform var(--transition-fast); }
+.collapse-label {
+  font-size: 10.5px;
+  font-weight: var(--font-weight-medium);
+}
 .summary {
   display: inline-flex;
   flex: 1 1 auto;
   height: 100%;
   align-items: center;
   justify-content: center;
-  gap: 2px;
+  gap: 3px;
   border-radius: var(--radius-sm);
 }
-.summary.dense { font-size: 9px; letter-spacing: -0.25px; }
-b { font-family: var(--font-mono); font-weight: var(--font-weight-medium); }
+.summary.dense { font-size: 9.5px; letter-spacing: -0.2px; }
+b { font-family: var(--font-mono); font-weight: var(--font-weight-semibold); }
 .up { color: var(--color-up); }
 .down { color: var(--color-down); }
 </style>

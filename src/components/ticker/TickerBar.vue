@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } fr
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { ArrowUpDown } from '@lucide/vue';
+import { ArrowUpDown, Check } from '@lucide/vue';
 
 import { useQuoteStore } from '@/stores/quote';
 import { useWatchlistStore } from '@/stores/watchlist';
@@ -36,17 +36,16 @@ import {
   parseTickerSortMode,
   sortTickerItems,
   TICKER_SORT_LABELS,
+  type TickerSortMode,
 } from '@/utils/tickerSort';
 import { useTickerStockList } from '@/composables/useTickerStockList';
 import {
   TICKER_SIGNALS_GROUP_ID,
   resolveTickerGroupIdForMode,
 } from '@/utils/tickerActiveGroup';
-import { SPARKLINE_CANVAS_HEIGHT, SPARKLINE_CANVAS_WIDTH } from '@/utils/tickerSparkline';
 import MarketOverviewStrip from '@/components/market/MarketOverviewStrip.vue';
 import TickerIndices from './TickerIndices.vue';
-import TickerWatchSwitch from './TickerWatchSwitch.vue';
-import TickerItemRow, { type TickerStatusDot } from './TickerItemRow.vue';
+import TickerItemRow from './TickerItemRow.vue';
 import type { TickerMaRowData } from './TickerSubRows.vue';
 import TickerSparkline from './TickerSparkline.vue';
 
@@ -60,7 +59,10 @@ const strategyStore = useStrategyStore();
 // 弹回（启动时 40→24→39 的跳变）；ready 之前 composable 不动窗口。
 const tickerContent = ref<HTMLElement | null>(null);
 const heightReady = ref(false);
-useTickerWindowHeight(tickerContent, { ready: heightReady });
+useTickerWindowHeight(tickerContent, {
+  ready: heightReady,
+  widthMode: computed(() => settings.tickerWidthMode),
+});
 
 const showOverview = computed(
   () => heightReady.value && !initFailed.value && !retryHintVisible.value && !openError.value && settings.tickerShowOverview,
@@ -115,10 +117,18 @@ const tickerAriaLabel = computed(() => {
 const openError = ref(false);
 const OPEN_ERROR_MS = 5000;
 
-const sparklinePlaceholderStyle = {
-  width: `${SPARKLINE_CANVAS_WIDTH}px`,
-  height: `${SPARKLINE_CANVAS_HEIGHT}px`,
-};
+const indexSparklineSize = computed(() =>
+  settings.tickerWidthMode === 'narrow'
+    ? { width: 36, height: 16 }
+    : { width: 42, height: 18 },
+);
+
+function stockSparklineSize(hasMeta: boolean) {
+  if (settings.tickerWidthMode === 'comfort') {
+    return { width: 40, height: 22 };
+  }
+  return hasMeta ? { width: 48, height: 18 } : { width: 38, height: 18 };
+}
 
 /**
  * 底板画在 #app 上（见 ticker.html），不在 Vue 组件里。
@@ -303,9 +313,7 @@ const sortAvailability = computed(() => ({
 }));
 
 const sortMode = computed(() =>
-  isWatchView.value
-    ? 'default'
-    : effectiveTickerSortMode(settings.tickerSortMode, sortAvailability.value),
+  effectiveTickerSortMode(settings.tickerSortMode, sortAvailability.value),
 );
 
 const sortButtonTitle = computed(() => {
@@ -367,26 +375,98 @@ function onStockListLeave() {
   frozenOrder.value = null;
 }
 
-function openSortMenu() {
-  if (isWatchView.value || initFailed.value) return;
+const sortMenuOpen = ref(false);
+const sortAnchorRef = ref<HTMLElement | null>(null);
+
+interface TickerSortOption {
+  mode: TickerSortMode;
+  label: string;
+  disabled: boolean;
+  hint?: string;
+  dividerBefore?: boolean;
+}
+
+const sortMenuOptions = computed<TickerSortOption[]>(() => [
+  { mode: 'default', label: '默认顺序', disabled: false },
+  { mode: 'change_desc', label: '涨幅 ↓', disabled: false, dividerBefore: true },
+  { mode: 'change_asc', label: '跌幅 ↓', disabled: false },
+  {
+    mode: 'volume_desc',
+    label: '放量 ↓',
+    disabled: !sortAvailability.value.volume,
+    hint: !sortAvailability.value.volume ? '未开启增缩量' : undefined,
+    dividerBefore: true,
+  },
+  {
+    mode: 'volume_asc',
+    label: '缩量 ↑',
+    disabled: !sortAvailability.value.volume,
+    hint: !sortAvailability.value.volume ? '未开启增缩量' : undefined,
+  },
+  {
+    mode: 'ma_desc',
+    label: '均线 ↓',
+    disabled: !sortAvailability.value.ma,
+    hint: !sortAvailability.value.ma ? '未开启均线' : undefined,
+    dividerBefore: true,
+  },
+  {
+    mode: 'ma_asc',
+    label: '均线 ↑',
+    disabled: !sortAvailability.value.ma,
+    hint: !sortAvailability.value.ma ? '未开启均线' : undefined,
+  },
+]);
+
+function toggleSortMenu() {
+  if (initFailed.value) return;
   clearHoverTimer();
-  void invoke('show_ticker_sort_menu', {
-    current: settings.tickerSortMode,
-    maAvailable: sortAvailability.value.ma,
-    volumeAvailable: sortAvailability.value.volume,
-  }).catch((e) => {
-    console.warn('[TickerBar] show_ticker_sort_menu failed:', e);
-  });
+  if (!sortMenuOpen.value && (detailVisible.value || detailRequested)) {
+    detailRequested = false;
+    void invoke('hide_ticker_detail_now').catch(() => {});
+  }
+  sortMenuOpen.value = !sortMenuOpen.value;
+}
+
+function selectSortOption(opt: TickerSortOption) {
+  if (opt.disabled) return;
+  sortMenuOpen.value = false;
+  void settings.setTickerSortMode(opt.mode);
+}
+
+function onSortDocPointerDown(e: PointerEvent) {
+  if (!sortMenuOpen.value) return;
+  if (sortAnchorRef.value?.contains(e.target as Node | null)) return;
+  sortMenuOpen.value = false;
+}
+
+function onSortKeyDown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && sortMenuOpen.value) {
+    e.preventDefault();
+    sortMenuOpen.value = false;
+  }
+}
+
+function toggleColumnSort(field: 'change' | 'volume') {
+  if (initFailed.value) return;
+  clearHoverTimer();
+  const cur = sortMode.value;
+  if (field === 'change') {
+    const next = cur === 'change_desc' ? 'change_asc' : cur === 'change_asc' ? 'default' : 'change_desc';
+    void settings.setTickerSortMode(next);
+  } else {
+    if (!sortAvailability.value.volume) return;
+    const next = cur === 'volume_desc' ? 'volume_asc' : cur === 'volume_asc' ? 'default' : 'volume_desc';
+    void settings.setTickerSortMode(next);
+  }
 }
 
 // ── 自选滚动区固定高度（按设定条数 + 显示档位锁死，切换分组零跳动） ──
 
 const {
   stockListEl, stockInnerEl, stockListFixedHeight, stockListStyle, isStockOverflowing,
-  indicesExpanded, watchDelta,
+  indicesExpanded,
 } = useTickerStockList(computed(() => indexEntries.value.length));
-
-const showStockDelta = computed(() => isWatchView.value ? watchDelta.value : settings.tickerShowTurnoverDelta);
 
 const emptyStockListText = computed(() => {
   if (isWatchView.value) return '当前暂无持仓或策略关注';
@@ -410,7 +490,7 @@ function rebuildVisibilityObserver() {
   }
 
   const nextVisible = new Set<string>();
-  const initialCount = Math.min(stockEntries.value.length, Math.ceil((stockListFixedHeight.value ?? 0) / 18) + 2);
+  const initialCount = Math.min(stockEntries.value.length, Math.ceil((stockListFixedHeight.value ?? 0) / 30) + 2);
   for (let i = 0; i < initialCount; i++) {
     nextVisible.add(stockEntries.value[i].key);
   }
@@ -459,14 +539,11 @@ const showChart = computed(
 const showTurnoverDelta = computed(
   () => heightReady.value && !initFailed.value && !retryHintVisible.value && !openError.value && settings.tickerShowTurnoverDelta,
 );
-// 手动切到增缩量时按需请求，不改动自选分组的长期设置。
-const fetchDelta = computed(() => showTurnoverDelta.value ||
-  (heightReady.value && isWatchView.value && watchDelta.value && !initFailed.value && !openError.value));
 const deltaFetchEntries = computed(() => {
   const stocks = sortMode.value.startsWith('volume') ? baseStockEntries.value : activeStocks.value;
   return indicesExpanded.value && showTurnoverDelta.value ? [...indexEntries.value, ...stocks] : stocks;
 });
-const turnoverDelta = useTickerTurnoverDelta(fetchDelta, deltaFetchEntries);
+const turnoverDelta = useTickerTurnoverDelta(showTurnoverDelta, deltaFetchEntries);
 turnoverDeltaApi.value = turnoverDelta;
 const { getDelta } = turnoverDelta;
 
@@ -512,51 +589,50 @@ interface TickerRowViewModel {
   deltaText: string;
   deltaTone: 'up' | 'down' | 'flat' | '';
   ma: TickerMaRowData | null;
-  statusDots: TickerStatusDot[];
   watchMode: boolean;
   watchSignal: WatchSignalSubrow | null;
   positionAlert: CompactTickerBadge | null;
   position: TickerPositionDisplay | null;
+  focusBadge: CompactTickerBadge | null;
+  hasMeta: boolean;
   groupsTitle?: string;
 }
 
 function buildRowViewModel(item: TickerEntry, isStockRow: boolean): TickerRowViewModel {
-  const delta = fetchDelta.value ? getDelta(item) : null;
+  const delta = showTurnoverDelta.value ? getDelta(item) : null;
   const maInfo = isStockRow ? getNearbyMa(item) : null;
   const watchMode = isStockRow && isWatchView.value;
-  const signal = isStockRow && (watchMode || signalMode.value !== 'off')
-    ? strategyStore.getSignal(item.code, item.market) : null;
-  const position = isStockRow ? getTickerPosition(item) : null;
-  const focusBadge = (!watchMode || position) ? formatCompactTickerBadge(signal) : null;
-  const statusDots: TickerStatusDot[] = [];
-  if (!watchMode) {
-    if (position) statusDots.push({ tone: 'position', title: `持仓 · 成本 ${position.costText} (${position.pnlText})` });
-    if (focusBadge) statusDots.push({ tone: focusBadge.tone, title: focusBadge.title });
-  }
+  const showSignal = isStockRow && (watchMode || signalMode.value !== 'off');
+  const signal = showSignal ? strategyStore.getSignal(item.code, item.market) : null;
+  const position = showSignal ? getTickerPosition(item) : null;
+  const compactBadge = showSignal ? formatCompactTickerBadge(signal) : null;
   const pct = item.changePct;
+  const deltaText = delta?.text ?? '';
+  const ma: TickerMaRowData | null = maInfo
+    ? {
+        label: maInfo.ma.label,
+        priceText: formatMaPrice(item, maInfo.ma.value),
+        distanceText: formatMaDistance(maInfo.distancePct, 1),
+        side: maInfo.side,
+        level: maInfo.level,
+        colorIndex: maInfo.ma.colorIndex,
+      }
+    : null;
   return {
     item,
     priceText: formatItemPrice(item),
     changePctText: pct !== null ? `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%` : '',
     tone: pct !== null && pct >= 0 ? 'up' : 'down',
-    deltaText: delta?.text ?? '',
+    deltaText,
     deltaTone: delta?.tone ?? '',
-    ma: maInfo
-      ? {
-          label: maInfo.ma.label,
-          priceText: formatMaPrice(item, maInfo.ma.value),
-          distanceText: formatMaDistance(maInfo.distancePct),
-          side: maInfo.side,
-          level: maInfo.level,
-          colorIndex: maInfo.ma.colorIndex,
-        }
-      : null,
+    ma,
     watchMode,
-    statusDots,
-    position: watchMode ? position : null,
-    positionAlert: watchMode && position ? focusBadge : null,
+    position,
+    positionAlert: watchMode && position ? compactBadge : null,
     watchSignal: watchMode && !position
       ? formatWatchSignalSubrow(signal, getQuotePrecision(item.code, item.price ?? undefined)) : null,
+    focusBadge: !watchMode ? compactBadge : null,
+    hasMeta: Boolean(isStockRow && (position || ma || (showTurnoverDelta.value && deltaText))),
     groupsTitle: isStockRow ? stockGroupsTitle(item) : undefined,
   };
 }
@@ -567,6 +643,17 @@ const indexViewRows = computed<TickerRowViewModel[]>(() =>
 
 const stockViewRows = computed<TickerRowViewModel[]>(() =>
   stockEntries.value.map((item) => buildRowViewModel(item, true)),
+);
+
+const isNarrowSingleSpark = computed(() =>
+  settings.tickerWidthMode === 'narrow'
+  && showChart.value
+  && stockViewRows.value.length > 0
+  && stockViewRows.value.every((r) => !r.hasMeta && !r.focusBadge && !r.positionAlert && !r.watchSignal),
+);
+
+const showColChart = computed(() =>
+  (showChart.value && settings.tickerWidthMode === 'comfort') || isNarrowSingleSpark.value,
 );
 
 function openQuickPosition(item: TickerEntry) {
@@ -731,11 +818,15 @@ async function bootstrap(isRetry = false) {
 }
 
 onMounted(() => {
+  document.addEventListener('pointerdown', onSortDocPointerDown, true);
+  window.addEventListener('keydown', onSortKeyDown);
   void bootstrap(false);
 });
 
 onUnmounted(() => {
   disposed = true;
+  document.removeEventListener('pointerdown', onSortDocPointerDown, true);
+  window.removeEventListener('keydown', onSortKeyDown);
   clearHoverTimer();
   stopMouseTracking?.();
   clearOpenError();
@@ -793,9 +884,16 @@ function onOverviewEnter() {
   });
 }
 
+function onBarEnter() {
+  if (detailVisible.value || detailRequested) {
+    void invoke('cancel_hide_ticker_detail').catch(() => {});
+  }
+}
+
 function onBarLeave() {
   clearHoverTimer();
   frozenOrder.value = null;
+  sortMenuOpen.value = false;
   if (detailVisible.value || detailRequested) {
     void invoke('schedule_hide_ticker_detail', { delayMs: HOVER_CLOSE_DELAY_MS }).catch(() => {});
   }
@@ -916,6 +1014,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
     @keydown.enter.self="handleClick"
     @keydown.space.self.prevent="handleClick"
     @mousedown="onMouseDown"
+    @mouseenter="onBarEnter"
     @mouseleave="onBarLeave"
     @click="handleClick"
   >
@@ -944,6 +1043,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
           :thermometer="marketThermometer"
           :transparent="settings.tickerTransparent"
           @mouseenter="onOverviewEnter"
+          @mouseleave="clearHoverTimer"
         />
 
         <TickerIndices
@@ -958,6 +1058,8 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
           <TickerItemRow
             v-for="row in indexViewRows"
             :key="row.item.key"
+            :width-mode="settings.tickerWidthMode"
+            :is-index="true"
             :name="row.item.name"
             :price-text="row.priceText"
             :has-price="row.item.price !== null"
@@ -980,6 +1082,8 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
                 :prev-close="row.item.prevClose"
                 :price="row.item.price"
                 :quote-time="row.item.quoteTime"
+                :width="indexSparklineSize.width"
+                :height="indexSparklineSize.height"
               />
             </template>
           </TickerItemRow>
@@ -1024,19 +1128,54 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
               <span class="group-tab-label">{{ g.name }}</span>
             </button>
           </div>
-          <TickerWatchSwitch v-if="isWatchView" v-model="watchDelta" />
-          <button
-            type="button"
-            v-else
-            class="ticker-sort-btn"
-            :class="{ active: sortMode !== 'default' }"
-            :aria-label="sortButtonTitle"
-            @mousedown.stop
-            @click.stop="openSortMenu"
-          >
-            <ArrowUpDown :size="10" aria-hidden="true" />
-            <span v-if="sortMode !== 'default'" class="sort-short">{{ TICKER_SORT_LABELS[sortMode].compact }}</span>
-          </button>
+          <div ref="sortAnchorRef" class="ticker-sort-anchor">
+            <button
+              type="button"
+              class="ticker-sort-btn"
+              :class="{ active: sortMode !== 'default' || sortMenuOpen }"
+              :aria-label="sortButtonTitle"
+              :aria-expanded="sortMenuOpen"
+              @mousedown.stop
+              @click.stop="toggleSortMenu"
+            >
+              <ArrowUpDown v-if="settings.tickerWidthMode === 'narrow' || sortMode !== 'default'" :size="11" aria-hidden="true" />
+              <span
+                v-if="sortMode !== 'default' || settings.tickerWidthMode === 'comfort'"
+                class="sort-short"
+              >{{
+                sortMode !== 'default'
+                  ? (settings.tickerWidthMode === 'comfort' ? TICKER_SORT_LABELS[sortMode].short : TICKER_SORT_LABELS[sortMode].compact)
+                  : '排序 ▾'
+              }}</span>
+            </button>
+
+            <div
+              v-if="sortMenuOpen"
+              class="ticker-sort-menu"
+              role="menu"
+              @mousedown.stop
+              @click.stop
+              @mouseenter="clearHoverTimer"
+            >
+              <template v-for="opt in sortMenuOptions" :key="opt.mode">
+                <div v-if="opt.dividerBefore" class="ticker-sort-sep" />
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  class="ticker-sort-item"
+                  :class="{ active: sortMode === opt.mode, disabled: opt.disabled }"
+                  :aria-checked="sortMode === opt.mode"
+                  :disabled="opt.disabled"
+                  :title="opt.hint || opt.label"
+                  @click.stop="selectSortOption(opt)"
+                >
+                  <span class="tsi-label">{{ opt.label }}</span>
+                  <span v-if="opt.hint" class="tsi-hint">{{ opt.hint }}</span>
+                  <Check v-else-if="sortMode === opt.mode" :size="11" class="tsi-check" aria-hidden="true" />
+                </button>
+              </template>
+            </div>
+          </div>
           <span
             v-if="!isWatchView && stockEntries.length > 0"
             class="ticker-group-count tabular-nums"
@@ -1045,13 +1184,50 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
           >{{ stockEntries.length }}</span>
         </div>
 
+        <div
+          v-if="watchlist.items.length > 0 && watchlist.groups.length > 0 && stockViewRows.length > 0"
+          class="ticker-col-header"
+          :class="{
+            'is-transparent': settings.tickerTransparent,
+            'with-chart': showChart && settings.tickerWidthMode === 'comfort',
+            'is-narrow': settings.tickerWidthMode === 'narrow',
+            'with-narrow-spark': isNarrowSingleSpark,
+          }"
+        >
+          <span class="ticker-col-left">
+            <span>标的</span>
+            <template v-if="showTurnoverDelta">
+              <span>/</span>
+              <button
+                type="button"
+                class="col-sort-btn"
+                :class="{ active: sortMode === 'volume_desc' || sortMode === 'volume_asc' }"
+                aria-label="按增缩量排序"
+                @mousedown.stop
+                @click.stop="toggleColumnSort('volume')"
+              >增缩量{{ sortMode === 'volume_desc' ? '↓' : sortMode === 'volume_asc' ? '↑' : '' }}</button>
+            </template>
+          </span>
+          <span v-if="showColChart" class="ticker-col-chart">分时</span>
+          <span class="ticker-col-right">
+            <span>现价 /</span>
+            <button
+              type="button"
+              class="col-sort-btn"
+              :class="{ active: sortMode === 'change_desc' || sortMode === 'change_asc' }"
+              aria-label="按涨跌幅排序"
+              @mousedown.stop
+              @click.stop="toggleColumnSort('change')"
+            >涨跌幅{{ sortMode === 'change_desc' ? '↓' : sortMode === 'change_asc' ? '↑' : '' }}</button>
+          </span>
+        </div>
+
         <!-- 自选列表区（按设定条数固定高度，切换分组窗口不跳动；内容超出时滚轮滚动） -->
         <div
           v-if="watchlist.items.length > 0 && watchlist.groups.length > 0"
           ref="stockListEl"
           class="ticker-stock-list"
           :class="{
-            'is-watch': isWatchView,
             'is-transparent': settings.tickerTransparent,
           }"
           :style="stockListStyle"
@@ -1063,6 +1239,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
             <TickerItemRow
               v-for="row in stockViewRows"
               :key="row.item.key"
+              :width-mode="settings.tickerWidthMode"
               :ticker-key="row.item.key"
               :name="row.item.name"
               :name-title="row.groupsTitle"
@@ -1073,15 +1250,15 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
               :tone="row.tone"
               :delta-text="row.deltaText"
               :delta-tone="row.deltaTone"
-              :show-chart="!isWatchView && showChart"
-              :show-turnover-delta="showStockDelta"
+              :show-chart="showChart"
+              :show-turnover-delta="showTurnoverDelta"
               :transparent="settings.tickerTransparent"
               :ma="row.ma"
               :watch-mode="row.watchMode"
-              :status-dots="row.statusDots"
               :watch-signal="row.watchSignal"
               :position-alert="row.positionAlert"
               :position="row.position"
+              :focus-badge="row.focusBadge"
               @mouseenter="onRowEnter(row.item)"
               @mouseleave="clearHoverTimer"
               @contextmenu="onRowContextMenu(row.item, $event)"
@@ -1096,11 +1273,16 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
                   :prev-close="row.item.prevClose"
                   :price="row.item.price"
                   :quote-time="row.item.quoteTime"
+                  :width="stockSparklineSize(row.hasMeta).width"
+                  :height="stockSparklineSize(row.hasMeta).height"
                 />
                 <span
                   v-else
                   class="sparkline-placeholder"
-                  :style="sparklinePlaceholderStyle"
+                  :style="{
+                    width: `${stockSparklineSize(row.hasMeta).width}px`,
+                    height: `${stockSparklineSize(row.hasMeta).height}px`,
+                  }"
                   aria-hidden="true"
                 />
               </template>
@@ -1187,6 +1369,77 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
     transparent 100%
   );
 }
+.ticker-sort-anchor {
+  position: relative;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+}
+.ticker-sort-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  width: 144px;
+  max-height: calc(100vh - 82px);
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: 9px;
+  background: var(--color-surface-1);
+  border: 1px solid var(--color-border-1);
+  box-shadow: var(--shadow-md);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.ticker-sort-sep {
+  height: 1px;
+  background: var(--color-border-0);
+  margin: 2px 4px;
+}
+.ticker-sort-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 7px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+.ticker-sort-item:hover:not(:disabled) {
+  background: var(--color-bg-elevated);
+  color: var(--color-text-primary);
+}
+.ticker-sort-item.active {
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  font-weight: var(--font-weight-semibold);
+}
+.ticker-sort-item.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.tsi-label {
+  white-space: nowrap;
+}
+.tsi-hint {
+  font-size: 9.5px;
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+}
+.tsi-check {
+  flex-shrink: 0;
+  color: var(--color-accent);
+}
 .ticker-sort-btn {
   flex-shrink: 0;
   display: inline-flex;
@@ -1216,8 +1469,8 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   font-weight: var(--font-weight-medium);
 }
 .sort-short {
-  font-size: 9px;
-  line-height: 14px;
+  font-size: 10px;
+  line-height: 15px;
 }
 .ticker-group-count {
   flex-shrink: 0;

@@ -153,7 +153,7 @@ export function marketTag(code: string, category: string): string {
     case 'ETF': return 'ETF';
     case 'LOF': return 'LOF';
     case 'GP-B': return isSh ? '沪B' : isSz ? '深B' : 'B股';
-    case 'GP-A': return isSh ? '沪A' : isSz ? '深A' : isBj ? '北A' : 'A股';
+    case 'GP-A': return isSh ? (code.startsWith('sh688') ? '科创' : '沪A') : isSz ? '深A' : isBj ? '北A' : 'A股';
     default: return '';
   }
 }

@@ -1372,3 +1372,227 @@ pub fn spawn_board_tracker(state: AppState) {
         }
     });
 }
+
+// ── Mobile Stock Search & Add to Watchlist ──
+
+#[derive(Debug, Deserialize)]
+pub struct SearchQuery {
+    #[serde(default)]
+    pub keyword: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MobileSearchStockResult {
+    pub code: String,
+    pub market: String,
+    pub name: String,
+    pub category: String,
+    pub price: Option<f64>,
+    pub change_pct: Option<f64>,
+}
+
+pub async fn market_search(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    Query(q): Query<SearchQuery>,
+) -> Response {
+    let keyword = q.keyword.trim();
+    if keyword.is_empty() {
+        return (StatusCode::OK, Json(Vec::<MobileSearchStockResult>::new())).into_response();
+    }
+
+    let mut candidates = quant_core::datasource::search::search_cn(&state.ds_manager, keyword).await;
+    candidates.truncate(15);
+
+    let cn_codes: Vec<String> = candidates
+        .iter()
+        .filter(|c| c.market.eq_ignore_ascii_case("CN"))
+        .map(|c| c.code.clone())
+        .collect();
+
+    let session = MarketSession::current();
+    let quote_map: HashMap<String, Quote> = if !cn_codes.is_empty() {
+        fetch_quotes_cached(&state, "CN", &cn_codes, session)
+            .await
+            .iter()
+            .map(|q| (sym_key(&q.market, &q.code), q.clone()))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+
+    let results: Vec<MobileSearchStockResult> = candidates
+        .into_iter()
+        .map(|c| {
+            let quote = quote_map.get(&sym_key(&c.market, &c.code));
+            MobileSearchStockResult {
+                code: c.code,
+                market: c.market,
+                name: c.name,
+                category: c.category,
+                price: quote.map(|q| q.price),
+                change_pct: quote.map(|q| q.change_pct),
+            }
+        })
+        .collect();
+
+    (StatusCode::OK, Json(results)).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AddWatchlistRequest {
+    pub code: String,
+    #[serde(default = "default_market")]
+    pub market: String,
+    pub name: String,
+    #[serde(default)]
+    pub group_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AddWatchlistResponse {
+    pub version: i64,
+    pub added: bool,
+    pub code: String,
+    pub market: String,
+    pub name: String,
+    pub group_name: String,
+}
+
+pub async fn watchlist_add(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(req): Json<AddWatchlistRequest>,
+) -> Response {
+    let code = req.code.trim();
+    let market = if req.market.trim().is_empty() {
+        "CN"
+    } else {
+        req.market.trim()
+    };
+    let name = req.name.trim();
+    if code.is_empty() || name.is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "股票代码与名称不能为空");
+    }
+
+    match state.db.mutate_user_watchlist_add(
+        user.user_id,
+        code,
+        market,
+        name,
+        req.group_name.as_deref(),
+    ) {
+        Ok((version, added, resolved_group)) => (
+            StatusCode::OK,
+            Json(AddWatchlistResponse {
+                version,
+                added,
+                code: code.to_string(),
+                market: market.to_string(),
+                name: name.to_string(),
+                group_name: resolved_group,
+            }),
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::error!("watchlist_add failed: {}", e);
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "添加自选失败")
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WatchlistGroupMemberRequest {
+    pub code: String,
+    #[serde(default = "default_market")]
+    pub market: String,
+    pub group_name: String,
+    pub member: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WatchlistGroupMemberResponse {
+    pub version: i64,
+    pub changed: bool,
+    pub groups: Vec<String>,
+}
+
+pub async fn watchlist_group_member(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(req): Json<WatchlistGroupMemberRequest>,
+) -> Response {
+    let code = req.code.trim();
+    let market = if req.market.trim().is_empty() {
+        "CN"
+    } else {
+        req.market.trim()
+    };
+    let group_name = req.group_name.trim();
+    if code.is_empty() || group_name.is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "股票代码与分组名不能为空");
+    }
+
+    match state.db.mutate_user_watchlist_group_member(
+        user.user_id,
+        code,
+        market,
+        group_name,
+        req.member,
+    ) {
+        Ok((version, changed, groups)) => (
+            StatusCode::OK,
+            Json(WatchlistGroupMemberResponse {
+                version,
+                changed,
+                groups,
+            }),
+        )
+            .into_response(),
+        Err(msg) => json_error(StatusCode::BAD_REQUEST, &msg),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RemoveWatchlistQuery {
+    pub code: String,
+    #[serde(default = "default_market")]
+    pub market: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RemoveWatchlistResponse {
+    pub version: i64,
+    pub removed: bool,
+}
+
+pub async fn watchlist_remove(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<RemoveWatchlistQuery>,
+) -> Response {
+    let code = q.code.trim();
+    let market = if q.market.trim().is_empty() {
+        "CN"
+    } else {
+        q.market.trim()
+    };
+    if code.is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "股票代码不能为空");
+    }
+
+    match state
+        .db
+        .mutate_user_watchlist_remove(user.user_id, code, market)
+    {
+        Ok((version, removed)) => (
+            StatusCode::OK,
+            Json(RemoveWatchlistResponse { version, removed }),
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::error!("watchlist_remove failed: {}", e);
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "移出自选失败")
+        }
+    }
+}

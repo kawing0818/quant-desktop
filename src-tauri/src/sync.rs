@@ -39,6 +39,7 @@ pub const SYNCABLE_SETTING_KEYS: &[&str] = &[
     keys::TICKER_SIGNAL_ALERT_MODE,
     keys::TICKER_SORT_MODE,
     keys::TICKER_GROUP_MODE,
+    keys::TICKER_WIDTH_MODE,
     keys::WATCHLIST_COLUMNS,
     keys::WATCHLIST_DEFAULT_SORT,
     keys::COLOR_SCHEME,

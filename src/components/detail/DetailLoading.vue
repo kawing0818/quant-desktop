@@ -35,10 +35,11 @@ defineProps<{ variant: 'stock' | 'index' }>();
   color: var(--color-text-tertiary);
 }
 
-/* 与 StockDetail 的高度/占位方式一致：夹在自选表下面的普通流内元素 */
+/* 与 StockDetail 的高度/占位方式一致：撑满分栏右区 */
 .detail-loading--stock {
-  flex: 0 1 auto;
-  height: clamp(240px, 52vh, 560px);
+  flex: 1;
+  min-height: 240px;
+  border-top: none;
 }
 
 /* 与 IndexDetail 一致：挂在指数条下方的绝对定位浮层 */

@@ -91,7 +91,7 @@ const summarySource = computed(() => overview.value ?? props.initialSummary);
     :open="open"
     label="市场概览详情"
     :z-index="300"
-    max-height="88dvh"
+    max-height="88%"
     padding="6px 12px calc(14px + env(safe-area-inset-bottom, 0px))"
     handle-margin="0 auto"
     @close="emit('close')"

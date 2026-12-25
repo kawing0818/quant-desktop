@@ -23,12 +23,23 @@ import {
 } from '@/utils/tickerSparkline';
 import type { TickerChartStyle } from '@/utils/prefs';
 
-const props = defineProps<{
-  /** 不叫 `style` —— Vue 对它有特殊处理，声明成 prop 收不到值 */
-  chartStyle: TickerChartStyle;
-  /** 这一行是涨还是跌：跌行把示意数据上下镜像，预览的曲线方向才与数字一致 */
-  rising?: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    /** 不叫 `style` —— Vue 对它有特殊处理，声明成 prop 收不到值 */
+    chartStyle: TickerChartStyle;
+    /** 这一行是涨还是跌：跌行把示意数据上下镜像，预览的曲线方向才与数字一致 */
+    rising?: boolean;
+    /** 可选动态宽度（CSS px），默认使用 SPARKLINE_CANVAS_WIDTH */
+    width?: number;
+    /** 可选动态高度（CSS px），默认使用 SPARKLINE_CANVAS_HEIGHT */
+    height?: number;
+  }>(),
+  {
+    rising: true,
+    width: SPARKLINE_CANVAS_WIDTH,
+    height: SPARKLINE_CANVAS_HEIGHT,
+  },
+);
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 
@@ -108,14 +119,14 @@ function paint() {
 
   const range = resolveSparklineRange(bars, PREV_CLOSE);
   const lastBar = bars[bars.length - 1];
-  const points = sparklineCanvasPoints(bars, range, width);
+  const points = sparklineCanvasPoints(bars, range, width, undefined, height);
   const dot = points[points.length - 1];
 
   paintTickerSparkline(
     ctx,
     {
       style: props.chartStyle,
-      baselineY: sparklineBaselineY(),
+      baselineY: sparklineBaselineY(height),
       points,
       dot: dot && lastBar ? { x: dot.x, y: dot.y, rising: lastBar.close >= PREV_CLOSE } : null,
       width,
@@ -154,6 +165,8 @@ watch(
   [
     () => props.chartStyle,
     () => props.rising,
+    () => props.width,
+    () => props.height,
     () => settings.theme,
     () => settings.colorScheme,
   ],
@@ -170,8 +183,8 @@ watch(
     ref="canvasRef"
     class="spark-preview"
     :style="{
-      width: `${SPARKLINE_CANVAS_WIDTH}px`,
-      height: `${SPARKLINE_CANVAS_HEIGHT}px`,
+      width: `${props.width}px`,
+      height: `${props.height}px`,
     }"
     aria-hidden="true"
   ></canvas>

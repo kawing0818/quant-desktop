@@ -799,25 +799,7 @@ impl StrategyEngine {
 
         // 4. 筛选持仓、已触发和接近买点的标的，并发 3 抓取 1 分钟分时并计算微观形态雷达
         let today = beijing_today_dash();
-        let now_for_vr = Instant::now();
-        let quote_prev_map: HashMap<String, f64> = self
-            .quote_cache
-            .get_all_quotes()
-            .into_iter()
-            .filter_map(|q| {
-                let pc = q.price - q.change;
-                (pc.is_finite() && pc > 0.0).then_some((sym_key(&q.market, &q.code), pc))
-            })
-            .collect();
-        let mut intraday_candidates: Vec<(
-            String,
-            String,
-            f64,
-            Option<f64>,
-            Vec<f64>,
-            Vec<f64>,
-            Option<f64>,
-        )> = {
+        let mut intraday_candidates: Vec<(String, String, Option<f64>)> = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let mut ordered: Vec<(u8, String, String)> = st
                 .live_signals
@@ -851,33 +833,7 @@ impl StrategyEngine {
                     if hist.is_empty() {
                         return None;
                     }
-                    let q_prev = quote_prev_map.get(&key).copied();
-                    let lh = st.live_histories.get(&key);
-                    let prev_close = lh
-                        .and_then(|h| h.prev_bar_close(q_prev))
-                        .or(q_prev)
-                        .unwrap_or_else(|| hist.last().map(|b| b.close).unwrap_or(0.0));
-                    let prev_ma5 = lh
-                        .map(|h| h.prev_closes_for_ma5(q_prev).to_vec())
-                        .unwrap_or_default();
-                    let prev_ma10 = lh
-                        .map(|h| h.prev_closes_for_ma10(q_prev).to_vec())
-                        .unwrap_or_default();
-                    let support_ma = st
-                        .profiles
-                        .get(&key)
-                        .and_then(|p| p.trend_summary.as_ref())
-                        .and_then(|t| t.support_ma_price);
-                    let vr = deltas
-                        .get(&key)
-                        .and_then(|d| d.volume_ratio)
-                        .or_else(|| {
-                            st.volume_ratios
-                                .get(&key)
-                                .filter(|(_, ts)| now_for_vr.duration_since(*ts) < Duration::from_secs(120))
-                                .map(|(v, _)| *v)
-                        });
-                    Some((code, market, prev_close, support_ma, prev_ma5, prev_ma10, vr))
+                    Some((code, market, None))
                 })
                 .collect()
         };
@@ -898,18 +854,7 @@ impl StrategyEngine {
                     })
                     .map(|b| b.close)
                 {
-                    intraday_candidates.insert(
-                        0,
-                        (
-                            "sh000852".into(),
-                            "CN".into(),
-                            pc,
-                            None,
-                            vec![],
-                            vec![],
-                            None,
-                        ),
-                    );
+                    intraday_candidates.insert(0, ("sh000852".into(), "CN".into(), Some(pc)));
                 }
             }
         } else {
@@ -922,7 +867,7 @@ impl StrategyEngine {
         let mut fresh_intraday: HashMap<String, IntradayPatternSnapshot> = HashMap::new();
         let sem = Arc::new(tokio::sync::Semaphore::new(INTRADAY_FETCH_CONCURRENCY));
         let mut join_set = tokio::task::JoinSet::new();
-        for (code, market, prev_close, support_ma, prev_ma5, prev_ma10, vr) in intraday_candidates {
+        for (code, market, index_prev_close) in intraday_candidates {
             let ds = Arc::clone(&self.ds_manager);
             let sem = Arc::clone(&sem);
             let today_c = today.clone();
@@ -935,18 +880,14 @@ impl StrategyEngine {
                     return None;
                 }
                 if code == "sh000852" {
-                    return compute_index_intraday_status(&bars, &today_c, prev_close)
-                        .map(MinuteUpdate::Index);
+                    return compute_index_intraday_status(
+                        &bars,
+                        &today_c,
+                        index_prev_close.unwrap_or(0.0),
+                    )
+                    .map(MinuteUpdate::Index);
                 }
-                let snap = analyze_intraday_patterns(
-                    &bars,
-                    &today_c,
-                    prev_close,
-                    support_ma,
-                    &prev_ma5,
-                    &prev_ma10,
-                    vr,
-                );
+                let snap = analyze_intraday_patterns(&bars, &today_c);
                 Some(MinuteUpdate::Symbol(sym_key(&market, &code), snap))
             });
         }
@@ -1567,7 +1508,7 @@ mod tests {
             name: name.to_string(),
             kind,
             strategy: StrategyId::TrendPullback,
-            strategy_name: "顺势回踩".to_string(),
+            strategy_name: StrategyId::TrendPullback.display_name().to_string(),
             confidence: ConfidenceLevel::High,
             win_rate,
             shrunk_win_rate: win_rate,
@@ -1584,7 +1525,7 @@ mod tests {
             position_pnl_pct: None,
             has_position: false,
             reason: "测试触发".to_string(),
-            badge_text: "买·1h均".to_string(),
+            badge_text: "平台突破".to_string(),
             strength_context: None,
             factors: Vec::new(),
             stage: StockStage::PullbackReady,

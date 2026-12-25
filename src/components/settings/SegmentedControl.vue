@@ -47,8 +47,9 @@ function select(v: T) {
   display: flex;
   gap: 2px;
   padding: 2px;
-  border-radius: var(--radius-md);
+  border-radius: 7px;
   background: var(--color-surface-2);
+  border: 1px solid var(--color-border-0);
 }
 .seg button {
   /* inline-flex 而不是默认的 block：带图标的项要图标与文字一行居中。
@@ -56,17 +57,18 @@ function select(v: T) {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 12px;
+  padding: 3px 10px;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: 5px;
   background: transparent;
   color: var(--color-text-tertiary);
   font-family: var(--font-sans);
   font-size: var(--text-xs);
+  font-weight: var(--font-weight-medium);
   line-height: 1.4;
   white-space: nowrap;
   cursor: pointer;
-  transition: background var(--transition-fast), color var(--transition-fast);
+  transition: background var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
 }
 /* 图标走 currentColor，因而跟着选中态/悬停一起变色，不需要单独的配色规则。
    14px 是按 11px 的字号配的：lucide 的图形在 24 视框里留了边距，14px 画出来的
@@ -81,9 +83,10 @@ function select(v: T) {
   color: var(--color-text-secondary);
 }
 .seg button.active {
-  background: var(--color-accent-dim);
+  background: var(--color-surface-1);
   color: var(--color-accent);
-  font-weight: var(--font-weight-medium);
+  font-weight: var(--font-weight-semibold);
+  box-shadow: var(--shadow-sm);
 }
 .seg button:focus-visible {
   outline: 2px solid var(--color-accent);

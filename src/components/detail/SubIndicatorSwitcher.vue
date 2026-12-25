@@ -12,14 +12,13 @@ const emit = defineEmits<{
 }>();
 
 const TABS: readonly SwitcherOption[] = [
-  { key: 'VOL', label: '成交量' },
+  { key: 'VOL', label: 'VOL' },
   { key: 'MACD', label: 'MACD' },
-];
-
-const MORE_OPTIONS: readonly SwitcherOption[] = [
   { key: 'KDJ', label: 'KDJ' },
   { key: 'RSI', label: 'RSI' },
 ];
+
+const MORE_OPTIONS: readonly SwitcherOption[] = [];
 </script>
 
 <template>

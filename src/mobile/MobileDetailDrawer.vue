@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import { ChevronLeft, ChevronRight, X } from '@lucide/vue';
+import { ChevronLeft, ChevronRight, Minus, Plus, X } from '@lucide/vue';
 import type {
+  DailyBarItem,
   LiveSignal,
   MainOverlayType,
   PeriodType,
@@ -58,14 +59,77 @@ const emit = defineEmits<{
   positionUpdated: [];
 }>();
 
+type DrawerTab = 'minute' | 'daily' | 'weekly' | '60min' | 'board';
+
+const activeTab = ref<DrawerTab>('minute');
 const activePeriod = ref<PeriodType>('minute');
 const activeMainOverlay = ref<MainOverlayType>('MA');
 const activeSubIndicator = ref<SubIndicatorType>('VOL');
+const chartPaneRef = ref<InstanceType<typeof DetailChartPane> | null>(null);
+const hoveredDailyBar = ref<DailyBarItem | null>(null);
 const {
   markers: showStrategyMarkers, dailyCount,
   onSymbolChange, setHistoryMarkers,
   historicalSelection, openMinute, closeMinute,
 } = useTickerHistory(activePeriod, { scope: 'mobile' });
+
+const boardStock = computed(() => stockForBoards(props.item));
+provideBoardAxis(() => boardStock.value);
+
+const drawerTabs = computed<Array<{ key: DrawerTab; label: string }>>(() =>
+  boardStock.value
+    ? [
+        { key: 'minute', label: '分时' },
+        { key: 'daily', label: '日K' },
+        { key: 'weekly', label: '周K' },
+        { key: '60min', label: '60m' },
+        { key: 'board', label: '板块' },
+      ]
+    : [
+        { key: 'minute', label: '分时' },
+        { key: 'daily', label: '日K' },
+        { key: 'weekly', label: '周K' },
+      ],
+);
+
+const isKlineTab = computed(
+  () => activeTab.value === 'daily' || activeTab.value === 'weekly' || activeTab.value === '60min',
+);
+
+function toDrawerPeriod(period?: PeriodType): 'minute' | 'daily' | 'weekly' | '60min' {
+  if (period === 'minute' || period === 'daily' || period === 'weekly' || period === '60min') {
+    return period;
+  }
+  return 'minute';
+}
+
+function selectDrawerTab(tab: DrawerTab) {
+  activeTab.value = tab;
+  hoveredDailyBar.value = null;
+  if (tab !== 'board') {
+    activePeriod.value = tab;
+  }
+}
+
+function zoomKline(scale: number) {
+  chartPaneRef.value?.zoomBy(scale);
+}
+
+watch(boardStock, (stock) => {
+  if (!stock && activeTab.value === 'board') {
+    activeTab.value = 'minute';
+    activePeriod.value = 'minute';
+  }
+});
+
+watch(activePeriod, (period) => {
+  if (
+    activeTab.value !== 'board' &&
+    (period === 'minute' || period === 'daily' || period === 'weekly' || period === '60min')
+  ) {
+    activeTab.value = period;
+  }
+});
 
 const posTarget = ref<MobilePositionTarget | null>(null);
 
@@ -82,7 +146,7 @@ const { canOverlayMarket, intradayBenchmarks } = useMarketRhythmOverlay({
   code: computed(() => props.item?.code ?? ''),
   market: computed(() => props.item?.market ?? 'CN'),
   enabled: isMarketOverlayEligible,
-  isMinute: computed(() => activePeriod.value === 'minute'),
+  isMinute: computed(() => activeTab.value === 'minute'),
 });
 
 // ── A 股波段策略详情拉取与轻缓存 ──
@@ -171,20 +235,104 @@ function handlePositionSaved(ev: {
   emit('positionUpdated');
 }
 
-// ── 左右滑动 / 按钮切换上一个、下一个标的 ──
-const boardStock = computed(() => stockForBoards(props.item));
-provideBoardAxis(() => boardStock.value);
-const boardsOpen = ref(true);
-try {
-  boardsOpen.value = localStorage.getItem('mobile.board.expanded') !== '0';
-} catch { /* Private browsing can disable storage. */ }
-function toggleBoards() {
-  boardsOpen.value = !boardsOpen.value;
-  try {
-    localStorage.setItem('mobile.board.expanded', boardsOpen.value ? '1' : '0');
-  } catch { /* Keep the in-memory preference. */ }
+// ── Quick-Clear Position + 4s Inline Undo Toast ──
+interface ClearedPosUndo {
+  code: string;
+  market: string;
+  name: string;
+  prevPos: StockPosition;
+}
+const clearedUndo = ref<ClearedPosUndo | null>(null);
+const positionMutating = ref(false);
+let undoTimer: ReturnType<typeof setTimeout> | null = null;
+
+function dismissUndoToast() {
+  if (undoTimer !== null) {
+    clearTimeout(undoTimer);
+    undoTimer = null;
+  }
+  clearedUndo.value = null;
 }
 
+async function handleQuickClearPosition() {
+  const item = props.item;
+  const prevPos = effectivePosition.value;
+  if (!item || !prevPos || positionMutating.value) return;
+  positionMutating.value = true;
+  try {
+    const res = await mobileApi.deletePosition(item.code, item.market);
+    const cacheKey = `${item.market}:${item.code}`;
+    strategyPositionOverride.value = null;
+    if (res.signal) strategySignalOverride.value = res.signal;
+    const cached = strategyDetailCache.get(cacheKey);
+    if (cached) {
+      strategyDetailCache.set(cacheKey, {
+        ...cached,
+        position: null,
+        signal: res.signal ?? cached.signal,
+      });
+    }
+    emit('positionUpdated');
+    dismissUndoToast();
+    clearedUndo.value = {
+      code: item.code,
+      market: item.market,
+      name: item.name,
+      prevPos: { ...prevPos },
+    };
+    undoTimer = setTimeout(() => {
+      undoTimer = null;
+      clearedUndo.value = null;
+    }, 4000);
+  } catch {
+    // Keep existing state on error
+  } finally {
+    positionMutating.value = false;
+  }
+}
+
+async function handleUndoClearPosition() {
+  const pending = clearedUndo.value;
+  if (!pending || positionMutating.value) return;
+  positionMutating.value = true;
+  dismissUndoToast();
+  try {
+    const p = pending.prevPos;
+    const res = await mobileApi.upsertPosition({
+      code: pending.code,
+      market: pending.market,
+      costPrice: p.cost_price,
+      quantity: p.quantity ?? null,
+      stopLossPct: p.stop_loss_pct ?? null,
+      takeProfitPct: p.take_profit_pct ?? null,
+      stopLossPrice: p.stop_loss_price ?? null,
+      entryDate: p.entry_date ?? null,
+      autoStopPrice: p.auto_stop_price ?? null,
+      partialTpDone: p.partial_tp_done ?? false,
+    });
+    const cacheKey = `${pending.market}:${pending.code}`;
+    const restoredPos = res.position ?? p;
+    if (props.item && props.item.code === pending.code && props.item.market === pending.market) {
+      strategyPositionOverride.value = restoredPos;
+      if (res.signal) strategySignalOverride.value = res.signal;
+    }
+    const cached = strategyDetailCache.get(cacheKey);
+    if (cached) {
+      strategyDetailCache.set(cacheKey, {
+        ...cached,
+        position: restoredPos,
+        signal: res.signal ?? cached.signal,
+      });
+    }
+    emit('positionUpdated');
+  } catch {
+    // Ignore undo error
+  } finally {
+    positionMutating.value = false;
+  }
+}
+
+// ── 左右滑动 / 按钮切换上一个、下一个标的 ──
 const neighbors = computed(() => resolveSwipeNeighbors(props.items ?? [], props.item?.key ?? null));
 
 const swipeTracker = createHorizontalSwipeTracker();
@@ -194,8 +342,22 @@ const swipeDirection = ref<SwipeDirection | null>(null);
 const swipeReady = ref(false);
 const switchAnim = ref<'from-left' | 'from-right' | ''>('');
 let switchAnimTimer: ReturnType<typeof setTimeout> | null = null;
+let swipePointerId: number | null = null;
+let swipeSuppressClickUntil = 0;
+let swipeListenersAttached = false;
+
+function detachSwipeListeners() {
+  if (!swipeListenersAttached || typeof window === 'undefined') return;
+  window.removeEventListener('pointermove', onWindowPointerMove);
+  window.removeEventListener('pointerup', onWindowPointerEnd);
+  window.removeEventListener('pointercancel', onWindowPointerCancel);
+  window.removeEventListener('touchmove', onWindowTouchMove);
+  swipeListenersAttached = false;
+}
 
 function resetSwipeVisual() {
+  detachSwipeListeners();
+  swipePointerId = null;
   swipeOffsetX.value = 0;
   swipeDragging.value = false;
   swipeDirection.value = null;
@@ -228,35 +390,47 @@ function goNext() {
 function shouldIgnoreSwipeTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   if (target.closest('.boards')) return true;
+  if (target.closest('[data-chart-pan]')) return true;
+  if (target.closest('input, select, textarea')) return true;
   const scrollStrip = target.closest('[data-swipe-ignore]');
   if (scrollStrip && scrollStrip.scrollWidth > scrollStrip.clientWidth + 1) return true;
-  if (activePeriod.value !== 'minute' && target.closest('[data-chart-pan]')) return true;
   return false;
 }
 
-function onTouchStart(e: TouchEvent) {
+function onPointerDown(e: PointerEvent) {
   resetSwipeVisual();
-  if (!props.item || historicalSelection.value !== null || neighbors.value.total <= 1 || e.touches.length !== 1 || shouldIgnoreSwipeTarget(e.target)) {
+  if (e.pointerType === 'mouse' && e.button !== 0) {
     swipeTracker.cancel();
     return;
   }
-  const t = e.touches[0];
-  swipeTracker.start(t.clientX, t.clientY, Date.now());
+  if (!props.item || historicalSelection.value !== null || neighbors.value.total <= 1 || shouldIgnoreSwipeTarget(e.target)) {
+    swipeTracker.cancel();
+    return;
+  }
+  swipePointerId = e.pointerId;
+  swipeTracker.start(e.clientX, e.clientY, Date.now());
+  if (!swipeListenersAttached && typeof window !== 'undefined') {
+    window.addEventListener('pointermove', onWindowPointerMove);
+    window.addEventListener('pointerup', onWindowPointerEnd);
+    window.addEventListener('pointercancel', onWindowPointerCancel);
+    window.addEventListener('touchmove', onWindowTouchMove, { passive: false });
+    swipeListenersAttached = true;
+  }
 }
 
-function onTouchMove(e: TouchEvent) {
-  if (e.touches.length !== 1) {
-    swipeTracker.cancel();
-    resetSwipeVisual();
-    return;
+function onWindowTouchMove(e: TouchEvent) {
+  if (swipeDragging.value && e.cancelable) {
+    e.preventDefault();
   }
-  const t = e.touches[0];
-  const res = swipeTracker.move(t.clientX, t.clientY, Date.now(), {
+}
+
+function onWindowPointerMove(e: PointerEvent) {
+  if (swipePointerId !== e.pointerId) return;
+  const res = swipeTracker.move(e.clientX, e.clientY, Date.now(), {
     hasPrev: Boolean(neighbors.value.prev),
     hasNext: Boolean(neighbors.value.next),
   });
   if (res.locked) {
-    if (e.cancelable) e.preventDefault();
     swipeDragging.value = true;
     swipeOffsetX.value = res.offsetX;
     swipeDirection.value = res.direction;
@@ -264,22 +438,33 @@ function onTouchMove(e: TouchEvent) {
   }
 }
 
-function onTouchEnd(e: TouchEvent) {
-  const t = e.changedTouches[0];
-  const dir = t
-    ? swipeTracker.end(t.clientX, t.clientY, Date.now(), {
-        hasPrev: Boolean(neighbors.value.prev),
-        hasNext: Boolean(neighbors.value.next),
-      })
-    : (swipeTracker.cancel(), null);
+function onWindowPointerEnd(e: PointerEvent) {
+  if (swipePointerId !== e.pointerId) return;
+  const wasDragging = swipeDragging.value;
+  const dir = swipeTracker.end(e.clientX, e.clientY, Date.now(), {
+    hasPrev: Boolean(neighbors.value.prev),
+    hasNext: Boolean(neighbors.value.next),
+  });
   resetSwipeVisual();
+  if (wasDragging) {
+    swipeSuppressClickUntil = Date.now() + 180;
+  }
   if (dir === 'prev') goPrev();
   else if (dir === 'next') goNext();
 }
 
-function onTouchCancel() {
+function onWindowPointerCancel(e: PointerEvent) {
+  if (swipePointerId !== e.pointerId) return;
   swipeTracker.cancel();
   resetSwipeVisual();
+}
+
+function onHostClickCapture(e: MouseEvent) {
+  if (Date.now() < swipeSuppressClickUntil) {
+    e.preventDefault();
+    e.stopPropagation();
+    swipeSuppressClickUntil = 0;
+  }
 }
 
 const swipeBodyStyle = computed(() =>
@@ -333,7 +518,9 @@ watch(() => Boolean(props.item), setKeyListener, { immediate: true });
 
 onBeforeUnmount(() => {
   setKeyListener(false);
+  resetSwipeVisual();
   strategyAbort?.abort();
+  dismissUndoToast();
   if (switchAnimTimer !== null) {
     clearTimeout(switchAnimTimer);
     switchAnimTimer = null;
@@ -345,15 +532,26 @@ watch(
   (next, prev) => {
     if (next !== prev) {
       onSymbolChange();
+      hoveredDailyBar.value = null;
       strategyPositionOverride.value = undefined;
       swipeTracker.cancel();
       resetSwipeVisual();
     }
     if (!next) {
       strategyAbort?.abort();
+      dismissUndoToast();
+      activeTab.value = 'minute';
       activePeriod.value = 'minute';
+      hoveredDailyBar.value = null;
     } else {
-      if (!prev && props.initialPeriod) activePeriod.value = props.initialPeriod;
+      if (!prev && props.initialPeriod) {
+        const mapped = toDrawerPeriod(props.initialPeriod);
+        activeTab.value = mapped;
+        activePeriod.value = mapped;
+      } else if (!boardStock.value && activeTab.value === 'board') {
+        activeTab.value = 'minute';
+        activePeriod.value = 'minute';
+      }
       if (props.item) void loadStrategyDetail(props.item);
     }
   },
@@ -399,8 +597,8 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
     :open="Boolean(item)"
     :label="item?.name ?? '标的详情'"
     :z-index="300"
-    height="92dvh"
-    max-height="92dvh"
+    height="92%"
+    max-height="92%"
     padding="6px 10px calc(10px + env(safe-area-inset-bottom, 0px))"
     gap="6px"
     handle-margin="0 auto"
@@ -411,10 +609,9 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
     <div
       v-if="item"
       class="drawer-touch-host"
-      @touchstart.passive="onTouchStart"
-      @touchmove="onTouchMove"
-      @touchend="onTouchEnd"
-      @touchcancel="onTouchCancel"
+      @pointerdown="onPointerDown"
+      @click.capture="onHostClickCapture"
+      @dragstart.prevent
     >
       <div
         class="drawer-swipe-body"
@@ -432,12 +629,14 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
               <PositionPillButton
                 v-if="canPosition"
                 density="mobile"
-                :show-cost-prefix="false"
+                clearable
+                pnl-only
                 :cost-price="effectivePosition?.cost_price"
                 :pnl-pct="positionPnlPct"
                 :precision="precision"
                 :title="effectivePosition ? '编辑持仓成本' : '设置持仓成本'"
                 @click="openPositionSheet"
+                @clear="handleQuickClearPosition"
               />
               <button type="button" class="drawer-close" aria-label="关闭详情" @click="emit('close')">
                 <X :size="18" />
@@ -445,65 +644,139 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
             </div>
           </div>
           <div data-swipe-ignore class="drawer-quote-row tabular-nums">
-            <span class="drawer-price" :class="pctClass">{{ priceText }}</span>
-            <span class="drawer-change" :class="pctClass">{{ changeText }}</span>
+            <div class="drawer-quote-main">
+              <span class="drawer-price" :class="pctClass">{{ priceText }}</span>
+              <span class="drawer-change" :class="pctClass">{{ changeText }}</span>
+            </div>
             <span
-              v-if="compareBadge && activePeriod !== 'minute'"
+              v-if="compareBadge"
               class="compare-badge"
               :class="compareBadge.direction"
             >
               {{ compareBadge.compactText }}
             </span>
+            <span v-else-if="item.kind === 'index'" class="drawer-index-hint">全天走势</span>
           </div>
         </header>
 
-        <DetailSignalStrip
-          v-if="isEligibleStock"
-          :signal="effectiveSignal"
-          :precision="precision"
-        />
-        <BoardOverview v-if="boardStock" mobile :stock="boardStock" :source="mobileBoards"
-          :expanded="boardsOpen" @toggle="toggleBoards" />
-        <DetailChartPane
-          v-model:period="activePeriod"
-          v-model:sub-indicator="activeSubIndicator"
-          v-model:main-overlay="activeMainOverlay"
-          :daily-count="dailyCount"
-          :show-signals="showStrategyMarkers"
-          @update:show-signals="setHistoryMarkers"
-          :code="item.code"
-          :market="item.market"
-          :name="item.name"
-          :prev-close="item.prev_close ?? undefined"
-          :volume-compare="volumeCompare"
-          :live-quote="liveKlineQuote"
-          :strategy-trades="bestStrategyTrades"
-          :live-signal="effectiveSignal"
-          :position-cost="effectivePosition?.cost_price ?? null"
-          :can-overlay-market="canOverlayMarket"
-          :intraday-benchmarks="intradayBenchmarks"
-          compact
-          :signal-button="isEligibleStock ? 'compact' : 'none'"
-          signal-toggle-title="在日K上叠加历史模拟 B/S 买卖点"
-          show-history-btn
-          hide-in-range-cost
-          swipe-safe
-          framed
-          @select-day="openMinute"
-        >
-          <template #chart-overlay>
-            <div
-              v-if="swipeHint"
-              class="swipe-hint-pill"
-              :class="[`side-${swipeHint.side}`, { 'is-ready': swipeHint.ready, 'is-edge': swipeHint.edge }]"
-              aria-live="polite"
+        <div v-if="clearedUndo" class="drawer-undo-toast" role="status" aria-live="polite">
+          <span>已清除持仓</span>
+          <button
+            type="button"
+            class="drawer-undo-btn"
+            :disabled="positionMutating"
+            @click="handleUndoClearPosition"
+          >
+            撤销
+          </button>
+        </div>
+
+        <div v-if="isEligibleStock && effectiveSignal" class="drawer-signal-slot">
+          <DetailSignalStrip
+            single-line
+            :signal="effectiveSignal"
+            :precision="precision"
+          />
+        </div>
+
+        <div class="drawer-tab-row">
+          <div class="drawer-tab-seg" role="tablist" aria-label="图表周期">
+            <button
+              v-for="t in drawerTabs"
+              :key="t.key"
+              type="button"
+              role="tab"
+              class="drawer-tab-btn"
+              :class="{ active: activeTab === t.key }"
+              :aria-selected="activeTab === t.key"
+              @click="selectDrawerTab(t.key)"
             >
-              <ChevronLeft v-if="swipeHint.side === 'left' && !swipeHint.edge" :size="13" aria-hidden="true" />
-              <span>{{ swipeHint.label }}</span>
-              <ChevronRight v-if="swipeHint.side === 'right' && !swipeHint.edge" :size="13" aria-hidden="true" />
-            </div>
-          </template>
-        </DetailChartPane>
+              {{ t.label }}
+            </button>
+          </div>
+          <div v-if="isKlineTab" class="drawer-tab-tools">
+            <button
+              type="button"
+              class="drawer-zoom-btn"
+              aria-label="缩小K线"
+              title="缩小K线"
+              @click="zoomKline(0.8)"
+            >
+              <Minus :size="12" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              class="drawer-zoom-btn"
+              aria-label="放大K线"
+              title="放大K线"
+              @click="zoomKline(1.25)"
+            >
+              <Plus :size="12" aria-hidden="true" />
+            </button>
+            <button
+              v-if="activeTab === 'daily'"
+              type="button"
+              class="drawer-hist-btn tabular-nums"
+              title="查看历史分时图"
+              @click="chartPaneRef?.selectDailyBar(hoveredDailyBar?.date)"
+            >
+              <span>{{ hoveredDailyBar ? `查 ${hoveredDailyBar.date.slice(5)} 分时` : '查分时' }}</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="drawer-chart-stage">
+          <BoardOverview
+            v-if="activeTab === 'board' && boardStock"
+            mobile
+            trend-only
+            full-height
+            :stock="boardStock"
+            :source="mobileBoards"
+          />
+          <DetailChartPane
+            v-else
+            ref="chartPaneRef"
+            hide-toolbar
+            :pane-subtitle="activeTab === 'minute' ? '当日分时 · 均价线' : undefined"
+            v-model:period="activePeriod"
+            v-model:sub-indicator="activeSubIndicator"
+            v-model:main-overlay="activeMainOverlay"
+            :daily-count="dailyCount"
+            :show-signals="showStrategyMarkers"
+            @update:show-signals="setHistoryMarkers"
+            :code="item.code"
+            :market="item.market"
+            :name="item.name"
+            :prev-close="item.prev_close ?? undefined"
+            :volume-compare="volumeCompare"
+            :live-quote="liveKlineQuote"
+            :strategy-trades="bestStrategyTrades"
+            :live-signal="effectiveSignal"
+            :position-cost="effectivePosition?.cost_price ?? null"
+            :can-overlay-market="canOverlayMarket"
+            :intraday-benchmarks="intradayBenchmarks"
+            compact
+            hide-in-range-cost
+            swipe-safe
+            framed
+            @hover-day="hoveredDailyBar = $event"
+            @select-day="openMinute"
+          >
+            <template #chart-overlay>
+              <div
+                v-if="swipeHint"
+                class="swipe-hint-pill"
+                :class="[`side-${swipeHint.side}`, { 'is-ready': swipeHint.ready, 'is-edge': swipeHint.edge }]"
+                aria-live="polite"
+              >
+                <ChevronLeft v-if="swipeHint.side === 'left' && !swipeHint.edge" :size="13" aria-hidden="true" />
+                <span>{{ swipeHint.label }}</span>
+                <ChevronRight v-if="swipeHint.side === 'right' && !swipeHint.edge" :size="13" aria-hidden="true" />
+              </div>
+            </template>
+          </DetailChartPane>
+        </div>
       </div>
 
       <nav v-if="neighbors.total > 1" class="drawer-nav-bar" aria-label="切换上一个或下一个标的">
@@ -518,7 +791,7 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
           <span class="nav-stock-name">{{ neighbors.prev ? neighbors.prev.name : '已是首只' }}</span>
         </button>
 
-        <span class="drawer-nav-pos tabular-nums">{{ neighbors.index + 1 }} / {{ neighbors.total }}</span>
+        <span class="drawer-nav-pos tabular-nums">{{ neighbors.index + 1 }}/{{ neighbors.total }} · 滑切</span>
 
         <button
           type="button"
@@ -559,9 +832,8 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
   display: flex;
   flex-direction: column;
   gap: 6px;
+  touch-action: pan-y;
 }
-.drawer-swipe-body:has(.boards) { overflow-y: auto; }
-.drawer-swipe-body:has(.boards) > :deep(.detail-chart-pane) { min-height: 300px; }
 .drawer-swipe-body {
   flex: 1;
   min-height: 0;
@@ -587,26 +859,149 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
 .drawer-badge.is-index { background: var(--color-accent-dim); color: var(--color-accent); border-color: transparent; }
 .drawer-name { margin: 0; font-size: 16px; font-weight: 700; color: var(--color-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .drawer-code { font-size: 11.5px; color: var(--color-text-tertiary); font-family: var(--font-mono); flex-shrink: 0; }
-.drawer-quote-row { display: flex; align-items: baseline; flex-wrap: nowrap; gap: 6px; width: 100%; overflow-x: auto; scrollbar-width: none; }
-.drawer-price, .drawer-change, .compare-badge { white-space: nowrap; flex-shrink: 0; }
-.drawer-price { font-size: 18px; font-weight: 700; font-family: var(--font-mono); }
+.drawer-quote-row { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: nowrap; gap: 8px; width: 100%; overflow-x: auto; scrollbar-width: none; }
+.drawer-quote-main { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; flex-shrink: 0; }
+.drawer-price, .drawer-change, .compare-badge, .drawer-index-hint { white-space: nowrap; flex-shrink: 0; }
+.drawer-price { font-size: 22px; font-weight: 700; font-family: var(--font-mono); line-height: 1.15; }
 .drawer-change { font-size: 12px; font-weight: 600; font-family: var(--font-mono); }
-.compare-badge { font-size: 11px; font-family: var(--font-mono); color: var(--color-text-secondary); padding: 1px 6px; border-radius: var(--radius-sm); background: var(--color-surface-2); }
-.compare-badge.up { color: var(--color-up); background: var(--color-up-bg); }
-.compare-badge.down { color: var(--color-down); background: var(--color-down-bg); }
+.drawer-index-hint { font-size: 11px; color: var(--color-text-tertiary); }
+.compare-badge { font-size: 11.5px; font-weight: 600; font-family: var(--font-mono); color: var(--color-text-secondary); padding: 0; background: transparent; }
+.compare-badge.up { color: var(--color-up); background: transparent; }
+.compare-badge.down { color: var(--color-down); background: transparent; }
 .drawer-header-actions { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; }
 .drawer-close {
   flex: 0 0 auto;
-  width: 30px;
-  height: 30px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--color-border-0);
-  background: var(--color-surface-2);
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  border: none;
+  background: transparent;
   color: var(--color-text-secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
+}
+.drawer-close:active {
+  background: var(--color-surface-2);
+}
+.drawer-undo-toast {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-1);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+.drawer-undo-btn {
+  border: none;
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  border-radius: var(--radius-sm);
+  padding: 2px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.drawer-undo-btn:disabled {
+  opacity: 0.5;
+}
+.drawer-signal-slot {
+  flex-shrink: 0;
+  min-height: 26px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border-0);
+  background: var(--color-surface-0);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.drawer-tab-row {
+  height: 28px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.drawer-tab-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-0);
+  min-width: 0;
+}
+.drawer-tab-btn {
+  border: none;
+  background: transparent;
+  color: var(--color-text-tertiary);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 3px 8px;
+  border-radius: 5px;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+.drawer-tab-btn.active {
+  background: var(--color-surface-1);
+  color: var(--color-accent);
+  box-shadow: var(--shadow-sm);
+  font-weight: 600;
+}
+.drawer-tab-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.drawer-zoom-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--color-border-0);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+.drawer-zoom-btn:active {
+  background: var(--color-surface-3, var(--color-border-0));
+  color: var(--color-text-primary);
+}
+.drawer-hist-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: none;
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.drawer-chart-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 .swipe-hint-pill {
   position: absolute;

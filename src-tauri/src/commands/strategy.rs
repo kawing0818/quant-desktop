@@ -6,7 +6,7 @@ use quant_core::strategy::{
     LiveSignal, StockPosition, StockStrategyProfile, StrategyOverviewResponse,
 };
 
-/// 获取全自选 A 股 1 年策略回测画像汇总（自动跳过 ETF/LOF/指数）。
+/// 获取全自选 A 股与场内 ETF 近 2.5 年策略回测画像汇总（自动排除指数/LOF/B股/港美股）。
 #[tauri::command]
 pub fn get_strategy_profiles(
     engine: State<'_, Arc<StrategyEngine>>,
@@ -14,7 +14,7 @@ pub fn get_strategy_profiles(
     engine.get_overview()
 }
 
-/// 手动触发全部自选 A 股（或指定单只 A 股）的 1 年日 K 强制刷新与重新回测。
+/// 手动触发全部自选（或指定单只）A 股/场内 ETF 的近 2.5 年日 K 强制刷新与重新回测。
 #[tauri::command]
 pub async fn refresh_strategy_analysis(
     app_handle: AppHandle,
@@ -30,13 +30,13 @@ pub async fn refresh_strategy_analysis(
     Ok(engine.get_overview())
 }
 
-/// 获取当前所有自选 A 股的实时买卖信号快照。
+/// 获取当前所有自选 A 股与场内 ETF 的实时买卖信号快照。
 #[tauri::command]
 pub fn get_live_signals(engine: State<'_, Arc<StrategyEngine>>) -> Vec<LiveSignal> {
     engine.get_live_signals()
 }
 
-/// 获取单只 A 股的 3 套策略横向对比与 1 年历史逐笔交易明细（供 K 线 B/S 标注与工作台展开）。
+/// 获取单只 A 股或场内 ETF 的雷达策略回测汇总与逐笔交易明细（供 K 线 B/S 标注与历史回测工作台使用）。
 #[tauri::command]
 pub fn get_stock_strategy_detail(
     engine: State<'_, Arc<StrategyEngine>>,
@@ -46,13 +46,13 @@ pub fn get_stock_strategy_detail(
     engine.get_stock_detail(&code, &market)
 }
 
-/// 获取全部已录入的个股持仓成本列表。
+/// 获取全部已录入的标的持仓成本列表。
 #[tauri::command]
 pub fn get_positions(engine: State<'_, Arc<StrategyEngine>>) -> Vec<StockPosition> {
     engine.get_positions()
 }
 
-/// 新增或更新单只 A 股的持仓成本与自定义止盈止损比例，并立即重算该股实时卖点。
+/// 新增或更新单只标的的持仓成本与自定义止盈止损，并立即重算实时风控信号。
 #[tauri::command]
 pub fn upsert_position(
     app_handle: AppHandle,
@@ -83,7 +83,7 @@ pub fn upsert_position(
     )
 }
 
-/// 清空单只 A 股的持仓成本记录，回退到纯技术/虚拟追踪卖点。
+/// 清空单只标的的持仓成本记录，回退到空仓盯买模式。
 #[tauri::command]
 pub fn delete_position(
     app_handle: AppHandle,

@@ -252,7 +252,7 @@ export interface UpdateInfo {
   download_size: number | null;
 }
 
-// ── 统一趋势分时回调策略与实时买卖点 ──
+// ── V8 雷达策略与实时买卖点 ──
 
 export type StrategyId = 'trend_pullback';
 

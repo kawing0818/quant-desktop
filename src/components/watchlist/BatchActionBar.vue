@@ -3,8 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue';
 import { NPopover, useMessage } from 'naive-ui';
 import type { WatchGroup } from '@/types';
 import { GROUP_NAME_MAX_LEN } from '@/utils/prefs';
-import { Check, FolderInput, FolderMinus, FolderPlus, Plus, Trash2, X } from '@lucide/vue';
-import GroupPicker from './GroupPicker.vue';
+import { Check, ChevronDown, FolderMinus, Minus, Plus } from '@lucide/vue';
 
 const props = withDefaults(defineProps<{
   selectedCount: number;
@@ -15,9 +14,15 @@ const props = withDefaults(defineProps<{
   groups: WatchGroup[];
   removableCount: number;
   protectedOnlyGroupCount: number;
+  selectedPositionCount?: number;
   busy?: boolean;
+  compact?: boolean;
+  inline?: boolean;
 }>(), {
+  selectedPositionCount: 0,
   busy: false,
+  compact: false,
+  inline: false,
 });
 
 const emit = defineEmits<{
@@ -30,62 +35,59 @@ const emit = defineEmits<{
   setGroups: [groupIds: number[]];
   addToGroups: [groupIds: number[]];
   removeFromGroup: [];
+  clearPositions: [];
   requestDelete: [];
   popoverOpenChange: [open: boolean];
 }>();
 
 const message = useMessage();
 
-const otherGroups = computed(() =>
-  props.groups.filter((g) => g.id !== props.activeGroupId),
-);
-
-const showMoveBtn = computed(() => props.groups.length > 0);
-const showAddBtn = computed(() => props.isVirtualView || otherGroups.value.length > 0);
-const addCandidates = computed(() => (props.isVirtualView ? props.groups : otherGroups.value));
-
-const moveOpen = ref(false);
-const setOpen = ref(false);
-const addOpen = ref(false);
+const groupMenuOpen = ref(false);
 const creating = ref(false);
 const draftName = ref('');
 const createInput = ref<HTMLInputElement | null>(null);
-const setGroupIds = ref<number[]>([]);
-const addGroupIds = ref<number[]>([]);
 
-const anyPopoverOpen = computed(() => moveOpen.value || setOpen.value || addOpen.value);
-watch(anyPopoverOpen, (open) => emit('popoverOpenChange', open));
-
-watch(moveOpen, (open) => {
+watch(groupMenuOpen, (open) => {
+  emit('popoverOpenChange', open);
   if (!open) {
     creating.value = false;
     draftName.value = '';
   }
 });
-watch(setOpen, (open) => {
-  if (open) setGroupIds.value = [];
-});
-watch(addOpen, (open) => {
-  if (open) addGroupIds.value = [];
-});
 
 const allSelected = computed(() => props.totalCount > 0 && props.selectedCount === props.totalCount);
+const someSelected = computed(() => props.selectedCount > 0 && !allSelected.value);
 const actionsDisabled = computed(() => props.busy || props.selectedCount === 0);
-
 const removeDisabled = computed(
   () => props.busy || props.selectedCount === 0 || props.removableCount === 0,
 );
-const removeTitle = computed(() => {
-  if (props.protectedOnlyGroupCount <= 0) return '从当前分组移除所选，仍属于其它分组的自选会留下';
-  if (props.removableCount === 0) {
-    return `所选自选均仅属于「${props.activeGroupName}」，如需删除请点击「删除自选」`;
-  }
-  return `其中 ${props.protectedOnlyGroupCount} 只仅属于「${props.activeGroupName}」，移出时将自动保留`;
-});
+const targetGroups = computed(() =>
+  props.isVirtualView ? props.groups : props.groups.filter((g) => g.id !== props.activeGroupId),
+);
 
-function pickMove(groupId: number) {
-  moveOpen.value = false;
-  emit('moveToGroup', groupId);
+function toggleAll() {
+  if (allSelected.value) emit('clearSelection');
+  else emit('selectAll');
+}
+
+function pickGroup(groupId: number) {
+  groupMenuOpen.value = false;
+  if (props.isVirtualView) {
+    emit('addToGroups', [groupId]);
+  } else {
+    emit('moveToGroup', groupId);
+  }
+}
+
+function pickAddOnly(groupId: number) {
+  groupMenuOpen.value = false;
+  emit('addToGroups', [groupId]);
+}
+
+function pickRemoveFromGroup() {
+  if (removeDisabled.value) return;
+  groupMenuOpen.value = false;
+  emit('removeFromGroup');
 }
 
 async function startCreate() {
@@ -114,93 +116,93 @@ function submitCreate() {
     message.warning(`已存在名为「${name}」的分组`);
     return;
   }
-  moveOpen.value = false;
+  groupMenuOpen.value = false;
   creating.value = false;
   emit('createGroupAndMove', name);
-}
-
-function confirmSet() {
-  if (setGroupIds.value.length === 0) return;
-  setOpen.value = false;
-  emit('setGroups', [...setGroupIds.value]);
-}
-
-function confirmAdd() {
-  if (addGroupIds.value.length === 0) return;
-  addOpen.value = false;
-  emit('addToGroups', [...addGroupIds.value]);
 }
 </script>
 
 <template>
-  <div class="batch-bar" role="toolbar" aria-label="批量调整自选">
-    <div class="batch-bar-left">
-      <template v-if="selectedCount > 0">
-        <span class="batch-count tabular-nums">已选 {{ selectedCount }} / {{ totalCount }} 只</span>
-        <button
-          v-if="!allSelected"
-          type="button"
-          class="batch-text-btn"
-          :disabled="busy"
-          @click="emit('selectAll')"
-        >
-          全选
-        </button>
-        <button type="button" class="batch-text-btn" :disabled="busy" @click="emit('invertSelection')">
-          反选
-        </button>
-        <button type="button" class="batch-text-btn" :disabled="busy" @click="emit('clearSelection')">
-          清空
-        </button>
-      </template>
-      <template v-else>
-        <span class="batch-hint">勾选行或按住 Shift 连选，也可直接拖到上方分组标签</span>
-        <button
-          v-if="totalCount > 0"
-          type="button"
-          class="batch-text-btn"
-          :disabled="busy"
-          @click="emit('selectAll')"
-        >
-          全选
-        </button>
-      </template>
-    </div>
+  <div class="batch-bar" :class="{ compact: props.compact, inline: props.inline }" role="toolbar" aria-label="批量调整自选">
+    <button
+      type="button"
+      class="batch-select-toggle"
+      :disabled="busy || totalCount === 0"
+      title="点击全选或取消全选（支持按住 Shift 连选，或直接拖拽到分组标签）"
+      @click="toggleAll"
+    >
+      <span class="batch-chk-box" :class="{ checked: allSelected || someSelected }">
+        <Check v-if="allSelected" :size="11" aria-hidden="true" />
+        <Minus v-else-if="someSelected" :size="11" aria-hidden="true" />
+      </span>
+      <span class="batch-count tabular-nums">已选 {{ selectedCount }}</span>
+    </button>
 
-    <div class="batch-bar-right">
+    <div class="batch-bar-acts">
       <NPopover
-        v-if="showMoveBtn && !isVirtualView"
-        v-model:show="moveOpen"
+        v-model:show="groupMenuOpen"
         trigger="click"
         placement="bottom-end"
+        :show-arrow="false"
         :disabled="actionsDisabled"
+        style="padding: 0;"
       >
         <template #trigger>
-          <button type="button" class="batch-action-btn" :disabled="actionsDisabled">
-            <FolderInput :size="13" aria-hidden="true" />
-            移动到
+          <button type="button" class="batch-btn" :disabled="actionsDisabled">
+            <span>分组</span>
+            <ChevronDown :size="11" aria-hidden="true" />
           </button>
         </template>
         <div class="batch-pop">
+          <div v-if="targetGroups.length > 0" class="batch-pop-title">
+            {{ isVirtualView ? '加入分组' : '移动到分组' }}
+          </div>
           <button
-            v-for="g in otherGroups"
+            v-for="g in targetGroups"
             :key="g.id"
             type="button"
             class="batch-pop-item"
-            @click="pickMove(g.id)"
+            @click="pickGroup(g.id)"
           >
-            <span class="batch-pop-name">{{ g.name }}</span>
+            <span class="batch-pop-name">{{ isVirtualView ? `加入「${g.name}」` : `移至「${g.name}」` }}</span>
             <span class="batch-pop-cnt tabular-nums">{{ g.watch_ids.length }}</span>
           </button>
-          <div v-if="otherGroups.length > 0" class="batch-pop-divider" />
-          <button
-            v-if="!creating"
-            type="button"
-            class="batch-pop-item create"
-            @click="startCreate"
-          >
-            <Plus :size="12" aria-hidden="true" />
-            新建分组并移入
+
+          <template v-if="!isVirtualView && targetGroups.length > 0">
+            <div class="batch-pop-sep" />
+            <div class="batch-pop-title">同时保留在本组并加入</div>
+            <button
+              v-for="g in targetGroups"
+              :key="`add-${g.id}`"
+              type="button"
+              class="batch-pop-item"
+              @click="pickAddOnly(g.id)"
+            >
+              <span class="batch-pop-name">加入「{{ g.name }}」</span>
+            </button>
+          </template>
+
+          <template v-if="!isVirtualView">
+            <div class="batch-pop-sep" />
+            <button
+              type="button"
+              class="batch-pop-item"
+              :disabled="removeDisabled"
+              @click="pickRemoveFromGroup"
+            >
+              <span class="batch-pop-name">
+                <FolderMinus :size="12" aria-hidden="true" />
+                从「{{ activeGroupName }}」移除
+              </span>
+            </button>
+          </template>
+
+          <div class="batch-pop-sep" />
+          <button v-if="!creating" type="button" class="batch-pop-item create" @click="startCreate">
+            <span class="batch-pop-name">
+              <Plus :size="12" aria-hidden="true" />
+              新建分组并移入
+            </span>
           </button>
           <div v-else class="batch-create-row">
             <input
@@ -209,108 +211,44 @@ function confirmAdd() {
               class="batch-create-input"
               spellcheck="false"
               :maxlength="GROUP_NAME_MAX_LEN"
-              placeholder="新分组名称"
+              placeholder="输入新分组名"
               @keydown.enter.prevent="submitCreate"
               @keydown.esc.prevent.stop="cancelCreate"
             />
-            <button
-              type="button"
-              class="batch-create-ok"
-              title="确定新建并移入"
-              aria-label="确定新建并移入"
-              @click="submitCreate"
-            >
+            <button type="button" class="batch-create-ok" aria-label="确定新建并移入" @click="submitCreate">
               <Check :size="12" aria-hidden="true" />
             </button>
           </div>
         </div>
       </NPopover>
 
-      <NPopover
-        v-if="isVirtualView"
-        v-model:show="setOpen"
-        trigger="click"
-        placement="bottom-end"
-        :disabled="actionsDisabled"
-      >
-        <template #trigger>
-          <button type="button" class="batch-action-btn" :disabled="actionsDisabled">
-            <FolderInput :size="13" aria-hidden="true" />
-            设为分组
-          </button>
-        </template>
-        <div class="batch-pop picker">
-          <GroupPicker
-            :groups="groups"
-            v-model="setGroupIds"
-            :allow-empty="true"
-            hint="将覆盖所选自选的原有分组归属"
-          />
-          <button
-            type="button"
-            class="batch-confirm-btn"
-            :disabled="setGroupIds.length === 0"
-            @click="confirmSet"
-          >
-            应用分组
-          </button>
-        </div>
-      </NPopover>
-
-      <NPopover
-        v-if="showAddBtn"
-        v-model:show="addOpen"
-        trigger="click"
-        placement="bottom-end"
-        :disabled="actionsDisabled"
-      >
-        <template #trigger>
-          <button type="button" class="batch-action-btn" :disabled="actionsDisabled">
-            <FolderPlus :size="13" aria-hidden="true" />
-            添加到
-          </button>
-        </template>
-        <div class="batch-pop picker">
-          <GroupPicker
-            :groups="addCandidates"
-            v-model="addGroupIds"
-            :allow-empty="true"
-          />
-          <button
-            type="button"
-            class="batch-confirm-btn"
-            :disabled="addGroupIds.length === 0"
-            @click="confirmAdd"
-          >
-            确认添加
-          </button>
-        </div>
-      </NPopover>
-
       <button
-        v-if="!isVirtualView"
         type="button"
-        class="batch-action-btn"
-        :disabled="removeDisabled"
-        :title="removeTitle"
-        @click="emit('removeFromGroup')"
+        class="batch-btn"
+        :disabled="actionsDisabled || selectedPositionCount === 0"
+        :title="selectedPositionCount > 0 ? `清除已选 ${selectedPositionCount} 只标的的持仓记录` : '所选标的中无持仓记录'"
+        @click="emit('clearPositions')"
       >
-        <FolderMinus :size="13" aria-hidden="true" />
-        从本组移除
+        清持仓
       </button>
 
       <button
         type="button"
-        class="batch-action-btn danger"
+        class="batch-btn danger"
         :disabled="actionsDisabled"
         @click="emit('requestDelete')"
       >
-        <Trash2 :size="13" aria-hidden="true" />
-        删除自选
+        删除
       </button>
 
-      <button type="button" class="batch-action-btn done" :disabled="busy" @click="emit('exit')">
-        <X :size="13" aria-hidden="true" />
+      <button
+        v-if="props.inline"
+        type="button"
+        class="batch-btn done"
+        :disabled="busy"
+        title="退出批量模式 (Esc)"
+        @click="emit('exit')"
+      >
         完成
       </button>
     </div>
@@ -319,185 +257,264 @@ function confirmAdd() {
 
 <style scoped>
 .batch-bar {
+  margin: 6px 16px 2px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--color-accent-dim);
+  border: 1px solid color-mix(in srgb, var(--color-accent) 28%, transparent);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
-  min-height: 36px;
-  margin-top: var(--space-2);
-  padding: 5px var(--space-3);
-  background: var(--color-surface-1);
-  border: 1px solid var(--color-border-0);
-  border-radius: var(--radius-md);
+  gap: 8px;
+  flex-wrap: wrap;
   flex-shrink: 0;
 }
-.batch-bar-left,
-.batch-bar-right {
-  display: flex;
+
+.batch-bar.compact {
+  margin: 6px 8px 2px;
+  padding: 6px 8px;
+  gap: 6px;
+}
+
+.batch-bar.inline {
+  width: 100%;
+  height: 28px;
+  margin: 0;
+  padding: 0 6px;
+  border-radius: 7px;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+
+.batch-bar.inline .batch-select-toggle {
+  gap: 5px;
+  font-size: 11.5px;
+}
+
+.batch-bar.inline .batch-chk-box {
+  width: 14px;
+  height: 14px;
+}
+
+.batch-bar.inline .batch-bar-acts {
+  gap: 3px;
+  flex-wrap: nowrap;
+}
+
+.batch-bar.inline .batch-btn {
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
+  border-radius: 5px;
+}
+
+.batch-btn.done {
+  border-color: transparent;
+  background: transparent;
+  color: var(--color-accent);
+  font-weight: var(--font-weight-semibold);
+}
+
+.batch-btn.done:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  border-color: transparent;
+}
+
+.batch-select-toggle {
+  display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-width: 0;
-}
-.batch-bar-right {
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-.batch-count {
-  font-size: var(--text-xs);
-  font-weight: var(--font-weight-medium);
-  color: var(--color-text-primary);
-  white-space: nowrap;
-}
-.batch-hint {
-  font-size: var(--text-xs);
-  color: var(--color-text-tertiary);
-}
-.batch-text-btn {
-  padding: 0 4px;
+  padding: 0;
   border: none;
   background: transparent;
   color: var(--color-accent);
-  font-size: var(--text-xs);
   font-family: var(--font-sans);
-  cursor: pointer;
-}
-.batch-text-btn:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-.batch-action-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid var(--color-border-1);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-size: var(--text-xs);
-  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: var(--font-weight-semibold);
   cursor: pointer;
   white-space: nowrap;
 }
-.batch-action-btn:hover:not(:disabled) {
+
+.batch-select-toggle:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.batch-chk-box {
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  border: 1.5px solid color-mix(in srgb, var(--color-accent) 65%, transparent);
+  background: var(--color-surface-1);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.batch-chk-box.checked {
+  background: var(--color-accent);
   border-color: var(--color-accent);
-  color: var(--color-accent);
 }
-.batch-action-btn:disabled {
+
+.batch-count {
+  font-size: 11.5px;
+}
+
+.batch-bar-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.batch-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--color-border-1);
+  background: var(--color-surface-1);
+  color: var(--color-text-primary);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.batch-btn:hover:not(:disabled) {
+  background: var(--color-bg-elevated);
+  border-color: var(--color-accent);
+}
+
+.batch-btn:disabled {
   opacity: 0.45;
-  cursor: default;
+  cursor: not-allowed;
 }
-.batch-action-btn.danger:hover:not(:disabled) {
-  border-color: var(--color-error);
-  background: var(--color-error-bg);
-  color: var(--color-error);
+
+.batch-btn.danger {
+  color: var(--color-up);
+  border-color: color-mix(in srgb, var(--color-up) 32%, transparent);
 }
-.batch-action-btn.done {
-  border-color: transparent;
+
+.batch-btn.danger:hover:not(:disabled) {
+  background: var(--color-up-bg);
+  border-color: var(--color-up);
 }
+
 .batch-pop {
-  min-width: 168px;
-  max-width: 260px;
-  padding: 4px;
-}
-.batch-pop.picker {
-  min-width: 220px;
+  min-width: 172px;
+  max-width: 220px;
+  padding: 5px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 8px;
+  gap: 2px;
+  background: var(--color-surface-1);
 }
+
+.batch-pop-title {
+  padding: 3px 8px 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--color-text-tertiary);
+}
+
 .batch-pop-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   width: 100%;
-  height: 28px;
-  padding: 0 8px;
+  padding: 6px 8px;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: 6px;
   background: transparent;
-  color: var(--color-text-primary);
-  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
   font-family: var(--font-sans);
-  cursor: pointer;
+  font-size: 12px;
   text-align: left;
+  cursor: pointer;
 }
-.batch-pop-item:hover {
-  background: var(--color-accent-dim);
+
+.batch-pop-item:hover:not(:disabled) {
+  background: var(--color-bg-elevated);
+  color: var(--color-text-primary);
+}
+
+.batch-pop-item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.batch-pop-item.create {
   color: var(--color-accent);
 }
-.batch-pop-item.create {
-  justify-content: flex-start;
-  color: var(--color-text-secondary);
-}
+
 .batch-pop-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .batch-pop-cnt {
-  color: var(--color-text-tertiary);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 10.5px;
+  color: var(--color-text-tertiary);
+  flex-shrink: 0;
 }
-.batch-pop-divider {
+
+.batch-pop-sep {
   height: 1px;
-  margin: 4px 0;
   background: var(--color-border-0);
+  margin: 3px 4px;
 }
+
 .batch-create-row {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 4px;
+  padding: 3px 4px;
 }
+
 .batch-create-input {
   flex: 1;
   min-width: 0;
   height: 26px;
-  padding: 0 6px;
-  border: 1px solid var(--color-accent);
-  border-radius: var(--radius-sm);
+  padding: 0 7px;
+  border: 1px solid var(--color-border-1);
+  border-radius: 6px;
   background: var(--color-surface-0);
   color: var(--color-text-primary);
-  font-size: var(--text-xs);
-  font-family: var(--font-sans);
+  font-size: 12px;
   outline: none;
 }
+
+.batch-create-input:focus {
+  border-color: var(--color-accent);
+}
+
 .batch-create-ok {
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: var(--color-accent);
+  color: #ffffff;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  cursor: pointer;
   flex-shrink: 0;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: var(--color-accent);
-  color: #fff;
-  cursor: pointer;
-}
-.batch-create-ok:hover {
-  filter: brightness(1.1);
-}
-.batch-confirm-btn {
-  align-self: flex-end;
-  height: 26px;
-  padding: 0 10px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: var(--color-accent);
-  color: #fff;
-  font-size: var(--text-xs);
-  font-family: var(--font-sans);
-  cursor: pointer;
-}
-.batch-confirm-btn:disabled {
-  opacity: 0.45;
-  cursor: default;
 }
 </style>

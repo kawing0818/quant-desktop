@@ -1,21 +1,25 @@
 <script setup lang="ts">
-import TopBar from './TopBar.vue';
-import IndexBar from '@/components/index/IndexBar.vue';
-import MarketOverviewPanel from '@/components/market/MarketOverviewPanel.vue';
-import WatchlistTable from '@/components/watchlist/WatchlistTable.vue';
-import StatusBar from './StatusBar.vue';
-import { defineAsyncComponent, nextTick, onMounted, onUnmounted, provide, ref } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, provide, ref } from 'vue';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { CircleAlert, RefreshCw, TriangleAlert } from '@lucide/vue';
 import { useSettingsStore } from '@/stores/settings';
 import { useWatchlistStore } from '@/stores/watchlist';
-import { CircleAlert, RefreshCw, TriangleAlert } from '@lucide/vue';
+import { useMarketStore } from '@/stores/market';
+import { useStrategyStore } from '@/stores/strategy';
 import { prefetchWhenIdle } from '@/utils/prefetch';
-import { CLEAR_INDEX_DETAIL_KEY, type OpenStrategyTarget } from '@/utils/keys';
+import {
+  CLEAR_INDEX_DETAIL_KEY,
+  type DesktopWorkspace,
+  type OpenStrategyTarget,
+  type SettingsSectionKey,
+} from '@/utils/keys';
+import IconRail from './IconRail.vue';
+import TopBar from './TopBar.vue';
+import WatchlistTable from '@/components/watchlist/WatchlistTable.vue';
 import SettingsFallback from '@/components/settings/SettingsFallback.vue';
 
 // 设置页低频、体量大（NModal/NSelect/NSwitch 等只有它用），不进首屏。
-// 空闲预取后，托盘「设置」或状态栏入口点开时一般已经就绪。
-// 它替换掉整块看盘界面，所以加载中/失败都必须有可见占位，不能白屏。
+// 空闲预取后，托盘「设置」或侧栏入口点开时一般已经就绪。
 const loadSettingsPage = () => import('@/components/settings/SettingsPage.vue');
 const SettingsPage = defineAsyncComponent({
   loader: loadSettingsPage,
@@ -24,50 +28,91 @@ const SettingsPage = defineAsyncComponent({
   delay: 150,
   timeout: 15000,
   onError(_error, retry, fail, attempts) {
-    // chunk 加载偶发失败时先自动重试两次，仍失败才落到错误占位
     if (attempts <= 2) retry();
     else fail();
   },
 });
 
+const StockBacktestPanel = defineAsyncComponent(
+  () => import('@/components/detail/StockBacktestPanel.vue'),
+);
+const MarketWorkspace = defineAsyncComponent(
+  () => import('@/components/market/MarketWorkspace.vue'),
+);
+
 const settings = useSettingsStore();
 const watchlist = useWatchlistStore();
-const StockBacktestPanel = defineAsyncComponent(() => import('@/components/detail/StockBacktestPanel.vue'));
+const market = useMarketStore();
+const strategy = useStrategyStore();
+
+const activeWorkspace = ref<DesktopWorkspace>('watch');
+const prevWorkspace = ref<Exclude<DesktopWorkspace, 'settings'>>('watch');
+const settingsInitialSection = ref<SettingsSectionKey | undefined>(undefined);
 const backtestId = ref<number | null>(null);
 let opener: HTMLElement | null = null;
 
+const watchlistTableRef = ref<InstanceType<typeof WatchlistTable> | null>(null);
+
+const hasUnreadSignals = computed(
+  () => strategy.getUnreadAlertKeys(settings.tickerSignalAlertMode).size > 0,
+);
+
+// 顶栏始终常驻，持续轮询市场概览让「市场脉搏」胶囊与市场全景保持实时数据。
+onMounted(() => {
+  void market.startRefresh();
+});
+
+function selectWorkspace(ws: Exclude<DesktopWorkspace, 'settings'>) {
+  clearIndexDetailFn.value?.();
+  if (ws === 'backtest') {
+    const selectedId = watchlistTableRef.value?.getSelectedId() ?? -1;
+    backtestId.value = selectedId;
+  } else if (activeWorkspace.value === 'backtest') {
+    backtestId.value = null;
+  }
+  activeWorkspace.value = ws;
+}
+
 function openBacktest(id: number) {
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  clearIndexDetailFn.value?.();
   backtestId.value = id;
+  activeWorkspace.value = 'backtest';
 }
 
 async function closeBacktest() {
   backtestId.value = null;
+  activeWorkspace.value = 'watch';
   await nextTick();
   opener?.focus({ preventScroll: true });
   opener = null;
 }
 
-/**
- * 设置页用 v-if 而不是 v-show 覆盖看盘界面。
- *
- * 两个后果都是想要的：
- * - 设置期间看盘界面的轮询全部停掉（MarketOverviewPanel 卸载即 stopRefresh），
- *   改配置时不会有行情刷新在背后抢 IPC；
- * - 返回看盘时自选表重建，列排序初值会按新
- *   设置重新应用 —— 否则改完默认排序得重启应用才看得到效果。
- */
-const showSettings = ref(false);
-const watchlistTableRef = ref<InstanceType<typeof WatchlistTable> | null>(null);
-
-function openSettingsPage() {
+function openSettingsPage(section?: SettingsSectionKey) {
+  clearIndexDetailFn.value?.();
+  if (activeWorkspace.value !== 'settings') {
+    prevWorkspace.value = activeWorkspace.value === 'backtest' ? 'watch' : activeWorkspace.value;
+  }
+  settingsInitialSection.value = section;
   backtestId.value = null;
-  showSettings.value = true;
+  activeWorkspace.value = 'settings';
+}
+
+function closeSettingsPage() {
+  activeWorkspace.value = prevWorkspace.value;
+}
+
+async function openQuickSearch() {
+  if (activeWorkspace.value === 'settings') {
+    activeWorkspace.value = 'watch';
+    await nextTick();
+  }
+  watchlistTableRef.value?.openAddDialog();
 }
 
 async function openStockDetailInWatchlist(target: { code: string; market: string }) {
   backtestId.value = null;
-  showSettings.value = false;
+  activeWorkspace.value = 'watch';
   await nextTick();
   watchlistTableRef.value?.selectByCode(target.code, target.market);
 }
@@ -76,12 +121,12 @@ async function openStockDetailInWatchlist(target: { code: string; market: string
 async function openStrategyBacktest(target: OpenStrategyTarget) {
   await openStockDetailInWatchlist(target);
   const found = watchlist.items.find((w) => w.code === target.code && w.market === target.market);
-  if (found) openBacktest(found.id);
+  openBacktest(found ? found.id : -1);
 }
 
 async function openPositionEditor(target: { code: string; market: string; name: string }) {
   backtestId.value = null;
-  showSettings.value = false;
+  activeWorkspace.value = 'watch';
   await nextTick();
   watchlistTableRef.value?.openPositionByCode(target.code, target.market, target.name);
 }
@@ -96,10 +141,13 @@ provide(CLEAR_INDEX_DETAIL_KEY, {
   clearStockDetail: () => { clearStockDetailFn.value?.(); },
 });
 
-/**
- * 托盘的「设置」菜单项：主窗口可能是隐藏的，由 Rust 侧先恢复窗口再发这个
- * 事件。webview 是常驻的(隐藏不等于卸载)，所以这里的监听从挂载起就能收到。
- */
+function onGlobalKeydown(e: KeyboardEvent) {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    void openQuickSearch();
+  }
+}
+
 let unlistenOpenSettings: UnlistenFn | null = null;
 let unlistenOpenStrategy: UnlistenFn | null = null;
 let unlistenOpenStockDetail: UnlistenFn | null = null;
@@ -107,6 +155,7 @@ let unlistenOpenPosition: UnlistenFn | null = null;
 
 onMounted(async () => {
   prefetchWhenIdle(loadSettingsPage);
+  window.addEventListener('keydown', onGlobalKeydown);
   try {
     unlistenOpenSettings = await listen('open-settings', () => {
       openSettingsPage();
@@ -144,6 +193,8 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', onGlobalKeydown);
+  market.stopRefresh();
   if (unlistenOpenSettings) unlistenOpenSettings();
   if (unlistenOpenStrategy) unlistenOpenStrategy();
   if (unlistenOpenStockDetail) unlistenOpenStockDetail();
@@ -194,20 +245,52 @@ defineEmits<{
       </div>
     </div>
 
-    <SettingsPage v-if="showSettings" @close="showSettings = false" />
+    <div class="app-shell">
+      <IconRail
+        :active-workspace="activeWorkspace"
+        :has-unread-signals="hasUnreadSignals"
+        @select="selectWorkspace"
+        @open-settings="openSettingsPage"
+      />
 
-    <template v-else>
-      <div class="main-content" :class="{ parked: backtestId !== null }" :inert="backtestId !== null">
-        <TopBar />
-        <IndexBar />
-        <MarketOverviewPanel v-if="settings.marketOverviewVisible" />
-        <main class="main-content">
-          <WatchlistTable ref="watchlistTableRef" @backtest="openBacktest" />
-        </main>
+      <div class="shell-main">
+        <TopBar
+          :active-workspace="activeWorkspace"
+          @open-market="selectWorkspace('market')"
+          @open-search="openQuickSearch"
+        />
+
+        <div class="workspace-stage">
+          <main
+            class="workspace-pane"
+            :class="{ parked: activeWorkspace !== 'watch' }"
+            :inert="activeWorkspace !== 'watch'"
+          >
+            <WatchlistTable ref="watchlistTableRef" @backtest="openBacktest" />
+          </main>
+
+          <MarketWorkspace
+            v-if="activeWorkspace === 'market'"
+            class="workspace-pane"
+          />
+
+          <StockBacktestPanel
+            v-if="activeWorkspace === 'backtest'"
+            :key="backtestId ?? -1"
+            :initial-id="backtestId ?? -1"
+            class="workspace-pane"
+            @close="closeBacktest"
+          />
+
+          <SettingsPage
+            v-if="activeWorkspace === 'settings'"
+            class="workspace-pane"
+            :initial-section="settingsInitialSection"
+            @close="closeSettingsPage"
+          />
+        </div>
       </div>
-      <StockBacktestPanel v-if="backtestId !== null" :key="backtestId" :initial-id="backtestId" @close="closeBacktest" />
-    </template>
-    <StatusBar :settings-open="showSettings" @open-settings="openSettingsPage" />
+    </div>
   </div>
 </template>
 
@@ -217,20 +300,50 @@ defineEmits<{
   flex-direction: column;
   height: 100vh;
   background: var(--color-surface-0);
+  overflow: hidden;
 }
 
-.main-content {
+.app-shell {
   flex: 1;
+  min-height: 0;
+  display: flex;
   overflow: hidden;
+}
+
+.shell-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  position: relative;
 }
 
-/* 保留自选表位置与图表尺寸，避免隐藏时分时图在零尺寸画布上重绘。 */
+.workspace-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.workspace-pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 保留自选表位置与图表尺寸，避免切走再切回时分时图在零尺寸画布上重绘。 */
 .parked {
   position: absolute;
   inset: 0;
   visibility: hidden;
+  pointer-events: none;
 }
 
 /* --- Error banner (blocking) --- */

@@ -5,7 +5,6 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
-  ArrowLeft,
   LocateFixed,
   Maximize2,
   Minimize2,
@@ -49,6 +48,16 @@ const replayOpen = ref(false);
 type Focus = '' | 'entry' | 'exit' | 'k';
 const focus = ref<Focus>('');
 const selectedId = ref(props.initialId);
+watch(
+  () => props.initialId,
+  (id) => {
+    if (id !== selectedId.value) {
+      selectedId.value = id;
+      filterIndex.value = 0;
+      selectedDate.value = '';
+    }
+  },
+);
 const selectedDate = ref('');
 const query = ref('');
 const filterIndex = ref(0);
@@ -298,97 +307,95 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <main ref="root" class="desk tabular-nums" tabindex="-1" aria-label="历史回测">
-    <section class="symbols">
-      <header>
-        <button class="blue" title="返回行情（Esc）" aria-label="返回行情" @click="emit('close')">
-          <ArrowLeft :size="18" />
-        </button>
-        <strong>历史回测</strong>
-        <span class="muted">近 2.5 年</span>
-        <label class="find">
-          <Search :size="14" />
-          <input ref="search" v-model="query" placeholder="名称 / 代码" aria-label="搜索标的" />
-          <button v-if="query" aria-label="清空搜索" @click="query = ''"><X :size="13" /></button>
-          <kbd v-else>/</kbd>
-        </label>
-      </header>
-      <div class="srow headings">
-        <button v-for="[k, name] in cols" :key="k" :class="{ blue: sort === k }" @click="sortBy(k)">
-          {{ k === 'name' ? '自选 ' + rows.length : name }}
-          <component :is="sort === k ? (order === 1 ? ArrowUp : ArrowDown) : ArrowUpDown" :size="11" />
-        </button>
-      </div>
-      <div class="scroll">
-        <button
-          v-for="x in rows"
-          class="srow line"
-          :class="{ activeRow: stock?.id === x.id }"
-          @click="pick(x.id)"
-          :aria-pressed="stock?.id === x.id"
-          :key="x.id"
-          :title="x.name"
-        >
-          <span>
-            <b>{{ x.name }}</b>
-            <small>{{ formatCode(x.code) }}</small>
-          </span>
-          <span>{{ x.count ?? '—' }}</span>
-          <span>{{ x.win == null ? '—' : x.win.toFixed(1) + '%' }}</span>
-          <b :class="tone(x.avg)">{{ formatSignedPct(x.avg) }}</b>
-          <span>{{ x.ratio?.toFixed(2) ?? '—' }}</span>
-        </button>
-        <div v-if="!rows.length" class="empty">
-          {{ query ? '没有匹配的标的' : emptyText }}
-          <button v-if="query" class="blue" @click="query = ''">清空搜索</button>
-        </div>
-      </div>
-    </section>
-    <section class="trades">
-      <header>
-        <strong>{{ stock?.name ?? '自选' }}</strong>
-        <span class="muted">交易记录</span>
-        <div class="filters">
-          <button
-            v-for="(label, n) in labels"
-            @click="filterIndex = n"
-            :aria-pressed="n === filterIndex"
-            :key="n"
-          >
-            {{ label }}
+    <aside class="bt-left">
+      <section class="symbols">
+        <header>
+          <strong>历史回测</strong>
+          <span class="muted">近 2.5 年</span>
+          <label class="find">
+            <Search :size="14" />
+            <input ref="search" v-model="query" placeholder="名称 / 代码" aria-label="搜索标的" />
+            <button v-if="query" aria-label="清空搜索" @click="query = ''"><X :size="13" /></button>
+            <kbd v-else>/</kbd>
+          </label>
+        </header>
+        <div class="srow headings">
+          <button v-for="[k, name] in cols" :key="k" :class="{ blue: sort === k }" @click="sortBy(k)">
+            {{ k === 'name' ? '自选 ' + rows.length : name }}
+            <component :is="sort === k ? (order === 1 ? ArrowUp : ArrowDown) : ArrowUpDown" :size="11" />
           </button>
         </div>
-      </header>
-      <div class="trow headings">
-        <span>入场日期</span>
-        <span>形态</span>
-        <span>持有</span>
-        <span>净收益</span>
-      </div>
-      <div class="scroll">
-        <button
-          class="trow line"
-          :title="x.entryReason"
-          v-for="x in filtered"
-          :key="x.entryDate"
-          :class="{ activeRow: x === row }"
-          @click="trade(x.entryDate)"
-          :aria-pressed="x === row"
-        >
-          <span>{{ x.entryDate.replaceAll('-', '/') }}</span>
-          <span>{{ x.setupLabel || x.entryReason }}</span>
-          <span>{{ x.trade.holding_days }} 天</span>
-          <b :class="tone(x.returnPct)">{{ x.returnText }}</b>
-        </button>
-        <div v-if="!filtered.length" class="empty">{{ emptyText }}</div>
-      </div>
-    </section>
+        <div class="scroll">
+          <button
+            v-for="x in rows"
+            class="srow line"
+            :class="{ activeRow: stock?.id === x.id }"
+            @click="pick(x.id)"
+            :aria-pressed="stock?.id === x.id"
+            :key="x.id"
+            :title="x.name"
+          >
+            <span>
+              <b>{{ x.name }}</b>
+              <small>{{ formatCode(x.code) }}</small>
+            </span>
+            <span>{{ x.count ?? '—' }}</span>
+            <span>{{ x.win == null ? '—' : x.win.toFixed(1) + '%' }}</span>
+            <b :class="tone(x.avg)">{{ formatSignedPct(x.avg) }}</b>
+            <span>{{ x.ratio?.toFixed(2) ?? '—' }}</span>
+          </button>
+          <div v-if="!rows.length" class="empty">
+            {{ query ? '没有匹配的标的' : emptyText }}
+            <button v-if="query" class="blue" @click="query = ''">清空搜索</button>
+          </div>
+        </div>
+      </section>
+      <section class="trades">
+        <header>
+          <strong>{{ stock?.name ?? '自选' }}</strong>
+          <span class="muted">交易记录</span>
+          <div class="filters">
+            <button
+              v-for="(label, n) in labels"
+              @click="filterIndex = n"
+              :aria-pressed="n === filterIndex"
+              :key="n"
+            >
+              {{ label }}
+            </button>
+          </div>
+        </header>
+        <div class="trow headings">
+          <span>入场日期</span>
+          <span>形态</span>
+          <span>持有</span>
+          <span>净收益</span>
+        </div>
+        <div class="scroll">
+          <button
+            class="trow line"
+            :title="x.entryReason"
+            v-for="x in filtered"
+            :key="x.entryDate"
+            :class="{ activeRow: x === row }"
+            @click="trade(x.entryDate)"
+            :aria-pressed="x === row"
+          >
+            <span>{{ x.entryDate.replaceAll('-', '/') }}</span>
+            <span>{{ x.setupLabel || x.entryReason }}</span>
+            <span>{{ x.trade.holding_days }} 天</span>
+            <b :class="tone(x.returnPct)">{{ x.returnText }}</b>
+          </button>
+          <div v-if="!filtered.length" class="empty">{{ emptyText }}</div>
+        </div>
+      </section>
+    </aside>
     <section v-if="stock && row" class="detail" :class="focus ? 'focus' + focus : ''">
       <header class="summary">
         <strong>{{ stock.name }}</strong>
         <span class="muted code">{{ formatCode(stock.code) }}</span>
-        <i></i>
-        <span>{{ row.setupLabel || row.entryReason }} · {{ row.regimeLabel }}</span>
-        <span>持有 {{ row.trade.holding_days }} 天</span>
+        <span class="setup-badge">{{ row.setupLabel || row.entryReason }} · {{ row.regimeLabel }}</span>
+        <span>持有 <b>{{ row.trade.holding_days }}</b> 天</span>
         <span class="stats">
           初始止损
           <b style="color: var(--ink)">{{ row.initialStopText }}</b>
@@ -535,22 +542,22 @@ onBeforeUnmount(() => {
   --mut: var(--color-text-secondary);
   --ink: var(--color-text-primary);
   --rule: var(--color-border-0);
-  --subtle: var(--color-surface-1);
+  --subtle: var(--color-surface-2);
   --blue: var(--color-accent);
   --selected: var(--color-accent-dim);
-  --edge: 15px;
-  --top: 50px;
-  --col: clamp(390px, 30.6%, 535px);
-  font: 13px/1.5 var(--font-sans);
+  --edge: 12px;
+  --top: 46px;
+  font: 12.5px/1.45 var(--font-sans);
   font-variant-numeric: tabular-nums;
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: var(--col) minmax(0, 1fr);
-  grid-template-rows: minmax(0, 56fr) minmax(0, 44fr) 36px;
-  grid-template-areas: 's d' 't d' 'f f';
+  grid-template-columns: 356px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) 32px;
   color: var(--ink);
+  background: var(--color-surface-0);
   outline: none;
+  overflow: hidden;
 }
 button,
 input {
@@ -574,10 +581,10 @@ strong {
   font-weight: 600;
 }
 strong {
-  font-size: 14px;
+  font-size: 13.5px;
 }
 i {
-  height: 15px;
+  height: 14px;
   width: 1px;
   background: var(--rule);
 }
@@ -587,7 +594,18 @@ small,
 .stats,
 .gain {
   color: var(--mut);
-  font-size: 12px;
+  font-size: 11.5px;
+}
+.setup-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
 }
 .blue,
 .activeRow span:first-child {
@@ -599,28 +617,48 @@ small,
 .down {
   color: var(--color-down);
 }
+.bt-left {
+  grid-row: 1;
+  grid-column: 1;
+  display: grid;
+  grid-template-rows: 54% 46%;
+  background: var(--color-surface-1);
+  border-right: 1px solid var(--color-border-0);
+  min-height: 0;
+  overflow: hidden;
+}
 .symbols,
-.trades,
-.detail,
+.trades {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: transparent;
+}
+.trades {
+  border-top: 1px solid var(--color-border-0);
+}
+.detail {
+  grid-row: 1;
+  grid-column: 2;
+  display: grid;
+  grid-template-rows: var(--top) minmax(220px, 0.9fr) minmax(220px, 1.1fr);
+  min-width: 0;
+  min-height: 0;
+  background: var(--color-surface-0);
+}
 .daily {
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: var(--paper);
-}
-.symbols {
-  grid-area: s;
-}
-.trades {
-  grid-area: t;
-  border-top: 1px solid var(--rule);
-}
-.detail {
-  grid-area: d;
-  border-left: 1px solid var(--rule);
-  display: grid;
-  grid-template-rows: var(--top) minmax(230px, 0.85fr) minmax(0, 1.15fr);
+  margin: 10px 12px 8px;
+  background: var(--color-surface-1);
+  border: 1px solid var(--color-border-0);
+  border-radius: 10px;
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
 }
 header,
 .toolbar,
@@ -631,7 +669,7 @@ footer,
 .gain {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   white-space: nowrap;
 }
 header,
@@ -639,36 +677,48 @@ header,
 footer {
   padding: 0 var(--edge);
 }
-header {
+.symbols header,
+.trades header {
+  flex: none;
+  height: 40px;
+  border-bottom: 1px solid var(--color-border-0);
+}
+.summary {
   flex: none;
   height: var(--top);
-  border-bottom: 1px solid var(--rule);
+  padding: 0 16px;
+  gap: 14px;
+  background: var(--color-surface-1);
+  border-bottom: 1px solid var(--color-border-0);
 }
-.symbols header strong,
+.symbols header strong {
+  font-size: 13.5px;
+}
 .summary strong {
-  font-size: 16px;
+  font-size: 15px;
 }
 .find {
   margin-left: auto;
   padding: 0 8px;
-  background: var(--subtle);
-  height: 29px;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-0);
+  height: 26px;
   border-radius: 6px;
   color: var(--mut);
-  gap: 6px;
+  gap: 5px;
 }
 .find:focus-within {
-  outline: 1px solid var(--blue);
+  border-color: var(--blue);
 }
 .find input {
-  width: 95px;
+  width: 96px;
   min-width: 0;
-  font-size: 12px;
+  font-size: 11.5px;
   outline: 0;
   color: var(--ink);
 }
 .find kbd {
-  font-size: 11px;
+  font-size: 10.5px;
   padding: 0 4px;
   border-radius: 3px;
   border: 1px solid var(--rule);
@@ -682,19 +732,19 @@ header {
 .trow {
   display: grid;
   align-items: center;
-  gap: 0;
+  gap: 4px;
   width: 100%;
   padding: 0 var(--edge);
   text-align: right;
-  grid-template-columns: minmax(0, 1.35fr) 0.62fr 0.95fr 1.32fr 0.88fr;
+  grid-template-columns: minmax(0, 1.3fr) 38px 54px 66px 46px;
 }
 .headings {
-  background: var(--subtle);
+  background: var(--color-surface-2);
   color: var(--mut);
-  height: 31px;
-  font-size: 12px;
+  height: 28px;
+  font-size: 11px;
   flex: none;
-  border-bottom: 1px solid var(--rule);
+  border-bottom: 1px solid var(--color-border-0);
 }
 .headings button {
   justify-content: flex-end;
@@ -711,16 +761,19 @@ header {
   opacity: 0.48;
 }
 .line {
-  height: clamp(42px, calc(100vh * 0.057), 59px);
-  border-bottom: 1px solid var(--rule);
-  font-size: 13px;
+  min-height: 44px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--color-border-0);
+  font-size: 12px;
+  transition: background var(--transition-fast);
 }
 .line:hover {
-  background: var(--subtle);
+  background: var(--color-bg-elevated);
 }
 .line.activeRow {
-  box-shadow: inset 3px 0 var(--blue);
-  background: var(--selected);
+  box-shadow: inset 3px 0 0 var(--color-accent);
+  background: var(--color-accent-dim);
 }
 .srow > :first-child,
 .trow > :first-child {
@@ -728,47 +781,53 @@ header {
 }
 .line small {
   display: block;
-  font-size: 11px;
+  font-size: 10.5px;
   line-height: 1.2;
 }
 .trow {
-  grid-template-columns: 1.3fr minmax(0, 1.15fr) 0.65fr 1.03fr;
+  grid-template-columns: 82px minmax(0, 1fr) 44px 64px;
 }
 .trow > :nth-child(2) {
   text-align: left;
-  padding-left: 12px;
+  padding-left: 6px;
 }
 .trow.line {
-  height: clamp(34px, calc((100vh * 0.44 - 118px) / 6), 52px);
+  min-height: 35px;
+  padding-top: 5px;
+  padding-bottom: 5px;
 }
 .filters {
   margin-left: auto;
-  display: flex;
-  background: var(--subtle);
-  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-0);
+  border-radius: 7px;
   padding: 2px;
 }
 .filters button {
-  padding: 3px 9px;
-  font-size: 12px;
-  color: var(--mut);
-  border-radius: 4px;
+  padding: 2px 7px;
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+  border-radius: 5px;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+.filters button:hover {
+  color: var(--color-text-secondary);
 }
 .filters button[aria-pressed='true'] {
-  color: var(--blue);
-  background: var(--paper);
-  box-shadow: 0 1px 4px #28456a1c;
+  color: var(--color-accent);
+  background: var(--color-surface-1);
+  box-shadow: var(--shadow-sm);
   font-weight: 600;
 }
 .empty {
   padding: 30px;
   text-align: center;
 }
-.summary {
-  gap: 16px;
-}
 .summary .code {
-  margin-left: -9px;
+  margin-left: -6px;
 }
 .stats b {
   margin-left: 3px;
@@ -778,63 +837,76 @@ header {
   gap: 6px;
 }
 .gain b {
-  font-size: 20px;
+  font-size: 18px;
 }
 .toolbar {
-  height: 43px;
+  height: 38px;
   flex: none;
-  gap: 12px;
+  gap: 8px;
+  border-bottom: 1px solid var(--color-border-0);
 }
 .flag {
   padding: 3px 8px;
-  border-radius: 4px;
-  background: var(--subtle);
+  border-radius: 6px;
+  border: 1px solid var(--color-border-0);
+  background: var(--color-surface-2);
   color: var(--mut);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 .flag.on {
   color: var(--blue);
+  border-color: color-mix(in srgb, var(--color-accent) 40%, transparent);
   background: var(--selected);
+  font-weight: 600;
 }
 .toolbar > button:last-child {
-  width: 22px;
-  height: 25px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
   color: var(--mut);
+}
+.toolbar > button:last-child:hover {
+  background: var(--color-surface-2);
 }
 .toolbar button:hover {
   color: var(--blue);
 }
 .jump {
-  display: flex;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   margin-left: auto;
   flex: none;
-  background: var(--subtle);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-0);
   padding: 2px;
-  border-radius: 6px;
+  border-radius: 7px;
 }
 .jump button {
-  color: var(--mut);
-  font-size: 12px;
-  padding: 3px 8px;
+  color: var(--color-text-tertiary);
+  font-size: 11.5px;
+  padding: 2px 8px;
   line-height: 1.45;
-  border-radius: 4px;
+  border-radius: 5px;
+  transition: background var(--transition-fast), color var(--transition-fast);
 }
 .jump button.chosen {
-  color: var(--blue);
-  box-shadow: 0 1px 4px #28456a1c;
-  background: var(--paper);
+  color: var(--color-accent);
+  box-shadow: var(--shadow-sm);
+  background: var(--color-surface-1);
   font-weight: 600;
 }
 .jump button:hover {
-  color: var(--blue);
+  color: var(--color-accent);
 }
 
 .no-detail {
-  grid-area: d;
+  grid-row: 1;
+  grid-column: 2;
+  background: var(--color-surface-0);
   text-align: center;
   align-content: center;
   color: var(--mut);
-  border-left: 1px solid var(--rule);
   padding: 20px;
 }
 .summary > span:nth-child(4),
@@ -854,10 +926,10 @@ header {
 }
 .warn {
   color: var(--color-warning);
-  padding: 0 var(--edge);
+  padding: 4px var(--edge) 0;
 }
 .kline-chart {
-  margin: 0 9px 5px;
+  margin: 4px 8px 6px;
 }
 /* 两侧共享四行高度与滚动位置，图内不再嵌套独立滚动区。 */
 .pair {
@@ -865,10 +937,12 @@ header {
   display: grid;
   min-height: 0;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-rows: auto minmax(226px, 1fr) auto auto;
+  grid-template-rows: auto minmax(210px, 1fr) auto auto;
+  column-gap: 10px;
+  row-gap: 0;
+  padding: 0 12px 10px;
   overflow: auto;
   overscroll-behavior: contain;
-  border-top: 1px solid var(--rule);
 }
 .pair:focus-visible {
   outline: 1px solid var(--blue);
@@ -905,15 +979,17 @@ header {
 }
 :is(.focusentry, .focusexit) .pair {
   grid-template-columns: 1fr;
-  border: 0;
+  padding-top: 10px;
 }
 footer {
-  grid-area: f;
-  border-top: 1px solid var(--rule);
-  color: var(--mut);
+  grid-row: 2;
+  grid-column: 1 / -1;
+  border-top: 1px solid var(--color-border-0);
+  color: var(--color-text-tertiary);
   font-size: 11px;
-  gap: 16px;
-  background: var(--paper);
+  gap: 14px;
+  padding: 0 14px;
+  background: var(--color-surface-1);
 }
 .keys {
   margin-left: auto;
@@ -934,28 +1010,7 @@ footer {
   color: #fb923c;
   background: rgba(251, 146, 60, 0.12);
 }
-@media (min-width: 1500px) {
-  .desk {
-    --edge: 19px;
-    --top: 56px;
-  }
-  .line,
-  .summary {
-    font-size: 14px;
-  }
-  .muted,
-  .headings,
-  .stats,
-  .gain,
-  .filters button {
-    font-size: 13px;
-  }
-}
 @media (max-width: 1280px) {
-  .desk {
-    --col: 365px;
-    --edge: 11px;
-  }
   .summary {
     gap: 10px;
   }
@@ -963,75 +1018,79 @@ footer {
     margin-left: -4px;
   }
   .filters button {
-    padding: 3px 6px;
-  }
-  .line {
-    font-size: 12px;
-  }
-  .headings {
-    font-size: 11px;
+    padding: 2px 6px;
   }
   .toolbar {
-    gap: 8px;
+    gap: 6px;
   }
   .interval {
     display: none;
   }
 }
-@media (max-width: 1110px) {
+@media (max-width: 1180px) {
   .stats,
   .jump svg,
   .keys {
     display: none;
   }
   .desk {
-    --col: 344px;
-  }
-  .toolbar {
-    gap: 6px;
+    grid-template-columns: 300px minmax(0, 1fr);
+    --edge: 9px;
   }
   .jump button {
-    padding: 3px 5px;
+    padding: 2px 6px;
   }
   .find input {
-    width: 75px;
+    width: 68px;
+  }
+  .srow {
+    grid-template-columns: minmax(0, 1.3fr) 32px 46px 56px 40px;
+  }
+  .trow {
+    grid-template-columns: 72px minmax(0, 1fr) 38px 56px;
   }
 }
 @media (max-height: 830px) {
   .desk {
-    --top: 41px;
+    --top: 42px;
   }
   .toolbar {
     height: 34px;
   }
   .detail {
-    grid-template-rows: var(--top) minmax(218px, 0.72fr) minmax(0, 1.28fr);
+    grid-template-rows: var(--top) minmax(200px, 0.8fr) minmax(0, 1.2fr);
   }
   .pair {
-    grid-template-rows: auto minmax(210px, 1fr) auto auto;
+    grid-template-rows: auto minmax(195px, 1fr) auto auto;
   }
 }
 @media (max-width: 970px) {
   .desk {
     --top: 42px;
-    grid-template-areas: 's t' 'd d' 'f f';
-    grid-template-columns: 52% 48%;
-    grid-template-rows: clamp(200px, 27vh, 295px) minmax(720px, 1fr) 36px;
+    grid-template-columns: 1fr;
+    grid-template-rows: clamp(200px, 27vh, 295px) minmax(720px, 1fr) 32px;
     overflow: auto;
+  }
+  .bt-left {
+    grid-row: 1;
+    grid-column: 1;
+    grid-template-rows: 1fr;
+    grid-template-columns: 52% 48%;
+    border-right: 0;
+    border-bottom: 1px solid var(--color-border-0);
   }
   .trades {
     border-top: 0;
-    border-left: 1px solid var(--rule);
+    border-left: 1px solid var(--color-border-0);
   }
-  .detail {
-    border-top: 1px solid var(--rule);
-    border-left: 0;
+  .detail,
+  .no-detail {
+    grid-row: 2;
+    grid-column: 1;
   }
-  .trow.line {
-    height: 32px;
-  }
-  .srow.line {
-    height: 44px;
+  footer {
+    grid-row: 3;
+    grid-column: 1;
   }
   .trades .muted {
     display: none;
@@ -1039,15 +1098,19 @@ footer {
   .gain b {
     font-size: 16px;
   }
-  .symbols header strong {
-    font-size: 14px;
-  }
 }
 @media (max-width: 685px) {
   .desk {
     grid-template-columns: 1fr;
-    grid-template-areas: 's' 't' 'd' 'f';
-    grid-template-rows: 210px 180px 800px 40px;
+    grid-template-rows: 380px 800px 36px;
+  }
+  .bt-left {
+    grid-template-columns: 1fr;
+    grid-template-rows: 200px 180px;
+  }
+  .trades {
+    border-left: 0;
+    border-top: 1px solid var(--color-border-0);
   }
   .pair {
     grid-template-columns: repeat(2, minmax(300px, 1fr));
@@ -1055,6 +1118,8 @@ footer {
   .toolbar {
     height: auto;
     flex-wrap: wrap;
+    padding-top: 4px;
+    padding-bottom: 4px;
   }
   .summary .code,
   .controls > span,

@@ -11,11 +11,11 @@ use quant_core::strategy::indicators::{
 };
 use quant_core::strategy::{
     backtest_strategy, compute_benchmark_regimes_with_latest, compute_intraday_vwap,
-    compute_trend_summary, evaluate_live_signal_from_base, evaluate_live_signal_raw,
-    evaluate_stock_profile, evaluate_symbol_signal_debounced, evaluate_symbol_signal_from_base,
-    is_eligible_a_share, merge_live_daily_bars, select_best_strategy, BenchmarkRegimeStore,
-    ConfidenceLevel, IntradayContext, LiveSignal, MarketRegime, PreparedLiveHistory,
-    SignalDebouncer, SignalKind, StockPosition, StockStrategyProfile, StrategyId,
+    evaluate_live_signal_from_base, evaluate_live_signal_raw, evaluate_stock_profile,
+    evaluate_symbol_signal_debounced, evaluate_symbol_signal_from_base, is_eligible_a_share,
+    merge_live_daily_bars, BenchmarkRegimeStore, ConfidenceLevel, IntradayContext, LiveSignal,
+    MarketRegime, PreparedLiveHistory, SignalDebouncer, SignalKind, StockPosition,
+    StockStrategyProfile, StrategyId,
 };
 
 struct CountingAlloc;
@@ -1143,22 +1143,6 @@ fn main() {
     let pre_inds: Vec<IndicatorSeries> = (0..BT_N)
         .map(|i| IndicatorSeries::compute(&fixtures[i].bars))
         .collect();
-    let pre_evals: Vec<Vec<_>> = (0..BT_N)
-        .map(|i| {
-            StrategyId::ALL
-                .iter()
-                .map(|&s| {
-                    backtest_strategy(
-                        &fixtures[i].code,
-                        &fixtures[i].bars,
-                        &pre_inds[i],
-                        &bench_maps[i],
-                        s,
-                    )
-                })
-                .collect()
-        })
-        .collect();
 
     let bl_bt_tot = reset_alloc_stats();
     let t_bt_tot = Instant::now();
@@ -1187,8 +1171,8 @@ fn main() {
     let bt_ind_us = t_ind.elapsed().as_secs_f64() * 1_000_000.0;
     let bt_ind_al = snapshot_alloc_stats(bl_ind);
 
-    let bl_4bt = reset_alloc_stats();
-    let t_4bt = Instant::now();
+    let bl_bt = reset_alloc_stats();
+    let t_bt = Instant::now();
     for _ in 0..BT_RUNS {
         for i in 0..BT_N {
             for &s in &StrategyId::ALL {
@@ -1202,31 +1186,16 @@ fn main() {
             }
         }
     }
-    let bt_4bt_us = t_4bt.elapsed().as_secs_f64() * 1_000_000.0;
-    let bt_4bt_al = snapshot_alloc_stats(bl_4bt);
+    let bt_run_us = t_bt.elapsed().as_secs_f64() * 1_000_000.0;
+    let bt_run_al = snapshot_alloc_stats(bl_bt);
 
-    let bl_ts = reset_alloc_stats();
-    let t_ts = Instant::now();
-    for _ in 0..BT_RUNS {
-        for i in 0..BT_N {
-            let best_idx = select_best_strategy(&pre_evals[i]);
-            black_box(compute_trend_summary(
-                &fixtures[i].bars,
-                &pre_inds[i],
-                &pre_evals[i][best_idx],
-            ));
-        }
-    }
-    let bt_ts_us = t_ts.elapsed().as_secs_f64() * 1_000_000.0;
-    let bt_ts_al = snapshot_alloc_stats(bl_ts);
-
-    let bt_res_us = (bt_tot_us - bt_ind_us - bt_4bt_us - bt_ts_us).max(0.0);
+    let bt_res_us = (bt_tot_us - bt_ind_us - bt_run_us).max(0.0);
     let bt_res_allocs = bt_tot_al
         .alloc_count
-        .saturating_sub(bt_ind_al.alloc_count + bt_4bt_al.alloc_count + bt_ts_al.alloc_count);
+        .saturating_sub(bt_ind_al.alloc_count + bt_run_al.alloc_count);
     let bt_res_bytes = bt_tot_al
         .alloc_bytes
-        .saturating_sub(bt_ind_al.alloc_bytes + bt_4bt_al.alloc_bytes + bt_ts_al.alloc_bytes);
+        .saturating_sub(bt_ind_al.alloc_bytes + bt_run_al.alloc_bytes);
 
     println!("\n  Breakdown (N=100 stocks, mean of {} runs):", BT_RUNS);
     let p_bt = |lbl: &str, us: f64, allocs: u64, bytes: u64| {
@@ -1243,9 +1212,8 @@ fn main() {
     };
     p_bt("TOTAL evaluate_stock_profile(100)", bt_tot_us, bt_tot_al.alloc_count, bt_tot_al.alloc_bytes);
     p_bt("IndicatorSeries::compute", bt_ind_us, bt_ind_al.alloc_count, bt_ind_al.alloc_bytes);
-    p_bt("4 x backtest_strategy", bt_4bt_us, bt_4bt_al.alloc_count, bt_4bt_al.alloc_bytes);
-    p_bt("select_best + compute_trend_summary", bt_ts_us, bt_ts_al.alloc_count, bt_ts_al.alloc_bytes);
-    p_bt("Residual (clone/strings/struct)", bt_res_us, bt_res_allocs, bt_res_bytes);
+    p_bt("backtest_strategy", bt_run_us, bt_run_al.alloc_count, bt_run_al.alloc_bytes);
+    p_bt("Residual (strength/strings/struct)", bt_res_us, bt_res_allocs, bt_res_bytes);
 
     // -------------------------------------------------------------------------
     // Section 4: Intraday VWAP & Benchmark Regime Helpers

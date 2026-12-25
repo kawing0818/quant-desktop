@@ -48,15 +48,12 @@ pub struct IndicatorSeries {
     pub ret20_pct: Vec<Option<f64>>,
     /// 成交量在过去 60 日（含当日）中的百分位 `[0.0, 1.0]`。
     pub vol_pct60: Vec<Option<f64>>,
-    /// 严格无未来函数的当前有效支撑均线 `(period, ma_value)`（从 MA10/MA20/MA30 中选出）。
-    pub active_support_ma: Vec<Option<(u8, f64)>>,
 }
 
 impl IndicatorSeries {
     pub fn compute(bars: &[KLineData]) -> Self {
         let n = bars.len();
         let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
-        let lows: Vec<f64> = bars.iter().map(|b| b.low).collect();
         let volumes: Vec<f64> = bars.iter().map(|b| b.volume as f64).collect();
 
         let ma5 = sma(&closes, 5);
@@ -83,7 +80,6 @@ impl IndicatorSeries {
         let mut atr_pct = vec![None; n];
         let mut z_bias20 = vec![None; n];
         let mut ret20_pct = vec![None; n];
-        let mut active_support_ma = vec![None; n];
         for i in 0..n {
             let c = closes[i];
             if let Some(m) = ma20[i] {
@@ -107,8 +103,6 @@ impl IndicatorSeries {
                     ret20_pct[i] = Some(((c / c20) - 1.0) * 100.0);
                 }
             }
-            active_support_ma[i] =
-                eval_active_support_ma_at(i, &closes, &lows, &ma10, &ma20, &ma30, &ma60);
         }
 
         Self {
@@ -142,7 +136,6 @@ impl IndicatorSeries {
             z_bias20,
             ret20_pct,
             vol_pct60,
-            active_support_ma,
         }
     }
 
@@ -282,23 +275,6 @@ pub fn prev_sma(values: &[f64], period: usize) -> Vec<Option<f64>> {
         sum += values[i];
     }
     out
-}
-
-/// Computes `prev_sma(values, period)[values.len()]` matching `prev_sma()`'s running-sum order.
-#[allow(dead_code)]
-pub(crate) fn prev_sma_next(values: &[f64], period: usize) -> Option<f64> {
-    let m = values.len();
-    if period == 0 || m < period {
-        return None;
-    }
-    let mut sum = 0.0;
-    for i in 0..m {
-        if i >= period {
-            sum -= values[i - period];
-        }
-        sum += values[i];
-    }
-    Some(sum / period as f64)
 }
 
 /// 严格早于索引 `i` 的前 `period` 根最大值（`i-period..i`）。
@@ -466,36 +442,6 @@ pub fn rsi(closes: &[f64], period: usize) -> Vec<Option<f64>> {
     out
 }
 
-/// Returns Wilder `(avg_gain, avg_loss)` after processing all bars in `closes`,
-/// or `None` if `closes.len() <= period`.
-#[allow(dead_code)]
-pub(crate) fn rsi_tail_avgs(closes: &[f64], period: usize) -> Option<(f64, f64)> {
-    let m = closes.len();
-    if period == 0 || m <= period {
-        return None;
-    }
-    let mut avg_gain = 0.0;
-    let mut avg_loss = 0.0;
-    for i in 1..=period {
-        let delta = closes[i] - closes[i - 1];
-        if delta > 0.0 {
-            avg_gain += delta;
-        } else {
-            avg_loss += -delta;
-        }
-    }
-    avg_gain /= period as f64;
-    avg_loss /= period as f64;
-    for i in (period + 1)..m {
-        let delta = closes[i] - closes[i - 1];
-        let gain = delta.max(0.0);
-        let loss = (-delta).max(0.0);
-        avg_gain = (avg_gain * (period as f64 - 1.0) + gain) / period as f64;
-        avg_loss = (avg_loss * (period as f64 - 1.0) + loss) / period as f64;
-    }
-    Some((avg_gain, avg_loss))
-}
-
 #[inline]
 pub(crate) fn rsi_from_avgs(avg_gain: f64, avg_loss: f64) -> f64 {
     if avg_loss <= 1e-12 {
@@ -508,99 +454,6 @@ pub(crate) fn rsi_from_avgs(avg_gain: f64, avg_loss: f64) -> f64 {
         let rs = avg_gain / avg_loss;
         100.0 - (100.0 / (1.0 + rs))
     }
-}
-
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct MacdTailState {
-    pub ema_fast: Option<f64>,
-    pub ema_slow: Option<f64>,
-    pub dea: Option<f64>,
-    pub prev_hist: Option<f64>,
-    pub fast_sum: f64,
-    pub slow_sum: f64,
-    pub sig_sum: f64,
-    pub valid_dif_count: usize,
-}
-
-#[allow(dead_code)]
-impl MacdTailState {
-    #[inline]
-    pub fn next_hist(&self, close: f64, fast: usize, slow: usize, signal: usize, prior_len: usize) -> Option<f64> {
-        if fast == 0 || slow == 0 || signal == 0 {
-            return None;
-        }
-        let k_fast = 2.0 / (fast as f64 + 1.0);
-        let k_slow = 2.0 / (slow as f64 + 1.0);
-        let ef = match self.ema_fast {
-            Some(prev) => close * k_fast + prev * (1.0 - k_fast),
-            None if prior_len + 1 == fast => (self.fast_sum + close) / fast as f64,
-            None => return None,
-        };
-        let es = match self.ema_slow {
-            Some(prev) => close * k_slow + prev * (1.0 - k_slow),
-            None if prior_len + 1 == slow => (self.slow_sum + close) / slow as f64,
-            None => return None,
-        };
-        let d = ef - es;
-        let k_sig = 2.0 / (signal as f64 + 1.0);
-        let dea = match self.dea {
-            Some(prev) => d * k_sig + prev * (1.0 - k_sig),
-            None if self.valid_dif_count + 1 == signal => (self.sig_sum + d) / signal as f64,
-            None => return None,
-        };
-        Some((d - dea) * 2.0)
-    }
-}
-
-#[allow(dead_code)]
-pub(crate) fn macd_tail_state(closes: &[f64], fast: usize, slow: usize, signal: usize) -> MacdTailState {
-    let mut st = MacdTailState::default();
-    if fast == 0 || slow == 0 {
-        return st;
-    }
-    let k_fast = 2.0 / (fast as f64 + 1.0);
-    let k_slow = 2.0 / (slow as f64 + 1.0);
-    let k_sig = 2.0 / (signal as f64 + 1.0);
-    for (i, &c) in closes.iter().enumerate() {
-        if i + 1 < fast {
-            st.fast_sum += c;
-        } else if i + 1 == fast {
-            st.fast_sum += c;
-            st.ema_fast = Some(st.fast_sum / fast as f64);
-        } else if let Some(prev) = st.ema_fast {
-            st.ema_fast = Some(c * k_fast + prev * (1.0 - k_fast));
-        }
-
-        if i + 1 < slow {
-            st.slow_sum += c;
-        } else if i + 1 == slow {
-            st.slow_sum += c;
-            st.ema_slow = Some(st.slow_sum / slow as f64);
-        } else if let Some(prev) = st.ema_slow {
-            st.ema_slow = Some(c * k_slow + prev * (1.0 - k_slow));
-        }
-
-        if let (Some(f), Some(s)) = (st.ema_fast, st.ema_slow) {
-            let d = f - s;
-            if signal > 0 {
-                st.valid_dif_count += 1;
-                if st.valid_dif_count < signal {
-                    st.sig_sum += d;
-                } else if st.valid_dif_count == signal {
-                    st.sig_sum += d;
-                    let p = st.sig_sum / signal as f64;
-                    st.dea = Some(p);
-                    st.prev_hist = Some((d - p) * 2.0);
-                } else if let Some(prev) = st.dea {
-                    let p = d * k_sig + prev * (1.0 - k_sig);
-                    st.dea = Some(p);
-                    st.prev_hist = Some((d - p) * 2.0);
-                }
-            }
-        }
-    }
-    st
 }
 
 pub fn macd(
@@ -924,203 +777,6 @@ pub fn compute_pullback_metrics(
     (high25, pb_days, pb_depth, n_low)
 }
 
-/// Strictly causal per-bar selection of the highest-scoring active support MA (`MA10`/`MA20`/`MA30`).
-///
-/// Only reads indices in `[i + 1 - lookback ..= i]` (with `lookback <= 45`) and requires every
-/// bounce confirmation `k + 2 <= i` to be strictly realized by bar `i`.
-#[inline]
-pub(crate) fn eval_active_support_ma_at(
-    i: usize,
-    closes: &[f64],
-    lows: &[f64],
-    ma10: &[Option<f64>],
-    ma20: &[Option<f64>],
-    ma30: &[Option<f64>],
-    ma60: &[Option<f64>],
-) -> Option<(u8, f64)> {
-    let lookback = 45usize.min(i.saturating_sub(10));
-    if lookback < 20 {
-        return None;
-    }
-    let m60_cur = ma60.get(i).copied().flatten()?;
-    let candidates: [(u8, &[Option<f64>]); 3] = [(10, ma10), (20, ma20), (30, ma30)];
-    let win_start = i + 1 - lookback;
-    let mut best: Option<(f64, u8, f64)> = None;
-
-    for (period, series) in candidates {
-        let (Some(ma_cur), Some(ma_prev10)) = (series[i], series[i.saturating_sub(10)]) else {
-            continue;
-        };
-        if ma_cur <= ma_prev10 || ma_cur < m60_cur * 0.995 {
-            continue;
-        }
-        let mut above = 0usize;
-        let mut bounces = 0usize;
-        let mut last_bounce: Option<usize> = None;
-        for k in win_start..=i {
-            let Some(mk) = series[k] else { continue };
-            if closes[k] >= mk * 0.985 {
-                above += 1;
-            }
-            let spaced = last_bounce.map(|lb| k >= lb + 4).unwrap_or(true);
-            if spaced && lows[k] <= mk * 1.02 && closes[k] >= mk * 0.985 && k + 2 <= i {
-                if let Some(mk2) = series[k + 2] {
-                    if closes[k + 2] >= mk2 * 0.99 {
-                        bounces += 1;
-                        last_bounce = Some(k);
-                    }
-                }
-            }
-        }
-        let ratio = above as f64 / lookback as f64;
-        if ratio >= 0.70 && bounces >= 1 {
-            let score = ratio * 60.0 + (bounces.min(4) as f64) * 10.0;
-            if best.map(|b| score > b.0).unwrap_or(true) {
-                best = Some((score, period, ma_cur));
-            }
-        }
-    }
-    best.map(|(_, period, ma_cur)| (period, ma_cur))
-}
-
-/// Fixed-size stack tail (last 44 prior bars) enabling O(1), zero-allocation live computation
-/// of `active_support_ma` bit-exact with `eval_active_support_ma_at`.
-#[allow(dead_code)]
-#[derive(Debug, Clone)]
-pub(crate) struct ActiveSupportTail {
-    len: u8,
-    prior_total: usize,
-    closes: [f64; 44],
-    lows: [f64; 44],
-    ma10: [Option<f64>; 44],
-    ma20: [Option<f64>; 44],
-    ma30: [Option<f64>; 44],
-}
-
-impl Default for ActiveSupportTail {
-    fn default() -> Self {
-        Self {
-            len: 0,
-            prior_total: 0,
-            closes: [0.0; 44],
-            lows: [0.0; 44],
-            ma10: [None; 44],
-            ma20: [None; 44],
-            ma30: [None; 44],
-        }
-    }
-}
-
-#[allow(dead_code)]
-impl ActiveSupportTail {
-    pub(crate) fn from_prior(
-        prior: &[KLineData],
-        ma10_all: &[Option<f64>],
-        ma20_all: &[Option<f64>],
-        ma30_all: &[Option<f64>],
-    ) -> Self {
-        let m = prior.len();
-        let take = m.min(44);
-        let start = m - take;
-        let mut st = Self {
-            len: take as u8,
-            prior_total: m,
-            ..Self::default()
-        };
-        for j in 0..take {
-            let src = start + j;
-            st.closes[j] = prior[src].close;
-            st.lows[j] = prior[src].low;
-            st.ma10[j] = ma10_all[src];
-            st.ma20[j] = ma20_all[src];
-            st.ma30[j] = ma30_all[src];
-        }
-        st
-    }
-
-    #[inline]
-    pub(crate) fn eval_live(
-        &self,
-        close: f64,
-        low: f64,
-        ma10_cur: Option<f64>,
-        ma20_cur: Option<f64>,
-        ma30_cur: Option<f64>,
-        ma60_cur: Option<f64>,
-    ) -> Option<(u8, f64)> {
-        let lookback = 45usize.min(self.prior_total.saturating_sub(10));
-        if lookback < 20 {
-            return None;
-        }
-        let m60 = ma60_cur?;
-        let n = self.len as usize;
-        if n < 10 {
-            return None;
-        }
-        let total = n + 1;
-        let last = n;
-        let win_start = total - lookback;
-
-        let mut closes = [0.0f64; 45];
-        let mut lows = [0.0f64; 45];
-        let mut s10 = [None; 45];
-        let mut s20 = [None; 45];
-        let mut s30 = [None; 45];
-        closes[..n].copy_from_slice(&self.closes[..n]);
-        lows[..n].copy_from_slice(&self.lows[..n]);
-        s10[..n].copy_from_slice(&self.ma10[..n]);
-        s20[..n].copy_from_slice(&self.ma20[..n]);
-        s30[..n].copy_from_slice(&self.ma30[..n]);
-        closes[last] = close;
-        lows[last] = low;
-        s10[last] = ma10_cur;
-        s20[last] = ma20_cur;
-        s30[last] = ma30_cur;
-
-        let candidates: [(u8, &[Option<f64>]); 3] = [
-            (10, &s10[..total]),
-            (20, &s20[..total]),
-            (30, &s30[..total]),
-        ];
-        let mut best: Option<(f64, u8, f64)> = None;
-        for (period, series) in candidates {
-            let (Some(ma_cur), Some(ma_prev10)) = (series[last], series[last.saturating_sub(10)])
-            else {
-                continue;
-            };
-            if ma_cur <= ma_prev10 || ma_cur < m60 * 0.995 {
-                continue;
-            }
-            let mut above = 0usize;
-            let mut bounces = 0usize;
-            let mut last_bounce: Option<usize> = None;
-            for k in win_start..=last {
-                let Some(mk) = series[k] else { continue };
-                if closes[k] >= mk * 0.985 {
-                    above += 1;
-                }
-                let spaced = last_bounce.map(|lb| k >= lb + 4).unwrap_or(true);
-                if spaced && lows[k] <= mk * 1.02 && closes[k] >= mk * 0.985 && k + 2 <= last {
-                    if let Some(mk2) = series[k + 2] {
-                        if closes[k + 2] >= mk2 * 0.99 {
-                            bounces += 1;
-                            last_bounce = Some(k);
-                        }
-                    }
-                }
-            }
-            let ratio = above as f64 / lookback as f64;
-            if ratio >= 0.70 && bounces >= 1 {
-                let score = ratio * 60.0 + (bounces.min(4) as f64) * 10.0;
-                if best.map(|b| score > b.0).unwrap_or(true) {
-                    best = Some((score, period, ma_cur));
-                }
-            }
-        }
-        best.map(|(_, period, ma_cur)| (period, ma_cur))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1425,45 +1081,6 @@ mod tests {
         assert!(eq(full_ind.z_bias20[cut], trunc_ind.z_bias20[cut]));
         assert!(eq(full_ind.ret20_pct[cut], trunc_ind.ret20_pct[cut]));
         assert!(eq(full_ind.vol_pct60[cut], trunc_ind.vol_pct60[cut]));
-        assert_eq!(full_ind.active_support_ma[cut], trunc_ind.active_support_ma[cut]);
-    }
-
-    #[test]
-    fn active_support_ma_is_strictly_causal_and_tail_matches() {
-        let mut full = synthetic_bars(160);
-        let cut = 110;
-        let trunc_ind = IndicatorSeries::compute(&full[..=cut]);
-
-        // Mutate future bars strongly after `cut` (including `cut + 1` and `cut + 2`).
-        for b in &mut full[cut + 1..] {
-            b.open *= 0.5;
-            b.high *= 0.5;
-            b.low *= 0.5;
-            b.close *= 0.5;
-            b.volume *= 5;
-        }
-        let full_ind = IndicatorSeries::compute(&full);
-        assert_eq!(full_ind.active_support_ma[cut], trunc_ind.active_support_ma[cut]);
-        assert!(full_ind.z_bias20[cut].is_some());
-        assert!(full_ind.vol_pct60[cut].is_some());
-        let vp = full_ind.vol_pct60[cut].unwrap();
-        assert!((0.0..=1.0).contains(&vp));
-
-        // Tail parity check
-        let prior = &full[..cut];
-        let ma10 = sma(&prior.iter().map(|b| b.close).collect::<Vec<_>>(), 10);
-        let ma20 = sma(&prior.iter().map(|b| b.close).collect::<Vec<_>>(), 20);
-        let ma30 = sma(&prior.iter().map(|b| b.close).collect::<Vec<_>>(), 30);
-        let tail = ActiveSupportTail::from_prior(prior, &ma10, &ma20, &ma30);
-        let live_res = tail.eval_live(
-            full[cut].close,
-            full[cut].low,
-            full_ind.ma10[cut],
-            full_ind.ma20[cut],
-            full_ind.ma30[cut],
-            full_ind.ma60[cut],
-        );
-        assert_eq!(live_res, full_ind.active_support_ma[cut]);
     }
 
     #[test]

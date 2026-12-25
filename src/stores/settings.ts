@@ -20,6 +20,7 @@ import {
   parseTickerPlateMode,
   parseTickerSignalMode,
   parseTickerSignalAlertMode,
+  parseTickerWidthMode,
   clampTopN,
   clampTickerItems,
   clampTickerNearbyMaThreshold,
@@ -34,6 +35,7 @@ import {
   type TickerPlateMode,
   type TickerSignalMode,
   type TickerSignalAlertMode,
+  type TickerWidthMode,
 } from '@/utils/prefs';
 import type { MarketCompareMode } from '@/types';
 import { resolveTheme, systemPrefersDark, watchSystemTheme, type ResolvedTheme } from '@/utils/theme';
@@ -211,6 +213,10 @@ export const useSettingsStore = defineStore('settings', () => {
   const tickerGroupMode = computed<TickerGroupMode>(() =>
     parseTickerGroupMode(settings.value['ticker_group_mode']));
 
+  /** 行情条宽度档位：narrow（248px）/ comfort（324px，默认）。 */
+  const tickerWidthMode = computed<TickerWidthMode>(() =>
+    parseTickerWidthMode(settings.value['ticker_width_mode']));
+
   const watchlistColumns = computed<ColumnKey[]>(() =>
     parseColumns(settings.value['watchlist_columns']));
 
@@ -369,6 +375,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const setTickerChartStyle = strSetter<TickerChartStyle>('ticker_chart_style');
   const setTickerSortMode = strSetter<TickerSortMode>('ticker_sort_mode');
   const setTickerGroupMode = strSetter<TickerGroupMode>('ticker_group_mode');
+  const setTickerWidthMode = strSetter<TickerWidthMode>('ticker_width_mode');
 
   async function setWatchlistColumns(cols: ColumnKey[]) {
     await setSetting('watchlist_columns', JSON.stringify(cols));
@@ -527,7 +534,7 @@ export const useSettingsStore = defineStore('settings', () => {
     tickerKeepInScreen, tickerHotkey,
     tickerShowIndices, tickerActiveGroupId, tickerShowOverview, tickerHoverDetail, tickerHoverDetailDual, tickerShowTurnoverDelta,
     tickerNearbyMaMode, tickerNearbyMaThreshold, tickerSignalMode, tickerSignalAlertMode,
-    tickerSortMode, tickerGroupMode,
+    tickerSortMode, tickerGroupMode, tickerWidthMode,
     colorScheme, minuteShowNearbyMa, minuteShowCompareAvg5, bossKey,
     chartCompareMarketMode, chartOverlayMarket, tickerStrengthRadar,
     // 动作
@@ -538,7 +545,7 @@ export const useSettingsStore = defineStore('settings', () => {
     setTickerChartStyle, setTickerKeepInScreen, setTickerHotkey,
     setTickerShowIndices, setTickerActiveGroupId, setTickerShowOverview, setTickerHoverDetail, setTickerHoverDetailDual, setTickerShowTurnoverDelta,
     setTickerNearbyMaMode, setTickerNearbyMaThreshold, setTickerSignalMode, setTickerSignalAlertMode,
-    setTickerSortMode, setTickerGroupMode,
+    setTickerSortMode, setTickerGroupMode, setTickerWidthMode,
     setWatchlistColumns,
     setWatchlistDefaultSort, setColorScheme, setMinuteShowNearbyMa, setMinuteShowCompareAvg5, setBossKey,
     setChartCompareMarketMode, setChartOverlayMarket, setTickerStrengthRadar,

@@ -9,27 +9,37 @@ import { useTickerSparkline } from '@/composables/useTickerSparkline';
 import { SPARKLINE_CANVAS_HEIGHT, SPARKLINE_CANVAS_WIDTH } from '@/utils/tickerSparkline';
 import type { TickerChartStyle } from '@/utils/prefs';
 
-const props = defineProps<{
-  code: string;
-  market: string;
-  /** 画法：带 x 轴线与刻度 / 只有虚线与曲线。
-   *  不叫 `style` —— 那是 Vue 特殊处理的保留名，声明成 prop 收不到值。 */
-  chartStyle: TickerChartStyle;
-  /** 实时行情给的兜底昨收（price - change） */
-  prevClose?: number;
-  /** 实时报价：在曲线末端追加一个点，让末端跟着报价的 2s 节奏动 */
-  price?: number | null;
-  /** 报价时间（Unix 秒）：同一天的旧报价才允许接到今天的曲线上 */
-  quoteTime?: number;
-}>();
+const props = withDefaults(
+  defineProps<{
+    code: string;
+    market: string;
+    /** 画法：带 x 轴线与刻度 / 只有虚线与曲线。
+     *  不叫 `style` —— 那是 Vue 特殊处理的保留名，声明成 prop 收不到值。 */
+    chartStyle: TickerChartStyle;
+    /** 实时行情给的兜底昨收（price - change） */
+    prevClose?: number;
+    /** 实时报价：在曲线末端追加一个点，让末端跟着报价的 2s 节奏动 */
+    price?: number | null;
+    /** 报价时间（Unix 秒）：同一天的旧报价才允许接到今天的曲线上 */
+    quoteTime?: number;
+    /** 可选动态宽度（CSS px），默认使用 SPARKLINE_CANVAS_WIDTH */
+    width?: number;
+    /** 可选动态高度（CSS px），默认使用 SPARKLINE_CANVAS_HEIGHT */
+    height?: number;
+  }>(),
+  {
+    width: SPARKLINE_CANVAS_WIDTH,
+    height: SPARKLINE_CANVAS_HEIGHT,
+  },
+);
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 
 // 尺寸写在 style 上而不是 scoped CSS 里：绘制坐标与它必须同一来源
 // （utils/tickerSparkline 的几何常量），写两处数字迟早会漂。
 const canvasStyle = computed(() => ({
-  width: `${SPARKLINE_CANVAS_WIDTH}px`,
-  height: `${SPARKLINE_CANVAS_HEIGHT}px`,
+  width: `${props.width}px`,
+  height: `${props.height}px`,
 }));
 
 useTickerSparkline({
@@ -40,6 +50,8 @@ useTickerSparkline({
   prevClose: toRef(props, 'prevClose'),
   price: toRef(props, 'price'),
   quoteTime: toRef(props, 'quoteTime'),
+  width: toRef(props, 'width'),
+  height: toRef(props, 'height'),
 });
 </script>
 

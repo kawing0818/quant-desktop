@@ -5,8 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use super::templates::{
-    daily_entry, diagnose_stage, is_limit_down_locked, weekly_up, DeepPullbackState, EvalPoint,
-    ExitReason, RadarSetup, StageDiagnosis, StockStage, StrategyId,
+    daily_entry, is_limit_down_locked, weekly_up, ExitReason, RadarSetup, StockStage, StrategyId,
 };
 use super::universe::{is_cn_etf, round_trip_cost_rate_for, STOCK_ROUND_TRIP_COST_RATE};
 
@@ -18,9 +17,6 @@ pub const MIN_BARS_FOR_BACKTEST: usize = 140;
 
 /// 最多评估 750 根日线，均线预热不计入交易。
 pub const EVAL_WINDOW_DAYS: usize = 750;
-
-/// 历史遗留 1 年窗口常量（保留兼容引用）。
-pub const ONE_YEAR_EVAL_DAYS: usize = 242;
 
 /// 经验贝叶斯胜率收缩先验（向 45% 先验收缩，等效样本量 6 笔）。
 pub const PRIOR_WIN_RATE: f64 = 0.45;
@@ -144,7 +140,7 @@ pub struct ActiveOpenTradeSnapshot {
     pub partial_tp_price: Option<f64>,
 }
 
-/// 严格无未来函数的「当前趋势段、回调分期与 N 字止损」诊断摘要。
+/// 旧版趋势摘要结构体（保留以兼容历史缓存反序列化，V8 画像不再写入）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrendContextSummary {
     pub in_uptrend: bool,
@@ -159,7 +155,7 @@ pub struct TrendContextSummary {
     pub ma_bounce_count: usize,
     pub trend_regime_trade_count: usize,
     pub trend_regime_return_pct: f64,
-    // ── Unified 「趋势分时回调」 stage fields ──
+    // ── Legacy stage fields (retained for serde compatibility) ──
     #[serde(default)]
     pub stage: StockStage,
     #[serde(default)]
@@ -209,25 +205,6 @@ pub(crate) fn compute_regime_slice(
                 .unwrap_or(MarketRegime::Neutral)
         })
         .collect()
-}
-
-/// Run the causal `DeepPullbackState` over `bars[0..bars.len()]` returning state at the last bar.
-pub(crate) fn replay_deep_pullback_state(
-    bars: &[KLineData],
-    ind: &IndicatorSeries,
-) -> DeepPullbackState {
-    let mut deep = DeepPullbackState::default();
-    for i in 0..bars.len() {
-        deep.step(
-            ind.pullback_days[i],
-            ind.pullback_depth_pct[i],
-            bars[i].close,
-            bars[i].high,
-            bars[i].low,
-            ind.ma5[i],
-        );
-    }
-    deep
 }
 
 /// 针对单只标的运行严格 T+1 + 65%/35% Walk-Forward 统一策略回测。
@@ -627,157 +604,6 @@ pub fn select_best_strategy(_evals: &[StrategyEvalResult]) -> usize {
     0
 }
 
-/// Strictly causal trend + pullback staging summary for the latest daily bar.
-pub fn compute_trend_summary(
-    bars: &[KLineData],
-    ind: &IndicatorSeries,
-    best_eval: &StrategyEvalResult,
-) -> Option<TrendContextSummary> {
-    let n = bars.len();
-    if n < 65 {
-        return None;
-    }
-    let last = n - 1;
-    let last_close = bars[last].close;
-    if !last_close.is_finite() || last_close <= 0.0 {
-        return None;
-    }
-
-    let mut start_idx = last;
-    let mut steps = 0usize;
-    while start_idx > 60 {
-        let ok = match (ind.ma20[start_idx], ind.ma60[start_idx]) {
-            (Some(m20), Some(m60)) => m20 >= m60 * 0.99 && bars[start_idx].close >= m60 * 0.97,
-            _ => false,
-        };
-        if !ok {
-            break;
-        }
-        steps += 1;
-        start_idx -= 1;
-    }
-    let in_uptrend = steps >= 5;
-    let (trend_start_date, trend_days, trend_return_pct) = if in_uptrend {
-        let first_in_trend = (start_idx + 1).min(last);
-        let base_close = bars[first_in_trend].close;
-        let ret = if base_close > 0.0 {
-            round2(((last_close - base_close) / base_close) * 100.0)
-        } else {
-            0.0
-        };
-        (
-            Some(day_key(&bars[first_in_trend].date).to_string()),
-            steps,
-            ret,
-        )
-    } else {
-        (None, 0, 0.0)
-    };
-
-    let lookback = 45usize.min(last.saturating_sub(10));
-    let mut best_ma: Option<(f64, &'static str, u8, usize)> = None;
-    if lookback >= 20 {
-        let candidates: [(&'static str, &[Option<f64>]); 3] = [
-            ("MA10", &ind.ma10),
-            ("MA20", &ind.ma20),
-            ("MA30", &ind.ma30),
-        ];
-        if let Some(m60_last) = ind.ma60[last] {
-            for (label, series) in candidates {
-                let (Some(ma_cur), Some(ma_prev10)) =
-                    (series[last], series[last.saturating_sub(10)])
-                else {
-                    continue;
-                };
-                if ma_cur <= ma_prev10 || ma_cur < m60_last * 0.995 {
-                    continue;
-                }
-                let mut above = 0usize;
-                let mut bounces = 0usize;
-                let mut last_bounce: Option<usize> = None;
-                let win_start = last + 1 - lookback;
-                for k in win_start..=last {
-                    let Some(mk) = series[k] else { continue };
-                    if bars[k].close >= mk * 0.985 {
-                        above += 1;
-                    }
-                    let spaced = last_bounce.map(|lb| k >= lb + 4).unwrap_or(true);
-                    if spaced && bars[k].low <= mk * 1.02 && bars[k].close >= mk * 0.985 {
-                        if k + 2 <= last {
-                            if let Some(mk2) = series[k + 2] {
-                                if bars[k + 2].close >= mk2 * 0.99 {
-                                    bounces += 1;
-                                    last_bounce = Some(k);
-                                }
-                            }
-                        }
-                    }
-                }
-                let ratio = above as f64 / lookback as f64;
-                if ratio >= 0.72 && bounces >= 1 {
-                    let score = ratio * 60.0 + (bounces.min(4) as f64) * 10.0;
-                    let pct = (ratio * 100.0).round().clamp(0.0, 100.0) as u8;
-                    if best_ma.map(|b| score > b.0).unwrap_or(true) {
-                        best_ma = Some((score, label, pct, bounces));
-                    }
-                }
-            }
-        }
-    }
-    let (validated_ma, ma_above_pct, ma_bounce_count) = match best_ma {
-        Some((_, lbl, pct, b)) => (Some(lbl.to_string()), pct, b),
-        None => (None, 0, 0),
-    };
-
-    let mut tr_count = 0usize;
-    let mut tr_eq = 1.0f64;
-    if let Some(ref start_day) = trend_start_date {
-        for t in &best_eval.trades {
-            if day_key(&t.entry_date) >= start_day.as_str() {
-                tr_count += 1;
-                tr_eq *= 1.0 + t.return_pct / 100.0;
-            }
-        }
-        if let Some(ref op) = best_eval.active_open_trade {
-            if day_key(&op.entry_date) >= start_day.as_str() {
-                tr_count += 1;
-                tr_eq *= 1.0 + op.unrealized_pnl_pct / 100.0;
-            }
-        }
-    }
-    let trend_regime_return_pct = if tr_count > 0 {
-        round2((tr_eq - 1.0) * 100.0)
-    } else {
-        0.0
-    };
-
-    let deep = replay_deep_pullback_state(bars, ind);
-    let last_pt = EvalPoint::from_series(bars, ind, last);
-    let diag: StageDiagnosis = diagnose_stage(&last_pt, deep);
-
-    Some(TrendContextSummary {
-        in_uptrend,
-        trend_start_date,
-        trend_days,
-        trend_return_pct,
-        weekly_bullish: diag.weekly_bullish,
-        validated_ma,
-        ma_above_pct,
-        ma_bounce_count,
-        trend_regime_trade_count: tr_count,
-        trend_regime_return_pct,
-        stage: diag.stage,
-        daily_bullish: diag.daily_bullish,
-        pullback_days: diag.pullback_days,
-        pullback_depth_pct: diag.pullback_depth_pct,
-        support_ma_period: diag.support_ma_period,
-        support_ma_price: diag.support_ma_price,
-        n_stop_price: diag.n_stop_price,
-        b_wave_ready: diag.b_wave_ready,
-        stage_note: diag.stage_note,
-    })
-}
-
 fn empty_eval(strategy: StrategyId, eval_days: usize) -> StrategyEvalResult {
     StrategyEvalResult {
         strategy,
@@ -961,30 +787,6 @@ mod tests {
         ] {
             assert_eq!(classify_confidence(n, pf, win), want);
         }
-    }
-    #[test]
-    fn trend_summary_populates_stage_and_dual_uptrend_fields() {
-        let (stock, bench) = make_trending_pullback_series(320);
-        let ind = IndicatorSeries::compute(&stock);
-        let regimes = compute_benchmark_regimes(&bench);
-        let eval = backtest_strategy(
-            "sh600519",
-            &stock,
-            &ind,
-            &regimes,
-            StrategyId::TrendPullback,
-        );
-        let summary =
-            compute_trend_summary(&stock, &ind, &eval).expect("320 根日 K 应产出趋势摘要");
-        assert!(summary.in_uptrend);
-        assert!(summary.daily_bullish);
-        assert!(summary.weekly_bullish);
-        assert!(!summary.stage_note.is_empty());
-        assert_eq!(summary.pullback_days, 0);
-        assert_eq!(
-            summary.n_stop_price, None,
-            "a fresh high has no post-peak low"
-        );
     }
 
     use super::super::templates::setup_bars;
