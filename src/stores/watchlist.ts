@@ -216,19 +216,8 @@ export const useWatchlistStore = defineStore('watchlist', () => {
     return batchUpdateGroups(watchIds, 'move', { fromGroupId, targetGroupIds });
   }
 
-  function batchAddToGroups(watchIds: number[], targetGroupIds: number[]) {
-    return batchUpdateGroups(watchIds, 'add', { targetGroupIds });
-  }
-
   function batchSetGroups(watchIds: number[], targetGroupIds: number[]) {
     return batchUpdateGroups(watchIds, 'set', { targetGroupIds });
-  }
-
-  function batchRemoveFromGroup(
-    watchIds: number[],
-    fromGroupId: number = activeGroupId.value,
-  ) {
-    return batchUpdateGroups(watchIds, 'remove_from_group', { fromGroupId });
   }
 
   /** 批量彻底删除自选。返回实际删除条数；失败返回 null。 */
@@ -279,7 +268,7 @@ export const useWatchlistStore = defineStore('watchlist', () => {
     addStock, removeStock, removeFromActiveGroup, setWatchGroups,
     moveTop, moveUp, moveDown, reorderGroupMembers,
     addGroup, renameGroup, deleteGroup, reorderGroups,
-    batchUpdateGroups, batchMoveToGroups, batchAddToGroups, batchSetGroups,
-    batchRemoveFromGroup, batchRemoveStocks,
+    batchUpdateGroups, batchMoveToGroups, batchSetGroups,
+    batchRemoveStocks,
   };
 });

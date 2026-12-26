@@ -9,7 +9,7 @@ import type {
   TickerPositionDisplay,
   WatchSignalSubrow,
 } from '@/utils/strategyFormat';
-import type { TickerMaRowData } from './TickerSubRows.vue';
+import type { TickerMaRowData } from '@/utils/nearbyMa';
 
 const props = withDefaults(
   defineProps<{

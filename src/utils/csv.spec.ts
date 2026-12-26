@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeCsv, mapWatchlistRows, parseCsv, parseWatchlistCsv } from './csv';
+import { decodeCsv, mapWatchlistRows, parseWatchlistCsv } from './csv';
 
 // 这些用例钉的都是「不会报错、但会导错」的地方：编码认错整列中文变乱码、
 // 引号解析错少导几行、表头被当成一只股票去搜。
@@ -26,22 +26,21 @@ describe('decodeCsv', () => {
   });
 });
 
-describe('parseCsv', () => {
-  it('普通行、CRLF、末尾换行不多出一行', () => {
-    expect(parseCsv('a,b\r\nc,d\r\n')).toEqual([['a', 'b'], ['c', 'd']]);
-  });
-
-  it('引号里的逗号与换行属于同一个字段', () => {
-    expect(parseCsv('"贵州,茅台",600519')).toEqual([['贵州,茅台', '600519']]);
-    expect(parseCsv('"第一行\n第二行",x')).toEqual([['第一行\n第二行', 'x']]);
-  });
-
-  it('两个引号是一个引号', () => {
-    expect(parseCsv('"他说""你好""",x')).toEqual([['他说"你好"', 'x']]);
-  });
-
-  it('空字段与行尾空字段都保留', () => {
-    expect(parseCsv('600519,\n,贵州茅台')).toEqual([['600519', ''], ['', '贵州茅台']]);
+describe('parseWatchlistCsv (CSV quoting & line breaks)', () => {
+  it('处理引号内逗号/换行/双引号转义与空列', () => {
+    expect(parseWatchlistCsv('"贵州,茅台",600519').rows).toEqual([
+      { line: 1, code: '贵州,茅台', name: '600519' },
+    ]);
+    expect(parseWatchlistCsv('"第一行\n第二行",x').rows).toEqual([
+      { line: 1, code: '第一行\n第二行', name: 'x' },
+    ]);
+    expect(parseWatchlistCsv('"他说""你好""",x').rows).toEqual([
+      { line: 1, code: '他说"你好"', name: 'x' },
+    ]);
+    expect(parseWatchlistCsv('600519,\n,贵州茅台').rows).toEqual([
+      { line: 1, code: '600519', name: '' },
+      { line: 2, code: '', name: '贵州茅台' },
+    ]);
   });
 });
 

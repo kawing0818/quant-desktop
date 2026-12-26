@@ -4,7 +4,6 @@ import type {
   MarketRegime,
   StockPosition,
   StockStrategyProfile,
-  StrategyOverviewResponse,
 } from '@/types';
 import type { TickerGroupMode, TickerSignalAlertMode, TickerSignalMode } from '@/utils/prefs';
 
@@ -102,12 +101,6 @@ export interface AuthLoginResponse {
 export interface AuthRefreshResponse {
   access_token: string;
   refresh_token: string;
-}
-
-export interface MobileStrategyBundle {
-  overview: StrategyOverviewResponse;
-  signals: LiveSignal[];
-  positions: StockPosition[];
 }
 
 export interface MobileStockStrategyDetail {

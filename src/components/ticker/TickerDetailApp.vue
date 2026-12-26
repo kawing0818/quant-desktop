@@ -445,7 +445,6 @@ onUnmounted(() => {
             <span class="popover-name">市场概览</span>
             <MarketOverviewSummary
               :summary="marketStore.overview"
-              variant="popover"
               estimated-label="预计"
             />
           </div>

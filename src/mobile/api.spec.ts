@@ -257,8 +257,6 @@ describe('MobileApiClient strategy & position endpoints', () => {
       defaultServerUrl: 'https://quant.test',
     });
 
-    await client.fetchStrategyOverview();
-    await client.refreshStrategy('sh600519', 'CN');
     await client.fetchStockStrategyDetail('sh600519', 'CN', '贵州茅台');
     await client.upsertPosition({
       code: 'sh600519',
@@ -273,12 +271,6 @@ describe('MobileApiClient strategy & position endpoints', () => {
     await client.deletePosition('sh600519', 'CN');
 
     expect(requests).toEqual([
-      { method: 'GET', url: 'https://quant.test/api/strategy/overview', body: null },
-      {
-        method: 'POST',
-        url: 'https://quant.test/api/strategy/refresh',
-        body: { code: 'sh600519', market: 'CN' },
-      },
       {
         method: 'GET',
         url: 'https://quant.test/api/strategy/detail?code=sh600519&market=CN&name=%E8%B4%B5%E5%B7%9E%E8%8C%85%E5%8F%B0',

@@ -7,8 +7,8 @@ import {
   computeDailyMAs,
   evaluateMaProximity,
   expandRangeWithNearbyMAs,
-  extractPriorClosesForQuote,
   extractPriorDailyCloses,
+  trimPriorClosesForQuote,
   isMaInPriceRange,
   isPointerNearRect,
   layoutNearbyMaPills,
@@ -422,24 +422,26 @@ describe('isMaInPriceRange & chooseMiniTagDesiredY & isPointerNearRect', () => {
   });
 });
 
-describe('extractPriorClosesForQuote', () => {
+describe('trimPriorClosesForQuote + extractPriorDailyCloses', () => {
+  const run = (bars: { date: string; close: number }[], today: string, prevClose?: number) =>
+    trimPriorClosesForQuote(extractPriorDailyCloses(bars, today), prevClose);
+
   it('交易日内剔除今日 bar，保留严格早于今日的历史收盘价', () => {
     const bars = [
       { date: '2026-12-09', close: 10.0 },
       { date: '2026-12-10', close: 10.5 },
       { date: '2026-12-11', close: 11.0 },
     ];
-    expect(extractPriorClosesForQuote(bars, '2026-12-11', 10.5)).toEqual([10.0, 10.5]);
+    expect(run(bars, '2026-12-11', 10.5)).toEqual([10.0, 10.5]);
   });
 
   it('周末/节假日时通过 prevClose 识别最后一根已是报价当日，避免重复计入周五', () => {
-    // 周六：日 K 最后一根是周五（11.0），实时报价也是周五（昨收 = 周四 10.5）
     const bars = [
       { date: '2026-12-09', close: 10.0 },
       { date: '2026-12-10', close: 10.5 },
       { date: '2026-12-11', close: 11.0 },
     ];
-    expect(extractPriorClosesForQuote(bars, '2026-12-12', 10.5)).toEqual([10.0, 10.5]);
+    expect(run(bars, '2026-12-12', 10.5)).toEqual([10.0, 10.5]);
   });
 
   it('盘中日 K 尚未包含今日 bar 时保留最后一根（即昨收）', () => {
@@ -447,7 +449,7 @@ describe('extractPriorClosesForQuote', () => {
       { date: '2026-12-09', close: 10.0 },
       { date: '2026-12-10', close: 10.5 },
     ];
-    expect(extractPriorClosesForQuote(bars, '2026-12-11', 10.5)).toEqual([10.0, 10.5]);
+    expect(run(bars, '2026-12-11', 10.5)).toEqual([10.0, 10.5]);
   });
 });
 

@@ -39,28 +39,6 @@ export function formatSignedPct(v: number | null | undefined, digits = 2): strin
 
 export const formatSignedExcess = formatSignedPct;
 
-/** Normalize a CN code to exchange-prefixed lowercase (`sh`/`sz`/`bj` + 6 digits) when possible. */
-function normalizeCnCode(code: string): string {
-  const s = code.trim().replace(/^s_/, '');
-  if (s.startsWith('sh') || s.startsWith('sz') || s.startsWith('bj')) return s;
-  if (/^\d{6}$/.test(s)) {
-    const pfx = s.startsWith('6') || s.startsWith('5') || s.startsWith('9') ? 'sh' : 'sz';
-    return `${pfx}${s}`;
-  }
-  return s;
-}
-
-const CHINEXT_ETFS = new Set(['sz159915', 'sz159949', 'sz159977', 'sz159952']);
-
-/** Map a canonical CN symbol to its benchmark index code (mirrors Rust `universe.rs::benchmark_index_for`). */
-export function benchmarkForRadar(code: string): string {
-  const canonical = normalizeCnCode(code);
-  if (canonical.startsWith('sh588') || canonical.startsWith('sh68')) return 'sh000688';
-  if (canonical.startsWith('sz30') || CHINEXT_ETFS.has(canonical)) return 'sz399006';
-  if (canonical.startsWith('bj')) return 'bj899050';
-  return 'sh000001';
-}
-
 /**
  * 按独立振幅比例将大盘当日分时涨跌幅曲线对齐到个股分时 `bars`。
  */

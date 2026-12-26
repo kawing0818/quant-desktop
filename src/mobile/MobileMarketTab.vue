@@ -3,7 +3,6 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { ChevronLeft, ChevronRight } from '@lucide/vue';
 import type { MarketDirection, MarketOverview } from '@/types';
 import { formatMarketSummaryMetrics } from '@/utils/format';
-import type { MarketThermometerDisplay } from '@/utils/strategyFormat';
 import BoardOverview from '@/components/market/BoardOverview.vue';
 import MarketOverviewSectors from '@/components/market/MarketOverviewSectors.vue';
 import { ApiError, mobileApi, mobileBoards } from './api';
@@ -13,7 +12,6 @@ import type { MobileOverview } from './types';
 const props = defineProps<{
   active: boolean;
   initialSummary: MobileOverview | null;
-  thermometer: MarketThermometerDisplay | null;
   topN: number;
 }>();
 
@@ -293,7 +291,6 @@ const rankSwipeHint = computed<{ label: string; ready: boolean; side: 'left' | '
 
       <div class="rank-swipe-inner" :style="rankSwipeStyle">
         <MarketOverviewSectors
-          hide-direction
           variant="mobile"
           :industry="overview?.industry ?? []"
           :concept="overview?.concept ?? []"

@@ -22,7 +22,7 @@ import SparklinePreview from './SparklinePreview.vue';
 import MarketOverviewStrip from '@/components/market/MarketOverviewStrip.vue';
 import TickerIndices from '@/components/ticker/TickerIndices.vue';
 import TickerItemRow from '@/components/ticker/TickerItemRow.vue';
-import type { TickerMaRowData } from '@/components/ticker/TickerSubRows.vue';
+import type { TickerMaRowData } from '@/utils/nearbyMa';
 import type { MarketSummary } from '@/types';
 import { useTickerStockList } from '@/composables/useTickerStockList';
 import { formatMarketThermometer, formatTickerPositionDisplay, type CompactTickerBadge, type WatchSignalSubrow } from '@/utils/strategyFormat';

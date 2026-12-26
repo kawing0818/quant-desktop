@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import type { BenchmarkIntradayCurve } from '@/types';
 import {
   alignIndependentMarketCurve,
-  benchmarkForRadar,
   formatSignedExcess,
   formatSignedPct,
 } from './boardStrength';
@@ -15,20 +14,6 @@ describe('boardStrength retained helpers', () => {
     expect(formatSignedPct(0)).toBe('0.00%');
     expect(formatSignedPct(null)).toBe('--');
     expect(formatSignedExcess(2.3, 1)).toBe('+2.3%');
-  });
-
-  it('maps per-board benchmarks (including STAR & ChiNext ETFs) identically to Rust', () => {
-    expect(benchmarkForRadar('sz300750')).toBe('sz399006');
-    expect(benchmarkForRadar('sz159915')).toBe('sz399006');
-    expect(benchmarkForRadar('sz159949')).toBe('sz399006');
-    expect(benchmarkForRadar('sz159977')).toBe('sz399006');
-    expect(benchmarkForRadar('sz159952')).toBe('sz399006');
-    expect(benchmarkForRadar('sh688981')).toBe('sh000688');
-    expect(benchmarkForRadar('sh588000')).toBe('sh000688');
-    expect(benchmarkForRadar('bj920185')).toBe('bj899050');
-    expect(benchmarkForRadar('sh600519')).toBe('sh000001');
-    expect(benchmarkForRadar('sh510300')).toBe('sh000001');
-    expect(benchmarkForRadar('s_sh600519')).toBe('sh000001');
   });
 
   it('aligns intraday market curve with independent amplitude scaling centered at prevClose', () => {

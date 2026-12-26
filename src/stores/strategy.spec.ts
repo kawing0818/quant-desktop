@@ -108,7 +108,6 @@ describe('useStrategyStore', () => {
         },
       ],
     });
-    expect(store.strongSignalCount).toBe(1);
     expect(store.getSignal('sh600519', 'CN')?.badge_text).toBe('买·回踩');
 
     // 模拟盘中新信号触发事件：支持按提醒模式过滤，并在信号回退观望时自动清理过期提醒
@@ -161,16 +160,11 @@ describe('useStrategyStore', () => {
       ],
     });
 
-    expect(store.getVisibleAlerts('off')).toHaveLength(0);
-    expect(store.getVisibleAlerts('strong').map((a) => a.signal.code)).toEqual(['sh600519']);
-    expect(store.getVisibleAlerts('actionable').map((a) => a.signal.code)).toEqual(['sh600519', 'sz300750']);
+    expect(store.getUnreadAlertKeys('off').size).toBe(0);
     expect(store.getUnreadAlertKeys('strong').has('CN:sh600519')).toBe(true);
+    expect(store.getUnreadAlertKeys('strong').has('CN:sz300750')).toBe(false);
+    expect(store.getUnreadAlertKeys('actionable').has('CN:sz300750')).toBe(true);
     expect(store.getRecentAlertKeys('strong').has('CN:sh600519')).toBe(true);
-
-    store.dismissAlerts();
-    expect(store.getVisibleAlerts('actionable')).toHaveLength(0);
-    // 仅关闭横幅时未读角标与刚触发标记仍保留，直到用户查看
-    expect(store.getUnreadAlertKeys('strong').has('CN:sh600519')).toBe(true);
 
     store.markAlertsRead();
     expect(store.getUnreadAlertKeys('strong').size).toBe(0);

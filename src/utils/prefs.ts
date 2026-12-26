@@ -23,10 +23,6 @@ export const ALL_COLUMNS = [
 
 export type ColumnKey = (typeof ALL_COLUMNS)[number]['key'];
 
-export const REQUIRED_COLUMNS: ColumnKey[] = ALL_COLUMNS
-  .filter((c) => 'required' in c && c.required)
-  .map((c) => c.key);
-
 export function columnLabel(key: ColumnKey): string {
   return ALL_COLUMNS.find((c) => c.key === key)?.label ?? key;
 }
@@ -243,23 +239,6 @@ export function parseJsonArray<T>(raw: string | undefined, fallback: T[]): T[] {
   } catch {
     return fallback;
   }
-}
-
-/**
- * 列配置：过滤掉未知列、去重，并在必选列被坏配置抹掉时补回队首。
- *
- * 除此之外完全尊重用户顺序 —— 必选列（代码/名称）不可**隐藏**，但可以拖动，
- * 把「名称」排到「代码」前面是合法的。
- */
-export function parseColumns(raw: string | undefined): ColumnKey[] {
-  const known = new Set<string>(ALL_COLUMNS.map((c) => c.key));
-  const parsed = parseJsonArray<string>(raw, [])
-    .map((k) => (k === 'strength_radar' ? 'signal' : k))
-    .filter((k): k is ColumnKey => known.has(k));
-  const deduped = Array.from(new Set(parsed));
-  if (deduped.length === 0) return ALL_COLUMNS.map((c) => c.key);
-  const missing = REQUIRED_COLUMNS.filter((k) => !deduped.includes(k));
-  return [...missing, ...deduped];
 }
 
 /** 默认排序配置。空串/非法值/未知列都表示「不排序」。 */

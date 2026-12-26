@@ -16,7 +16,6 @@ import { NButton, NDropdown, useMessage } from 'naive-ui';
 import type { DropdownOption } from 'naive-ui';
 import { useWatchlistStore } from '@/stores/watchlist';
 import { useQuoteStore } from '@/stores/quote';
-import { useMarketStore } from '@/stores/market';
 import { useSettingsStore } from '@/stores/settings';
 import { useStrategyStore } from '@/stores/strategy';
 import type { BatchGroupAction, BatchGroupResult, WatchItem } from '@/types';
@@ -103,7 +102,6 @@ const StockDetail = defineAsyncComponent({
 
 const watchlist = useWatchlistStore();
 const quoteStore = useQuoteStore();
-const market = useMarketStore();
 const settings = useSettingsStore();
 const strategyStore = useStrategyStore();
 const message = useMessage();
@@ -1298,7 +1296,6 @@ function handleFullTableRowClick(row: WatchItem, e: MouseEvent) {
     return;
   }
   indexDetailCoord?.clearIndexDetail();
-  market.setExpanded(false);
   selectedRow.value = row;
   masterDetail.value = true;
 }

@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
-import { NPopover } from 'naive-ui';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { Check, Plus, RefreshCw, Search, Settings2, X } from '@lucide/vue';
 import type { MarketOverview, MarketDirection } from '@/types';
 import { useBoardPolling, type BoardSource } from '@/composables/useBoardPolling';
@@ -20,9 +19,52 @@ watch(() => props.activeTab, (next) => {
   if (next !== 'trend') emit('direction', next);
 }, { immediate: true });
 const settingsOpen = ref(false);
+const pinAnchorRef = ref<HTMLElement | null>(null);
+const pinPopoverRef = ref<HTMLElement | null>(null);
+const pinPopoverStyle = ref<Record<string, string>>({});
 const query = ref('');
 const pinFilter = ref<'all' | 'industry' | 'concept'>('all');
 const only = ref(false);
+
+function updatePinPopoverPos() {
+  const rect = pinAnchorRef.value?.getBoundingClientRect();
+  if (!rect) return;
+  const width = Math.min(348, window.innerWidth - 32);
+  const left = Math.max(16, Math.min(rect.right - width, window.innerWidth - width - 16));
+  const openBelow = rect.top < 280;
+  pinPopoverStyle.value = openBelow
+    ? { left: `${left}px`, top: `${rect.bottom + 6}px` }
+    : { left: `${left}px`, bottom: `${window.innerHeight - rect.top + 6}px` };
+}
+
+function onDocPointerDown(e: PointerEvent) {
+  const t = e.target as Node | null;
+  if (pinAnchorRef.value?.contains(t) || pinPopoverRef.value?.contains(t)) return;
+  settingsOpen.value = false;
+}
+
+function onDocKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') settingsOpen.value = false;
+}
+
+watch(settingsOpen, (open) => {
+  if (open) {
+    updatePinPopoverPos();
+    document.addEventListener('pointerdown', onDocPointerDown, true);
+    document.addEventListener('keydown', onDocKeydown, true);
+    window.addEventListener('resize', updatePinPopoverPos);
+  } else {
+    document.removeEventListener('pointerdown', onDocPointerDown, true);
+    document.removeEventListener('keydown', onDocKeydown, true);
+    window.removeEventListener('resize', updatePinPopoverPos);
+  }
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onDocPointerDown, true);
+  document.removeEventListener('keydown', onDocKeydown, true);
+  window.removeEventListener('resize', updatePinPopoverPos);
+});
 const { data, busy, error, load, unsupported } = useBoardPolling(() =>
   tab.value === 'trend' && props.expanded ? props.stock ?? '' : undefined, props.source);
 const curves = computed(() => rankedCurves(data.value?.curves ?? [], only.value));
@@ -113,8 +155,7 @@ defineExpose({ tab, showRank });
         </span>
       </template>
       <template v-else>
-        <span v-if="trendOnly && mobile" class="mobile-trend-title">板块当日分时轮动</span>
-        <button v-else-if="!unsupported" type="button" class="tab" :class="{ selected: tab === 'trend' }"
+        <button v-if="!unsupported" type="button" class="tab" :class="{ selected: tab === 'trend' }"
           @click="tab = 'trend'">
           板块走势
         </button>
@@ -129,96 +170,91 @@ defineExpose({ tab, showRank });
         <button type="button" class="ctrl-btn" title="按当前排名重选，保留固定关注" :disabled="busy" @click="load(true)">
           <RefreshCw :size="12" :class="{ spinning: busy }" />刷新板块
         </button>
-        <NPopover
-          v-model:show="settingsOpen"
-          trigger="click"
-          placement="top-end"
-          :show-arrow="false"
-          style="padding: 0;"
-        >
-          <template #trigger>
-            <button
-              type="button"
-              class="ctrl-btn pin-trigger-btn"
-              :class="{ selected: settingsOpen || pinned.size > 0 }"
-              title="管理固定关注板块"
-              aria-label="设置固定关注"
-              :aria-expanded="settingsOpen"
-            >
-              <Settings2 :size="13" aria-hidden="true" />
-              <span v-if="pinned.size > 0" class="pin-badge tabular-nums">{{ pinned.size }}</span>
-            </button>
-          </template>
-          <div class="pin-popover">
-            <div class="pin-pop-head">
-              <div class="pin-pop-title">
-                <strong>固定关注板块</strong>
-                <span class="pin-pop-cnt tabular-nums">已选 {{ pinned.size }}</span>
+        <span ref="pinAnchorRef" class="pin-anchor">
+          <button
+            type="button"
+            class="ctrl-btn pin-trigger-btn"
+            :class="{ selected: settingsOpen || pinned.size > 0 }"
+            title="管理固定关注板块"
+            aria-label="设置固定关注"
+            :aria-expanded="settingsOpen"
+            @click="settingsOpen = !settingsOpen"
+          >
+            <Settings2 :size="13" aria-hidden="true" />
+            <span v-if="pinned.size > 0" class="pin-badge tabular-nums">{{ pinned.size }}</span>
+          </button>
+          <Teleport to="body">
+            <div v-if="settingsOpen" ref="pinPopoverRef" class="pin-popover pin-popover-float" :style="pinPopoverStyle">
+              <div class="pin-pop-head">
+                <div class="pin-pop-title">
+                  <strong>固定关注板块</strong>
+                  <span class="pin-pop-cnt tabular-nums">已选 {{ pinned.size }}</span>
+                </div>
+                <button type="button" class="pin-done-btn" @click="settingsOpen = false">完成</button>
               </div>
-              <button type="button" class="pin-done-btn" @click="settingsOpen = false">完成</button>
-            </div>
 
-            <div v-if="pinnedBoards.length > 0" class="pin-selected-chips">
-              <button
-                v-for="pb in pinnedBoards"
-                :key="pb.code"
-                type="button"
-                class="pinned-chip"
-                :disabled="busy"
-                :title="`点击取消固定「${pb.name}」`"
-                @click="load(false, [pb.code, false])"
-              >
-                <span class="pin-dot" :style="{ background: boardColor(pb.code) }" />
-                <span>{{ pb.name }}</span>
-                <X :size="11" aria-hidden="true" />
-              </button>
-            </div>
-
-            <div class="pin-search-row">
-              <div class="pin-search-box">
-                <Search :size="13" class="pin-search-ico" aria-hidden="true" />
-                <input
-                  v-model="query"
-                  type="search"
-                  class="pin-search-input"
-                  placeholder="搜索行业或概念..."
-                  aria-label="搜索板块"
-                />
-              </div>
-              <div class="pin-filter-seg" role="tablist" aria-label="板块类型筛选">
-                <button type="button" class="pin-seg-btn" :class="{ active: pinFilter === 'all' }" @click="pinFilter = 'all'">全部</button>
-                <button type="button" class="pin-seg-btn" :class="{ active: pinFilter === 'industry' }" @click="pinFilter = 'industry'">行业</button>
-                <button type="button" class="pin-seg-btn" :class="{ active: pinFilter === 'concept' }" @click="pinFilter = 'concept'">概念</button>
-              </div>
-            </div>
-
-            <div class="pin-grid-wrap">
-              <p v-if="error || !choices.length" class="pin-empty">
-                {{ error || (busy ? '正在加载板块…' : '暂无匹配板块') }}
-              </p>
-              <div v-else class="pin-grid">
+              <div v-if="pinnedBoards.length > 0" class="pin-selected-chips">
                 <button
-                  v-for="b in choices"
-                  :key="b.code"
+                  v-for="pb in pinnedBoards"
+                  :key="pb.code"
                   type="button"
-                  class="pin-option"
-                  :class="{ active: pinned.has(b.code) }"
+                  class="pinned-chip"
                   :disabled="busy"
-                  :aria-pressed="pinned.has(b.code)"
-                  :title="`${b.industry ? '行业' : '概念'} · ${b.name} (${b.code})`"
-                  @click="load(false, [b.code, !pinned.has(b.code)])"
+                  :title="`点击取消固定「${pb.name}」`"
+                  @click="load(false, [pb.code, false])"
                 >
-                  <span class="pin-opt-left">
-                    <span class="pin-type-tag" :class="b.industry ? 'ind' : 'con'">{{ b.industry ? '行' : '概' }}</span>
-                    <span class="pin-opt-name">{{ b.name }}</span>
-                  </span>
-                  <Check v-if="pinned.has(b.code)" :size="12" class="pin-opt-ico active" aria-hidden="true" />
-                  <Plus v-else :size="12" class="pin-opt-ico" aria-hidden="true" />
+                  <span class="pin-dot" :style="{ background: boardColor(pb.code) }" />
+                  <span>{{ pb.name }}</span>
+                  <X :size="11" aria-hidden="true" />
                 </button>
               </div>
+
+              <div class="pin-search-row">
+                <div class="pin-search-box">
+                  <Search :size="13" class="pin-search-ico" aria-hidden="true" />
+                  <input
+                    v-model="query"
+                    type="search"
+                    class="pin-search-input"
+                    placeholder="搜索行业或概念..."
+                    aria-label="搜索板块"
+                  />
+                </div>
+                <div class="pin-filter-seg" role="tablist" aria-label="板块类型筛选">
+                  <button type="button" class="pin-seg-btn" :class="{ active: pinFilter === 'all' }" @click="pinFilter = 'all'">全部</button>
+                  <button type="button" class="pin-seg-btn" :class="{ active: pinFilter === 'industry' }" @click="pinFilter = 'industry'">行业</button>
+                  <button type="button" class="pin-seg-btn" :class="{ active: pinFilter === 'concept' }" @click="pinFilter = 'concept'">概念</button>
+                </div>
+              </div>
+
+              <div class="pin-grid-wrap">
+                <p v-if="error || !choices.length" class="pin-empty">
+                  {{ error || (busy ? '正在加载板块…' : '暂无匹配板块') }}
+                </p>
+                <div v-else class="pin-grid">
+                  <button
+                    v-for="b in choices"
+                    :key="b.code"
+                    type="button"
+                    class="pin-option"
+                    :class="{ active: pinned.has(b.code) }"
+                    :disabled="busy"
+                    :aria-pressed="pinned.has(b.code)"
+                    :title="`${b.industry ? '行业' : '概念'} · ${b.name} (${b.code})`"
+                    @click="load(false, [b.code, !pinned.has(b.code)])"
+                  >
+                    <span class="pin-opt-left">
+                      <span class="pin-type-tag" :class="b.industry ? 'ind' : 'con'">{{ b.industry ? '行' : '概' }}</span>
+                      <span class="pin-opt-name">{{ b.name }}</span>
+                    </span>
+                    <Check v-if="pinned.has(b.code)" :size="12" class="pin-opt-ico active" aria-hidden="true" />
+                    <Plus v-else :size="12" class="pin-opt-ico" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
-        </NPopover>
+          </Teleport>
+        </span>
       </template>
       <button v-if="stock && !unsupported && !fullHeight" type="button" class="toggle-btn" :aria-expanded="expanded" @click="emit('toggle')">
         {{ expanded ? '收起 ▴' : '展开 ▾' }}
@@ -226,7 +262,7 @@ defineExpose({ tab, showRank });
       </template>
     </div>
     <div v-if="expanded" class="content">
-      <MarketOverviewSectors v-if="tab !== 'trend'" hide-direction :variant="mobile ? 'mobile' : popover ? 'popover' : 'desktop'"
+      <MarketOverviewSectors v-if="tab !== 'trend'" :variant="mobile ? 'mobile' : popover ? 'popover' : 'desktop'"
         :industry="overview?.industry ?? []" :concept="overview?.concept ?? []"
         :direction="tab" :loading="loading" :error="rankError" />
       <template v-else>
@@ -366,6 +402,7 @@ input { accent-color: var(--color-accent); }
   font-weight: 600;
   line-height: 1;
 }
+.pin-anchor { display: inline-flex; }
 .pin-popover {
   width: 348px;
   max-width: calc(100vw - 32px);
@@ -376,6 +413,13 @@ input { accent-color: var(--color-accent); }
   background: var(--color-surface-1);
   color: var(--color-text-primary);
   font-family: var(--font-sans);
+}
+.pin-popover-float {
+  position: fixed;
+  z-index: var(--z-modal, 400);
+  border: 1px solid var(--color-border-1);
+  border-radius: 10px;
+  box-shadow: var(--shadow-md);
 }
 .pin-pop-head {
   display: flex;

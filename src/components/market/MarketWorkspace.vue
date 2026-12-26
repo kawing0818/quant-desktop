@@ -280,7 +280,6 @@ function idxTone(pct: number): 'up' | 'down' | 'flat' {
 
         <div class="sectors-scroll">
           <MarketOverviewSectors
-            hide-direction
             variant="desktop"
             :skeleton-rows="settings.sectorTopN"
             :industry="market.overview?.industry ?? []"

@@ -15,7 +15,6 @@ import type {
   MobilePositionMutateResponse,
   MobileSearchStockResult,
   MobileStockStrategyDetail,
-  MobileStrategyBundle,
   MobileTickerFeed,
   MobileWatchlistAddResponse,
   MobileWatchlistGroupMemberResponse,
@@ -30,7 +29,6 @@ export const STORAGE_KEYS = {
   sparklineOverride: 'qd_mobile_sparkline_override',
   activeGroupName: 'qd_mobile_active_group',
   tickerSortMode: 'qd_mobile_ticker_sort',
-  tickerGroupModeOverride: 'qd_mobile_ticker_group_mode',
   watchPrefMode: 'qd_mobile_watch_pref_mode',
   watchPrefOverrides: 'qd_mobile_watch_pref_overrides',
   themeOverride: 'qd_mobile_theme_override',
@@ -472,27 +470,6 @@ export class MobileApiClient {
     const qs = new URLSearchParams(params).toString();
     return this.requestAuth<HistoricalMinuteData | null>(`/api/market/hist-minute?${qs}`, {
       method: 'GET',
-      signal,
-    });
-  }
-
-  fetchStrategyOverview(signal?: AbortSignal): Promise<MobileStrategyBundle> {
-    return this.requestAuth<MobileStrategyBundle>('/api/strategy/overview', {
-      method: 'GET',
-      signal,
-    });
-  }
-
-  refreshStrategy(
-    code?: string,
-    market?: string,
-    signal?: AbortSignal,
-  ): Promise<MobileStrategyBundle> {
-    const body = code ? JSON.stringify({ code, market: market ?? 'CN' }) : JSON.stringify({});
-    return this.requestAuth<MobileStrategyBundle>('/api/strategy/refresh', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body,
       signal,
     });
   }

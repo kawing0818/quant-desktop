@@ -30,7 +30,6 @@ import {
   calcPositionPnlPct,
   focusSortScore,
   formatCompositeRegime,
-  formatMarketThermometer,
   formatSignedPct,
   isFocusSignal,
   isStrategyEligible,
@@ -48,7 +47,6 @@ import {
   type SwipeDirection,
 } from './detailSwipe';
 import {
-  MOBILE_POSITIONS_GROUP,
   normalizeSavedMobileGroupName,
   resolveMobileActiveGroupName,
 } from './activeGroup';
@@ -171,7 +169,6 @@ watch(activeTab, (tab) => {
 const feed = ref<MobileTickerFeed | null>(null);
 const feedLoading = ref(false);
 const feedError = ref('');
-const lastUpdatedAt = ref<number | null>(null);
 
 const prefsSheetOpen = ref(false);
 const searchSheetOpen = ref(false);
@@ -569,9 +566,6 @@ const marketRegime = computed(
     feed.value?.zz1000_regime,
 );
 const regimePill = computed(() => formatCompositeRegime(marketRegime.value));
-const marketThermometer = computed(() =>
-  marketRegime.value ? formatMarketThermometer(marketRegime.value) : null,
-);
 
 const signalBySym = computed(() => {
   const m = new Map<string, NonNullable<MobileTickerItem['signal']>>();
@@ -680,12 +674,11 @@ function loadSavedGroupName(): string {
 }
 
 const activeGroupName = ref<string>(loadSavedGroupName());
-const isPositionsGroup = computed(() => activeGroupName.value === MOBILE_POSITIONS_GROUP);
 
 const orderedGroupNames = computed<string[]>(() => watchGroups.value.map((g) => g.name));
 
 function groupLabelByName(name: string): string {
-  return name === MOBILE_POSITIONS_GROUP ? '持仓' : name;
+  return name;
 }
 
 function updateGroupTabsFade(): void {
@@ -748,7 +741,6 @@ watch(
       groupNames: groups.map((g) => g.name),
       current: activeGroupName.value,
       saved: loadSavedGroupName(),
-      hasPositions: false,
     });
     if (next !== activeGroupName.value) {
       activeGroupName.value = next;
@@ -866,9 +858,8 @@ watch(activeGroupName, () => {
 });
 
 const displayedStocks = computed<MobileTickerItem[]>(() => {
-  const base = isPositionsGroup.value ? positionStocks.value : activeGroupStocks.value;
   const mode = effectiveSortMode.value;
-  const sorted = sortTickerItems(base, mode, (it) => ({
+  const sorted = sortTickerItems(activeGroupStocks.value, mode, (it) => ({
     changePct: it.change_pct,
     volumeRatio: it.volume_ratio ?? null,
     maPeriod: it.nearby_ma?.period ?? null,
@@ -1369,7 +1360,6 @@ async function refreshFeed(): Promise<void> {
     const data = await mobileApi.fetchFeed(feedAbort.signal);
     feed.value = data;
     feedError.value = '';
-    lastUpdatedAt.value = Date.now();
     if (poller && data.recommended_interval_ms > 0) {
       poller.setIntervalMs(data.recommended_interval_ms);
     }
@@ -1457,7 +1447,6 @@ function resetSessionState(options?: { clearFeed?: boolean }): void {
     clearSparklineCache();
     feed.value = null;
     feedError.value = '';
-    lastUpdatedAt.value = null;
     loggedInUsername.value = '';
   }
   authenticated.value = false;
@@ -1846,8 +1835,8 @@ onBeforeUnmount(() => {
                 type="button"
                 role="tab"
                 class="group-tab"
-                :class="{ active: !isPositionsGroup && activeGroup?.name === g.name }"
-                :aria-selected="!isPositionsGroup && activeGroup?.name === g.name"
+                :class="{ active: activeGroup?.name === g.name }"
+                :aria-selected="activeGroup?.name === g.name"
                 @click="selectGroup(g.name)"
               >
                 <span>{{ g.name }}</span>
@@ -1934,9 +1923,6 @@ onBeforeUnmount(() => {
                     @quick-action="openQuickActionSheet($event)"
                   />
                 </div>
-                <div v-else-if="isPositionsGroup" class="empty-state empty-group">
-                  当前暂无已录持仓
-                </div>
                 <div v-else-if="activeGroup" class="empty-state empty-group">
                   「{{ activeGroup.name }}」分组下暂无自选
                 </div>
@@ -1974,7 +1960,6 @@ onBeforeUnmount(() => {
           v-if="marketMounted"
           :active="activeTab === 'market'"
           :initial-summary="feed?.overview ?? null"
-          :thermometer="marketThermometer"
           :top-n="settings.sector_top_n ?? 5"
         />
       </section>
@@ -3151,21 +3136,6 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
-.position-group-tab {
-  color: var(--color-cost-line);
-}
-
-.position-group-tab.active {
-  border-color: color-mix(in srgb, var(--color-cost-line) 55%, transparent);
-  background: color-mix(in srgb, var(--color-cost-line) 10%, transparent);
-  color: var(--color-cost-line);
-}
-
-.group-tab-cnt {
-  font-size: 10.5px;
-  opacity: 0.78;
-}
-
 .sort-chips-bar {
   display: flex;
   align-items: center;
@@ -3333,13 +3303,6 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
-.feed-footer {
-  text-align: center;
-  padding: 12px 12px 16px;
-  font-size: 11px;
-  color: var(--color-text-tertiary);
-}
-
 /* ── Fixed 3-Tab Bottom Navigation Bar ── */
 .bottom-nav {
   flex-shrink: 0;
@@ -3374,17 +3337,6 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-}
-
-.nav-alert-dot {
-  position: absolute;
-  top: -2px;
-  right: -4px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--color-error);
-  box-shadow: 0 0 0 1.5px var(--color-surface-1);
 }
 
 .nav-label {
@@ -3951,25 +3903,8 @@ onBeforeUnmount(() => {
   color: var(--color-error);
 }
 
-.qs-btn:disabled,
-.qs-cancel:disabled {
+.qs-btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
-
-.qs-cancel {
-  height: 42px;
-  width: 100%;
-  border: 1px solid var(--color-border-1);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-2);
-  color: var(--color-text-secondary);
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.up { color: var(--color-up); }
-.down { color: var(--color-down); }
-.flat { color: var(--color-text-secondary); }
 </style>

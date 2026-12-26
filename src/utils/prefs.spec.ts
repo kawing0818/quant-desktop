@@ -6,7 +6,6 @@
 import { describe, it, expect } from 'vitest';
 import {
   ALL_COLUMNS,
-  REQUIRED_COLUMNS,
   SECTOR_TOP_N_PRESETS,
   TICKER_ITEMS_MAX,
   TICKER_ITEMS_PRESETS,
@@ -18,7 +17,6 @@ import {
   nearestTopNPreset,
   parseAccelerator,
   parseBool,
-  parseColumns,
   parseCount,
   parseDefaultSort,
   parseJsonArray,
@@ -77,36 +75,6 @@ describe('parseJsonArray', () => {
     // JSON 合法但不是数组 —— 直接返回它会让调用方在后面对字符串做 .map 而崩
     expect(parseJsonArray('"just a string"', ['x'])).toEqual(['x']);
     expect(parseJsonArray('{"a":1}', ['x'])).toEqual(['x']);
-  });
-});
-
-describe('parseColumns', () => {
-  it('缺键时返回全部列（含必选列，顺序即 ALL_COLUMNS）', () => {
-    expect(parseColumns(undefined)).toEqual(ALL_COLUMNS.map((c) => c.key));
-  });
-
-  it('过滤未知列并去重', () => {
-    const parsed = parseColumns('["code","price","price","bogus","name","volume"]');
-    expect(parsed).toEqual(['code', 'price', 'name', 'volume']);
-    expect(parsed).not.toContain('bogus');
-  });
-
-  it('必选列被坏配置抹掉时补回队首，但不强制排在已有列之前', () => {
-    // 只剩 price/volume 的坏配置：代码与名称是表格可读性下限，必须补回来
-    expect(parseColumns('["price","volume"]')).toEqual(['code', 'name', 'price', 'volume']);
-  });
-
-  it('尊重用户把名称拖到代码之前的顺序', () => {
-    // 与上一条的区别：两列都在，此时用户顺序是要尊重的，不该被"必选列排最前"打乱
-    expect(parseColumns('["name","code","price"]')).toEqual(['name', 'code', 'price']);
-  });
-
-  it('全是未知列时退回全部列', () => {
-    expect(parseColumns('["bogus","nope"]')).toEqual(ALL_COLUMNS.map((c) => c.key));
-  });
-
-  it('必选列是代码与名称', () => {
-    expect(REQUIRED_COLUMNS).toEqual(['code', 'name']);
   });
 });
 
@@ -333,21 +301,6 @@ describe('parseMarketCompareMode / 统一策略信号列 / 偏好解析', () => 
     expect(keys).not.toContain('strength_radar');
     expect(keys).not.toContain('vs_market');
     expect(keys).not.toContain('vs_industry');
-  });
-
-  it('parseColumns 将旧版 strength_radar 迁移为 signal 并去重', () => {
-    expect(parseColumns('["code","name","strength_radar","price"]')).toEqual([
-      'code',
-      'name',
-      'signal',
-      'price',
-    ]);
-    expect(parseColumns('["code","name","strength_radar","signal","price"]')).toEqual([
-      'code',
-      'name',
-      'signal',
-      'price',
-    ]);
   });
 
   it('parseMarketCompareMode 默认 leading，仅 weighted 切换', () => {

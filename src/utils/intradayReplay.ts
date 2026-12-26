@@ -1,12 +1,4 @@
-import type { HistoricalMinuteData, HistoricalMinuteTradeContext, DailyBarSelection, KLineData } from '@/types';
-
-export function selectHistoryDay(bars: KLineData[], date: string): DailyBarSelection | null {
-  const historyDays = bars.map((bar, i) => ({
-    ...bar, date: bar.date.slice(0, 10), prevClose: bars[i - 1]?.close,
-  }));
-  const day = historyDays.find(b => b.date === date);
-  return day ? { ...day, historyDays } : null;
-}
+import type { HistoricalMinuteData, HistoricalMinuteTradeContext } from '@/types';
 
 export function matchTradeDay(ctx: HistoricalMinuteTradeContext | null | undefined, date?: string): HistoricalMinuteTradeContext | null {
   if (!ctx || !date) return null;

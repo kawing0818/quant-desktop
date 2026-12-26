@@ -13,7 +13,6 @@ import {
   formatTickerPositionDisplay,
   formatWatchSignalSubrow,
   isActionableSignal,
-  isEligibleAShare,
   isFocusSignal,
   isStrategyEligible,
   isStrongSignal,
@@ -89,21 +88,7 @@ function sampleProfile(overrides: Partial<StockStrategyProfile> = {}): StockStra
   };
 }
 
-describe('isEligibleAShare / isStrategyEligible', () => {
-  it('只纳入 A 股个股，排除 ETF / LOF / 指数 / B 股 / 港美股', () => {
-    expect(isEligibleAShare('sh600519', 'CN')).toBe(true);
-    expect(isEligibleAShare('sz300750', 'CN')).toBe(true);
-    expect(isEligibleAShare('sh688981', 'CN')).toBe(true);
-    expect(isEligibleAShare('bj920185', 'CN')).toBe(true);
-
-    expect(isEligibleAShare('sh510300', 'CN')).toBe(false);
-    expect(isEligibleAShare('sz159915', 'CN')).toBe(false);
-    expect(isEligibleAShare('sz161725', 'CN')).toBe(false);
-    expect(isEligibleAShare('sh000001', 'CN')).toBe(false);
-    expect(isEligibleAShare('sh900901', 'CN')).toBe(false);
-    expect(isEligibleAShare('00700', 'HK')).toBe(false);
-  });
-
+describe('isStrategyEligible', () => {
   it('策略引擎纳入 CN A 股个股与场内 ETF，排除 LOF / 指数 / B 股 / 港美股', () => {
     expect(isStrategyEligible('sh600519', 'CN')).toBe(true);
     expect(isStrategyEligible('sh510300', 'CN')).toBe(true);

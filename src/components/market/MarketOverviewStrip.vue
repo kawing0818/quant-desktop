@@ -1,6 +1,5 @@
 <script setup lang="ts">
-// 三端共用精简市场概览条（桌面行情条 / 手机端首页 / 设置页预览）：
-// 统一使用 formatMarketSummaryMetrics / formatTurnoverDelta 口径，纯 props/emits，零 Pinia / naive-ui。
+// 桌面行情条与设置页预览共用的精简市场概览条：纯 props/emits，零 Pinia / naive-ui。
 import { computed } from 'vue';
 import type { MarketSummaryLike } from '@/types';
 import { formatMarketSummaryMetrics } from '@/utils/format';
@@ -10,7 +9,7 @@ const props = withDefaults(
   defineProps<{
     summary: MarketSummaryLike | null;
     thermometer?: MarketThermometerDisplay | null;
-    variant?: 'desktop' | 'mobile' | 'preview';
+    variant?: 'desktop' | 'preview';
     transparent?: boolean;
     clickable?: boolean;
     loadingText?: string;
@@ -30,18 +29,10 @@ const emit = defineEmits<{
   mouseleave: [event: MouseEvent];
 }>();
 
-const isMobile = computed(() => props.variant === 'mobile');
-const isInteractive = computed(() => props.clickable || isMobile.value);
-
-const metrics = computed(() =>
-  formatMarketSummaryMetrics(props.summary, { compact: !isMobile.value }),
-);
-
+const metrics = computed(() => formatMarketSummaryMetrics(props.summary, { compact: true }));
 const hasDelta = computed(() => metrics.value.delta !== null && Boolean(metrics.value.deltaText));
-const hasSubMetrics = computed(() => hasDelta.value || Boolean(metrics.value.estimatedText));
 
 const turnoverLineTitle = computed(() => {
-  if (isMobile.value) return undefined;
   const m = metrics.value;
   const parts = [`两市成交 ${m.fullTurnoverText}`];
   if (hasDelta.value) parts.push(`较昨同期 ${m.deltaText}`);
@@ -52,38 +43,17 @@ const turnoverLineTitle = computed(() => {
 
 <template>
   <component
-    :is="isInteractive ? 'button' : 'div'"
-    :type="isInteractive ? 'button' : undefined"
+    :is="clickable ? 'button' : 'div'"
+    :type="clickable ? 'button' : undefined"
     class="overview-strip"
-    :class="{
-      'is-mobile': isMobile,
-      'is-preview': variant === 'preview',
-      'is-transparent': transparent,
-    }"
-    :aria-label="isInteractive ? '查看市场概览详情' : undefined"
+    :class="{ 'is-preview': variant === 'preview', 'is-transparent': transparent }"
+    :aria-label="clickable ? '查看市场概览详情' : undefined"
     @click="emit('click', $event)"
     @mouseenter="emit('mouseenter', $event)"
     @mouseleave="emit('mouseleave', $event)"
   >
     <div class="ov-line" :aria-description="turnoverLineTitle">
-      <template v-if="isMobile">
-        <span class="ov-turnover">
-          <span class="ov-label">两市</span>
-          <span class="ov-val tabular-nums">{{ metrics.turnoverText }}</span>
-        </span>
-        <span v-if="hasSubMetrics" class="ov-metrics">
-          <span v-if="hasDelta" class="ov-delta">
-            <span class="ov-label">较昨</span>
-            <span class="ov-delta-val tabular-nums" :class="metrics.deltaClass">{{ metrics.deltaText }}</span>
-          </span>
-          <span v-if="metrics.estimatedText" class="ov-est">
-            <span class="ov-label">预计</span>
-            <span class="ov-est-val tabular-nums">{{ metrics.estimatedText }}</span>
-          </span>
-        </span>
-      </template>
-
-      <template v-else-if="metrics.estimatedText">
+      <template v-if="metrics.estimatedText">
         <span class="ov-left">
           <span class="ov-turnover">
             <span class="ov-label">两市</span>
@@ -113,22 +83,16 @@ const turnoverLineTitle = computed(() => {
       </template>
     </div>
 
-    <div
-      v-if="metrics.breadthAvailable || thermometer || !isMobile || hasSubMetrics"
-      class="ov-line ov-breadth tabular-nums"
-      :class="{ 'is-row': isMobile }"
-    >
+    <div class="ov-line ov-breadth tabular-nums">
       <span v-if="metrics.breadthAvailable" class="ov-breadth-counts">
         <span class="up">涨 {{ metrics.up }}</span>
         <span class="flat">平 {{ metrics.flat }}</span>
         <span class="down">跌 {{ metrics.down }}</span>
       </span>
       <span v-else class="flat">{{ loadingText }}</span>
-      <span v-if="thermometer" class="ov-thermo-inline" :title="isMobile ? `大盘环境：${thermometer.compact}` : undefined" :class="`thermo-${thermometer.tone}`">
+      <span v-if="thermometer" class="ov-thermo-inline" :class="`thermo-${thermometer.tone}`">
         <span class="ov-thermo-dot" aria-hidden="true" />
         <span class="ov-thermo-state">{{ thermometer.label }}</span>
-        <span v-if="isMobile" class="ov-thermo-sep" aria-hidden="true">·</span>
-        <span v-if="isMobile" class="ov-thermo-guide">{{ thermometer.guidance }}</span>
       </span>
     </div>
 
@@ -137,7 +101,6 @@ const turnoverLineTitle = computed(() => {
       <span class="bar-flat" :style="{ width: metrics.flatPct }" />
       <span class="bar-down" :style="{ width: metrics.downPct }" />
     </div>
-
   </component>
 </template>
 
@@ -155,23 +118,6 @@ const turnoverLineTitle = computed(() => {
 .overview-strip.is-transparent {
   border-bottom-color: rgba(128, 128, 128, 0.28);
 }
-.overview-strip.is-mobile {
-  width: 100%;
-  margin-bottom: 0;
-  padding: 8px 12px 7px;
-  gap: 5px;
-  text-align: left;
-  background: var(--color-surface-1);
-  border: none;
-  border-bottom: 1px solid var(--color-border-0);
-  color: inherit;
-  cursor: pointer;
-  transition: background-color var(--transition-fast);
-}
-.overview-strip.is-mobile:active {
-  background: var(--color-surface-2);
-}
-
 .ov-line {
   display: flex;
   align-items: baseline;
@@ -179,19 +125,10 @@ const turnoverLineTitle = computed(() => {
   gap: 4px;
   white-space: nowrap;
 }
-.is-mobile .ov-line {
-  gap: 8px;
-}
 .ov-left {
   display: inline-flex;
   align-items: baseline;
   gap: 4px;
-  min-width: 0;
-}
-.ov-metrics {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 10px;
   min-width: 0;
 }
 .ov-turnover,
@@ -203,50 +140,18 @@ const turnoverLineTitle = computed(() => {
   min-width: 0;
   flex-shrink: 0;
 }
-.is-mobile .ov-turnover,
-.is-mobile .ov-delta,
-.is-mobile .ov-est {
-  gap: 4px;
-}
-.ov-label {
-  color: var(--color-text-tertiary);
-}
-.is-mobile .ov-label {
-  font-size: 11px;
-}
+.ov-label { color: var(--color-text-tertiary); }
 .ov-val {
   color: var(--color-text-primary);
   font-weight: 700;
   font-family: var(--font-mono);
-}
-.is-mobile .ov-val {
-  font-size: 13px;
 }
 .ov-delta-val,
 .ov-est-val {
   color: var(--color-text-secondary);
   font-family: var(--font-mono);
 }
-.is-mobile .ov-delta-val,
-.is-mobile .ov-est-val {
-  font-size: 12px;
-  font-weight: var(--font-weight-medium);
-}
-.ov-breadth {
-  font-family: var(--font-mono);
-}
-.is-mobile .ov-breadth {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 10px;
-  font-size: 11px;
-  font-weight: var(--font-weight-medium);
-}
-.is-mobile .ov-breadth.is-row {
-  justify-content: space-between;
-  width: 100%;
-}
-
+.ov-breadth { font-family: var(--font-mono); }
 .ov-breadth-bar {
   display: flex;
   height: 3px;
@@ -256,35 +161,11 @@ const turnoverLineTitle = computed(() => {
   background: var(--color-surface-2);
   gap: 1px;
 }
-.is-mobile .ov-breadth-bar {
-  height: 2.5px;
-  margin-top: 0;
-}
-.overview-strip.is-transparent .ov-breadth-bar {
-  background: rgba(128, 128, 128, 0.2);
-}
-.bar-up {
-  background: var(--color-up);
-  transition: width var(--transition-normal);
-}
-.bar-flat {
-  background: var(--color-text-tertiary);
-  transition: width var(--transition-normal);
-}
-.bar-down {
-  background: var(--color-down);
-  transition: width var(--transition-normal);
-}
+.overview-strip.is-transparent .ov-breadth-bar { background: rgba(128, 128, 128, 0.2); }
+.bar-up { background: var(--color-up); transition: width var(--transition-normal); }
+.bar-flat { background: var(--color-text-tertiary); transition: width var(--transition-normal); }
+.bar-down { background: var(--color-down); transition: width var(--transition-normal); }
 .ov-breadth-counts { display: inline-flex; align-items: baseline; gap: 5px; }
-.is-mobile .ov-breadth-counts { gap: 8px; }
-.overview-strip:not(.is-mobile) .ov-thermo-inline {
-  padding: 0;
-  border-radius: 0;
-  background: transparent;
-  font-size: 11px;
-  line-height: 1.25;
-}
-.is-mobile .ov-thermo-inline { padding: 1px 5px; border-radius: 5px; background: var(--color-surface-2); }
 .ov-thermo-inline {
   --th-color: var(--color-text-tertiary);
   display: inline-flex;
@@ -292,6 +173,8 @@ const turnoverLineTitle = computed(() => {
   gap: 4px;
   min-width: 0;
   overflow: hidden;
+  font-size: 11px;
+  line-height: 1.25;
 }
 .ov-thermo-inline.thermo-bull { --th-color: var(--color-up); }
 .ov-thermo-inline.thermo-bear { --th-color: var(--color-down); }
@@ -302,22 +185,7 @@ const turnoverLineTitle = computed(() => {
   background: var(--th-color);
   flex-shrink: 0;
 }
-.ov-thermo-state {
-  color: var(--th-color);
-  font-weight: 600;
-  flex-shrink: 0;
-}
-.ov-thermo-sep {
-  color: var(--color-text-tertiary);
-  opacity: 0.7;
-  flex-shrink: 0;
-}
-.ov-thermo-guide {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--color-text-tertiary);
-}
+.ov-thermo-state { color: var(--th-color); font-weight: 600; flex-shrink: 0; }
 .up { color: var(--color-up); }
 .down { color: var(--color-down); }
 .flat { color: var(--color-text-tertiary); }

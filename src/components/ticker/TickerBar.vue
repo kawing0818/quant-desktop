@@ -45,7 +45,7 @@ import {
 import MarketOverviewStrip from '@/components/market/MarketOverviewStrip.vue';
 import TickerIndices from './TickerIndices.vue';
 import TickerItemRow from './TickerItemRow.vue';
-import type { TickerMaRowData } from './TickerSubRows.vue';
+import type { TickerMaRowData } from '@/utils/nearbyMa';
 import TickerSparkline from './TickerSparkline.vue';
 
 const quoteStore = useQuoteStore();

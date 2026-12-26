@@ -118,11 +118,6 @@ export function parseCsvRows(text: string): ParsedCsvRow[] {
   return rows;
 }
 
-/** 只要单元格网格时的便捷包装。 */
-export function parseCsv(text: string): string[][] {
-  return parseCsvRows(text).map((r) => r.cells);
-}
-
 /**
  * 解析成待导入的行。
  *

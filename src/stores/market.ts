@@ -12,9 +12,6 @@ export const useMarketStore = defineStore('market', () => {
   const settings = useSettingsStore();
   const overview = ref<MarketOverview | null>(null);
   const direction = ref<MarketDirection>('up');
-  /** 板块榜单默认折叠 —— 展开态约占 280px 且 flex-shrink: 0,会一直挤压自选表。
-   *  注意:折叠时标题栏仍显示成交额/涨跌家数,所以数据刷新与展开状态无关。 */
-  const expanded = ref(false);
   const loading = ref(false);
   const error = ref<string | null>(null);
 
@@ -75,16 +72,6 @@ export const useMarketStore = defineStore('market', () => {
     fetchOverview();
   }
 
-  /** 展开/折叠板块榜单。
-   *  轮询由组件的挂载/卸载驱动(startRefresh/stopRefresh),不随展开状态启停 ——
-   *  折叠时标题栏的成交额与涨跌家数仍需保持最新。 */
-  function setExpanded(v: boolean) {
-    if (expanded.value === v) return;
-    expanded.value = v;
-    // 展开时立刻拉一次,避免展示最多 60s 前的榜单
-    if (v) fetchOverview();
-  }
-
   const poller = useSessionPoller({
     onTick: fetchOverview,
     logPrefix: '[market store]',
@@ -107,12 +94,10 @@ export const useMarketStore = defineStore('market', () => {
   return {
     overview,
     direction,
-    expanded,
     loading,
     error,
     fetchOverview,
     setDirection,
-    setExpanded,
     startRefresh: poller.start,
     stopRefresh: poller.stop,
   };

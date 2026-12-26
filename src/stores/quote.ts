@@ -8,7 +8,6 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 export const useQuoteStore = defineStore('quote', () => {
   const quotes = ref<Map<string, Quote>>(new Map());
   const indices = ref<IndexQuote[]>([]);
-  const lastUpdate = ref<number>(0);
   /** 最近一次实时收到 `indices-updated` 推送的 Unix 秒（供指数迷你分时线实时尾点使用）。 */
   const lastIndicesUpdate = ref<number>(0);
   const error = ref<string | null>(null);
@@ -24,7 +23,6 @@ export const useQuoteStore = defineStore('quote', () => {
           map.set(`${q.market}:${q.code}`, q);
         }
         quotes.value = map;
-        lastUpdate.value = Date.now();
       });
 
       unlistenIndices = await listen<IndexQuote[]>('indices-updated', (event) => {
@@ -59,7 +57,6 @@ export const useQuoteStore = defineStore('quote', () => {
             map.set(`${q.market}:${q.code}`, q);
           }
           quotes.value = map;
-          lastUpdate.value = Date.now();
         }
         if (cachedIndices.length > 0) {
           indices.value = cachedIndices;
@@ -85,5 +82,5 @@ export const useQuoteStore = defineStore('quote', () => {
     return quotes.value.get(`${market}:${code}`);
   }
 
-  return { quotes, indices, lastUpdate, lastIndicesUpdate, error, startListening, stopListening, getQuote };
+  return { quotes, indices, lastIndicesUpdate, error, startListening, stopListening, getQuote };
 });

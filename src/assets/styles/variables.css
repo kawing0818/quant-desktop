@@ -19,7 +19,6 @@
 
   /* Derived surface tokens (used by detail panel, table rows) */
   --color-bg-elevated: rgba(255, 255, 255, 0.042); /* Subtle lift above surface-0 */
-  --color-bg-card: rgba(255, 255, 255, 0.06);       /* Card/panel fill */
 
   /* ── Border System ── */
   --color-border-0: rgba(255, 255, 255, 0.068);     /* Default border */
@@ -113,26 +112,14 @@
   --transition-fast: 120ms ease;
   --transition-normal: 200ms ease;
 
-  /* ── Layout Tokens ── */
-  --header-height: 40px;
-  --index-bar-height: 84px;
-
   /* ── Z-Index Scale ── */
-  --z-base: 0;
-  --z-dropdown: 100;
   --z-sticky: 200;
-  --z-overlay: 300;
   --z-modal: 400;
   --z-toast: 500;
 
   /* Backward compat aliases */
   --color-bg: var(--color-surface-0);
-  --color-card-bg: var(--color-surface-1);
-  --color-header-bg: var(--color-surface-2);
   --color-border: var(--color-border-0);
-  --font-size-sm: var(--text-xs);
-  --font-size-base: var(--text-base);
-  --font-size-lg: var(--text-lg);
 }
 
 /* ================================================================
@@ -187,7 +174,6 @@
   --color-accent-dim: rgba(37, 99, 235, 0.09);
 
   --color-bg-elevated: rgba(15, 23, 42, 0.036);
-  --color-bg-card: rgba(15, 23, 42, 0.036);
 
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
   --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);

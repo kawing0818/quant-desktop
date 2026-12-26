@@ -247,11 +247,6 @@ export function formatBacktestPanelData(profile: StockStrategyProfile | null | u
   };
 }
 
-/** 是否仅 A 股个股（GP-A；保留供行业属性/兼容参考）。 */
-export function isEligibleAShare(code: string, market: string): boolean {
-  return market.toUpperCase() === 'CN' && cnCategory(code) === 'GP-A';
-}
-
 /** 是否纳入统一量化信号与策略分析系统（CN A 股个股 GP-A + 场内 ETF，排除指数/LOF/B股/港美股）。 */
 export function isStrategyEligible(code: string, market: string): boolean {
   if (market.toUpperCase() !== 'CN') return false;

@@ -6,7 +6,6 @@ import { emit } from '@tauri-apps/api/event';
 import {
   parseAccelerator,
   parseBool,
-  parseColumns,
   parseCount,
   parseDefaultSort,
   parseJsonArray,
@@ -26,7 +25,6 @@ import {
   clampTickerNearbyMaThreshold,
   clampTickerPlateOpacity,
   TICKER_PLATE_OPACITY_DEFAULT,
-  type ColumnKey,
   type DefaultSort,
   type ThemeMode,
   type TickerChartStyle,
@@ -118,8 +116,6 @@ export const useSettingsStore = defineStore('settings', () => {
     const parsed = parseJsonArray<string>(settings.value['index_codes'], []);
     return parsed.length > 0 ? parsed : FALLBACK_INDEX_CODES;
   });
-
-  const marketOverviewVisible = boolPref('market_overview_visible', true);
 
   const sectorTopN = computed(() =>
     parseCount(settings.value['sector_top_n'] ?? DEFAULTS.sector_top_n, 5, clampTopN));
@@ -217,9 +213,6 @@ export const useSettingsStore = defineStore('settings', () => {
   const tickerWidthMode = computed<TickerWidthMode>(() =>
     parseTickerWidthMode(settings.value['ticker_width_mode']));
 
-  const watchlistColumns = computed<ColumnKey[]>(() =>
-    parseColumns(settings.value['watchlist_columns']));
-
   const watchlistDefaultSort = computed<DefaultSort | null>(() =>
     parseDefaultSort(settings.value['watchlist_default_sort']));
 
@@ -304,7 +297,6 @@ export const useSettingsStore = defineStore('settings', () => {
     await setSetting('index_codes', JSON.stringify(codes));
   }
 
-  const setMarketOverviewVisible = boolSetter('market_overview_visible');
   const setSectorTopN = intSetter('sector_top_n', clampTopN);
 
   /**
@@ -355,7 +347,6 @@ export const useSettingsStore = defineStore('settings', () => {
     clampTickerNearbyMaThreshold,
   );
   const setTickerSignalMode = strSetter<TickerSignalMode>('ticker_signal_mode');
-  const setTickerSignalAlertMode = strSetter<TickerSignalAlertMode>('ticker_signal_alert_mode');
 
   async function setTickerHotkey(accelerator: string) {
     try {
@@ -376,14 +367,6 @@ export const useSettingsStore = defineStore('settings', () => {
   const setTickerSortMode = strSetter<TickerSortMode>('ticker_sort_mode');
   const setTickerGroupMode = strSetter<TickerGroupMode>('ticker_group_mode');
   const setTickerWidthMode = strSetter<TickerWidthMode>('ticker_width_mode');
-
-  async function setWatchlistColumns(cols: ColumnKey[]) {
-    await setSetting('watchlist_columns', JSON.stringify(cols));
-  }
-
-  async function setWatchlistDefaultSort(sort: DefaultSort | null) {
-    await setSetting('watchlist_default_sort', sort ? JSON.stringify(sort) : '');
-  }
 
   async function setColorScheme(scheme: 'cn' | 'us') {
     await setSetting('color_scheme', scheme);
@@ -527,10 +510,10 @@ export const useSettingsStore = defineStore('settings', () => {
     settings, datasources, indexPool, activeDatasource, theme, themeMode, autoLaunch,
     isPortable, isStoreBuild, loaded, updaterAvailable, error, bossKeyError, tickerHotkeyError,
     // 派生配置
-    silentStart, indexCodes, marketOverviewVisible, sectorTopN, tickerVisible,
+    silentStart, indexCodes, sectorTopN, tickerVisible,
     tickerPlateMode, tickerPlateOpacity, tickerTransparent,
     tickerClickWakes,
-    tickerItemsPerPage, tickerChartEnabled, tickerChartStyle, watchlistColumns, watchlistDefaultSort,
+    tickerItemsPerPage, tickerChartEnabled, tickerChartStyle, watchlistDefaultSort,
     tickerKeepInScreen, tickerHotkey,
     tickerShowIndices, tickerActiveGroupId, tickerShowOverview, tickerHoverDetail, tickerHoverDetailDual, tickerShowTurnoverDelta,
     tickerNearbyMaMode, tickerNearbyMaThreshold, tickerSignalMode, tickerSignalAlertMode,
@@ -540,14 +523,13 @@ export const useSettingsStore = defineStore('settings', () => {
     // 动作
     fetchSettings, setSetting, switchDatasource, setThemeMode, toggleAutoLaunch,
     applyColorScheme, applyRemoteSetting,
-    setSilentStart, setIndexCodes, setMarketOverviewVisible, setSectorTopN, setTickerVisible,
+    setSilentStart, setIndexCodes, setSectorTopN, setTickerVisible,
     setTickerPlateMode, setTickerPlateOpacity, setTickerClickWakes, setTickerItemsPerPage, setTickerChartEnabled,
     setTickerChartStyle, setTickerKeepInScreen, setTickerHotkey,
     setTickerShowIndices, setTickerActiveGroupId, setTickerShowOverview, setTickerHoverDetail, setTickerHoverDetailDual, setTickerShowTurnoverDelta,
-    setTickerNearbyMaMode, setTickerNearbyMaThreshold, setTickerSignalMode, setTickerSignalAlertMode,
+    setTickerNearbyMaMode, setTickerNearbyMaThreshold, setTickerSignalMode,
     setTickerSortMode, setTickerGroupMode, setTickerWidthMode,
-    setWatchlistColumns,
-    setWatchlistDefaultSort, setColorScheme, setMinuteShowNearbyMa, setMinuteShowCompareAvg5, setBossKey,
+    setColorScheme, setMinuteShowNearbyMa, setMinuteShowCompareAvg5, setBossKey,
     setChartCompareMarketMode, setChartOverlayMarket, setTickerStrengthRadar,
   };
 });

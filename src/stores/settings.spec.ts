@@ -404,12 +404,10 @@ describe('派生配置的解析与兜底', () => {
 
   it('布尔型设置只认 "1"/"0"，缺键时取各自默认值', async () => {
     const store = await load({
-      market_overview_visible: '0',
       ticker_visible: '0',
       ticker_transparent: '1',
       ticker_click_wakes: '0',
     });
-    expect(store.marketOverviewVisible).toBe(false);
     expect(store.tickerVisible).toBe(false);
     expect(store.tickerTransparent).toBe(true);
     expect(store.tickerPlateMode).toBe('clear');
@@ -475,11 +473,6 @@ describe('派生配置的解析与兜底', () => {
     expect((await load({})).colorScheme).toBe('cn');
   });
 
-  it('watchlist_columns 过滤未知列并补回必选列', async () => {
-    const store = await load({ watchlist_columns: '["price","bogus"]' });
-    expect(store.watchlistColumns).toEqual(['code', 'name', 'price']);
-  });
-
   it('watchlist_default_sort 非法时是 null（不排序）', async () => {
     expect((await load({})).watchlistDefaultSort).toBeNull();
     expect((await load({ watchlist_default_sort: '{' })).watchlistDefaultSort).toBeNull();
@@ -507,24 +500,11 @@ describe('派生配置的解析与兜底', () => {
     });
   });
 
-  it('ticker_signal_alert_mode 默认 strong，非法值回落 strong，并支持写入同步', async () => {
+  it('ticker_signal_alert_mode 默认 strong，非法值回落 strong', async () => {
     expect((await load({})).tickerSignalAlertMode).toBe('strong');
     expect((await load({ ticker_signal_alert_mode: 'actionable' })).tickerSignalAlertMode).toBe('actionable');
     expect((await load({ ticker_signal_alert_mode: 'off' })).tickerSignalAlertMode).toBe('off');
     expect((await load({ ticker_signal_alert_mode: 'invalid' })).tickerSignalAlertMode).toBe('strong');
-
-    const store = await load({});
-    invokeMock.mockResolvedValueOnce(undefined);
-    await store.setTickerSignalAlertMode('actionable');
-    expect(store.tickerSignalAlertMode).toBe('actionable');
-    expect(invokeMock).toHaveBeenCalledWith('set_setting', {
-      key: 'ticker_signal_alert_mode',
-      value: 'actionable',
-    });
-    expect(emitMock).toHaveBeenCalledWith('settings-changed', {
-      key: 'ticker_signal_alert_mode',
-      value: 'actionable',
-    });
   });
 
   it('ticker_sort_mode 默认 default，非法值回落 default，并支持写入与远端同步', async () => {

@@ -553,13 +553,13 @@ export function trimPriorClosesForQuote(
   return prior;
 }
 
-export function extractPriorClosesForQuote(
-  dailyBars: readonly { date: string; close: number }[],
-  todayBeijing: string,
-  prevClose?: number,
-): number[] {
-  if (!todayBeijing || dailyBars.length === 0) return [];
-  return trimPriorClosesForQuote(extractPriorDailyCloses(dailyBars, todayBeijing), prevClose);
+export interface TickerMaRowData {
+  label: string;
+  priceText: string;
+  distanceText: string;
+  side: 'support' | 'resistance';
+  level: 1 | 2;
+  colorIndex: number;
 }
 
 /**

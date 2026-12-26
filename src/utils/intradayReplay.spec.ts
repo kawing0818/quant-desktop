@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { HistoricalMinuteData, StrategyTradeRecord } from '@/types';
-import { evaluateHistoricalIntradayReplay, matchTradeDay, selectHistoryDay } from './intradayReplay';
+import { evaluateHistoricalIntradayReplay, matchTradeDay } from './intradayReplay';
 
 const date = '2026-01-06';
 const trade = { entry_date: '2026-01-05', exit_date: date, initial_stop_price: 99 } as StrategyTradeRecord;
@@ -32,12 +32,9 @@ it('scales streaks and detects the first fade and first stop touch', () => {
   expect(replay([bar('09:45', 104), bar('09:50')])!.details.join()).toContain('冲高回落陷阱');
 });
 
-it('matches only trade dates and supplies daily navigation without mounting a chart', () => {
+it('matches only trade dates', () => {
   expect(matchTradeDay({ trade, focusSide: 'exit' }, trade.entry_date)?.focusSide).toBe('entry');
   expect(matchTradeDay({ trade, focusSide: 'entry' }, '2026-01-07')).toBeNull();
-  const bars = [trade.entry_date, date].map(date => ({ ...bar(''), date, close: 99, turnover: 0 }));
-  expect(selectHistoryDay(bars, date)?.prevClose).toBe(99);
-  expect(selectHistoryDay(bars, 'missing')).toBeNull();
 });
 
 it('uses same-minute volume for a late low and fills missing VWAP from avg_price', () => {
