@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, nextTick } from 'vue';
 import { useChart, type DailyBarItem, type DailyBarSelection, type LiveKlineQuote } from '@/composables/useChart';
-import type { LiveSignal, PeriodType, StrategyTradeRecord, SubIndicatorType, MainOverlayType } from '@/types';
+import type { PeriodType, SubIndicatorType, MainOverlayType } from '@/types';
 import { CircleAlert } from '@lucide/vue';
 
 const props = defineProps<{
@@ -12,10 +12,7 @@ const props = defineProps<{
   subIndicator: SubIndicatorType;
   mainOverlay: MainOverlayType;
   liveQuote?: LiveKlineQuote | null;
-  strategyTrades?: StrategyTradeRecord[];
-  liveSignal?: LiveSignal | null;
   positionCost?: number | null;
-  showSignals?: boolean;
   dailyCount?: number;
   review?: boolean;
 }>();
@@ -37,10 +34,7 @@ const { loading, error, hoveredDay, visibleBarCount, viewModified, getDailyBar, 
   subIndicator: computed(() => props.subIndicator),
   mainOverlay: computed(() => props.mainOverlay),
   liveQuote: computed(() => props.liveQuote ?? null),
-  strategyTrades: computed(() => props.strategyTrades ?? []),
-  liveSignal: computed(() => props.liveSignal ?? null),
   positionCost: computed(() => props.positionCost ?? null),
-  showSignals: computed(() => Boolean(props.showSignals)),
   dailyCount: computed(() => props.dailyCount),
   onDataLoaded: () => emit('ready'),
   onSelectDailyBar: (sel) => {

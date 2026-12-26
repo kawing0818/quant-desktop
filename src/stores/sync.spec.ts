@@ -35,21 +35,31 @@ function mockRefreshCommands(overrides: Record<string, unknown> = {}) {
         return undefined;
       case 'get_positions':
         return [];
-      case 'get_strategy_profiles':
+      case 'v14_get_dashboard':
         return {
-          profiles: [],
-          eligible_count: 0,
-          skipped_non_a_count: 0,
-          high_confidence_count: 0,
-          medium_confidence_count: 0,
-          benchmark_regimes: {},
-          analyzing: false,
-          progress_done: 0,
-          progress_total: 0,
-          preference: 'balanced',
+          snapshot: null,
+          user_state: {
+            config: {
+              tier: 'd5_dom60',
+              total_capital: 100000,
+              exclude_star_688: true,
+              exclude_bj: true,
+              enable_intraday_30m: true,
+              start_date: null,
+            },
+            tranches: [],
+            parking_holdings: [],
+            etf_holdings: [],
+            cash_balance: 100000,
+            ledger: [],
+            nav_history: [],
+            skipped_today_codes: [],
+            updated_at: '',
+          },
+          action_plan: null,
+          syncing: false,
+          progress: null,
         };
-      case 'get_live_signals':
-        return [];
       default:
         throw new Error(`unexpected command: ${cmd}`);
     }

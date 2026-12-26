@@ -197,6 +197,7 @@ pub async fn sync_login(
     if remote.version > 0 {
         if let Some(payload) = remote.payload {
             let last_at = apply_and_notify(&app, &db, &ds_manager, &payload, remote.version)?;
+            crate::strategy::trigger_cloud_snapshot_reconcile(&app);
             return Ok(SyncResult {
                 status: "pulled".to_string(),
                 version: remote.version,
@@ -210,6 +211,7 @@ pub async fn sync_login(
     // Remote has no snapshot yet — push local state as version 1
     let local_payload = sync::export_sync_payload(&db)?;
     let outcome = sync::push_remote_snapshot(&db, remote.version, &local_payload).await?;
+    crate::strategy::trigger_cloud_snapshot_reconcile(&app);
     Ok(finish_push(
         &db,
         outcome,
@@ -272,6 +274,7 @@ pub async fn sync_now(
     let local_version = read_local_version(&db);
     let local_payload = sync::export_sync_payload(&db)?;
     let remote = sync::fetch_remote_snapshot(&db).await?;
+    crate::strategy::trigger_cloud_snapshot_reconcile(&app);
 
     if remote.version > local_version {
         if remote.payload.as_ref() == Some(&local_payload) {
@@ -351,6 +354,7 @@ pub async fn sync_pull_overwrite(
         return Err("云端尚无同步数据".to_string());
     };
     let last_at = apply_and_notify(&app, &db, &ds_manager, &payload, remote.version)?;
+    crate::strategy::trigger_cloud_snapshot_reconcile(&app);
     Ok(SyncResult {
         status: "pulled".to_string(),
         version: remote.version,
@@ -361,10 +365,14 @@ pub async fn sync_pull_overwrite(
 }
 
 #[tauri::command]
-pub async fn sync_push_overwrite(db: State<'_, Arc<Database>>) -> Result<SyncResult, String> {
+pub async fn sync_push_overwrite(
+    db: State<'_, Arc<Database>>,
+    app: AppHandle,
+) -> Result<SyncResult, String> {
     let remote = sync::fetch_remote_snapshot(&db).await?;
     let local_payload = sync::export_sync_payload(&db)?;
     let outcome = sync::push_remote_snapshot(&db, remote.version, &local_payload).await?;
+    crate::strategy::trigger_cloud_snapshot_reconcile(&app);
     Ok(finish_push(
         &db,
         outcome,

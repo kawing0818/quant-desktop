@@ -8,7 +8,7 @@ export interface OpenStrategyTarget {
   market: string;
 }
 
-export type DesktopWorkspace = 'watch' | 'market' | 'backtest' | 'settings';
+export type DesktopWorkspace = 'watch' | 'market' | 'strategy' | 'settings';
 
 export type SettingsSectionKey =
   | 'index'

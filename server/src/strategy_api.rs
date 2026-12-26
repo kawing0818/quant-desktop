@@ -1,669 +1,248 @@
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::{Timelike, Utc};
-use quant_core::datasource::board_strength::LiveIndustryQuote;
-use quant_core::datasource::market_clock::{
-    beijing_now, beijing_now_iso, beijing_today_dash, MarketSession,
-};
-use quant_core::domain::{sym_key, KLineData, MinuteData, Quote, SyncPayload};
+use chrono::{Datelike, FixedOffset, NaiveTime, Weekday};
+use quant_core::datasource::market_clock::{beijing_now, beijing_now_iso, MarketSession};
+use quant_core::domain::{sym_key, SyncPayload, SyncWatchGroup, SyncWatchItem};
 use quant_core::strategy::{
-    analyze_intraday_patterns, evaluate_symbol_signal_from_base, fetch_daily_kline_clean,
-    fetch_intraday_patterns_batch, is_cn_etf, is_eligible_a_share, is_strategy_eligible,
-    prioritize_intraday_targets, supports_position, IntradayPatternSnapshot, LiveSignal,
-    MarketRegime, PreparedLiveHistory, SharedStrategyCore, SignalDebouncer, StockPosition,
-    StockStrategyProfile, StrategyOverviewResponse, BENCHMARK_INDICES, DAILY_FETCH_COUNT,
-    MAX_INTRADAY_TARGETS, MIN_BARS_FOR_BACKTEST, STRATEGY_ENGINE_VERSION,
+    build_action_plan, build_history_response, record_executions, skip_candidate_for_date,
+    supports_position, sync_and_compute_v14, StockPosition, V14Config, V14DashboardResponse,
+    V14LedgerEntry, V14LiveTrackPoint, V14MarketDb, V14MarketSnapshot, V14SyncProgress, V14Tier,
+    V14UserState,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::Semaphore;
 
 use crate::auth::{json_error, AuthUser};
-use crate::db::ServerDb;
 use crate::market_api::{default_market, fetch_quotes_cached, SymbolQuery};
 use crate::state::AppState;
 
-const MAX_CONCURRENT_FETCHES: usize = 4;
-const LIVE_INDUSTRY_TTL_TRADING: Duration = Duration::from_secs(30);
-const LIVE_INDUSTRY_TTL_CLOSED: Duration = Duration::from_secs(120);
-const INTRADAY_TTL_TRADING: Duration = Duration::from_secs(30);
-const INTRADAY_TTL_CLOSED: Duration = Duration::from_secs(120);
+pub const V14_WATCH_GROUP_NAME: &str = "V14策略持仓";
 
-/// Check whether a cached strategy profile is still fresh for `today` (`YYYY-MM-DD`).
-pub(crate) fn is_profile_fresh(profile: &StockStrategyProfile, today: &str) -> bool {
-    profile.updated_at.starts_with(today)
-        && profile.bar_count >= MIN_BARS_FOR_BACKTEST
-        && profile.engine_version == STRATEGY_ENGINE_VERSION
+/// Server-side V14 All-Weather strategy service:
+/// - Maintains lightweight `v14-market.db` (150-day rolling window)
+/// - Precomputes daily full-market `V14MarketSnapshot` at 15:25 UTC+8 Mon–Fri
+/// - Serves `/api/v14/snapshot` (~250 KB) in < 0.3s to desktop & mobile clients
+/// - Records permanent post-launch out-of-sample `V14LiveTrackPoint` daily.
+pub struct ServerV14Service {
+    v14_db: Arc<V14MarketDb>,
+    latest_snapshot: RwLock<Option<V14MarketSnapshot>>,
+    progress: RwLock<Option<V14SyncProgress>>,
+    sync_lock: tokio::sync::Mutex<()>,
 }
 
-fn normalize_symbol(code: &str, market: &str) -> (String, String) {
-    let code = code.trim().to_string();
-    let m = market.trim();
-    let market = if m.is_empty() { "CN" } else { m }.to_string();
-    (code, market)
-}
-
-/// Server-side shared A-share & ETF strategy backtest & real-time signal service.
-///
-/// Symbol-scoped klines, profiles, and precomputed `PreparedLiveHistory` live in
-/// `RwLock<SharedStrategyCore>` for concurrent readers; anti-flicker debouncers are user-scoped.
-pub struct ServerStrategyEngine {
-    db: Arc<ServerDb>,
-    shared: RwLock<SharedStrategyCore>,
-    in_flight: Mutex<HashSet<String>>,
-    intraday_in_flight: Mutex<HashSet<String>>,
-    trackers: RwLock<HashMap<i64, Arc<Mutex<SignalDebouncer>>>>,
-    fetch_sem: Arc<Semaphore>,
-}
-
-impl ServerStrategyEngine {
-    pub fn new(db: Arc<ServerDb>) -> Self {
-        let engine = Self {
-            db,
-            shared: RwLock::new(SharedStrategyCore::default()),
-            in_flight: Mutex::new(HashSet::new()),
-            intraday_in_flight: Mutex::new(HashSet::new()),
-            trackers: RwLock::new(HashMap::new()),
-            fetch_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_FETCHES)),
+impl ServerV14Service {
+    pub fn new(v14_db_path: Option<&Path>) -> Self {
+        let v14_db = match v14_db_path {
+            Some(p) => V14MarketDb::open(p).expect("Failed to open v14-market.db for quant-server"),
+            None => V14MarketDb::open_in_memory().expect("Failed to open in-memory v14-market.db"),
         };
-        engine.restore_from_db();
-        engine
+        let latest = v14_db.latest_snapshot().ok().flatten();
+        Self {
+            v14_db: Arc::new(v14_db),
+            latest_snapshot: RwLock::new(latest),
+            progress: RwLock::new(None),
+            sync_lock: tokio::sync::Mutex::new(()),
+        }
     }
 
-    fn debouncer_for_user(&self, user_id: i64) -> Arc<Mutex<SignalDebouncer>> {
-        if let Some(t) = self
-            .trackers
+    pub fn latest_snapshot(&self) -> Option<V14MarketSnapshot> {
+        self.latest_snapshot
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&user_id)
-        {
-            return Arc::clone(t);
-        }
-        let mut guard = self.trackers.write().unwrap_or_else(|e| e.into_inner());
-        Arc::clone(
-            guard
-                .entry(user_id)
-                .or_insert_with(|| Arc::new(Mutex::new(SignalDebouncer::new(3, 45)))),
-        )
+            .clone()
     }
 
-    fn restore_from_db(&self) {
-        let today = beijing_today_dash();
-        let klines = self.db.get_all_strategy_daily_klines().unwrap_or_default();
-        let profiles = self.db.get_all_strategy_profiles().unwrap_or_default();
-        self.shared
-            .write()
+    pub fn progress(&self) -> Option<V14SyncProgress> {
+        self.progress
+            .read()
             .unwrap_or_else(|e| e.into_inner())
-            .restore_klines_and_profiles(klines, profiles, None, &today);
+            .clone()
     }
 
-    fn is_symbol_fresh(st: &SharedStrategyCore, key: &str, today: &str) -> bool {
-        st.profiles
-            .get(key)
-            .is_some_and(|(p, day)| day == today && is_profile_fresh(p, today))
-            && st
-                .daily_bars
-                .get(key)
-                .is_some_and(|(b, day)| day == today && b.len() >= MIN_BARS_FOR_BACKTEST)
+    pub fn is_syncing(&self) -> bool {
+        self.progress().is_some_and(|p| p.syncing)
     }
 
-    /// Non-blocking warm-up called from `/api/ticker/feed` so 2s polling never stalls.
-    pub fn ensure_warmup_background(
-        self: &Arc<Self>,
-        state: &AppState,
-        entries: Vec<(String, String, String)>,
-    ) {
-        let today = beijing_today_dash();
-        let stale: Vec<(String, String, String, String)> = {
-            let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-            entries
-                .into_iter()
-                .filter(|(c, m, _)| is_strategy_eligible(c, m))
-                .filter_map(|(code, market, name)| {
-                    let key = sym_key(&market, &code);
-                    (!Self::is_symbol_fresh(&st, &key, &today)).then_some((key, code, market, name))
-                })
-                .collect()
-        };
-        if stale.is_empty() {
-            return;
+    pub fn list_live_track(&self) -> Vec<V14LiveTrackPoint> {
+        self.v14_db.list_live_track().unwrap_or_default()
+    }
+
+    /// Accept a client-computed (e.g. desktop local Rust) `V14MarketSnapshot` when
+    /// the server has no snapshot yet or the incoming snapshot is newer.
+    pub fn ingest_client_snapshot(&self, snap: V14MarketSnapshot) -> Result<bool, String> {
+        let date = snap.as_of_date.trim();
+        if date.len() != 10
+            || !date
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })
+        {
+            return Err("快照日期格式无效（需 YYYY-MM-DD）".into());
+        }
+        if snap.universe_count == 0
+            || (snap.top_all.is_empty() && snap.top_no688.is_empty())
+            || snap.thermometer.score > 100
+        {
+            return Err("快照内容不完整，拒绝写入".into());
         }
 
-        let to_run: Vec<(String, String, String)> = {
-            let mut inflight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-            stale
-                .into_iter()
-                .filter_map(|(key, code, market, name)| {
-                    inflight.insert(key).then_some((code, market, name))
-                })
-                .collect()
-        };
-        if to_run.is_empty() {
-            return;
-        }
-
-        let engine = Arc::clone(self);
-        let st_clone = state.clone();
-        tokio::spawn(async move {
-            engine.ensure_benchmarks(&st_clone, false).await;
-            engine.ensure_industries_for(&st_clone, &to_run, false).await;
-            let mut handles = Vec::with_capacity(to_run.len());
-            for (code, market, name) in to_run {
-                let eng = Arc::clone(&engine);
-                let app = st_clone.clone();
-                handles.push(tokio::spawn(async move {
-                    let key = sym_key(&market, &code);
-                    let _ = eng.analyze_single(&app, &code, &market, &name, false).await;
-                    eng.in_flight
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&key);
-                }));
+        let mut guard = self
+            .latest_snapshot
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = guard.as_ref() {
+            if !snap.is_newer_than(existing) {
+                return Ok(false);
             }
-            for h in handles {
-                let _ = h.await;
-            }
-        });
+        }
+
+        self.v14_db
+            .save_snapshot(&snap)
+            .map_err(|e| format!("保存 V14 快照失败: {e}"))?;
+        *guard = Some(snap.clone());
+        drop(guard);
+
+        self.append_live_track_point(&snap);
+        let mut prog = self.progress.write().unwrap_or_else(|e| e.into_inner());
+        if prog.as_ref().is_some_and(|p| !p.syncing) {
+            *prog = None;
+        }
+        Ok(true)
     }
 
-    pub async fn ensure_analyzed(
-        self: &Arc<Self>,
-        state: &AppState,
-        entries: &[(String, String, String)],
-        force: bool,
-    ) {
-        self.ensure_benchmarks(state, force).await;
+    /// Run a full incremental sync + 30m smart-money refinement and store the daily snapshot.
+    pub async fn sync_now(&self) -> Result<V14MarketSnapshot, String> {
+        let _guard = self.sync_lock.lock().await;
+        let db = Arc::clone(&self.v14_db);
+        let result = sync_and_compute_v14(&db, true, "server", |prog| {
+            *self.progress.write().unwrap_or_else(|e| e.into_inner()) = Some(prog);
+        })
+        .await;
 
-        let today = beijing_today_dash();
-        let pending: Vec<(String, String, String)> = {
-            let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-            entries
-                .iter()
-                .filter(|(c, m, _)| is_strategy_eligible(c, m))
-                .filter(|(c, m, _)| force || !Self::is_symbol_fresh(&st, &sym_key(m, c), &today))
-                .cloned()
-                .collect()
-        };
-        if pending.is_empty() {
-            return;
-        }
-
-        self.ensure_industries_for(state, &pending, force).await;
-
-        let mut handles = Vec::with_capacity(pending.len());
-        for (code, market, name) in pending {
-            let eng = Arc::clone(self);
-            let app = state.clone();
-            handles.push(tokio::spawn(async move {
-                let _ = eng.analyze_single(&app, &code, &market, &name, force).await;
-            }));
-        }
-        for h in handles {
-            let _ = h.await;
-        }
-    }
-
-    async fn ensure_benchmarks(&self, state: &AppState, force: bool) {
-        let today = beijing_today_dash();
-        let missing: Vec<&'static str> = {
-            let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-            BENCHMARK_INDICES
-                .iter()
-                .map(|&(code, _)| code)
-                .filter(|&code| {
-                    force
-                        || !st.benchmarks.has_index(code)
-                        || st.benchmark_updated_day.get(code).map(String::as_str) != Some(&today)
-                })
-                .collect()
-        };
-
-        for code in missing {
-            let _permit = self.fetch_sem.acquire().await;
-            let bars = fetch_daily_kline_clean(&state.ds_manager, code, "CN").await;
-            if bars.len() >= 25 {
-                let _ = self.db.upsert_strategy_daily_kline(code, "CN", &bars, &today);
-                self.shared
+        match result {
+            Ok(snap) => {
+                *self
+                    .latest_snapshot
                     .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert_benchmark(code, bars, today.clone());
+                    .unwrap_or_else(|e| e.into_inner()) = Some(snap.clone());
+                self.append_live_track_point(&snap);
+                *self.progress.write().unwrap_or_else(|e| e.into_inner()) = None;
+                Ok(snap)
+            }
+            Err(e) => {
+                *self.progress.write().unwrap_or_else(|e| e.into_inner()) = Some(V14SyncProgress {
+                    syncing: false,
+                    stage: "error".into(),
+                    done: 0,
+                    total: 0,
+                    message: e.clone(),
+                });
+                Err(e)
             }
         }
     }
 
-    async fn ensure_industries_for(
-        &self,
-        state: &AppState,
-        entries: &[(String, String, String)],
-        force: bool,
-    ) {
-        let gp_a_pairs: Vec<(String, String)> = entries
-            .iter()
-            .filter(|(code, market, _)| is_eligible_a_share(code, market))
-            .map(|(code, market, _)| (code.clone(), market.clone()))
-            .collect();
-        if gp_a_pairs.is_empty() {
+    /// Append a permanent post-launch out-of-sample live tracking record after daily precompute.
+    fn append_live_track_point(&self, snap: &V14MarketSnapshot) {
+        let prev = self.list_live_track();
+        if prev.iter().any(|p| p.date == snap.as_of_date) {
             return;
         }
-
-        let known = self
-            .shared
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .industry_map
-            .clone();
-        let (resolved, _) = state
-            .board_client
-            .resolve_primary_industries(&gp_a_pairs, &known)
-            .await;
-
-        let today = beijing_today_dash();
-        let mut unique_bks = HashSet::new();
-        {
-            let mut st = self.shared.write().unwrap_or_else(|e| e.into_inner());
-            for (k, pair) in resolved {
-                unique_bks.insert(pair.0.clone());
-                st.industry_map.insert(k, pair);
+        let prev_navs = prev
+            .last()
+            .map(|p| p.nav_by_series.clone())
+            .unwrap_or_default();
+        let mut nav_by_series = BTreeMap::new();
+        for tier in [
+            V14Tier::D5Dom60,
+            V14Tier::D0dBond,
+            V14Tier::D2G70,
+            V14Tier::D3G60,
+            V14Tier::D4G50,
+            V14Tier::D6Dom50,
+        ] {
+            for ex in [true, false] {
+                let k = format!("{}_{}", tier.as_key(), if ex { "no688" } else { "all" });
+                let base_v = prev_navs.get(&k).copied().unwrap_or(1.0);
+                nav_by_series.insert(k, base_v);
             }
         }
-
-        let missing_bks: Vec<String> = {
-            let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-            unique_bks
-                .into_iter()
-                .filter(|bk| {
-                    force
-                        || st
-                            .industry_bars
-                            .get(bk)
-                            .is_none_or(|(b, day)| day != &today || b.len() < MIN_BARS_FOR_BACKTEST)
-                })
-                .collect()
+        let pt = V14LiveTrackPoint {
+            date: snap.as_of_date.clone(),
+            thermo_score: snap.thermometer.score,
+            target_equity_pct: snap.thermometer.target_equity_pct,
+            nav_by_series,
+            hs300_nav: prev.last().map(|p| p.hs300_nav).unwrap_or(1.0),
+            zz1000_nav: prev.last().map(|p| p.zz1000_nav).unwrap_or(1.0),
         };
-
-        if !missing_bks.is_empty() {
-            let fetched = state
-                .board_client
-                .fetch_industry_daily_history(&missing_bks, DAILY_FETCH_COUNT as usize)
-                .await;
-            let mut updates = Vec::with_capacity(fetched.len());
-            for (bk, bars) in fetched {
-                if !bars.is_empty() {
-                    let _ = self.db.upsert_strategy_daily_kline(&bk, "IND", &bars, &today);
-                    updates.push((bk, bars));
-                }
-            }
-            if !updates.is_empty() {
-                let mut st = self.shared.write().unwrap_or_else(|e| e.into_inner());
-                for (bk, bars) in updates {
-                    st.insert_industry_bars(bk, bars, today.clone());
-                }
-            }
-        }
-    }
-
-    pub async fn get_fresh_live_industry_quotes(
-        &self,
-        state: &AppState,
-        items: &[(String, String)],
-    ) -> HashMap<String, LiveIndustryQuote> {
-        let ttl = if MarketSession::current().is_trading() {
-            LIVE_INDUSTRY_TTL_TRADING
-        } else {
-            LIVE_INDUSTRY_TTL_CLOSED
-        };
-
-        let mut out = HashMap::with_capacity(items.len());
-        let mut stale = Vec::new();
-        let known_industries: HashMap<String, (String, String)>;
-        {
-            let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-            known_industries = st.industry_map.clone();
-            let now = Instant::now();
-            for (code, market) in items {
-                if !is_eligible_a_share(code, market) {
-                    continue;
-                }
-                let key = sym_key(market, code);
-                if let Some((q, ts)) = st.live_industry_quotes.get(&key) {
-                    if now.duration_since(*ts) < ttl {
-                        out.insert(key, q.clone());
-                        continue;
-                    }
-                }
-                stale.push((code.clone(), market.clone()));
-            }
-        }
-
-        if stale.is_empty() {
-            return out;
-        }
-
-        let (fetched, newly_discovered) = state
-            .board_client
-            .fetch_live_industry_quotes(&stale, &known_industries)
-            .await;
-
-        if !fetched.is_empty() || !newly_discovered.is_empty() {
-            for (k, q) in &fetched {
-                out.insert(k.clone(), q.clone());
-            }
-            self.shared
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .merge_live_industry_quotes(newly_discovered, fetched, Instant::now());
-        }
-        out
-    }
-
-    pub async fn analyze_single(
-        &self,
-        state: &AppState,
-        code: &str,
-        market: &str,
-        name: &str,
-        force: bool,
-    ) -> Option<StockStrategyProfile> {
-        if !is_strategy_eligible(code, market) {
-            return None;
-        }
-
-        let today = beijing_today_dash();
-        let key = sym_key(market, code);
-
-        if !force {
-            let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-            if let Some((profile, day)) = st.profiles.get(&key) {
-                if day == &today && is_profile_fresh(profile, &today) {
-                    return Some((**profile).clone());
-                }
-            }
-        }
-
-        if is_eligible_a_share(code, market) {
-            let single = [(code.to_string(), market.to_string(), name.to_string())];
-            self.ensure_industries_for(state, &single, false).await;
-        }
-
-        let _permit = self.fetch_sem.acquire().await;
-        let fetched = fetch_daily_kline_clean(&state.ds_manager, code, market).await;
-        let bars: Arc<Vec<KLineData>> = if fetched.len() >= 30 {
-            let _ = self.db.upsert_strategy_daily_kline(code, market, &fetched, &today);
-            Arc::new(fetched)
-        } else {
-            self.shared
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .daily_bars
-                .get(&key)
-                .map(|(b, _)| Arc::clone(b))
-                .unwrap_or_else(|| Arc::new(fetched))
-        };
-
-        if bars.is_empty() {
-            return None;
-        }
-
-        let profile = {
-            let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-            st.evaluate_profile_for_bars(code, market, name, &bars, beijing_now_iso())
-        };
-        let _ = self.db.upsert_strategy_profile(&profile, &today);
-        let result = profile.clone();
-        self.shared
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert_daily_and_profile(key, bars, profile, &today);
-        Some(result)
-    }
-
-    pub fn get_cached_profile(&self, code: &str, market: &str) -> Option<StockStrategyProfile> {
-        self.shared
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .profiles
-            .get(&sym_key(market, code))
-            .map(|(p, _)| (**p).clone())
-    }
-
-    pub fn get_benchmark_regimes(&self) -> HashMap<String, MarketRegime> {
-        self.shared
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .benchmarks
-            .all_latest()
-    }
-
-    pub fn get_cached_intraday(&self, key: &str) -> Option<IntradayPatternSnapshot> {
-        let ttl = if MarketSession::current().is_trading() {
-            INTRADAY_TTL_TRADING
-        } else {
-            INTRADAY_TTL_CLOSED
-        };
-        self.shared
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .intraday_snapshots
-            .get(key)
-            .filter(|(_, ts)| ts.elapsed() < ttl)
-            .map(|(s, _)| s.clone())
-    }
-
-    pub fn refresh_intraday_background(
-        self: &Arc<Self>,
-        state: &AppState,
-        targets: Vec<(String, String)>,
-    ) {
-        if !MarketSession::current().is_trading() {
-            return;
-        }
-        let today = beijing_today_dash();
-        let (index_pc, stale): (Option<f64>, Vec<(String, String, String)>) = {
-            let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-            let idx_pc = st.sh000852_prev_close_if_stale(&today);
-            let mut list = Vec::new();
-            for (code, market) in targets {
-                if list.len() >= MAX_INTRADAY_TARGETS {
-                    break;
-                }
-                if !is_strategy_eligible(&code, &market) {
-                    continue;
-                }
-                let key = sym_key(&market, &code);
-                if st
-                    .intraday_snapshots
-                    .get(&key)
-                    .is_some_and(|(_, ts)| ts.elapsed() < INTRADAY_TTL_TRADING)
-                {
-                    continue;
-                }
-                if st.daily_bars.get(&key).is_some_and(|(b, _)| !b.is_empty()) {
-                    list.push((key, code, market));
-                }
-            }
-            (idx_pc, list)
-        };
-
-        let (run_idx, run_targets, tracked_keys) = {
-            let mut inflight = self.intraday_in_flight.lock().unwrap_or_else(|e| e.into_inner());
-            let mut keys = Vec::new();
-            let run_idx = index_pc.filter(|_| {
-                let k = sym_key("CN", "sh000852");
-                if inflight.insert(k.clone()) {
-                    keys.push(k);
-                    true
-                } else {
-                    false
-                }
-            });
-            let mut run_targets = Vec::new();
-            for (key, code, market) in stale {
-                if inflight.insert(key.clone()) {
-                    keys.push(key);
-                    run_targets.push((code, market));
-                }
-            }
-            (run_idx, run_targets, keys)
-        };
-        if run_idx.is_none() && run_targets.is_empty() {
-            return;
-        }
-
-        let engine = Arc::clone(self);
-        let ds = Arc::clone(&state.ds_manager);
-        tokio::spawn(async move {
-            let (idx_st, snaps) =
-                fetch_intraday_patterns_batch(&ds, &today, run_idx, run_targets).await;
-            engine
-                .shared
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .update_intraday_results(idx_st, snaps, Instant::now());
-            let mut inflight = engine
-                .intraday_in_flight
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            for k in tracked_keys {
-                inflight.remove(&k);
-            }
-        });
-    }
-
-    pub fn get_nearby_ma_prior_sums(
-        &self,
-        symbols: &[(usize, &str, &str, Option<f64>)],
-        today_bj: &str,
-    ) -> Vec<(usize, Option<[Option<f64>; 6]>)> {
-        self.shared
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .nearby_ma_prior_sums(symbols, today_bj)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn evaluate_live_signals_for_user(
-        &self,
-        user_id: i64,
-        entries: &[(String, String, String)],
-        quote_map: &HashMap<String, Quote>,
-        positions_map: &HashMap<String, StockPosition>,
-        market_up: u32,
-        market_down: u32,
-        volume_ratios: &HashMap<String, f64>,
-        intraday_map: &HashMap<String, IntradayPatternSnapshot>,
-        live_industry_quotes: &HashMap<String, LiveIndustryQuote>,
-        is_session_open: bool,
-        immediate: bool,
-    ) -> HashMap<String, LiveSignal> {
-        let today = beijing_today_dash();
-        let now_bj = beijing_now();
-        let hhmm = now_bj.hour() * 100 + now_bj.minute();
-        let now_ts = Utc::now().timestamp();
-
-        let stale_keys: Vec<(String, Arc<Vec<KLineData>>)> = {
-            let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-            entries
-                .iter()
-                .filter(|(c, m, _)| is_strategy_eligible(c, m))
-                .filter_map(|(code, market, _)| {
-                    let key = sym_key(market, code);
-                    if !quote_map.contains_key(&key)
-                        || (!st.profiles.contains_key(&key) && !positions_map.contains_key(&key))
-                    {
-                        return None;
-                    }
-                    let needs = st
-                        .live_histories
-                        .get(&key)
-                        .is_none_or(|lh| !lh.is_for_today(&today));
-                    needs.then(|| {
-                        st.daily_bars
-                            .get(&key)
-                            .map(|(bars, _)| (key, Arc::clone(bars)))
-                    })?
-                })
-                .collect()
-        };
-        if !stale_keys.is_empty() {
-            let rebuilt: Vec<_> = stale_keys
-                .into_iter()
-                .map(|(k, bars)| (k, Arc::new(PreparedLiveHistory::from_historical(&bars, &today))))
-                .collect();
-            let mut st = self.shared.write().unwrap_or_else(|e| e.into_inner());
-            for (k, lh) in rebuilt {
-                st.live_histories.insert(k, lh);
-            }
-        }
-
-        let debouncer_arc = self.debouncer_for_user(user_id);
-        let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-        let mut debouncer = debouncer_arc.lock().unwrap_or_else(|e| e.into_inner());
-
-        let mut out = HashMap::with_capacity(entries.len());
-        for (code, market, name) in entries {
-            if !is_strategy_eligible(code, market) {
-                continue;
-            }
-            let key = sym_key(market, code);
-            let Some(quote) = quote_map.get(&key) else {
-                continue;
-            };
-            let cached_profile = st.profiles.get(&key).map(|(p, _)| p.as_ref());
-            if cached_profile.is_none() && !positions_map.contains_key(&key) {
-                continue;
-            }
-            let Some(lh) = st.live_histories.get(&key) else {
-                continue;
-            };
-
-            let industry_live_pct = if is_cn_etf(code, market) {
-                None
-            } else {
-                live_industry_quotes.get(&key).and_then(|q| q.industry_d1)
-            };
-            let display_name = if quote.name.is_empty() {
-                name.as_str()
-            } else {
-                quote.name.as_str()
-            };
-            let ctx = st.build_intraday_context(
-                code,
-                market,
-                &key,
-                &today,
-                hhmm,
-                is_session_open,
-                (market_up, market_down),
-                volume_ratios.get(&key).copied(),
-                intraday_map.get(&key).cloned(),
-                industry_live_pct,
-            );
-            let stable = evaluate_symbol_signal_from_base(
-                &mut debouncer,
-                &key,
-                code,
-                market,
-                display_name,
-                lh,
-                quote,
-                cached_profile,
-                positions_map.get(&key),
-                &ctx,
-                now_ts,
-                immediate,
-            );
-            out.insert(key, stable);
-        }
-        out
+        let _ = self.v14_db.upsert_live_track(&pt);
     }
 }
 
-// ── Shared Sync Snapshot & Intraday Helpers ──
+/// Spawn daily post-close V14 full-market precompute task (15:25 UTC+8 Mon–Fri).
+pub fn spawn_daily_v14_precompute(state: AppState) {
+    tokio::spawn(async move {
+        let target_time = NaiveTime::from_hms_opt(15, 25, 0).expect("valid 15:25");
+        loop {
+            let now = beijing_now();
+            let wait = duration_until_next_weekday_time(now, target_time);
+            tracing::info!(
+                "[v14-scheduler] next post-close full-market precompute in {}s",
+                wait.as_secs()
+            );
+            tokio::time::sleep(wait).await;
+
+            let run_now = beijing_now();
+            if matches!(run_now.weekday(), Weekday::Sat | Weekday::Sun) {
+                continue;
+            }
+            tracing::info!("[v14-scheduler] starting 15:25 V14 full-market sync & compute...");
+            match state.v14_service.sync_now().await {
+                Ok(snap) => {
+                    tracing::info!(
+                        "[v14-scheduler] completed {} (universe={}, thermo={}/100, target_eq={}%)",
+                        snap.as_of_date,
+                        snap.universe_count,
+                        snap.thermometer.score,
+                        snap.thermometer.target_equity_pct
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!("[v14-scheduler] daily precompute failed: {}", e);
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(65)).await;
+        }
+    });
+}
+
+fn duration_until_next_weekday_time(
+    now: chrono::DateTime<FixedOffset>,
+    target_time: NaiveTime,
+) -> Duration {
+    let mut candidate_date = now.date_naive();
+    if now.time() >= target_time {
+        candidate_date = candidate_date.succ_opt().unwrap_or(candidate_date);
+    }
+    while matches!(candidate_date.weekday(), Weekday::Sat | Weekday::Sun) {
+        candidate_date = candidate_date.succ_opt().unwrap_or(candidate_date);
+    }
+    let candidate_dt = candidate_date
+        .and_time(target_time)
+        .and_local_timezone(*now.offset())
+        .single()
+        .unwrap_or(now);
+    let secs = (candidate_dt.timestamp() - now.timestamp()).max(60) as u64;
+    Duration::from_secs(secs)
+}
+
+// ── Shared User SyncPayload Helper ──
 
 pub(crate) fn load_user_sync_payload(state: &AppState, user_id: i64) -> SyncPayload {
     state
@@ -676,63 +255,451 @@ pub(crate) fn load_user_sync_payload(state: &AppState, user_id: i64) -> SyncPayl
         .unwrap_or_default()
 }
 
-pub(crate) fn collect_intraday_snapshots(
+async fn fetch_live_prices_for_v14(
     state: &AppState,
-    symbols: impl IntoIterator<Item = (String, String)>,
-    today: &str,
-) -> HashMap<String, IntradayPatternSnapshot> {
-    let mut map = HashMap::new();
-    for (code, market) in symbols {
-        let key = sym_key(&market, &code);
-        if let Some(snap) = state.strategy_engine.get_cached_intraday(&key) {
-            map.insert(key, snap);
-            continue;
+    user_state: &V14UserState,
+    snap: &V14MarketSnapshot,
+) -> HashMap<String, f64> {
+    let mut codes: Vec<String> = Vec::new();
+    for tr in &user_state.tranches {
+        for h in &tr.holdings {
+            codes.push(h.code.clone());
         }
-        let cache_key = format!("intraday:{}", key);
-        if let Some(bars) = state.market_cache.get_arc::<Vec<MinuteData>>(&cache_key) {
-            if !bars.is_empty() {
-                let snap = analyze_intraday_patterns(&bars, today);
-                if snap.bar_count > 0 {
-                    map.insert(key, snap);
-                }
-            }
+    }
+    for h in user_state
+        .etf_holdings
+        .iter()
+        .chain(user_state.parking_holdings.iter())
+    {
+        codes.push(h.code.clone());
+    }
+    for s in snap.top_no688.iter().take(12).chain(snap.top_all.iter().take(12)) {
+        codes.push(s.code.clone());
+    }
+    for e in snap.etf_g10.iter().chain(snap.etf_dom6.iter()) {
+        codes.push(e.code.clone());
+    }
+    codes.sort();
+    codes.dedup();
+    if codes.is_empty() {
+        return HashMap::new();
+    }
+    let session = MarketSession::current();
+    let quotes = fetch_quotes_cached(state, "CN", &codes, session).await;
+    let mut map = HashMap::with_capacity(quotes.len());
+    for q in quotes.iter() {
+        if q.price.is_finite() && q.price > 0.0 {
+            map.insert(q.code.clone(), q.price);
         }
     }
     map
 }
 
-// ── REST Payloads & Handlers ──
+/// Sync all active V14 holdings into the user's `V14策略持仓` watch group and `positions` list.
+fn sync_v14_holdings_into_payload(payload: &mut SyncPayload, v14: &V14UserState) {
+    let mut held: Vec<(String, String, u64, f64, String)> = Vec::new();
+    for tr in &v14.tranches {
+        for h in &tr.holdings {
+            held.push((
+                h.code.clone(),
+                h.name.clone(),
+                h.shares,
+                h.cost_price,
+                h.entry_date.clone(),
+            ));
+        }
+    }
+    for h in v14.etf_holdings.iter().chain(v14.parking_holdings.iter()) {
+        held.push((
+            h.code.clone(),
+            h.name.clone(),
+            h.shares,
+            h.cost_price,
+            h.entry_date.clone(),
+        ));
+    }
+    if held.is_empty() {
+        return;
+    }
 
-#[derive(Debug, Serialize)]
-pub struct MobileStrategyBundle {
-    pub overview: StrategyOverviewResponse,
-    pub signals: Vec<LiveSignal>,
-    pub positions: Vec<StockPosition>,
+    // Ensure items exist in watchlist
+    for (code, name, _, _, _) in &held {
+        if !payload
+            .watchlist
+            .items
+            .iter()
+            .any(|i| i.code == *code && i.market == "CN")
+        {
+            payload.watchlist.items.push(SyncWatchItem {
+                code: code.clone(),
+                market: "CN".to_string(),
+                name: name.clone(),
+            });
+        }
+    }
+
+    // Ensure `V14策略持仓` watch group exists and mirrors active holdings
+    let members: Vec<(String, String)> = held
+        .iter()
+        .map(|(code, _, _, _, _)| (code.clone(), "CN".to_string()))
+        .collect();
+    if let Some(grp) = payload
+        .watchlist
+        .groups
+        .iter_mut()
+        .find(|g| g.name == V14_WATCH_GROUP_NAME)
+    {
+        grp.members = members;
+    } else {
+        let next_order = payload
+            .watchlist
+            .groups
+            .iter()
+            .map(|g| g.sort_order)
+            .max()
+            .unwrap_or(-1)
+            + 1;
+        payload.watchlist.groups.push(SyncWatchGroup {
+            name: V14_WATCH_GROUP_NAME.to_string(),
+            sort_order: next_order,
+            members,
+        });
+    }
+
+    // Upsert cost/quantity into positions
+    let positions = payload.positions.get_or_insert_with(Vec::new);
+    let now = beijing_now_iso();
+    for (code, _, shares, cost_price, entry_date) in held {
+        if let Some(pos) = positions
+            .iter_mut()
+            .find(|p| p.code == code && p.market == "CN")
+        {
+            pos.cost_price = cost_price;
+            pos.quantity = Some(shares as f64);
+            pos.entry_date = Some(entry_date);
+            pos.updated_at = now.clone();
+        } else if let Ok(pos) = StockPosition::validated_new(
+            code,
+            "CN".to_string(),
+            cost_price,
+            Some(shares as f64),
+            None,
+            None,
+            None,
+            now.clone(),
+        ) {
+            if let Ok(tracked) = pos.with_tracking(Some(entry_date), None, false) {
+                positions.push(tracked);
+            }
+        }
+    }
 }
 
-#[derive(Debug, Serialize)]
-pub struct MobileStockStrategyDetail {
-    pub profile: Option<StockStrategyProfile>,
-    pub signal: Option<LiveSignal>,
-    pub position: Option<StockPosition>,
+// ── V14 REST Endpoints ──
+
+/// `GET /api/v14/snapshot` — returns latest precomputed full-market V14 snapshot (~250 KB, < 0.3s).
+pub async fn v14_get_snapshot(State(state): State<AppState>, _user: AuthUser) -> Response {
+    let snap = state.v14_service.latest_snapshot();
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "snapshot": snap,
+            "syncing": state.v14_service.is_syncing(),
+            "progress": state.v14_service.progress(),
+        })),
+    )
+        .into_response()
+}
+
+/// `PUT /api/v14/snapshot` — accepts a desktop-computed full-market V14 snapshot
+/// so mobile & other logged-in clients can read it immediately when the server
+/// has not yet produced a newer one.
+pub async fn v14_put_snapshot(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    Json(snap): Json<V14MarketSnapshot>,
+) -> Response {
+    let incoming_date = snap.as_of_date.clone();
+    match state.v14_service.ingest_client_snapshot(snap) {
+        Ok(accepted) => {
+            let current_date = state
+                .v14_service
+                .latest_snapshot()
+                .map(|s| s.as_of_date)
+                .unwrap_or(incoming_date);
+            if accepted {
+                tracing::info!(
+                    "[v14-sync] accepted desktop-uploaded V14 snapshot (as_of={})",
+                    current_date
+                );
+            }
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "accepted": accepted,
+                    "as_of_date": current_date,
+                })),
+            )
+                .into_response()
+        }
+        Err(msg) => json_error(StatusCode::BAD_REQUEST, &msg),
+    }
+}
+
+/// `POST /api/v14/sync` — triggers server-side incremental sync & precomputation.
+pub async fn v14_trigger_sync(State(state): State<AppState>, _user: AuthUser) -> Response {
+    if state.v14_service.is_syncing() {
+        return (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({
+                "syncing": true,
+                "progress": state.v14_service.progress(),
+            })),
+        )
+            .into_response();
+    }
+    let st = state.clone();
+    tokio::spawn(async move {
+        if let Err(e) = st.v14_service.sync_now().await {
+            tracing::warn!("[v14-sync] manual trigger failed: {}", e);
+        }
+    });
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "syncing": true,
+            "progress": state.v14_service.progress(),
+        })),
+    )
+        .into_response()
+}
+
+/// `GET /api/v14/dashboard` — unified V14 dashboard payload for mobile PWA & desktop.
+pub async fn v14_dashboard(State(state): State<AppState>, user: AuthUser) -> Response {
+    let payload = load_user_sync_payload(&state, user.user_id);
+    let user_state = payload.v14_state.unwrap_or_default();
+    let snap = state.v14_service.latest_snapshot();
+    let action_plan = match &snap {
+        Some(s) => {
+            let live = fetch_live_prices_for_v14(&state, &user_state, s).await;
+            Some(build_action_plan(&user_state, s, &live))
+        }
+        None => None,
+    };
+    let resp = V14DashboardResponse {
+        snapshot: snap,
+        user_state,
+        action_plan,
+        syncing: state.v14_service.is_syncing(),
+        progress: state.v14_service.progress(),
+    };
+    (StatusCode::OK, Json(resp)).into_response()
+}
+
+/// `PUT /api/v14/config` — update user's V14 strategy tier, capital & account switches.
+pub async fn v14_update_config(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(cfg): Json<V14Config>,
+) -> Response {
+    if !cfg.total_capital.is_finite() || cfg.total_capital < 10_000.0 {
+        return json_error(StatusCode::BAD_REQUEST, "策略总本金至少为 10,000 元");
+    }
+    let res = state.db.mutate_v14_state(user.user_id, |payload| {
+        let v14 = payload.v14_state.get_or_insert_with(V14UserState::default);
+        let has_holdings = v14.tranches.iter().any(|t| !t.holdings.is_empty())
+            || !v14.etf_holdings.is_empty()
+            || !v14.parking_holdings.is_empty();
+        if !has_holdings {
+            v14.cash_balance = cfg.total_capital;
+        }
+        v14.config = cfg;
+        v14.updated_at = beijing_now_iso();
+        Ok(v14.clone())
+    });
+    match res {
+        Ok((version, user_state)) => {
+            let snap = state.v14_service.latest_snapshot();
+            let action_plan = match &snap {
+                Some(s) => {
+                    let live = fetch_live_prices_for_v14(&state, &user_state, s).await;
+                    Some(build_action_plan(&user_state, s, &live))
+                }
+                None => None,
+            };
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "version": version,
+                    "user_state": user_state,
+                    "action_plan": action_plan,
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
 }
 
 #[derive(Debug, Deserialize)]
-pub struct DetailQuery {
+pub struct V14ExecuteReq {
+    pub as_of_date: String,
+    pub entries: Vec<V14LedgerEntry>,
+    #[serde(default = "default_true_srv")]
+    pub sync_to_watchlist: bool,
+}
+
+fn default_true_srv() -> bool {
+    true
+}
+
+/// `POST /api/v14/execute` — record confirmed real trades into V14 ledger & sync snapshot.
+pub async fn v14_execute(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(req): Json<V14ExecuteReq>,
+) -> Response {
+    if req.entries.is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "成交记录不能为空");
+    }
+    let snap = state.v14_service.latest_snapshot();
+    let live = match &snap {
+        Some(s) => {
+            let cur = load_user_sync_payload(&state, user.user_id)
+                .v14_state
+                .unwrap_or_default();
+            fetch_live_prices_for_v14(&state, &cur, s).await
+        }
+        None => HashMap::new(),
+    };
+
+    let res = state.db.mutate_v14_state(user.user_id, |payload| {
+        let v14 = payload.v14_state.get_or_insert_with(V14UserState::default);
+        record_executions(v14, &req.as_of_date, &req.entries, snap.as_ref(), &live);
+        let cloned = v14.clone();
+        if req.sync_to_watchlist {
+            sync_v14_holdings_into_payload(payload, &cloned);
+        }
+        Ok(cloned)
+    });
+
+    match res {
+        Ok((version, user_state)) => {
+            let action_plan = snap
+                .as_ref()
+                .map(|s| build_action_plan(&user_state, s, &live));
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "version": version,
+                    "user_state": user_state,
+                    "action_plan": action_plan,
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct V14SkipReq {
+    pub as_of_date: String,
     pub code: String,
-    #[serde(default = "default_market")]
-    pub market: String,
-    #[serde(default)]
-    pub name: Option<String>,
+}
+
+/// `POST /api/v14/skip` — skip a candidate for today and substitute the next-ranked stock.
+pub async fn v14_skip(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(req): Json<V14SkipReq>,
+) -> Response {
+    let res = state.db.mutate_v14_state(user.user_id, |payload| {
+        let v14 = payload.v14_state.get_or_insert_with(V14UserState::default);
+        skip_candidate_for_date(v14, &req.as_of_date, req.code.trim());
+        Ok(v14.clone())
+    });
+    match res {
+        Ok((version, user_state)) => {
+            let snap = state.v14_service.latest_snapshot();
+            let action_plan = match &snap {
+                Some(s) => {
+                    let live = fetch_live_prices_for_v14(&state, &user_state, s).await;
+                    Some(build_action_plan(&user_state, s, &live))
+                }
+                None => None,
+            };
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "version": version,
+                    "user_state": user_state,
+                    "action_plan": action_plan,
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+/// `POST /api/v14/reset-ledger` — reset tranches, ETF holdings & execution ledger cleanly.
+pub async fn v14_reset_ledger(State(state): State<AppState>, user: AuthUser) -> Response {
+    let res = state.db.mutate_v14_state(user.user_id, |payload| {
+        let prev_cfg = payload
+            .v14_state
+            .as_ref()
+            .map(|s| s.config.clone())
+            .unwrap_or_default();
+        let mut fresh = V14UserState::default();
+        fresh.config = V14Config {
+            start_date: None,
+            ..prev_cfg
+        };
+        fresh.cash_balance = fresh.config.total_capital;
+        fresh.updated_at = beijing_now_iso();
+        payload.v14_state = Some(fresh.clone());
+        Ok(fresh)
+    });
+    match res {
+        Ok((version, user_state)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "version": version,
+                "user_state": user_state,
+            })),
+        )
+            .into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
 }
 
 #[derive(Debug, Deserialize)]
-pub struct RefreshReq {
+pub struct V14HistoryQuery {
     #[serde(default)]
-    pub code: Option<String>,
+    pub tier: Option<V14Tier>,
     #[serde(default)]
-    pub market: Option<String>,
+    pub exclude_688: Option<bool>,
 }
+
+/// `GET /api/v14/history` — sealed 6-year backtest baseline + server rolling out-of-sample track.
+pub async fn v14_history(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(q): Query<V14HistoryQuery>,
+) -> Response {
+    let cfg = load_user_sync_payload(&state, user.user_id)
+        .v14_state
+        .map(|s| s.config)
+        .unwrap_or_default();
+    let tier = q.tier.unwrap_or(cfg.tier);
+    let exclude_688 = q.exclude_688.unwrap_or(cfg.exclude_star_688);
+    let live_track = state.v14_service.list_live_track();
+    let resp = build_history_response(tier, exclude_688, live_track);
+    (StatusCode::OK, Json(resp)).into_response()
+}
+
+// ── Preserved User Position Cost / Stop-Loss Endpoints ──
 
 #[derive(Debug, Deserialize)]
 pub struct UpsertPositionReq {
@@ -760,227 +727,13 @@ pub struct UpsertPositionReq {
 pub struct PositionMutateResp {
     pub version: i64,
     pub position: Option<StockPosition>,
-    pub signal: Option<LiveSignal>,
 }
 
-async fn fetch_quotes_for_entries(
-    state: &AppState,
-    entries: &[(String, String, String)],
-    session: MarketSession,
-) -> HashMap<String, Quote> {
-    let mut by_market: HashMap<String, Vec<String>> = HashMap::new();
-    for (code, market, _) in entries {
-        by_market
-            .entry(market.clone())
-            .or_default()
-            .push(code.clone());
-    }
-    let mut map = HashMap::new();
-    for (mkt, codes) in by_market {
-        for q in fetch_quotes_cached(state, &mkt, &codes, session).await.iter() {
-            map.insert(sym_key(&q.market, &q.code), q.clone());
-        }
-    }
-    map
-}
-
-fn read_cached_breadth(state: &AppState, session: MarketSession) -> (u32, u32) {
-    let max_age = Duration::from_secs(session.overview_interval().max(60));
-    state
-        .overview_client
-        .cached_summary(max_age)
-        .map(|s| (s.up, s.down))
-        .unwrap_or((0, 0))
-}
-
-async fn build_user_strategy_bundle(
-    state: &AppState,
-    user_id: i64,
-    force: bool,
-    single_target: Option<(String, String)>,
-) -> MobileStrategyBundle {
-    let payload = load_user_sync_payload(state, user_id);
-    let positions = payload.positions.unwrap_or_default();
-    let positions_map: HashMap<String, StockPosition> = positions
-        .iter()
-        .map(|p| (sym_key(&p.market, &p.code), p.clone()))
-        .collect();
-
-    let mut eligible_entries = Vec::new();
-    let mut skipped_non_a_count = 0usize;
-    for it in &payload.watchlist.items {
-        if is_strategy_eligible(&it.code, &it.market) {
-            eligible_entries.push((it.code.clone(), it.market.clone(), it.name.clone()));
-        } else {
-            skipped_non_a_count += 1;
-        }
-    }
-
-    if let Some((ref c, ref m)) = single_target {
-        let name = eligible_entries
-            .iter()
-            .find(|(ec, em, _)| ec == c && em == m)
-            .map(|(_, _, n)| n.clone())
-            .unwrap_or_else(|| c.clone());
-        state.strategy_engine.ensure_benchmarks(state, false).await;
-        let _ = state
-            .strategy_engine
-            .analyze_single(state, c, m, &name, true)
-            .await;
-    } else if !eligible_entries.is_empty() {
-        state
-            .strategy_engine
-            .ensure_analyzed(state, &eligible_entries, force)
-            .await;
-    }
-
-    let session = MarketSession::current();
-    let quote_map = fetch_quotes_for_entries(state, &eligible_entries, session).await;
-    let (up, down) = read_cached_breadth(state, session);
-
-    let mut profiles = Vec::new();
-    for (code, market, name) in &eligible_entries {
-        if let Some(mut p) = state.strategy_engine.get_cached_profile(code, market) {
-            if let Some(q) = quote_map.get(&sym_key(market, code)) {
-                if !q.name.is_empty() {
-                    p.name = q.name.clone();
-                }
-            } else if p.name.is_empty() {
-                p.name = name.clone();
-            }
-            profiles.push(p);
-        }
-    }
-
-    let today = beijing_today_dash();
-    let eligible_pairs: Vec<(String, String)> = eligible_entries
-        .iter()
-        .map(|(code, market, _)| (code.clone(), market.clone()))
-        .collect();
-    let ratios = strategy_volume_ratios(state, &eligible_pairs).await;
-    let intraday_map = collect_intraday_snapshots(state, eligible_pairs.iter().cloned(), &today);
-    let live_industry_quotes = if !eligible_pairs.is_empty() {
-        state
-            .strategy_engine
-            .get_fresh_live_industry_quotes(state, &eligible_pairs)
-            .await
-    } else {
-        HashMap::new()
-    };
-
-    let signal_map = state.strategy_engine.evaluate_live_signals_for_user(
-        user_id,
-        &eligible_entries,
-        &quote_map,
-        &positions_map,
-        up,
-        down,
-        &ratios,
-        &intraday_map,
-        &live_industry_quotes,
-        session.is_session_open(),
-        true,
-    );
-
-    refresh_signal_minutes(state, &signal_map);
-    let overview = StrategyOverviewResponse::build(
-        profiles,
-        eligible_entries.len(),
-        skipped_non_a_count,
-        state.strategy_engine.get_benchmark_regimes(),
-        false,
-        eligible_entries.len(),
-        eligible_entries.len(),
-    );
-
-    MobileStrategyBundle {
-        overview,
-        signals: signal_map.into_values().collect(),
-        positions,
-    }
-}
-
-pub async fn strategy_overview(State(state): State<AppState>, user: AuthUser) -> Response {
-    let bundle = build_user_strategy_bundle(&state, user.user_id, false, None).await;
-    (StatusCode::OK, Json(bundle)).into_response()
-}
-
-pub async fn strategy_refresh(
-    State(state): State<AppState>,
-    user: AuthUser,
-    body: Option<Json<RefreshReq>>,
-) -> Response {
-    let single = body.and_then(|Json(r)| {
-        let (c, m) = normalize_symbol(r.code.as_deref()?, r.market.as_deref().unwrap_or(""));
-        (!c.is_empty()).then_some((c, m))
-    });
-    let bundle = build_user_strategy_bundle(&state, user.user_id, true, single).await;
-    (StatusCode::OK, Json(bundle)).into_response()
-}
-
-pub async fn strategy_detail(
-    State(state): State<AppState>,
-    user: AuthUser,
-    Query(q): Query<DetailQuery>,
-) -> Response {
-    let (code, market) = normalize_symbol(&q.code, &q.market);
-    let payload = load_user_sync_payload(&state, user.user_id);
-    let positions = payload.positions.unwrap_or_default();
-    let pos_key = sym_key(&market, &code);
-    let position = positions
-        .iter()
-        .find(|p| sym_key(&p.market, &p.code) == pos_key)
-        .cloned();
-
-    if !is_strategy_eligible(&code, &market) {
-        return (
-            StatusCode::OK,
-            Json(MobileStockStrategyDetail {
-                profile: None,
-                signal: None,
-                position,
-            }),
-        )
-            .into_response();
-    }
-    let display_name = q
-        .name
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            payload
-                .watchlist
-                .items
-                .into_iter()
-                .find(|w| w.code == code && w.market == market)
-                .map(|w| w.name)
-        })
-        .unwrap_or_else(|| code.clone());
-
-    state.strategy_engine.ensure_benchmarks(&state, false).await;
-    let profile = state
-        .strategy_engine
-        .analyze_single(&state, &code, &market, &display_name, false)
-        .await;
-
-    let signal = recompute_single_signal(
-        &state,
-        user.user_id,
-        &code,
-        &market,
-        &display_name,
-        position.as_ref(),
-    )
-    .await;
-
-    (
-        StatusCode::OK,
-        Json(MobileStockStrategyDetail {
-            profile,
-            signal,
-            position,
-        }),
-    )
-        .into_response()
+fn normalize_symbol(code: &str, market: &str) -> (String, String) {
+    let code = code.trim().to_string();
+    let m = market.trim();
+    let market = if m.is_empty() { "CN" } else { m }.to_string();
+    (code, market)
 }
 
 pub async fn upsert_position(
@@ -989,14 +742,12 @@ pub async fn upsert_position(
     Json(req): Json<UpsertPositionReq>,
 ) -> Response {
     let (code, market) = normalize_symbol(&req.code, &req.market);
-
     if !supports_position(&code, &market) {
-        return json_error(StatusCode::BAD_REQUEST, "指数不支持设置持仓成本");
+        return json_error(StatusCode::BAD_REQUEST, "指数不支持记录持仓成本");
     }
-
-    let mut position = match StockPosition::validated_new(
-        code.clone(),
-        market.clone(),
+    let pos = match StockPosition::validated_new(
+        code,
+        market,
         req.cost_price,
         req.quantity,
         req.stop_loss_pct,
@@ -1007,36 +758,22 @@ pub async fn upsert_position(
     .and_then(|p| p.with_tracking(req.entry_date, req.auto_stop_price, req.partial_tp_done))
     {
         Ok(p) => p,
-        Err(msg) => return json_error(StatusCode::BAD_REQUEST, msg),
+        Err(msg) => return json_error(StatusCode::BAD_REQUEST, &msg),
     };
 
-    state
-        .strategy_engine
-        .shared
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .freeze_entry_low(&mut position);
-
-    let version = match state
+    let (version, _) = match state
         .db
-        .mutate_user_position(user.user_id, &code, &market, Some(position.clone()))
+        .mutate_user_position(user.user_id, &pos.code, &pos.market, Some(pos.clone()))
     {
-        Ok((v, _)) => v,
-        Err(e) => {
-            tracing::error!("upsert_position db error: {}", e);
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "保存持仓失败");
-        }
+        Ok(v) => v,
+        Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("保存持仓失败: {e}")),
     };
-
-    let signal =
-        recompute_single_signal(&state, user.user_id, &code, &market, &code, Some(&position)).await;
 
     (
         StatusCode::OK,
         Json(PositionMutateResp {
             version,
-            position: Some(position),
-            signal,
+            position: Some(pos),
         }),
     )
         .into_response()
@@ -1048,199 +785,77 @@ pub async fn delete_position(
     Query(q): Query<SymbolQuery>,
 ) -> Response {
     let (code, market) = normalize_symbol(&q.code, &q.market);
-
-    let version = match state
-        .db
-        .mutate_user_position(user.user_id, &code, &market, None)
-    {
-        Ok((v, _)) => v,
-        Err(e) => {
-            tracing::error!("delete_position db error: {}", e);
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "清除持仓失败");
-        }
+    let (version, _) = match state.db.mutate_user_position(user.user_id, &code, &market, None) {
+        Ok(v) => v,
+        Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("清除持仓失败: {e}")),
     };
-
-    let signal = recompute_single_signal(&state, user.user_id, &code, &market, &code, None).await;
-
     (
         StatusCode::OK,
         Json(PositionMutateResp {
             version,
             position: None,
-            signal,
         }),
     )
         .into_response()
 }
 
-async fn recompute_single_signal(
+/// Mobile ticker feed badge summary derived from V14 snapshot & user state.
+#[derive(Debug, Clone, Serialize)]
+pub struct V14FeedBadge {
+    pub as_of_date: String,
+    pub status: String,
+    pub headline: String,
+    pub order_count: usize,
+    pub alert_count: usize,
+    pub has_action: bool,
+    pub tier_label: String,
+}
+
+/// Build per-stock V14 tranche tag map & feed badge without triggering any extra upstream calls.
+pub fn derive_v14_feed_context(
     state: &AppState,
-    user_id: i64,
-    code: &str,
-    market: &str,
-    display_name: &str,
-    pos: Option<&StockPosition>,
-) -> Option<LiveSignal> {
-    if !is_strategy_eligible(code, market) {
-        return None;
-    }
-    let key = sym_key(market, code);
-    let entry = vec![(code.to_string(), market.to_string(), display_name.to_string())];
-    let session = MarketSession::current();
-    let quote_map = fetch_quotes_for_entries(state, &entry, session).await;
-    let (up, down) = read_cached_breadth(state, session);
-    let today = beijing_today_dash();
-    let pair = vec![(code.to_string(), market.to_string())];
-    let ratios = strategy_volume_ratios(state, &pair).await;
-    let intraday_map = collect_intraday_snapshots(state, pair.clone(), &today);
-    let live_industry_quotes = state
-        .strategy_engine
-        .get_fresh_live_industry_quotes(state, &pair)
-        .await;
-    let mut positions_map = HashMap::new();
-    if let Some(p) = pos {
-        positions_map.insert(key.clone(), p.clone());
-    }
-    let map = state.strategy_engine.evaluate_live_signals_for_user(
-        user_id,
-        &entry,
-        &quote_map,
-        &positions_map,
-        up,
-        down,
-        &ratios,
-        &intraday_map,
-        &live_industry_quotes,
-        session.is_session_open(),
-        true,
-    );
-    refresh_signal_minutes(state, &map);
-    map.get(&key).cloned()
-}
-
-pub(crate) async fn strategy_volume_ratios(
-    state: &AppState,
-    pairs: &[(String, String)],
-) -> HashMap<String, f64> {
-    if pairs.is_empty() || !MarketSession::current().is_trading() {
-        return HashMap::new();
-    }
-    state
-        .volume_compare_client
-        .fetch_ticker_deltas(pairs.to_vec())
-        .await
-        .into_iter()
-        .filter_map(|(key, delta)| Some((key, delta.volume_ratio?)))
-        .collect()
-}
-
-pub(crate) fn refresh_signal_minutes(state: &AppState, signals: &HashMap<String, LiveSignal>) {
-    let targets = prioritize_intraday_targets(signals.values(), MAX_INTRADAY_TARGETS);
-    state
-        .strategy_engine
-        .refresh_intraday_background(state, targets);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use quant_core::strategy::{ConfidenceLevel, SignalKind};
-
-    fn make_profile(updated_at: &str, bar_count: usize, engine_version: u32) -> StockStrategyProfile {
-        StockStrategyProfile {
-            code: "sh600519".to_string(),
-            market: "CN".to_string(),
-            name: "贵州茅台".to_string(),
-            benchmark_code: "sh000001".to_string(),
-            confidence: ConfidenceLevel::High,
-            win_rate: 65.0,
-            profit_factor: 1.8,
-            expectancy_pct: 2.0,
-            total_return_pct: 18.0,
-            max_drawdown_pct: 6.0,
-            trade_count: 8,
-            avg_holding_days: 5.0,
-            bar_count,
-            last_bar_date: "2026-12-19".to_string(),
-            updated_at: updated_at.to_string(),
-            engine_version,
-            industry_name: None,
-            trades: vec![],
+    payload: &SyncPayload,
+    quote_prices: &HashMap<String, f64>,
+) -> (
+    Option<quant_core::strategy::V14Thermometer>,
+    Option<V14FeedBadge>,
+    HashMap<String, String>,
+    HashMap<String, Vec<String>>,
+) {
+    let Some(snap) = state.v14_service.latest_snapshot() else {
+        return (None, None, HashMap::new(), HashMap::new());
+    };
+    let user_state = payload.v14_state.clone().unwrap_or_default();
+    let plan = build_action_plan(&user_state, &snap, quote_prices);
+    let mut tranche_map: HashMap<String, String> = HashMap::new();
+    for tr in &user_state.tranches {
+        for h in &tr.holdings {
+            tranche_map.insert(sym_key("CN", &h.code), tr.id.clone());
         }
     }
-
-    #[test]
-    fn is_profile_fresh_rejects_stale_engine_version_date_and_bar_count() {
-        let today = "2026-12-19";
-        let fresh = make_profile(
-            "2026-12-19T10:30:00",
-            MIN_BARS_FOR_BACKTEST,
-            STRATEGY_ENGINE_VERSION,
-        );
-        assert!(is_profile_fresh(&fresh, today));
-
-        let old_ver = make_profile(
-            "2026-12-19T10:30:00",
-            MIN_BARS_FOR_BACKTEST,
-            STRATEGY_ENGINE_VERSION - 1,
-        );
-        assert!(
-            !is_profile_fresh(&old_ver, today),
-            "old engine_version updated today must be stale"
-        );
-
-        let yesterday = make_profile(
-            "2026-12-18T15:00:00",
-            MIN_BARS_FOR_BACKTEST,
-            STRATEGY_ENGINE_VERSION,
-        );
-        assert!(!is_profile_fresh(&yesterday, today));
-
-        let too_short = make_profile(
-            "2026-12-19T10:30:00",
-            MIN_BARS_FOR_BACKTEST - 1,
-            STRATEGY_ENGINE_VERSION,
-        );
-        assert!(!is_profile_fresh(&too_short, today));
+    for h in &user_state.etf_holdings {
+        tranche_map.insert(sym_key("CN", &h.code), "ETF".to_string());
     }
-
-    #[test]
-    fn server_engine_isolates_debouncers_per_user() {
-        let db = Arc::new(ServerDb::open_in_memory().unwrap());
-        let engine = ServerStrategyEngine::new(db);
-        let d1 = engine.debouncer_for_user(1);
-        let d2 = engine.debouncer_for_user(2);
-        assert!(!Arc::ptr_eq(&d1, &d2));
-
-        let mk = |kind: SignalKind, ts: i64| LiveSignal {
-            attention_tier: Default::default(),
-            radar_status: Default::default(),
-            setup: None,
-            key_level_price: None,
-            key_level_label: None,
-            invalidation_price: None,
-            invalidation_pct: None,
-            resonance_tag: None,
-            backtest_trade_count: 0,
-            code: "sh600519".into(),
-            market: "CN".into(),
-            name: "贵州茅台".into(),
-            kind,
-            win_rate: 60.0,
-            score: 50,
-            current_price: 1500.0,
-            stop_loss_price: None,
-            volume_ratio: None,
-            market_regime: MarketRegime::Bullish,
-            has_position: false,
-            reason: String::new(),
-            badge_text: String::new(),
-            n_stop_price: None,
-            updated_at: ts,
-        };
-        assert_eq!(d1.lock().unwrap().update("CN:sh600519", mk(SignalKind::Neutral, 1)).kind, SignalKind::Neutral);
-        assert_eq!(d1.lock().unwrap().update("CN:sh600519", mk(SignalKind::Buy, 2)).kind, SignalKind::Neutral);
-        // User 2 first observation is unaffected by user 1's debouncer state
-        assert_eq!(d2.lock().unwrap().update("CN:sh600519", mk(SignalKind::Buy, 2)).kind, SignalKind::Buy);
+    for h in &user_state.parking_holdings {
+        tranche_map.insert(sym_key("CN", &h.code), "国债".to_string());
     }
+    let mut alerts_map: HashMap<String, Vec<String>> = HashMap::new();
+    for (code, warns) in &snap.market_alerts {
+        alerts_map.insert(sym_key("CN", code), warns.clone());
+    }
+    let status_str = serde_json::to_value(plan.status)
+        .ok()
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_else(|| "rest".to_string());
+    let has_action = !plan.orders.is_empty() || !plan.risk_alerts.is_empty();
+    let badge = V14FeedBadge {
+        as_of_date: snap.as_of_date.clone(),
+        status: status_str,
+        headline: plan.headline.clone(),
+        order_count: plan.orders.len(),
+        alert_count: plan.risk_alerts.len(),
+        has_action,
+        tier_label: user_state.config.tier.display_name().to_string(),
+    };
+    (Some(snap.thermometer), Some(badge), tranche_map, alerts_map)
 }

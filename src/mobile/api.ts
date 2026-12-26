@@ -6,6 +6,14 @@ import type {
   KLineData,
   MarketOverview,
   MinuteData,
+  V14ActionPlan,
+  V14Config,
+  V14DashboardResponse,
+  V14HistoryResponse,
+  V14LedgerEntry,
+  V14SyncProgress,
+  V14Tier,
+  V14UserState,
   VolumeCompareData,
 } from '@/types';
 import type {
@@ -14,7 +22,6 @@ import type {
   AuthUser,
   MobilePositionMutateResponse,
   MobileSearchStockResult,
-  MobileStockStrategyDetail,
   MobileTickerFeed,
   MobileWatchlistAddResponse,
   MobileWatchlistGroupMemberResponse,
@@ -114,6 +121,12 @@ export interface MobileApiOptions {
   fetchImpl?: typeof fetch;
   storage?: Storage;
   defaultServerUrl?: string;
+}
+
+export interface FetchFeedOptions {
+  signal?: AbortSignal;
+  nearbyMaMode?: 'off' | 'nearby' | 'always';
+  turnoverDelta?: boolean;
 }
 
 export class MobileApiClient {
@@ -355,8 +368,23 @@ export class MobileApiClient {
     return (await res.json()) as T;
   }
 
-  fetchFeed(signal?: AbortSignal): Promise<MobileTickerFeed> {
-    return this.requestAuth<MobileTickerFeed>('/api/ticker/feed', { method: 'GET', signal });
+  fetchFeed(signalOrOptions?: AbortSignal | FetchFeedOptions): Promise<MobileTickerFeed> {
+    const opts: FetchFeedOptions =
+      signalOrOptions && 'aborted' in signalOrOptions
+        ? { signal: signalOrOptions }
+        : (signalOrOptions ?? {});
+    const params = new URLSearchParams();
+    if (opts.nearbyMaMode) {
+      params.set('nearby_ma_mode', opts.nearbyMaMode);
+    }
+    if (opts.turnoverDelta !== undefined) {
+      params.set('turnover_delta', opts.turnoverDelta ? 'true' : 'false');
+    }
+    const qs = params.toString();
+    return this.requestAuth<MobileTickerFeed>(
+      `/api/ticker/feed${qs ? `?${qs}` : ''}`,
+      { method: 'GET', signal: opts.signal },
+    );
   }
 
   async fetchBoardTrends(stock?: string, refresh = false, pin?: [string, boolean], signal?: AbortSignal) {
@@ -474,16 +502,82 @@ export class MobileApiClient {
     });
   }
 
-  fetchStockStrategyDetail(
+  fetchV14Dashboard(signal?: AbortSignal): Promise<V14DashboardResponse> {
+    return this.requestAuth<V14DashboardResponse>('/api/v14/dashboard', {
+      method: 'GET',
+      signal,
+    });
+  }
+
+  triggerV14Sync(): Promise<{ syncing: boolean; progress: V14SyncProgress | null }> {
+    return this.requestAuth<{ syncing: boolean; progress: V14SyncProgress | null }>('/api/v14/sync', {
+      method: 'POST',
+    });
+  }
+
+  updateV14Config(config: V14Config): Promise<{
+    version: number;
+    user_state: V14UserState;
+    action_plan: V14ActionPlan | null;
+  }> {
+    return this.requestAuth('/api/v14/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+    });
+  }
+
+  executeV14Orders(
+    asOfDate: string,
+    entries: V14LedgerEntry[],
+    syncToWatchlist = true,
+  ): Promise<{
+    version: number;
+    user_state: V14UserState;
+    action_plan: V14ActionPlan | null;
+  }> {
+    return this.requestAuth('/api/v14/execute', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        as_of_date: asOfDate,
+        entries,
+        sync_to_watchlist: syncToWatchlist,
+      }),
+    });
+  }
+
+  skipV14Candidate(
+    asOfDate: string,
     code: string,
-    market = 'CN',
-    name?: string,
+  ): Promise<{
+    version: number;
+    user_state: V14UserState;
+    action_plan: V14ActionPlan | null;
+  }> {
+    return this.requestAuth('/api/v14/skip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ as_of_date: asOfDate, code }),
+    });
+  }
+
+  resetV14Ledger(): Promise<{ version: number; user_state: V14UserState }> {
+    return this.requestAuth('/api/v14/reset-ledger', {
+      method: 'POST',
+    });
+  }
+
+  fetchV14History(
+    tier?: V14Tier,
+    exclude688?: boolean,
     signal?: AbortSignal,
-  ): Promise<MobileStockStrategyDetail> {
-    const params: Record<string, string> = { code, market };
-    if (name) params.name = name;
+  ): Promise<V14HistoryResponse> {
+    const params: Record<string, string> = {};
+    if (tier) params.tier = tier;
+    if (exclude688 !== undefined) params.exclude_688 = String(exclude688);
     const qs = new URLSearchParams(params).toString();
-    return this.requestAuth<MobileStockStrategyDetail>(`/api/strategy/detail?${qs}`, {
+    return this.requestAuth<V14HistoryResponse>(`/api/v14/history${qs ? `?${qs}` : ''}`, {
       method: 'GET',
       signal,
     });

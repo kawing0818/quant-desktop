@@ -1,9 +1,7 @@
 import type {
-  LiveSignal,
   MarketCompareMode,
-  MarketRegime,
   StockPosition,
-  StockStrategyProfile,
+  V14Thermometer,
 } from '@/types';
 import type { TickerGroupMode, TickerSignalAlertMode, TickerSignalMode } from '@/utils/prefs';
 
@@ -23,6 +21,16 @@ export interface MobileNearbyMa {
   alert_level: number;
 }
 
+export interface V14FeedBadge {
+  as_of_date: string;
+  status: string;
+  headline: string;
+  order_count: number;
+  alert_count: number;
+  has_action: boolean;
+  tier_label: string;
+}
+
 export interface MobileTickerItem {
   key: string;
   kind: 'index' | 'stock';
@@ -37,8 +45,9 @@ export interface MobileTickerItem {
   turnover_delta?: number | null;
   volume_ratio?: number | null;
   nearby_ma?: MobileNearbyMa | null;
-  signal?: LiveSignal | null;
   position?: StockPosition | null;
+  v14_tranche?: string | null;
+  v14_alerts?: string[];
 }
 
 export interface MobileTickerSettings {
@@ -49,6 +58,7 @@ export interface MobileTickerSettings {
   ticker_show_overview: boolean;
   ticker_show_turnover_delta: boolean;
   ticker_nearby_ma_mode: 'off' | 'nearby' | 'always';
+  ticker_nearby_ma_threshold?: number;
   ticker_signal_mode?: TickerSignalMode;
   ticker_signal_alert_mode?: TickerSignalAlertMode;
   ticker_group_mode?: TickerGroupMode;
@@ -80,8 +90,8 @@ export interface MobileTickerFeed {
   server_time: number;
   settings: MobileTickerSettings;
   overview?: MobileOverview | null;
-  benchmark_regimes?: Record<string, MarketRegime>;
-  zz1000_regime?: MarketRegime | null;
+  v14_thermometer?: V14Thermometer | null;
+  v14_badge?: V14FeedBadge | null;
   items: MobileTickerItem[];
   groups?: MobileWatchGroup[];
 }
@@ -102,16 +112,9 @@ export interface AuthRefreshResponse {
   refresh_token: string;
 }
 
-export interface MobileStockStrategyDetail {
-  profile: StockStrategyProfile | null;
-  signal: LiveSignal | null;
-  position: StockPosition | null;
-}
-
 export interface MobilePositionMutateResponse {
   version: number;
   position: StockPosition | null;
-  signal: LiveSignal | null;
 }
 
 export interface MobileSearchStockResult {

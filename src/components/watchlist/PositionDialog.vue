@@ -31,7 +31,6 @@ const form = usePositionForm({
   target: () => props.target,
   getPosition: (t) => strategyStore.getPosition(t.code, t.market),
   getPrice: (t) => quoteStore.getQuote(t.code, t.market)?.price,
-  getSignal: (t) => strategyStore.getSignal(t.code, t.market),
   onInvalid: (msg) => message.warning(msg),
   onSave: async (payload) => {
     await strategyStore.savePosition(payload);
@@ -172,7 +171,7 @@ async function onClearClick() {
               :max="100"
               :step="1"
               :precision="1"
-              placeholder="默认顺风破MA10 / 震荡破MA5"
+              placeholder="选填目标止盈涨幅"
               size="small"
               clearable
               style="width: 100%"
@@ -184,12 +183,7 @@ async function onClearClick() {
         </div>
 
         <p class="pos-note">
-          <template v-if="form.isStrategyEligible.value">
-            止损优先顺序：手动止损价 &gt; 止损百分比 &gt; 成本下方 7% 与买入日结构低点较高者。未设自定义止盈时，顺风浮盈 ≥ 8% 破 MA10（或回落成本 +1%）止盈，震荡浮盈 ≥ 6% 破 MA5 止盈；高浮盈盘中冲高回落破均价提示减仓。
-          </template>
-          <template v-else>
-            录入持仓后，将在行情条、自选表及分时 / 全周期 K 线图中自动跟踪浮盈亏并叠加成本线。
-          </template>
+          录入持仓成本与风控价后，将在行情条、自选表以及分时 / 全周期 K 线图中自动跟踪浮盈亏并叠加成本线（止损优先顺序：手动止损价 &gt; 止损百分比）。
         </p>
       </div>
 

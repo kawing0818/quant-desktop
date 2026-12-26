@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyFrozenOrder,
+  cycleTickerFieldSort,
   effectiveTickerSortMode,
   isTickerSortAvailable,
   parseTickerSortMode,
@@ -20,8 +21,10 @@ function row(key: string, partial: Partial<TickerSortMetrics> = {}): TestRow {
     key,
     metrics: {
       changePct: partial.changePct ?? null,
+      price: partial.price ?? null,
       volumeRatio: partial.volumeRatio ?? null,
       maPeriod: partial.maPeriod ?? null,
+      positionPnlPct: partial.positionPnlPct ?? null,
     },
   };
 }
@@ -77,6 +80,30 @@ describe('isTickerSortAvailable / effectiveTickerSortMode', () => {
     expect(effectiveTickerSortMode('volume_asc', volOnly)).toBe('volume_asc');
     expect(effectiveTickerSortMode('ma_desc', volOnly)).toBe('default');
     expect(effectiveTickerSortMode('ma_asc', volOnly)).toBe('default');
+
+    expect(isTickerSortAvailable('price_desc', bothOff)).toBe(true);
+    expect(isTickerSortAvailable('price_asc', bothOff)).toBe(true);
+    expect(isTickerSortAvailable('position_desc', { ma: false, volume: false, position: false })).toBe(false);
+    expect(isTickerSortAvailable('position_asc', { ma: false, volume: false, position: false })).toBe(false);
+    expect(effectiveTickerSortMode('position_desc', { ma: false, volume: false, position: false })).toBe('default');
+    expect(effectiveTickerSortMode('position_desc', { ma: false, volume: false, position: true })).toBe('position_desc');
+  });
+});
+
+describe('cycleTickerFieldSort', () => {
+  it('cycles desc -> asc -> default for change, price, and volume', () => {
+    expect(cycleTickerFieldSort('default', 'change')).toBe('change_desc');
+    expect(cycleTickerFieldSort('change_desc', 'change')).toBe('change_asc');
+    expect(cycleTickerFieldSort('change_asc', 'change')).toBe('default');
+    expect(cycleTickerFieldSort('price_desc', 'change')).toBe('change_desc');
+
+    expect(cycleTickerFieldSort('default', 'price')).toBe('price_desc');
+    expect(cycleTickerFieldSort('price_desc', 'price')).toBe('price_asc');
+    expect(cycleTickerFieldSort('price_asc', 'price')).toBe('default');
+
+    expect(cycleTickerFieldSort('default', 'volume')).toBe('volume_desc');
+    expect(cycleTickerFieldSort('volume_desc', 'volume')).toBe('volume_asc');
+    expect(cycleTickerFieldSort('volume_asc', 'volume')).toBe('default');
   });
 });
 
@@ -161,6 +188,40 @@ describe('sortTickerItems', () => {
       'none1',
       'nan',
       'none2',
+    ]);
+  });
+
+  it('sorts price_desc / price_asc and position_desc / position_asc with nulls last', () => {
+    const items = [
+      row('n1', { price: null, positionPnlPct: null }),
+      row('a', { price: 12.5, positionPnlPct: 4.2 }),
+      row('b', { price: 108.0, positionPnlPct: -2.1 }),
+      row('c', { price: 12.5, positionPnlPct: 4.2 }),
+    ];
+
+    expect(sortTickerItems(items, 'price_desc', (r) => r.metrics).map((r) => r.key)).toEqual([
+      'b',
+      'a',
+      'c',
+      'n1',
+    ]);
+    expect(sortTickerItems(items, 'price_asc', (r) => r.metrics).map((r) => r.key)).toEqual([
+      'a',
+      'c',
+      'b',
+      'n1',
+    ]);
+    expect(sortTickerItems(items, 'position_desc', (r) => r.metrics).map((r) => r.key)).toEqual([
+      'a',
+      'c',
+      'b',
+      'n1',
+    ]);
+    expect(sortTickerItems(items, 'position_asc', (r) => r.metrics).map((r) => r.key)).toEqual([
+      'b',
+      'a',
+      'c',
+      'n1',
     ]);
   });
 });

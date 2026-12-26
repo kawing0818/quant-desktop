@@ -62,19 +62,23 @@ import { useTickerNearbyMa } from '@/composables/useTickerNearbyMa';
 import { buildTickerStockEntries, type TickerEntry } from '@/utils/tickerItems';
 import { formatMaDistance } from '@/utils/nearbyMa';
 import {
+  cycleTickerFieldSort,
+  effectiveTickerSortMode,
+  sortTickerItems,
+  TICKER_SORT_LABELS,
+  type TickerQuickSortField,
+  type TickerSortMode,
+} from '@/utils/tickerSort';
+import { selectWatchFocusItems } from '@/utils/watchFocus';
+import {
   calcPositionPnlPct,
-  formatCompactTickerBadge,
   formatSignedPct,
-  isFocusSignal,
-  isStrategyEligible,
-  radarBadgeTone,
+  formatV14StockBadge,
   sortItemsByPosition,
-  focusSortScore,
-  summarizeGroupSignals,
   supportsPosition,
-  unifiedSignalSortScore,
 } from '@/utils/strategyFormat';
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue';
+import TickerSparkline from '@/components/ticker/TickerSparkline.vue';
 import AddStockDialog from './AddStockDialog.vue';
 import ImportWatchlistDialog from './ImportWatchlistDialog.vue';
 import PositionDialog, { type PositionDialogTarget } from './PositionDialog.vue';
@@ -99,6 +103,10 @@ const StockDetail = defineAsyncComponent({
   }),
   delay: 120,
 });
+
+const emit = defineEmits<{
+  'open-strategy': [];
+}>();
 
 const watchlist = useWatchlistStore();
 const quoteStore = useQuoteStore();
@@ -132,54 +140,51 @@ function openPositionByCode(code: string, marketStr: string, name: string) {
   showPositionDialog.value = true;
 }
 
-const emit = defineEmits<{ backtest: [id: number] }>();
 const selectedRow = ref<WatchItem | null>(null);
-const virtualView = ref<'none' | 'signals' | 'positions'>('none');
-const showSignalsOnly = computed(() => virtualView.value === 'signals');
-const showPositionsOnly = computed(() => virtualView.value === 'positions');
-const isVirtualView = computed(() => virtualView.value !== 'none');
-
-const unreadAlertKeys = computed(() =>
-  strategyStore.getUnreadAlertKeys(settings.tickerSignalAlertMode),
-);
-const recentAlertKeys = computed(() =>
-  strategyStore.getRecentAlertKeys(settings.tickerSignalAlertMode),
-);
+const isWatchView = ref(false);
+const isVirtualView = computed(() => isWatchView.value);
 
 const orderedWatchItems = computed<WatchItem[]>(() => [
   ...watchlist.groups.flatMap((g) => watchlist.itemsOfGroup(g.id)),
   ...watchlist.items,
 ]);
 
-const focusItems = computed(() =>
-  watchlist.items
-    .map((item) => {
-      const sig = strategyStore.getSignal(item.code, item.market);
+function v14ItemBadge(row: WatchItem) {
+  return formatV14StockBadge(
+    strategyStore.getV14Tranche(row.code, row.market),
+    strategyStore.getV14Alerts(row.code, row.market),
+  );
+}
+
+function v14PriorityScore(row: WatchItem): number {
+  const alerts = strategyStore.getV14Alerts(row.code, row.market);
+  if (alerts.length > 0) return 1000;
+  const tranche = strategyStore.getV14Tranche(row.code, row.market);
+  if (tranche) return 500;
+  const pos = strategyStore.getPosition(row.code, row.market);
+  if (pos && pos.cost_price > 0) return 100;
+  return 0;
+}
+
+const watchFocusItems = computed<WatchItem[]>(() =>
+  selectWatchFocusItems(
+    orderedWatchItems.value,
+    (item) => `${item.market}:${item.code}`,
+    (item) => {
       const pos = strategyStore.getPosition(item.code, item.market);
-      const hasPos = Boolean(pos && pos.cost_price > 0);
-      return { item, sig, hasPos };
-    })
-    .filter(({ sig, hasPos }) => hasPos || isFocusSignal(sig))
-    .sort((a, b) => {
-      const rank = (x: { sig?: ReturnType<typeof strategyStore.getSignal>; hasPos: boolean }) => {
-        if (x.sig?.attention_tier === 'position_alert') return 1000 + focusSortScore(x.sig);
-        if (x.hasPos) return 500 + focusSortScore(x.sig);
-        return focusSortScore(x.sig);
+      return {
+        hasAlert: strategyStore.getV14Alerts(item.code, item.market).length > 0,
+        hasV14Tranche: Boolean(strategyStore.getV14Tranche(item.code, item.market)),
+        hasPosition: Boolean(pos && pos.cost_price > 0),
       };
-      return rank(b) - rank(a);
-    })
-    .map(({ item }) => item),
+    },
+  ),
 );
 
 const hasUrgentFocusAlert = computed(() =>
-  unreadAlertKeys.value.size > 0
-  || watchlist.items.some((item) => strategyStore.getSignal(item.code, item.market)?.attention_tier === 'position_alert'),
+  strategyStore.hasPendingAction
+  || watchlist.items.some((item) => strategyStore.getV14Alerts(item.code, item.market).length > 0),
 );
-
-function signalTitle(sig: NonNullable<ReturnType<typeof strategyStore.getSignal>>) {
-  const price = sig.invalidation_price;
-  return price ? `${sig.reason} | 失效位 ${price.toFixed(getQuotePrecision(sig.code, price))}` : sig.reason;
-}
 
 const positionItems = computed<WatchItem[]>(() =>
   sortItemsByPosition(
@@ -188,19 +193,10 @@ const positionItems = computed<WatchItem[]>(() =>
       const pos = strategyStore.getPosition(code, mkt);
       return Boolean(pos && pos.cost_price > 0);
     },
-    (code, mkt) => strategyStore.getSignal(code, mkt),
-    recentAlertKeys.value,
   ),
 );
 
 const hasPositions = computed(() => positionItems.value.length > 0);
-
-const positionSignalSummary = computed(() =>
-  summarizeGroupSignals(
-    positionItems.value,
-    (code, mkt) => strategyStore.getSignal(code, mkt),
-  ),
-);
 
 const portfolioStats = computed(() => {
   let gainCount = 0;
@@ -213,8 +209,7 @@ const portfolioStats = computed(() => {
   for (const item of positionItems.value) {
     const pos = strategyStore.getPosition(item.code, item.market);
     const q = quoteStore.getQuote(item.code, item.market);
-    const sig = strategyStore.getSignal(item.code, item.market);
-    if (sig?.attention_tier === 'position_alert') alertCount += 1;
+    if (strategyStore.getV14Alerts(item.code, item.market).length > 0) alertCount += 1;
     const pnl = calcPositionPnlPct(q?.price, pos?.cost_price);
     if (pnl !== null) {
       pnlSum += pnl;
@@ -238,43 +233,17 @@ const portfolioStats = computed(() => {
   };
 });
 
-watch(hasPositions, (has) => {
-  if (!has && virtualView.value === 'positions') {
-    virtualView.value = 'none';
-  }
-});
+const displayedItems = computed<WatchItem[]>(() =>
+  isWatchView.value ? watchFocusItems.value : watchlist.visibleItems,
+);
 
-const displayedItems = computed<WatchItem[]>(() => {
-  if (showSignalsOnly.value) return focusItems.value;
-  if (showPositionsOnly.value) return positionItems.value;
-  return watchlist.visibleItems;
-});
-
-function toggleSignalsOnly() {
-  const next = virtualView.value !== 'signals';
-  virtualView.value = next ? 'signals' : 'none';
-  if (next) {
-    strategyStore.markAlertsRead();
-  } else {
-    strategyStore.clearRecentAlerts();
-  }
-}
-
-function togglePositionsOnly() {
-  const wasSignals = virtualView.value === 'signals';
-  virtualView.value = virtualView.value === 'positions' ? 'none' : 'positions';
-  if (wasSignals) {
-    strategyStore.clearRecentAlerts();
-  }
+function selectWatchView() {
+  isWatchView.value = true;
 }
 
 function exitVirtualView() {
-  if (virtualView.value === 'none') return;
-  const wasSignals = virtualView.value === 'signals';
-  virtualView.value = 'none';
-  if (wasSignals) {
-    strategyStore.clearRecentAlerts();
-  }
+  if (!isWatchView.value) return;
+  isWatchView.value = false;
 }
 
 // ── 排序比较器 ──
@@ -291,10 +260,7 @@ function positionPnlOf(row: WatchItem): number {
 }
 
 function signalScoreOf(row: WatchItem): number {
-  const sig = isStrategyEligible(row.code, row.market)
-    ? strategyStore.getSignal(row.code, row.market)
-    : undefined;
-  return unifiedSignalSortScore(sig);
+  return v14PriorityScore(row);
 }
 
 function compareByColumn(a: WatchItem, b: WatchItem, key: ColumnKey): number {
@@ -347,18 +313,45 @@ function streamEntryOf(row: WatchItem): TickerEntry | undefined {
   return streamEntryByKey.value.get(`${row.market}:${row.code}`);
 }
 
-// 分栏与全表均启用较昨同期增缩量与量比拉取，确保全表「较昨同期 / 量比」列实时有数
+// ── 三端统一列表显示配置（桌面主界面分栏列表、桌面行情条、移动端共用） ──
+const showStreamSparkline = computed(() => masterDetail.value && settings.tickerChartEnabled);
+const showStreamTurnoverDelta = computed(() => settings.tickerShowTurnoverDelta);
+const streamNearbyMaMode = computed(() =>
+  masterDetail.value ? settings.tickerNearbyMaMode : 'off',
+);
+const showStreamPositionSignal = computed(() => settings.tickerSignalMode !== 'off');
+
+// 全表保留独立「较昨同期 / 量比」列；分栏模式严格按统一开关控制拉取与显示
 const turnoverDeltaApi = useTickerTurnoverDelta(
-  computed(() => displayedItems.value.length > 0),
+  computed(() => displayedItems.value.length > 0 && (!masterDetail.value || showStreamTurnoverDelta.value)),
   baseStreamEntries,
 );
 
 const nearbyMaApi = useTickerNearbyMa({
-  mode: computed(() => (masterDetail.value ? 'always' : 'off')),
+  mode: streamNearbyMaMode,
   threshold: computed(() => settings.tickerNearbyMaThreshold),
   datasource: computed(() => settings.activeDatasource),
   visibleItems: baseStreamEntries,
 });
+
+function initialStreamSortMode(): TickerSortMode {
+  const def = settings.watchlistDefaultSort;
+  if (!def) return 'default';
+  if (def.key === 'change_pct') return def.order === 'ascend' ? 'change_asc' : 'change_desc';
+  if (def.key === 'price') return def.order === 'ascend' ? 'price_asc' : 'price_desc';
+  if (def.key === 'position') return def.order === 'ascend' ? 'position_asc' : 'position_desc';
+  return 'default';
+}
+
+const streamSortMode = ref<TickerSortMode>(initialStreamSortMode());
+const streamSortAvailability = computed(() => ({
+  ma: settings.tickerNearbyMaMode !== 'off',
+  volume: showStreamTurnoverDelta.value,
+  position: showStreamPositionSignal.value,
+}));
+const effectiveStreamSortMode = computed<TickerSortMode>(() =>
+  effectiveTickerSortMode(streamSortMode.value, streamSortAvailability.value),
+);
 
 const activeSort = ref<{ key: StreamSortKey; order: 'ascend' | 'descend' } | null>(
   settings.watchlistDefaultSort ? { ...settings.watchlistDefaultSort } : null,
@@ -367,7 +360,62 @@ const activeSort = ref<{ key: StreamSortKey; order: 'ascend' | 'descend' } | nul
 const sortMenuOpen = ref(false);
 const sortAnchorRef = ref<HTMLElement | null>(null);
 
-const SORT_PRESETS: ReadonlyArray<{
+interface UnifiedStreamSortOption {
+  mode: TickerSortMode;
+  label: string;
+  disabled: boolean;
+  hint?: string;
+  dividerBefore?: boolean;
+}
+
+const streamSortMenuOptions = computed<UnifiedStreamSortOption[]>(() => [
+  { mode: 'default', label: '默认顺序', disabled: false },
+  { mode: 'change_desc', label: '涨幅 ↓', disabled: false, dividerBefore: true },
+  { mode: 'change_asc', label: '跌幅 ↓', disabled: false },
+  { mode: 'price_desc', label: '现价 ↓', disabled: false, dividerBefore: true },
+  { mode: 'price_asc', label: '现价 ↑', disabled: false },
+  {
+    mode: 'volume_desc',
+    label: '放量 ↓',
+    disabled: !streamSortAvailability.value.volume,
+    hint: !streamSortAvailability.value.volume ? '未开启增缩量' : undefined,
+    dividerBefore: true,
+  },
+  {
+    mode: 'volume_asc',
+    label: '缩量 ↑',
+    disabled: !streamSortAvailability.value.volume,
+    hint: !streamSortAvailability.value.volume ? '未开启增缩量' : undefined,
+  },
+  {
+    mode: 'ma_desc',
+    label: '均线 ↓',
+    disabled: !streamSortAvailability.value.ma,
+    hint: !streamSortAvailability.value.ma ? '未开启均线' : undefined,
+    dividerBefore: true,
+  },
+  {
+    mode: 'ma_asc',
+    label: '均线 ↑',
+    disabled: !streamSortAvailability.value.ma,
+    hint: !streamSortAvailability.value.ma ? '未开启均线' : undefined,
+  },
+  {
+    mode: 'position_desc',
+    label: '持仓浮盈 ↓',
+    disabled: !streamSortAvailability.value.position,
+    hint: !streamSortAvailability.value.position ? '未开启持仓显示' : undefined,
+    dividerBefore: true,
+  },
+  {
+    mode: 'position_asc',
+    label: '持仓浮亏 ↓',
+    disabled: !streamSortAvailability.value.position,
+    hint: !streamSortAvailability.value.position ? '未开启持仓显示' : undefined,
+  },
+]);
+
+const FULL_TABLE_SORT_PRESETS: ReadonlyArray<{
   key: string;
   label: string;
   shortLabel: string;
@@ -376,6 +424,8 @@ const SORT_PRESETS: ReadonlyArray<{
   { key: 'default', label: '默认顺序', shortLabel: '排序', sort: null },
   { key: 'change_pct:descend', label: '涨幅 ↓', shortLabel: '涨幅 ↓', sort: { key: 'change_pct', order: 'descend' } },
   { key: 'change_pct:ascend', label: '跌幅 ↓', shortLabel: '跌幅 ↓', sort: { key: 'change_pct', order: 'ascend' } },
+  { key: 'price:descend', label: '现价 ↓', shortLabel: '现价 ↓', sort: { key: 'price', order: 'descend' } },
+  { key: 'price:ascend', label: '现价 ↑', shortLabel: '现价 ↑', sort: { key: 'price', order: 'ascend' } },
   { key: 'delta_amt:descend', label: '放量 ↓（较昨增）', shortLabel: '放量 ↓', sort: { key: 'delta_amt', order: 'descend' } },
   { key: 'delta_amt:ascend', label: '缩量 ↓（较昨缩）', shortLabel: '缩量 ↓', sort: { key: 'delta_amt', order: 'ascend' } },
   { key: 'vol_ratio:descend', label: '量比 ↓', shortLabel: '量比 ↓', sort: { key: 'vol_ratio', order: 'descend' } },
@@ -387,10 +437,18 @@ const activeSortKey = computed(() =>
   activeSort.value ? `${activeSort.value.key}:${activeSort.value.order}` : 'default',
 );
 
+const isSortActive = computed(() =>
+  masterDetail.value ? effectiveStreamSortMode.value !== 'default' : activeSort.value !== null,
+);
+
 const activeSortLabel = computed(() => {
-  if (showSignalsOnly.value) return '排序';
+  if (masterDetail.value) {
+    return effectiveStreamSortMode.value === 'default'
+      ? '排序'
+      : TICKER_SORT_LABELS[effectiveStreamSortMode.value].short;
+  }
   if (!activeSort.value) return '排序';
-  const preset = SORT_PRESETS.find((p) => p.key === activeSortKey.value);
+  const preset = FULL_TABLE_SORT_PRESETS.find((p) => p.key === activeSortKey.value);
   if (preset) return preset.shortLabel;
   if (activeSort.value.key === 'vol_ratio') {
     return activeSort.value.order === 'descend' ? '量比 ↓' : '量比 ↑';
@@ -404,15 +462,20 @@ const activeSortLabel = computed(() => {
   return `${columnLabel(activeSort.value.key)} ${activeSort.value.order === 'descend' ? '↓' : '↑'}`;
 });
 
-function handleSortDropdownSelect(key: string) {
+function handleStreamSortSelect(opt: UnifiedStreamSortOption) {
+  if (opt.disabled) return;
   sortMenuOpen.value = false;
-  const preset = SORT_PRESETS.find((p) => p.key === key);
+  streamSortMode.value = opt.mode;
+}
+
+function handleFullTableSortDropdownSelect(key: string) {
+  sortMenuOpen.value = false;
+  const preset = FULL_TABLE_SORT_PRESETS.find((p) => p.key === key);
   if (!preset) return;
   activeSort.value = preset.sort ? { ...preset.sort } : null;
 }
 
 function toggleFullTableSort(key: StreamSortKey, cycleAsc = true) {
-  if (showSignalsOnly.value) return;
   if (activeSort.value?.key === key) {
     if (cycleAsc && activeSort.value.order === 'descend') {
       activeSort.value = { key, order: 'ascend' };
@@ -425,7 +488,7 @@ function toggleFullTableSort(key: StreamSortKey, cycleAsc = true) {
 }
 
 function fullTableSortArrow(key: StreamSortKey): string {
-  if (showSignalsOnly.value || activeSort.value?.key !== key) return '↕';
+  if (activeSort.value?.key !== key) return '↕';
   return activeSort.value.order === 'descend' ? '↓' : '↑';
 }
 
@@ -443,9 +506,27 @@ function compareNullableMetric(a: number | null, b: number | null, dir: 1 | -1):
 }
 
 const visualDisplayedItems = computed<WatchItem[]>(() => {
+  if (masterDetail.value) {
+    const mode = effectiveStreamSortMode.value;
+    return sortTickerItems(displayedItems.value, mode, (row) => {
+      const q = quoteStore.getQuote(row.code, row.market);
+      const entry = streamEntryOf(row);
+      const pos = showStreamPositionSignal.value ? strategyStore.getPosition(row.code, row.market) : undefined;
+      return {
+        changePct: q?.change_pct ?? null,
+        price: q?.price ?? null,
+        volumeRatio: mode.startsWith('volume') && entry ? turnoverDeltaApi.getVolumeRatio(entry) : null,
+        maPeriod: mode.startsWith('ma_') && entry ? (nearbyMaApi.getNearbyMa(entry)?.ma.period ?? null) : null,
+        positionPnlPct:
+          mode.startsWith('position') && pos && pos.cost_price > 0
+            ? calcPositionPnlPct(q?.price, pos.cost_price)
+            : null,
+      };
+    });
+  }
   const items = displayedItems.value.slice();
   const sort = activeSort.value;
-  if (!sort || showSignalsOnly.value) return items;
+  if (!sort) return items;
   const dir: 1 | -1 = sort.order === 'descend' ? -1 : 1;
   if (sort.key === 'vol_ratio') {
     items.sort((a, b) => {
@@ -498,6 +579,7 @@ watch(
       return;
     }
     const cur = selectedRow.value;
+    if (cur && cur.id < 0) return;
     if (!cur || !list.some((item) => item.id === cur.id)) {
       selectedRow.value = list[0];
     }
@@ -650,6 +732,69 @@ function onWatchlistKeydown(e: KeyboardEvent) {
   }
 }
 
+// ── 分栏视口懒加载迷你分时线（防长分组并发请求风暴） ──
+const observedStreamKeys = ref<Set<string>>(new Set());
+let streamSparkObserver: IntersectionObserver | null = null;
+
+function rebuildStreamSparkObserver() {
+  streamSparkObserver?.disconnect();
+  streamSparkObserver = null;
+
+  const root = streamEl.value;
+  if (!showStreamSparkline.value || !root || typeof IntersectionObserver === 'undefined') {
+    observedStreamKeys.value = new Set(visualDisplayedItems.value.map((i) => `${i.market}:${i.code}`));
+    return;
+  }
+
+  const nextVisible = new Set<string>();
+  const initialCount = Math.min(visualDisplayedItems.value.length, 16);
+  for (let i = 0; i < initialCount; i++) {
+    const it = visualDisplayedItems.value[i];
+    nextVisible.add(`${it.market}:${it.code}`);
+  }
+  observedStreamKeys.value = nextVisible;
+
+  streamSparkObserver = new IntersectionObserver(
+    (entries) => {
+      const updated = new Set(observedStreamKeys.value);
+      let changed = false;
+      for (const entry of entries) {
+        const key = (entry.target as HTMLElement).dataset.streamKey;
+        if (!key) continue;
+        if (entry.isIntersecting) {
+          if (!updated.has(key)) {
+            updated.add(key);
+            changed = true;
+          }
+        } else if (updated.has(key)) {
+          updated.delete(key);
+          changed = true;
+        }
+      }
+      if (changed) observedStreamKeys.value = updated;
+    },
+    { root, rootMargin: '60px 0px', threshold: 0 },
+  );
+
+  root.querySelectorAll<HTMLElement>('.stream-row[data-stream-key]').forEach((el) => {
+    streamSparkObserver?.observe(el);
+  });
+}
+
+function isStreamSparkActive(key: string): boolean {
+  if (observedStreamKeys.value.size === 0) return true;
+  return observedStreamKeys.value.has(key);
+}
+
+watch(
+  [showStreamSparkline, masterDetail, () => visualDisplayedIds.value.join(',')],
+  async () => {
+    await nextTick();
+    rebuildStreamSparkObserver();
+  },
+  { immediate: true },
+);
+
 onMounted(() => {
   indexDetailCoord?.registerClearStockFn?.(() => {
     if (!masterDetail.value) selectedRow.value = null;
@@ -660,12 +805,14 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  streamSparkObserver?.disconnect();
+  streamSparkObserver = null;
   window.removeEventListener('keydown', onWatchlistKeydown);
   document.removeEventListener('pointerdown', onSortMenuDocPointerDown, true);
 });
 
 watch(
-  [() => watchlist.activeGroupId, virtualView],
+  [() => watchlist.activeGroupId, isWatchView],
   () => {
     selectedWatchIds.value = new Set();
     selectionAnchorId.value = null;
@@ -847,26 +994,11 @@ const fullTableRows = computed(() =>
     const pctText = q ? `${q.change_pct >= 0 ? '+' : ''}${q.change_pct.toFixed(2)}%` : '--';
     const pctTone = !q || Math.abs(q.change_pct) < 1e-6 ? 'flat' : q.change_pct > 0 ? 'up' : 'down';
 
-    const eligible = isStrategyEligible(row.code, row.market);
-    const sig = eligible ? strategyStore.getSignal(row.code, row.market) : undefined;
-    const hasFocusSig = Boolean(sig && isFocusSignal(sig));
-    const sigTone = hasFocusSig && sig ? radarBadgeTone(sig) : '';
-    const sigText = !eligible
-      ? '--'
-      : !sig
-        ? '分析中'
-        : hasFocusSig
-          ? sig.badge_text
-          : sig.has_position
-            ? '安全持有'
-            : sig.radar_status === 'overheated'
-              ? '过热不追'
-              : sig.radar_status === 'weak_excluded'
-                ? '弱势不做'
-                : sig.radar_status === 'defense_blocked'
-                  ? '逆风防守'
-                  : '静默监控';
-    const sigTitleText = sig ? signalTitle(sig) : '';
+    const v14Badge = v14ItemBadge(row);
+    const hasFocusSig = Boolean(v14Badge);
+    const sigTone = v14Badge?.tone ?? '';
+    const sigText = v14Badge?.text ?? '--';
+    const sigTitleText = v14Badge?.title ?? '';
 
     const canPos = supportsPosition(row.code, row.market);
     const pos = canPos ? strategyStore.getPosition(row.code, row.market) : undefined;
@@ -1113,7 +1245,7 @@ async function handleCtxSelect(key: string) {
 const emptyGroupName = computed(() => watchlist.groupName(watchlist.activeGroupId));
 
 // ── 行拖拽排序与跨分组拖拽 ──
-const isColumnSorted = computed(() => activeSort.value !== null);
+const isColumnSorted = computed(() => isSortActive.value);
 
 const canReorderRows = computed(
   () => !isVirtualView.value && !isColumnSorted.value && !batchMode.value && watchlist.visibleItems.length > 1,
@@ -1198,12 +1330,6 @@ async function handleDropWatchesToGroup(payload: {
 }
 
 // ── Stream 行数据助手 ──
-function streamSignalOf(row: WatchItem) {
-  if (!isStrategyEligible(row.code, row.market)) return null;
-  const sig = strategyStore.getSignal(row.code, row.market);
-  return sig && isFocusSignal(sig) ? sig : null;
-}
-
 function streamPositionPnl(row: WatchItem) {
   const pos = strategyStore.getPosition(row.code, row.market);
   if (!pos || !(pos.cost_price > 0)) return null;
@@ -1234,15 +1360,9 @@ function streamNearbyMa(row: WatchItem) {
   };
 }
 
-function cycleStreamColSort(key: 'change_pct' | 'vol_ratio') {
-  if (showSignalsOnly.value) return;
-  if (activeSort.value?.key === key && activeSort.value.order === 'descend') {
-    activeSort.value = { key, order: 'ascend' };
-  } else if (activeSort.value?.key === key && activeSort.value.order === 'ascend') {
-    activeSort.value = null;
-  } else {
-    activeSort.value = { key, order: 'descend' };
-  }
+function cycleStreamColSort(field: TickerQuickSortField) {
+  if (field === 'volume' && !streamSortAvailability.value.volume) return;
+  streamSortMode.value = cycleTickerFieldSort(effectiveStreamSortMode.value, field);
 }
 
 function streamTurnoverDelta(row: WatchItem) {
@@ -1254,10 +1374,11 @@ function streamTurnoverDelta(row: WatchItem) {
 const streamRows = computed(() =>
   visualDisplayedItems.value.map((row) => {
     const q = quoteStore.getQuote(row.code, row.market);
-    const sigBadge = formatCompactTickerBadge(streamSignalOf(row));
-    const pos = streamPositionPnl(row);
-    const ma = streamNearbyMa(row);
-    const delta = streamTurnoverDelta(row);
+    const entry = streamEntryOf(row);
+    const sigBadge = showStreamPositionSignal.value ? v14ItemBadge(row) : null;
+    const pos = showStreamPositionSignal.value ? streamPositionPnl(row) : null;
+    const ma = streamNearbyMaMode.value !== 'off' ? streamNearbyMa(row) : null;
+    const delta = showStreamTurnoverDelta.value ? streamTurnoverDelta(row) : null;
     const hasMeta = Boolean(pos || ma || delta);
     const prec = q ? getQuotePrecision(row.code, q.price) : 2;
     const priceText = q ? formatPrice(q.price, '--', prec) : '--';
@@ -1269,7 +1390,20 @@ const streamRows = computed(() =>
       : q.change_pct > 0
         ? 'up'
         : 'down';
-    return { row, q, sigBadge, pos, ma, delta, hasMeta, priceText, pctText, pctTone };
+    return {
+      row,
+      streamKey: `${row.market}:${row.code}`,
+      entry,
+      q,
+      sigBadge,
+      pos,
+      ma,
+      delta,
+      hasMeta,
+      priceText,
+      pctText,
+      pctTone,
+    };
   }),
 );
 
@@ -1300,17 +1434,27 @@ function handleFullTableRowClick(row: WatchItem, e: MouseEvent) {
   masterDetail.value = true;
 }
 
-function selectByCode(code: string, marketStr: string) {
+function selectByCode(code: string, marketStr: string, fallbackName?: string) {
   const found = watchlist.items.find((w) => w.code === code && w.market === marketStr);
-  if (!found) return;
-  virtualView.value = 'none';
+  indexDetailCoord?.clearIndexDetail?.();
+  masterDetail.value = true;
+  if (!found) {
+    // 支持从「策略 / 历史回测」点击任意尚未加入自选的标的，直接预览 K 线与分时图
+    selectedRow.value = {
+      id: -1,
+      code,
+      market: marketStr,
+      name: fallbackName || code,
+      added_at: '',
+    };
+    return;
+  }
+  isWatchView.value = false;
   const groups = watchlist.groupsOf(found.id);
   if (groups.length > 0 && !groups.some((g) => g.id === watchlist.activeGroupId)) {
     watchlist.activeGroupId = groups[0].id;
   }
-  indexDetailCoord?.clearIndexDetail?.();
   selectedRow.value = found;
-  masterDetail.value = true;
   scrollSelectedStreamRowIntoView();
 }
 
@@ -1334,33 +1478,16 @@ defineExpose({
             type="button"
             class="pinned-pill signals-pill"
             :class="{
-              active: showSignalsOnly,
+              active: isWatchView,
               'is-unread': hasUrgentFocusAlert,
             }"
-            :aria-pressed="showSignalsOnly"
-            title="跨分组查看持仓预警、今日触发买点和临近买点"
-            @click="toggleSignalsOnly"
+            :aria-pressed="isWatchView"
+            title="跨分组汇总已录持仓、V14 策略持仓与突发排雷预警"
+            @click="selectWatchView"
           >
-            <span v-if="hasUrgentFocusAlert" class="pill-pip" aria-hidden="true" />
+            <span v-if="!isWatchView && hasUrgentFocusAlert" class="pill-pip" aria-hidden="true" />
             <span>盯盘</span>
-            <span class="pill-cnt tabular-nums">{{ focusItems.length }}</span>
-          </button>
-
-          <button
-            v-if="hasPositions"
-            type="button"
-            class="pinned-pill positions-pill"
-            :class="{ active: showPositionsOnly }"
-            :aria-pressed="showPositionsOnly"
-            :title="
-              positionSignalSummary.actionableCount > 0
-                ? `跨分组汇总全部已录持仓（共 ${positionItems.length} 只）· ${positionSignalSummary.tooltip}`
-                : `跨分组汇总全部已录持仓（共 ${positionItems.length} 只）`
-            "
-            @click="togglePositionsOnly"
-          >
-            <span>持仓</span>
-            <span class="pill-cnt tabular-nums">{{ positionItems.length }}</span>
+            <span class="pill-cnt tabular-nums">{{ watchFocusItems.length }}</span>
           </button>
 
           <GroupTabs
@@ -1407,10 +1534,9 @@ defineExpose({
               <button
                 type="button"
                 class="wl-tool-btn sort-btn"
-                :class="{ active: (activeSort !== null || sortMenuOpen) && !showSignalsOnly }"
-                :disabled="showSignalsOnly"
+                :class="{ active: isSortActive || sortMenuOpen }"
                 :aria-expanded="sortMenuOpen"
-                :title="showSignalsOnly ? '盯盘模式固定按信号优先级排序' : '切换列表排序方式'"
+                title="切换列表排序方式"
                 @click.stop="sortMenuOpen = !sortMenuOpen"
               >
                 <ArrowUpDown :size="12" class="tool-ico" aria-hidden="true" />
@@ -1418,20 +1544,41 @@ defineExpose({
                 <ChevronDown :size="11" aria-hidden="true" />
               </button>
 
-              <div v-if="sortMenuOpen && !showSignalsOnly" class="wl-sort-menu" role="menu">
-                <button
-                  v-for="preset in SORT_PRESETS"
-                  :key="preset.key"
-                  type="button"
-                  role="menuitemradio"
-                  class="wl-sort-item"
-                  :class="{ active: activeSortKey === preset.key }"
-                  :aria-checked="activeSortKey === preset.key"
-                  @click="handleSortDropdownSelect(preset.key)"
-                >
-                  <span>{{ preset.label }}</span>
-                  <Check v-if="activeSortKey === preset.key" :size="12" aria-hidden="true" />
-                </button>
+              <div v-if="sortMenuOpen" class="wl-sort-menu" role="menu">
+                <template v-if="masterDetail">
+                  <template v-for="opt in streamSortMenuOptions" :key="opt.mode">
+                    <div v-if="opt.dividerBefore" class="wl-sort-sep" />
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      class="wl-sort-item"
+                      :class="{ active: effectiveStreamSortMode === opt.mode, disabled: opt.disabled }"
+                      :aria-checked="effectiveStreamSortMode === opt.mode"
+                      :disabled="opt.disabled"
+                      :title="opt.hint || opt.label"
+                      @click="handleStreamSortSelect(opt)"
+                    >
+                      <span>{{ opt.label }}</span>
+                      <span v-if="opt.hint" class="wl-sort-hint">{{ opt.hint }}</span>
+                      <Check v-else-if="effectiveStreamSortMode === opt.mode" :size="12" aria-hidden="true" />
+                    </button>
+                  </template>
+                </template>
+                <template v-else>
+                  <button
+                    v-for="preset in FULL_TABLE_SORT_PRESETS"
+                    :key="preset.key"
+                    type="button"
+                    role="menuitemradio"
+                    class="wl-sort-item"
+                    :class="{ active: activeSortKey === preset.key }"
+                    :aria-checked="activeSortKey === preset.key"
+                    @click="handleFullTableSortDropdownSelect(preset.key)"
+                  >
+                    <span>{{ preset.label }}</span>
+                    <Check v-if="activeSortKey === preset.key" :size="12" aria-hidden="true" />
+                  </button>
+                </template>
               </div>
             </div>
 
@@ -1484,8 +1631,11 @@ defineExpose({
         </div>
       </div>
 
-      <!-- Portfolio Summary Banner (in 持仓 view) -->
-      <div v-if="showPositionsOnly && positionItems.length > 0" class="portfolio-banner tabular-nums">
+      <!-- Portfolio Summary Banner (in 盯盘 view when positions exist & position display is on) -->
+      <div
+        v-if="isWatchView && hasPositions && (!masterDetail || showStreamPositionSignal)"
+        class="portfolio-banner tabular-nums"
+      >
         <div class="pf-stat">
           <span>持仓标的</span>
           <b>{{ portfolioStats.total }} 只</b>
@@ -1520,14 +1670,9 @@ defineExpose({
 
       <div v-else-if="displayedItems.length === 0" class="empty-state">
         <Inbox class="empty-icon" :size="28" aria-hidden="true" />
-        <template v-if="showSignalsOnly">
-          <p class="empty-text">当前暂无重点盯盘信号</p>
-          <p class="empty-hint">盘中触发买点、临近买点、卖点或止损时会自动汇总到这里</p>
-          <NButton size="tiny" @click="exitVirtualView">返回当前分组</NButton>
-        </template>
-        <template v-else-if="showPositionsOnly">
-          <p class="empty-text">当前暂无已录持仓</p>
-          <p class="empty-hint">录入持仓成本后会自动跨分组汇总到这里</p>
+        <template v-if="isWatchView">
+          <p class="empty-text">当前暂无持仓或 V14 策略标的</p>
+          <p class="empty-hint">录入持仓成本或在「策略」驾驶舱打卡成交后会自动汇总到这里</p>
           <NButton size="tiny" @click="exitVirtualView">返回当前分组</NButton>
         </template>
         <template v-else-if="watchlist.items.length === 0">
@@ -1542,33 +1687,69 @@ defineExpose({
 
       <!-- ── MASTER-DETAIL MODE: Unified Ticker-Style Stream ── -->
       <template v-else-if="masterDetail">
-        <div class="wl-stream-head tabular-nums" :class="{ 'batch-mode': batchMode }">
+        <div
+          class="wl-stream-head tabular-nums"
+          :class="{ 'batch-mode': batchMode, 'with-sparkline': showStreamSparkline }"
+        >
           <span class="col-h-group">
             <span>标的</span>
-            <span class="col-sep">/</span>
-            <button
-              type="button"
-              class="col-sort-btn"
-              :class="{ active: !showSignalsOnly && activeSort?.key === 'vol_ratio' }"
-              :disabled="showSignalsOnly"
-              title="点击按增缩量/量比排序"
-              @click="cycleStreamColSort('vol_ratio')"
-            >
-              增缩量{{ !showSignalsOnly && activeSort?.key === 'vol_ratio' ? (activeSort.order === 'descend' ? '↓' : '↑') : '' }}
-            </button>
+            <template v-if="showStreamTurnoverDelta">
+              <span class="col-sep">/</span>
+              <button
+                type="button"
+                class="col-sort-btn"
+                :class="{
+                  active: effectiveStreamSortMode === 'volume_desc' || effectiveStreamSortMode === 'volume_asc',
+                }"
+                title="点击按增缩量/量比排序"
+                @click="cycleStreamColSort('volume')"
+              >
+                增缩量<span class="col-sort-arrow">{{
+                  effectiveStreamSortMode === 'volume_desc'
+                    ? '↓'
+                    : effectiveStreamSortMode === 'volume_asc'
+                      ? '↑'
+                      : '↕'
+                }}</span>
+              </button>
+            </template>
           </span>
+          <span v-if="showStreamSparkline" class="col-h-spark">分时</span>
           <span class="col-h-group right">
-            <span>现价</span>
+            <button
+              type="button"
+              class="col-sort-btn"
+              :class="{
+                active: effectiveStreamSortMode === 'price_desc' || effectiveStreamSortMode === 'price_asc',
+              }"
+              title="点击按现价排序"
+              @click="cycleStreamColSort('price')"
+            >
+              现价<span class="col-sort-arrow">{{
+                effectiveStreamSortMode === 'price_desc'
+                  ? '↓'
+                  : effectiveStreamSortMode === 'price_asc'
+                    ? '↑'
+                    : '↕'
+              }}</span>
+            </button>
             <span class="col-sep">/</span>
             <button
               type="button"
               class="col-sort-btn"
-              :class="{ active: !showSignalsOnly && activeSort?.key === 'change_pct' }"
-              :disabled="showSignalsOnly"
+              :class="{
+                active: effectiveStreamSortMode === 'change_desc' || effectiveStreamSortMode === 'change_asc',
+              }"
               title="点击按涨跌幅排序"
-              @click="cycleStreamColSort('change_pct')"
+              @click="cycleStreamColSort('change')"
             >
-              涨跌幅{{ !showSignalsOnly && activeSort?.key === 'change_pct' ? (activeSort.order === 'descend' ? '↓' : '↑') : '' }}
+              涨跌幅<span class="col-sort-arrow">{{
+                effectiveStreamSortMode === 'change_desc'
+                  ? '↓'
+                  : effectiveStreamSortMode === 'change_asc'
+                    ? '↑'
+                    : '↕'
+              }}</span>
             </button>
           </span>
         </div>
@@ -1576,6 +1757,7 @@ defineExpose({
           <div
             v-for="item in streamRows"
             :key="item.row.id"
+            :data-stream-key="item.streamKey"
             class="stream-row"
             role="option"
             :aria-selected="!batchMode && selectedRow?.id === item.row.id"
@@ -1584,6 +1766,8 @@ defineExpose({
               selected: !batchMode && selectedRow?.id === item.row.id,
               'batch-mode': batchMode,
               'batch-selected': batchMode && selectedWatchIds.has(item.row.id),
+              'is-single-line': !item.hasMeta,
+              'with-sparkline': showStreamSparkline,
               dragging: dragRowId === item.row.id,
               'drag-over-top': overRowId === item.row.id && !dropAfter,
               'drag-over-bottom': overRowId === item.row.id && dropAfter,
@@ -1613,50 +1797,67 @@ defineExpose({
               </button>
             </span>
 
-            <div class="stream-row-l">
-              <div class="stream-name-line">
-                <span class="stream-name" :title="item.row.name">{{ item.row.name }}</span>
-                <span
-                  v-if="item.sigBadge"
-                  class="stream-sig-pill"
-                  :class="`sig-${item.sigBadge.tone}`"
-                  :title="item.sigBadge.title"
-                >
-                  {{ item.sigBadge.text }}
-                </span>
+            <div class="stream-row-main">
+              <div class="stream-row-l">
+                <div class="stream-name-line">
+                  <span class="stream-name" :title="item.row.name">{{ item.row.name }}</span>
+                  <span
+                    v-if="item.sigBadge"
+                    class="stream-sig-pill"
+                    :class="`sig-${item.sigBadge.tone}`"
+                    :title="item.sigBadge.title"
+                  >
+                    {{ item.sigBadge.text }}
+                  </span>
+                </div>
+
+                <div v-if="item.hasMeta" class="stream-meta tabular-nums">
+                  <span
+                    v-if="item.pos"
+                    class="stream-pos"
+                    :class="item.pos.tone"
+                    :title="item.pos.title"
+                  >
+                    {{ item.pos.text }}
+                  </span>
+                  <span
+                    v-if="item.ma"
+                    class="stream-ma"
+                    :class="[`ma-c-${item.ma.colorIndex}`, { 'is-touch': item.ma.isTouch }]"
+                    :title="item.ma.title"
+                  >
+                    {{ item.ma.text }}
+                  </span>
+                  <span
+                    v-if="item.delta"
+                    class="stream-delta"
+                    :class="item.delta.tone || 'flat'"
+                    title="较昨同期增缩量"
+                  >
+                    {{ item.delta.text }}
+                  </span>
+                </div>
               </div>
 
-              <div v-if="item.hasMeta" class="stream-meta tabular-nums">
-                <span
-                  v-if="item.pos"
-                  class="stream-pos"
-                  :class="item.pos.tone"
-                  :title="item.pos.title"
-                >
-                  {{ item.pos.text }}
-                </span>
-                <span
-                  v-if="item.ma"
-                  class="stream-ma"
-                  :class="[`ma-c-${item.ma.colorIndex}`, { 'is-touch': item.ma.isTouch }]"
-                  :title="item.ma.title"
-                >
-                  {{ item.ma.text }}
-                </span>
-                <span
-                  v-if="item.delta"
-                  class="stream-delta"
-                  :class="item.delta.tone || 'flat'"
-                  title="较昨同期增缩量"
-                >
-                  {{ item.delta.text }}
-                </span>
+              <div v-if="showStreamSparkline" class="stream-spark" aria-hidden="true">
+                <TickerSparkline
+                  v-if="isStreamSparkActive(item.streamKey)"
+                  :code="item.row.code"
+                  :market="item.row.market"
+                  :chart-style="settings.tickerChartStyle"
+                  :prev-close="item.entry?.prevClose"
+                  :price="item.entry?.price ?? null"
+                  :quote-time="item.entry?.quoteTime"
+                  :width="40"
+                  :height="22"
+                />
+                <span v-else class="stream-spark-placeholder" />
               </div>
-            </div>
 
-            <div class="stream-row-r tabular-nums">
-              <span class="stream-price" :class="{ muted: !item.q }">{{ item.priceText }}</span>
-              <span class="stream-pct-pill qd-pct-pill" :class="item.pctTone">{{ item.pctText }}</span>
+              <div class="stream-row-r tabular-nums">
+                <span class="stream-price" :class="{ muted: !item.q }">{{ item.priceText }}</span>
+                <span class="stream-pct-pill qd-pct-pill" :class="item.pctTone">{{ item.pctText }}</span>
+              </div>
             </div>
           </div>
         </div>
@@ -1690,7 +1891,7 @@ defineExpose({
                 涨跌幅 <span class="sort-ind">{{ fullTableSortArrow('change_pct') }}</span>
               </th>
               <th class="sortable col-sig" :class="{ sorted: activeSort?.key === 'signal' }" @click="toggleFullTableSort('signal', false)">
-                策略信号
+                V14 标记
               </th>
               <th class="sortable" :class="{ sorted: activeSort?.key === 'position' }" @click="toggleFullTableSort('position', false)">
                 持仓盈亏
@@ -1797,7 +1998,7 @@ defineExpose({
         :items="visualDisplayedItems"
         embedded
         @select="selectedRow = $event"
-        @backtest="emit('backtest', selectedRow.id)"
+        @open-strategy="emit('open-strategy')"
         @close="selectedRow = null"
       />
       <div v-else class="detail-empty">
@@ -1967,7 +2168,9 @@ defineExpose({
   position: absolute;
   top: calc(100% + 5px);
   left: 0;
-  width: 158px;
+  width: 174px;
+  max-height: 320px;
+  overflow-y: auto;
   background: var(--color-surface-1);
   border: 1px solid var(--color-border-1);
   border-radius: 10px;
@@ -1977,6 +2180,12 @@ defineExpose({
   display: flex;
   flex-direction: column;
   gap: 1px;
+}
+
+.wl-sort-sep {
+  height: 1px;
+  background: var(--color-border-0);
+  margin: 3px 5px;
 }
 
 .wl-sort-item {
@@ -1998,7 +2207,7 @@ defineExpose({
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.wl-sort-item:hover {
+.wl-sort-item:hover:not(:disabled) {
   background: var(--color-bg-elevated);
   color: var(--color-text-primary);
 }
@@ -2007,6 +2216,17 @@ defineExpose({
   background: var(--color-accent-dim);
   color: var(--color-accent);
   font-weight: var(--font-weight-semibold);
+}
+
+.wl-sort-item.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.wl-sort-hint {
+  font-size: 10px;
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
 }
 
 .wl-btns {
@@ -2123,12 +2343,12 @@ defineExpose({
 .pf-stat b.warn { color: var(--color-warning); }
 .pf-stat b.muted { color: var(--color-text-tertiary); }
 
-/* ── Subtle Column Header Strip ── */
+/* ── Subtle Column Header Strip (Grid-Aligned with .stream-row-main) ── */
 .wl-stream-head {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 114px;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   padding: 5px 15px 5px 19px;
   font-family: var(--font-mono);
   font-size: 10px;
@@ -2138,6 +2358,9 @@ defineExpose({
   flex-shrink: 0;
   transition: padding-left 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
+.wl-stream-head.with-sparkline {
+  grid-template-columns: minmax(0, 1fr) 40px 114px;
+}
 .wl-stream-head.batch-mode {
   padding-left: 38px;
 }
@@ -2145,9 +2368,14 @@ defineExpose({
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
   white-space: nowrap;
 }
 .col-h-group.right { justify-content: flex-end; }
+.col-h-spark {
+  text-align: center;
+  white-space: nowrap;
+}
 .col-sep { opacity: 0.45; font-size: 9.5px; }
 .col-sort-btn {
   border: none;
@@ -2165,14 +2393,24 @@ defineExpose({
   gap: 1px;
   transition: color var(--transition-fast), background var(--transition-fast);
 }
+.col-sort-arrow {
+  font-size: 9px;
+  opacity: 0.5;
+}
 .col-sort-btn:hover:not(:disabled) {
   color: var(--color-text-primary);
   background: var(--color-bg-elevated);
+}
+.col-sort-btn:hover:not(:disabled) .col-sort-arrow {
+  opacity: 0.9;
 }
 .col-sort-btn.active {
   color: var(--color-accent);
   font-weight: var(--font-weight-semibold);
   background: var(--color-accent-dim);
+}
+.col-sort-btn.active .col-sort-arrow {
+  opacity: 1;
 }
 .col-sort-btn:disabled {
   cursor: default;
@@ -2202,6 +2440,38 @@ defineExpose({
   cursor: pointer;
   user-select: none;
   transition: background var(--transition-fast), padding-left 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.stream-row.is-single-line {
+  min-height: 38px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.stream-row-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 114px;
+  align-items: center;
+  gap: 6px;
+}
+
+.stream-row.with-sparkline .stream-row-main {
+  grid-template-columns: minmax(0, 1fr) 40px 114px;
+}
+
+.stream-spark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.stream-spark-placeholder {
+  display: block;
+  width: 40px;
+  height: 22px;
 }
 
 .stream-row:last-child,
@@ -2286,12 +2556,10 @@ defineExpose({
 }
 
 .stream-row-l {
-  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  margin-right: 6px;
 }
 
 .stream-name-line {
@@ -2350,7 +2618,9 @@ defineExpose({
 .stream-row-r {
   display: flex;
   align-items: center;
-  gap: 7px;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
   flex-shrink: 0;
   font-family: var(--font-mono);
 }
@@ -2361,12 +2631,13 @@ defineExpose({
   line-height: 1.3;
   color: var(--color-text-primary);
   text-align: right;
+  white-space: nowrap;
 }
 
 .stream-pct-pill {
-  min-width: 60px;
+  min-width: 56px;
   height: 24px;
-  padding: 0 6px;
+  padding: 0 5px;
   border-radius: 6px;
   font-size: 11.5px;
   font-weight: var(--font-weight-semibold);
@@ -2643,6 +2914,10 @@ defineExpose({
 /* ── Responsive Left Panel Widths (toolbar compaction handled by @container above) ── */
 @media (max-width: 1360px) {
   .watch-left { width: 292px; }
+  .wl-stream-head,
+  .stream-row-main { grid-template-columns: minmax(0, 1fr) 104px; gap: 5px; }
+  .wl-stream-head.with-sparkline,
+  .stream-row.with-sparkline .stream-row-main { grid-template-columns: minmax(0, 1fr) 40px 104px; gap: 4px; }
   .stream-price { font-size: 12px; }
   .stream-pct-pill { min-width: 52px; height: 22px; font-size: 10.5px; }
   .stream-meta { font-size: 9.5px; gap: 4px; }
@@ -2651,7 +2926,12 @@ defineExpose({
 @media (max-width: 1180px) {
   .watch-left { width: 248px; }
   .wl-stream-head { padding: 4px 10px 4px 14px; font-size: 9.5px; }
-  .stream-row { min-height: 46px; padding: 6px 8px 6px 12px; gap: 5px; }
+  .wl-stream-head.with-sparkline,
+  .stream-row.with-sparkline .stream-row-main { grid-template-columns: minmax(0, 1fr) 98px; }
+  .wl-stream-head .col-h-spark,
+  .stream-row .stream-spark { display: none; }
+  .stream-row { min-height: 46px; padding: 6px 8px 6px 12px; }
+  .stream-row.is-single-line { min-height: 36px; }
   .stream-name { font-size: 12px; }
   .stream-meta .stream-ma { display: none; }
   .stream-row-r { gap: 4px; }

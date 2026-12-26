@@ -1,121 +1,30 @@
-// src/utils/strategyFormat.ts — V8 雷达策略与实时买卖点信号格式化工具
-//
-// 桌面行情条、自选表、悬停浮窗、个股详情、历史回测台与手机端共用同一套口径，
-// 确保文案、注意力分层、排序优先级与配色语义完全一致。
+// src/utils/strategyFormat.ts — V14 全天候双核策略与持仓成本格式化工具
 import type {
-  AttentionTier,
-  ExitReason,
-  LiveSignal,
-  MarketRegime,
-  RadarSetup,
-  RadarStatus,
-  SignalKind,
   StockPosition,
-  StockStrategyProfile,
-  StrategyTradeRecord,
+  V14ActionPlan,
+  V14Config,
+  V14MarketSnapshot,
+  V14PlanStatus,
+  V14Thermometer,
+  V14Tier,
+  V14TradeOrder,
+  V14UserState,
 } from '@/types';
-import type { TickerSignalAlertMode } from './prefs';
 import { cnCategory, formatIndexCode } from './format';
 
-/** 提取统一策略的历史模拟逐笔交易记录（供日 K 标注与个股回测共用）。 */
-export function bestStrategyTrades(profile: StockStrategyProfile | null | undefined): StrategyTradeRecord[] {
-  return profile?.trades ?? [];
+export interface MarketThermometerDisplay {
+  label: string;
+  guidance: string;
+  compact: string;
+  tone: 'bull' | 'neutral' | 'bear';
 }
 
-type Signal = LiveSignal | null | undefined;
-
-export function resolveAttentionTier(sig: Signal): AttentionTier {
-  if (sig?.attention_tier) return sig.attention_tier;
-  switch (sig?.kind) {
-    case 'stop_loss':
-    case 'sell':
-      return 'position_alert';
-    case 'buy':
-      return 'buy_triggered';
-    case 'watch_buy':
-      return 'buy_approaching';
-    default:
-      return 'quiet';
-  }
-}
-
-export function isFocusSignal(sig: Signal): boolean {
-  return resolveAttentionTier(sig) !== 'quiet';
-}
-
-const tiers = { position_alert: 3, buy_triggered: 2, buy_approaching: 1, quiet: 0 };
-type BadgeTone = 'risk' | 'buy' | 'alt' | 'near' | 'quiet';
-const radarStyles: Record<RadarStatus, [BadgeTone, number]> = {
-  stop_loss_hit: ['risk', 4],
-  near_stop_loss: ['risk', 3],
-  intraday_fade_trim: ['alt', 2],
-  trailing_take_profit: ['alt', 1],
-  buy_breakout: ['buy', 3],
-  buy_pullback_ma20: ['buy', 2],
-  buy_deep_rebound: ['alt', 1],
-  near_breakout: ['near', 3],
-  near_ma20: ['near', 3],
-  early_watch: ['near', 2],
-  afternoon_caution: ['near', 2],
-  deep_watch: ['near', 1],
-  holding_safe: ['quiet', 5],
-  watch_quiet: ['quiet', 4],
-  overheated: ['quiet', 3],
-  defense_blocked: ['quiet', 2],
-  weak_excluded: ['quiet', 1],
-};
-
-export function radarBadgeTone(sig: Signal): BadgeTone {
-  if (sig?.radar_status) return radarStyles[sig.radar_status][0];
-  switch (resolveAttentionTier(sig)) {
-    case 'position_alert':
-      return sig?.kind === 'sell' ? 'alt' : 'risk';
-    case 'buy_triggered':
-      return 'buy';
-    case 'buy_approaching':
-      return 'near';
-    default:
-      return 'quiet';
-  }
-}
-
-export function focusSortScore(sig: Signal): number {
-  return tiers[resolveAttentionTier(sig)] * 10 + (sig?.radar_status ? radarStyles[sig.radar_status][1] : 0);
-}
+export type BadgeTone = 'risk' | 'buy' | 'alt' | 'near' | 'quiet';
 
 export interface CompactTickerBadge {
   text: string;
   tone: Exclude<BadgeTone, 'quiet'>;
   title?: string;
-}
-
-const compactLabels: Partial<Record<RadarStatus, string>> = {
-  stop_loss_hit: '破位',
-  near_stop_loss: '破位近',
-  intraday_fade_trim: '减仓',
-  trailing_take_profit: '止盈',
-  buy_breakout: '突破',
-  buy_pullback_ma20: '回踩',
-  buy_deep_rebound: '反包',
-  near_ma20: '近MA20',
-  near_breakout: '近突破',
-  deep_watch: '深调',
-  early_watch: '早盘',
-  afternoon_caution: '午后',
-};
-
-export function formatCompactTickerBadge(sig: Signal): Required<CompactTickerBadge> | null {
-  if (!sig || !isFocusSignal(sig)) return null;
-  const tone = radarBadgeTone(sig);
-  const text = sig.radar_status && compactLabels[sig.radar_status];
-  const limit = sig.invalidation_price == null
-    ? ''
-    : ` · ${sig.has_position ? '止损' : '失效'} ${sig.invalidation_price}`;
-  return {
-    text: text || sig.badge_text.slice(0, 4),
-    tone: tone === 'quiet' ? 'near' : tone,
-    title: `${sig.badge_text} · ${sig.reason}${limit}`,
-  };
 }
 
 export interface WatchSignalSubrow {
@@ -126,151 +35,319 @@ export interface WatchSignalSubrow {
   title: string;
 }
 
-const watchLabels: Partial<Record<RadarStatus, string>> = {
-  stop_loss_hit: '破位止损',
-  near_stop_loss: '逼近止损',
-  intraday_fade_trim: '冲高减仓',
-  trailing_take_profit: '移动止盈',
-  buy_breakout: '平台突破',
-  buy_pullback_ma20: '回踩MA20',
-  buy_deep_rebound: '深调反包',
-  near_ma20: '临近MA20',
-  near_breakout: '临近突破',
-  deep_watch: '深调观察',
-  early_watch: '早盘观察',
-  afternoon_caution: '午后观察',
-};
-
-export function formatWatchSignalSubrow(sig: Signal, precision = 2): WatchSignalSubrow | null {
-  if (!sig || !isFocusSignal(sig)) return null;
-  const badge = formatCompactTickerBadge(sig);
-  const label = (sig.radar_status && watchLabels[sig.radar_status]) || sig.badge_text || '重点关注';
-  const invalidation = sig.invalidation_price;
-  const key = sig.key_level_price;
-  const stop = sig.stop_loss_price ?? sig.n_stop_price;
-  let rightText = sig.resonance_tag ?? '';
-  let title = `${sig.badge_text} · ${sig.reason}`;
-  if (invalidation != null && Number.isFinite(invalidation) && invalidation > 0) {
-    rightText = `${sig.has_position ? '止损' : '失效'} ${invalidation.toFixed(precision)}`;
-    title += ` · ${rightText}`;
-  } else if (key != null && Number.isFinite(key) && key > 0) {
-    rightText = `${sig.key_level_label || '参考'} ${key.toFixed(precision)}`;
-  } else if (stop != null && Number.isFinite(stop) && stop > 0) {
-    rightText = `止损 ${stop.toFixed(precision)}`;
-  }
-  return { label, tone: badge?.tone ?? 'near', shortTag: badge?.text ?? label, rightText, title };
+export interface V14TierOption {
+  key: V14Tier;
+  code: string;
+  title: string;
+  shortLabel: string;
+  label: string;
+  split: string;
+  highlight: string;
+  desc: string;
+  domesticOnly: boolean;
+  recommended?: boolean;
 }
 
-export function formatCompositeRegime(regime: MarketRegime | null | undefined) {
-  switch (regime) {
-    case 'bullish':
-      return { label: '大盘顺风', shortLabel: '顺风', guidance: '容许趋势持有', tone: 'bull' } as const;
-    case 'bearish':
-      return { label: '逆风防守', shortLabel: '防守', guidance: '暂停新开仓', tone: 'bear' } as const;
-    default:
-      return { label: '震荡分化', shortLabel: '震荡', guidance: '短线快打为主', tone: 'neutral' } as const;
-  }
+export interface V14HoldingRow {
+  group: string;
+  engine: 'stock' | 'all_weather_etf' | 'parking_bond';
+  code: string;
+  name: string;
+  shares: number;
+  costPrice: number;
+  refPrice: number;
+  marketValue: number;
+  pnlPct: number;
+  pnlYuan: number;
+  entryDate: string;
 }
 
-export function radarSetupLabel(setup: RadarSetup | null | undefined): string {
-  switch (setup) {
-    case 'breakout_a2':
-      return '平台突破';
-    case 'pullback_ma20_a1':
-      return '回踩MA20';
-    case 'deep_rebound_b1':
-      return '深调反包';
-    default:
-      return '';
-  }
+export interface V14OrderSummary {
+  sellCount: number;
+  buyCount: number;
+  sellTotal: number;
+  buyTotal: number;
 }
 
-export function exitReasonLabel(reason: ExitReason): string {
-  switch (reason) {
-    case 'stop_loss':
-      return '触及止损';
-    case 'take_profit':
-      return '达标止盈';
-    case 'trailing_stop':
-      return '移动止盈';
-    case 'time_stop':
-      return '到期离场';
-  }
+export interface V14TickerActionBanner {
+  badge: string;
+  text: string;
+  countText: string;
+  tone: 'danger' | 'warn' | 'info';
 }
 
-export function formatBacktestPanelData(profile: StockStrategyProfile | null | undefined, precision: number) {
-  const tradeCount = profile?.trade_count ?? 0;
-  const avg = profile?.expectancy_pct ?? 0;
+/** 根据 V14 持仓分仓归属与突发排雷告警生成紧凑微标（看盘表、行情条与手机端共用）。 */
+export function formatV14StockBadge(
+  tranche: string | null | undefined,
+  alerts: readonly string[] | null | undefined,
+): CompactTickerBadge | null {
+  if (alerts && alerts.length > 0) {
+    return {
+      text: '突雷',
+      tone: 'risk',
+      title: `V14 排雷预警：${alerts.join('；')}`,
+    };
+  }
+  if (tranche) {
+    const label = tranche === 'ETF' || tranche === '国债' ? `V14·${tranche}` : `V14·${tranche}仓`;
+    return {
+      text: label,
+      tone: 'near',
+      title: `V14 策略持仓（${label}）`,
+    };
+  }
+  return null;
+}
+
+export const V14_TIER_OPTIONS: ReadonlyArray<V14TierOption> = [
+  {
+    key: 'd5_dom60',
+    code: 'D5',
+    title: '均衡双核',
+    shortLabel: '均衡双核 D5',
+    label: '均衡双核 D5（推荐）',
+    split: '60% 股票 + 40% 国内商品ETF',
+    highlight: '零 QDII 溢价 · 历史回撤约 -10%',
+    desc: '60% V14(国债) + 40% 纯国内6只商品全天候 · 零QDII溢价坑 · 回撤约-10%',
+    domesticOnly: true,
+    recommended: true,
+  },
+  {
+    key: 'd0d_bond',
+    code: 'D0d',
+    title: '纯股进攻',
+    shortLabel: '纯股进攻 D0d',
+    label: '纯股进攻单核 D0d',
+    split: '100% 股票 + 国债避险',
+    highlight: '冲高复利 · 纯国内资产',
+    desc: '100% V14(国债避险) · 冲高复利 · 零海外QDII',
+    domesticOnly: true,
+  },
+  {
+    key: 'd6_dom50',
+    code: 'D6',
+    title: '国内极稳',
+    shortLabel: '国内极稳 D6',
+    label: '国内极稳双核 D6',
+    split: '50% 股票 + 50% 国内商品ETF',
+    highlight: '个位数极低回撤 · 零 QDII',
+    desc: '50% V14(国债) + 50% 纯国内6只商品全天候 · 最低个位数回撤',
+    domesticOnly: true,
+  },
+  {
+    key: 'd2_g70',
+    code: 'D2',
+    title: '全球偏攻',
+    shortLabel: '全球偏攻 D2',
+    label: '偏攻全球双核 D2',
+    split: '70% 股票 + 30% 全球ETF',
+    highlight: '偏进攻跨市场风险平价',
+    desc: '70% V14(国债) + 30% 全球+商品10只风险平价',
+    domesticOnly: false,
+  },
+  {
+    key: 'd3_g60',
+    code: 'D3',
+    title: '全球平衡',
+    shortLabel: '全球平衡 D3',
+    label: '平衡全球双核 D3',
+    split: '60% 股票 + 40% 全球ETF',
+    highlight: '攻守兼备跨市场分散',
+    desc: '60% V14(国债) + 40% 全球+商品10只风险平价',
+    domesticOnly: false,
+  },
+  {
+    key: 'd4_g50',
+    code: 'D4',
+    title: '全球极稳',
+    shortLabel: '全球极稳 D4',
+    label: '极稳全球双核 D4',
+    split: '50% 股票 + 50% 全球ETF',
+    highlight: '最高夏普 · 跨市场稳健复利',
+    desc: '50% V14(国债) + 50% 全球+商品10只风险平价 · 最高夏普',
+    domesticOnly: false,
+  },
+];
+
+export const V14_CAPITAL_PRESETS: ReadonlyArray<number> = [50000, 100000, 200000, 500000];
+
+export function v14TierMeta(tier: V14Tier): V14TierOption {
+  return V14_TIER_OPTIONS.find((t) => t.key === tier) ?? V14_TIER_OPTIONS[0];
+}
+
+/** 将本金格式化为简洁标签（如 100000 -> "10万"，15500 -> "¥15,500"）。 */
+export function formatV14CapitalCompact(yuan: number | null | undefined): string {
+  if (yuan == null || !Number.isFinite(yuan) || yuan <= 0) return '--';
+  if (yuan >= 10000 && yuan % 1000 === 0) {
+    const wan = yuan / 10000;
+    return `${Number.isInteger(wan) ? wan.toFixed(0) : wan.toFixed(1)}万`;
+  }
+  return formatYuan(yuan);
+}
+
+/** 生成策略顶栏「方案配置胶囊」的一行摘要（桌面与手机共用）。 */
+export function v14ConfigSummaryText(config: V14Config): string {
+  const tier = v14TierMeta(config.tier);
+  const parts = [`${tier.title} ${tier.code}`, formatV14CapitalCompact(config.total_capital)];
+  if (config.exclude_star_688) parts.push('不含688');
+  return parts.join(' · ');
+}
+
+/** 汇总买卖指令笔数与预估成交总额。 */
+export function summarizeV14Orders(orders: readonly V14TradeOrder[] | null | undefined): V14OrderSummary {
+  const out: V14OrderSummary = { sellCount: 0, buyCount: 0, sellTotal: 0, buyTotal: 0 };
+  if (!orders) return out;
+  for (const o of orders) {
+    if (o.action === 'sell') {
+      out.sellCount += 1;
+      out.sellTotal += o.est_amount;
+    } else {
+      out.buyCount += 1;
+      out.buyTotal += o.est_amount;
+    }
+  }
+  return out;
+}
+
+/** 构造实盘持仓明细列表（桌面账本与手机账本共用同一口径）。 */
+export function buildV14HoldingsRows(
+  userState: V14UserState | null | undefined,
+  snapshot: V14MarketSnapshot | null | undefined,
+): V14HoldingRow[] {
+  if (!userState) return [];
+  const refPriceOf = (code: string, fallback: number): number => {
+    const p = snapshot?.ref_prices?.[code];
+    return p != null && Number.isFinite(p) && p > 0 ? p : fallback;
+  };
+  const out: V14HoldingRow[] = [];
+  const pushRow = (
+    group: string,
+    engine: V14HoldingRow['engine'],
+    h: { code: string; name: string; shares: number; cost_price: number; entry_date: string },
+  ) => {
+    const rp = refPriceOf(h.code, h.cost_price);
+    const mv = rp * h.shares;
+    const costVal = h.cost_price * h.shares;
+    const pnlPct = h.cost_price > 0 ? ((rp - h.cost_price) / h.cost_price) * 100 : 0;
+    out.push({
+      group,
+      engine,
+      code: h.code,
+      name: h.name,
+      shares: h.shares,
+      costPrice: h.cost_price,
+      refPrice: rp,
+      marketValue: mv,
+      pnlPct,
+      pnlYuan: mv - costVal,
+      entryDate: h.entry_date,
+    });
+  };
+  for (const tr of userState.tranches) {
+    for (const h of tr.holdings) pushRow(`${tr.id}仓`, 'stock', h);
+  }
+  for (const h of userState.etf_holdings) {
+    pushRow('全天候ETF', 'all_weather_etf', h);
+  }
+  for (const h of userState.parking_holdings) {
+    pushRow('国债避险', 'parking_bond', h);
+  }
+  return out;
+}
+
+/** 仅在今日存在待处理指令或突发排雷时，生成悬浮行情条与概览浮窗的极简提醒条。 */
+export function formatV14TickerAction(plan: V14ActionPlan | null | undefined): V14TickerActionBanner | null {
+  if (!plan || plan.status === 'rest') return null;
+  if (plan.risk_alerts.length > 0) {
+    return {
+      badge: '突雷',
+      text: `${plan.risk_alerts[0].name}等 ${plan.risk_alerts.length} 只持仓告警`,
+      countText: `${plan.risk_alerts.length}项`,
+      tone: 'danger',
+    };
+  }
+  if (plan.orders.length === 0) return null;
+  const meta = v14PlanStatusMeta(plan.status);
+  const tone = meta.tone === 'danger' ? 'danger' : meta.tone === 'info' ? 'info' : 'warn';
+  const shortText =
+    plan.status === 'initial_build'
+      ? '首次建仓待执行'
+      : plan.status === 'brake_defense'
+        ? `防守降仓至 ${plan.target_equity_pct.toFixed(0)}%`
+        : plan.status === 'etf_rebalance'
+          ? '全天候 ETF 再平衡'
+          : plan.due_tranches.length > 0
+            ? `${plan.due_tranches.join('/')}仓例行轮换`
+            : meta.badge;
   return {
-    tradeCount,
-    sampleLow: tradeCount < 4,
-    winRateText: profile && tradeCount ? `${profile.win_rate.toFixed(1)}%` : '--',
-    profitFactorText: profile && tradeCount ? profile.profit_factor.toFixed(2) : '--',
-    avgReturnText: tradeCount ? formatSignedPct(avg) : '--',
-    avgReturnTone: avg > 0 ? 'up' : avg < 0 ? 'down' : 'neutral',
-    rows: [...bestStrategyTrades(profile)]
-      .sort((a, b) => b.entry_date.localeCompare(a.entry_date))
-      .map((trade) => ({
-        trade,
-        entryDate: trade.entry_date,
-        entryReason: trade.entry_reason || radarSetupLabel(trade.setup) || '日线买点',
-        initialStopText: trade.initial_stop_price?.toFixed(precision) ?? '--',
-        peakReturnText: trade.peak_return_pct == null ? '--' : formatSignedPct(trade.peak_return_pct, 1),
-        entryRules: trade.entry_rules?.length
-          ? trade.entry_rules
-          : [
-              trade.entry_reason || radarSetupLabel(trade.setup) || '日线买点',
-              `收盘入场 ${trade.entry_price.toFixed(precision)}`,
-            ],
-        exitRules: trade.exit_rules?.length
-          ? trade.exit_rules
-          : [
-              `持有 ${trade.holding_days} 个交易日，${trade.exit_note || exitReasonLabel(trade.exit_reason)}`,
-              `退出价 ${trade.exit_price.toFixed(precision)} · 净收益 ${formatSignedPct(trade.return_pct)}`,
-            ],
-        exitDate: trade.exit_date,
-        setupLabel: radarSetupLabel(trade.setup),
-        regimeLabel: trade.regime === 'bearish' ? '逆风' : formatCompositeRegime(trade.regime).shortLabel,
-        entryPriceText: trade.entry_price.toFixed(precision),
-        exitPriceText: trade.exit_price.toFixed(precision),
-        returnPct: trade.return_pct,
-        returnText: formatSignedPct(trade.return_pct),
-        holdingDays: trade.holding_days,
-        exitNote: trade.exit_note || exitReasonLabel(trade.exit_reason),
-      })),
+    badge: 'V14',
+    text: shortText,
+    countText: `${plan.orders.length}笔`,
+    tone,
   };
 }
 
-/** 是否纳入统一量化信号与策略分析系统（CN A 股个股 GP-A + 场内 ETF，排除指数/LOF/B股/港美股）。 */
+export function formatV14Thermometer(
+  thermo: V14Thermometer | null | undefined,
+): MarketThermometerDisplay {
+  if (!thermo) {
+    return {
+      label: '待同步',
+      guidance: '同步全市场数据后展示 6 档温度计',
+      compact: 'V14 · 待同步',
+      tone: 'neutral',
+    };
+  }
+  const tone: 'bull' | 'neutral' | 'bear' =
+    thermo.tone === 'bull' || thermo.tone === 'ice'
+      ? 'bull'
+      : thermo.tone === 'defense'
+        ? 'bear'
+        : 'neutral';
+  return {
+    label: `${thermo.regime_label} ${thermo.score}分`,
+    guidance: `目标股仓 ${thermo.target_equity_pct}% · ${thermo.cap_mode_desc}`,
+    compact: `${thermo.regime_label} · 股仓${thermo.target_equity_pct}%`,
+    tone,
+  };
+}
+
+export function v14PlanStatusMeta(status: V14PlanStatus) {
+  switch (status) {
+    case 'risk_alert':
+      return { badge: '突发排雷告警', tone: 'danger' as const };
+    case 'brake_defense':
+      return { badge: '大盘防守刹车', tone: 'danger' as const };
+    case 'routine_rotate':
+      return { badge: '例行分仓轮换', tone: 'warn' as const };
+    case 'etf_rebalance':
+      return { badge: '月度 ETF 再平衡', tone: 'warn' as const };
+    case 'initial_build':
+      return { badge: '首次建仓引导', tone: 'info' as const };
+    default:
+      return { badge: '今日安心躺平', tone: 'ok' as const };
+  }
+}
+
+/** 打开东财个股公告页的直达链接（买前 5 秒肉眼瞄一眼公告，零黑盒）。 */
+export function eastmoneyNoticeUrl(code: string): string {
+  const digits = code.replace(/^(sh|sz|bj)/i, '');
+  return `https://data.eastmoney.com/notices/stock/${digits}.html`;
+}
+
+export function formatYuan(v: number | null | undefined): string {
+  if (v == null || !Number.isFinite(v)) return '--';
+  if (Math.abs(v) >= 1e4) {
+    return `¥${v.toLocaleString('zh-CN', { maximumFractionDigits: 0 })}`;
+  }
+  return `¥${v.toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+}
+
+/** 是否为 CN A 股个股或场内 ETF（排除指数/LOF/B股/港美股）。 */
 export function isStrategyEligible(code: string, market: string): boolean {
   if (market.toUpperCase() !== 'CN') return false;
   const cat = cnCategory(code);
   return cat === 'GP-A' || cat === 'ETF';
-}
-
-export interface MarketThermometerDisplay {
-  label: string;
-  guidance: string;
-  compact: string;
-  tone: 'bull' | 'neutral' | 'bear';
-}
-
-export function formatMarketThermometer(
-  regime: MarketRegime | null | undefined,
-): MarketThermometerDisplay {
-  switch (regime) {
-    case 'bullish':
-      return { label: '顺风', guidance: '容许趋势持有', compact: '顺风 · 趋势持有', tone: 'bull' };
-    case 'bearish':
-      return { label: '防守', guidance: '暂停新开仓', compact: '防守 · 暂停开仓', tone: 'bear' };
-    default:
-      return { label: '震荡', guidance: '短线快打', compact: '震荡 · 短线快打', tone: 'neutral' };
-  }
-}
-
-/** 按盯盘层级与形态优先级排序。 */
-export function unifiedSignalSortScore(signal: LiveSignal | null | undefined): number {
-  return signal ? focusSortScore(signal) : 0;
 }
 
 /** 是否支持录入持仓成本与展示图表成本线（仅排除指数）。 */
@@ -288,7 +365,6 @@ export function supportsPosition(
   return true;
 }
 
-/** 把后端 StockPosition 转为 savePosition / mobileApi.upsertPosition 载荷（用于撤销清仓等路径）。 */
 export function positionToUpsertPayload(
   pos: StockPosition,
   override?: { code?: string; market?: string },
@@ -307,7 +383,6 @@ export function positionToUpsertPayload(
   };
 }
 
-/** 计算持仓实时浮盈亏百分比；任一价格无效时返回 null。 */
 export function calcPositionPnlPct(
   price: number | null | undefined,
   costPrice: number | null | undefined,
@@ -331,7 +406,6 @@ export interface TickerPositionDisplay {
   tone: 'up' | 'down' | 'flat';
 }
 
-/** 格式化行情条 / 手机端紧凑持仓副行数据。 */
 export function formatTickerPositionDisplay(
   costPrice: number | null | undefined,
   currentPrice: number | null | undefined,
@@ -350,200 +424,28 @@ export function formatTickerPositionDisplay(
   };
 }
 
-export function isActionableSignal(kind: SignalKind): boolean {
-  return kind === 'buy' || kind === 'watch_buy' || kind === 'sell' || kind === 'stop_loss';
-}
-
-export function isStrongSignal(kind: SignalKind): boolean {
-  return kind === 'buy' || kind === 'sell' || kind === 'stop_loss';
-}
-
-export function matchesSignalAlertMode(kind: SignalKind, mode: TickerSignalAlertMode): boolean {
-  if (mode === 'off') return false;
-  if (mode === 'strong') return isStrongSignal(kind);
-  return isActionableSignal(kind);
-}
-
-/** 排序权重（数值越大越靠前）：止损 > 买点 > 卖点 > 临近观察 > 持仓 > 观望。 */
-export function signalSortRank(kind: SignalKind | undefined | null): number {
-  switch (kind) {
-    case 'stop_loss':
-      return 60;
-    case 'buy':
-      return 50;
-    case 'sell':
-      return 40;
-    case 'watch_buy':
-      return 30;
-    case 'hold':
-      return 20;
-    case 'neutral':
-      return 10;
-    default:
-      return 0;
-  }
-}
-
-export function regimeLabel(regime: MarketRegime): string {
-  switch (regime) {
-    case 'bullish':
-      return '多头';
-    case 'bearish':
-      return '弱势';
-    default:
-      return '震荡';
-  }
-}
-
 export function formatSignedPct(v: number | null | undefined, digits = 2): string {
   if (v == null || !Number.isFinite(v)) return '--';
   const sign = v > 0 ? '+' : '';
   return `${sign}${v.toFixed(digits)}%`;
 }
 
-// ── 跨分组买卖点汇总与盯盘排序 ──
-
-export type GroupSignalTopTone = 'stop' | 'buy' | 'sell' | 'watch' | null;
-
-export interface GroupSignalSummary {
-  strongCount: number;
-  actionableCount: number;
-  stopCount: number;
-  buyCount: number;
-  sellCount: number;
-  watchCount: number;
-  topTone: GroupSignalTopTone;
-  tooltip: string;
-}
-
-export function summarizeGroupSignals(
-  stocks: readonly { code: string; market: string }[],
-  getSignal: (code: string, market?: string) => LiveSignal | null | undefined,
-): GroupSignalSummary {
-  const seen = new Set<string>();
-  let stopCount = 0;
-  let buyCount = 0;
-  let sellCount = 0;
-  let watchCount = 0;
-
-  for (const s of stocks) {
-    if (!isStrategyEligible(s.code, s.market)) continue;
-    const key = `${s.market}:${s.code}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-
-    const sig = getSignal(s.code, s.market);
-    if (!sig) continue;
-    switch (sig.kind) {
-      case 'stop_loss':
-        stopCount += 1;
-        break;
-      case 'buy':
-        buyCount += 1;
-        break;
-      case 'sell':
-        sellCount += 1;
-        break;
-      case 'watch_buy':
-        watchCount += 1;
-        break;
-    }
-  }
-
-  const strongCount = stopCount + buyCount + sellCount;
-  const actionableCount = strongCount + watchCount;
-  const topTone: GroupSignalTopTone =
-    stopCount > 0
-      ? 'stop'
-      : buyCount > 0
-        ? 'buy'
-        : sellCount > 0
-          ? 'sell'
-          : watchCount > 0
-            ? 'watch'
-            : null;
-
-  const parts: string[] = [];
-  if (stopCount > 0) parts.push(`${stopCount} 止损预警`);
-  if (buyCount > 0) parts.push(`${buyCount} 买点`);
-  if (sellCount > 0) parts.push(`${sellCount} 止盈减仓`);
-  if (watchCount > 0) parts.push(`${watchCount} 临近观察`);
-
-  return {
-    strongCount,
-    actionableCount,
-    stopCount,
-    buyCount,
-    sellCount,
-    watchCount,
-    topTone,
-    tooltip: parts.join(' · '),
-  };
-}
-
-function positionExitUrgency(kind: SignalKind | undefined | null): number {
-  if (kind === 'stop_loss') return 2;
-  if (kind === 'sell') return 1;
-  return 0;
-}
-
 export function sortItemsByPosition<T extends { code: string; market: string; kind?: 'index' | 'stock' }>(
   items: readonly T[],
   hasPosition: (code: string, market?: string) => boolean,
-  getSignal?: (code: string, market?: string) => LiveSignal | null | undefined,
-  recentKeys?: ReadonlySet<string>,
 ): T[] {
   const seen = new Set<string>();
-  const matched: { item: T; urgency: number; recent: boolean; order: number }[] = [];
-
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
+  const matched: T[] = [];
+  for (const item of items) {
     if (!supportsPosition(item.code, item.market, item.kind)) continue;
     const key = `${item.market}:${item.code}`;
     if (seen.has(key)) continue;
     seen.add(key);
-
-    if (!hasPosition(item.code, item.market)) continue;
-    const sig = isStrategyEligible(item.code, item.market)
-      ? getSignal?.(item.code, item.market)
-      : undefined;
-    const urgency = positionExitUrgency(sig?.kind);
-    matched.push({
-      item,
-      urgency,
-      recent: urgency > 0 && Boolean(recentKeys?.has(key)),
-      order: i,
-    });
+    if (hasPosition(item.code, item.market)) {
+      matched.push(item);
+    }
   }
-
-  matched.sort((a, b) => {
-    if (a.urgency !== b.urgency) return b.urgency - a.urgency;
-    if (a.recent !== b.recent) return a.recent ? -1 : 1;
-    return a.order - b.order;
-  });
-
-  return matched.map((m) => m.item);
-}
-
-/** 桌面盯盘：持仓按退出紧急程度、组内顺序排列，剩余信号同分时保留股票池顺序。 */
-export function buildTickerWatchSections<T extends { code: string; market: string }>(
-  groupItems: readonly T[],
-  pool: readonly T[],
-  hasPosition: (code: string, market?: string) => boolean,
-  getSignal: (code: string, market?: string) => Signal,
-) {
-  const positions = sortItemsByPosition([...groupItems, ...pool], hasPosition, getSignal);
-  const seen = new Set(positions.map((item) => `${item.market}:${item.code}`));
-  const signals: { item: T; score: number }[] = [];
-  for (const item of pool) {
-    const key = `${item.market}:${item.code}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const signal = getSignal(item.code, item.market);
-    if (isFocusSignal(signal)) signals.push({ item, score: focusSortScore(signal) });
-  }
-  signals.sort((a, b) => b.score - a.score);
-  return { positions, signals: signals.map(({ item }) => item) };
+  return matched;
 }
 
 export function pctToneClass(v: number | null | undefined): 'up' | 'down' | 'flat' {

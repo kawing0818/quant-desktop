@@ -19,6 +19,13 @@ import { percentText } from '@/utils/minuteAxis';
 import { minuteKSpan } from './minutePeriod';
 
 /**
+ * K 线右侧独立纵轴固定宽度（px）。
+ * 避免 VOL（如 `56M`）、KDJ/RSI（如 `100.00`）与 MACD（4 位小数负数如 `-0.0800`）
+ * 在 `yAxis.size: 'auto'` 下反复改变纵轴宽度、触发主图 canvas 尺寸重设与整图左右闪动。
+ */
+export const KLINE_Y_AXIS_WIDTH = 62;
+
+/**
  * 分时图例的时间。bar 时间戳按数据源钟点在本机时区拼出（见 minuteBars.stamp），
  * 直接读本地时分就是图上的钟点。当天只留 `HH:mm`；看别的交易日时带上日期。
  */
@@ -391,7 +398,8 @@ export function useChartCore(options: {
       },
       yAxis: {
         show: true,
-        size: 'auto',
+        // K 线独立右侧纵轴使用固定宽度防切指标闪动；分时图 inside: true 不占主图宽度，保持 auto。
+        size: currentPeriod.value === 'minute' ? 'auto' : KLINE_Y_AXIS_WIDTH,
         axisLine: { show: false },
         tickLine: { show: false },
         tickText: { size: 10, color: c.tickColor, family: c.monoFont },

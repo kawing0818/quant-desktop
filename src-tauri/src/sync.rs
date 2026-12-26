@@ -149,12 +149,14 @@ pub fn export_sync_payload(db: &Database) -> Result<SyncPayload, String> {
         }
 
         let positions = Database::read_positions_conn(conn, "market ASC, code ASC")?;
+        let v14_state = Database::read_v14_user_state_conn(conn)?;
 
         Ok(SyncPayload {
             schema_version: 1,
             watchlist: SyncWatchlist { items, groups },
             settings,
             positions: Some(positions),
+            v14_state,
         })
     })
     .map_err(|e| format!("导出本地同步数据失败: {}", e))
@@ -300,6 +302,11 @@ pub fn apply_sync_payload(
                 };
                 Database::upsert_position_conn(&tx, &normalized)?;
             }
+        }
+
+        // Apply synced V14 strategy state when present in cloud snapshot.
+        if let Some(ref v14) = payload.v14_state {
+            Database::save_v14_user_state_conn(&tx, v14)?;
         }
 
         tx.commit()?;
@@ -481,7 +488,7 @@ async fn refresh_and_persist(
     Ok(refreshed.access_token)
 }
 
-async fn authed_request_with_refresh(
+pub(crate) async fn authed_request_with_refresh(
     db: &Database,
     method: reqwest::Method,
     path: &str,

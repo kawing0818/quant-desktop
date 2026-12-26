@@ -2,8 +2,6 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, provide, ref } from 'vue';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { CircleAlert, RefreshCw, TriangleAlert } from '@lucide/vue';
-import { useSettingsStore } from '@/stores/settings';
-import { useWatchlistStore } from '@/stores/watchlist';
 import { useMarketStore } from '@/stores/market';
 import { useStrategyStore } from '@/stores/strategy';
 import { prefetchWhenIdle } from '@/utils/prefetch';
@@ -33,29 +31,23 @@ const SettingsPage = defineAsyncComponent({
   },
 });
 
-const StockBacktestPanel = defineAsyncComponent(
-  () => import('@/components/detail/StockBacktestPanel.vue'),
+const StrategyWorkspace = defineAsyncComponent(
+  () => import('@/components/strategy/StrategyWorkspace.vue'),
 );
 const MarketWorkspace = defineAsyncComponent(
   () => import('@/components/market/MarketWorkspace.vue'),
 );
 
-const settings = useSettingsStore();
-const watchlist = useWatchlistStore();
 const market = useMarketStore();
 const strategy = useStrategyStore();
 
 const activeWorkspace = ref<DesktopWorkspace>('watch');
 const prevWorkspace = ref<Exclude<DesktopWorkspace, 'settings'>>('watch');
 const settingsInitialSection = ref<SettingsSectionKey | undefined>(undefined);
-const backtestId = ref<number | null>(null);
-let opener: HTMLElement | null = null;
 
 const watchlistTableRef = ref<InstanceType<typeof WatchlistTable> | null>(null);
 
-const hasUnreadSignals = computed(
-  () => strategy.getUnreadAlertKeys(settings.tickerSignalAlertMode).size > 0,
-);
+const hasUnreadSignals = computed(() => strategy.hasPendingAction);
 
 // 顶栏始终常驻，持续轮询市场概览让「市场脉搏」胶囊与市场全景保持实时数据。
 onMounted(() => {
@@ -64,37 +56,15 @@ onMounted(() => {
 
 function selectWorkspace(ws: Exclude<DesktopWorkspace, 'settings'>) {
   clearIndexDetailFn.value?.();
-  if (ws === 'backtest') {
-    const selectedId = watchlistTableRef.value?.getSelectedId() ?? -1;
-    backtestId.value = selectedId;
-  } else if (activeWorkspace.value === 'backtest') {
-    backtestId.value = null;
-  }
   activeWorkspace.value = ws;
-}
-
-function openBacktest(id: number) {
-  opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  clearIndexDetailFn.value?.();
-  backtestId.value = id;
-  activeWorkspace.value = 'backtest';
-}
-
-async function closeBacktest() {
-  backtestId.value = null;
-  activeWorkspace.value = 'watch';
-  await nextTick();
-  opener?.focus({ preventScroll: true });
-  opener = null;
 }
 
 function openSettingsPage(section?: SettingsSectionKey) {
   clearIndexDetailFn.value?.();
   if (activeWorkspace.value !== 'settings') {
-    prevWorkspace.value = activeWorkspace.value === 'backtest' ? 'watch' : activeWorkspace.value;
+    prevWorkspace.value = activeWorkspace.value;
   }
   settingsInitialSection.value = section;
-  backtestId.value = null;
   activeWorkspace.value = 'settings';
 }
 
@@ -110,22 +80,19 @@ async function openQuickSearch() {
   watchlistTableRef.value?.openAddDialog();
 }
 
-async function openStockDetailInWatchlist(target: { code: string; market: string }) {
-  backtestId.value = null;
+async function openStockDetailInWatchlist(target: { code: string; market: string; name?: string }) {
   activeWorkspace.value = 'watch';
   await nextTick();
-  watchlistTableRef.value?.selectByCode(target.code, target.market);
+  watchlistTableRef.value?.selectByCode(target.code, target.market, target.name);
 }
 
-/** 行情条「查看策略详情」打开该标的的历史回测工作台。 */
-async function openStrategyBacktest(target: OpenStrategyTarget) {
-  await openStockDetailInWatchlist(target);
-  const found = watchlist.items.find((w) => w.code === target.code && w.market === target.market);
-  openBacktest(found ? found.id : -1);
+/** 行情条「打开 V14 策略驾驶舱」直接切入策略工作区。 */
+function openStrategyWorkspace() {
+  clearIndexDetailFn.value?.();
+  activeWorkspace.value = 'strategy';
 }
 
 async function openPositionEditor(target: { code: string; market: string; name: string }) {
-  backtestId.value = null;
   activeWorkspace.value = 'watch';
   await nextTick();
   watchlistTableRef.value?.openPositionByCode(target.code, target.market, target.name);
@@ -164,8 +131,8 @@ onMounted(async () => {
     console.error('[AppLayout] Failed to listen open-settings:', e);
   }
   try {
-    unlistenOpenStrategy = await listen<OpenStrategyTarget>('open-strategy', (event) => {
-      if (event.payload?.code) void openStrategyBacktest(event.payload);
+    unlistenOpenStrategy = await listen<OpenStrategyTarget>('open-strategy', () => {
+      openStrategyWorkspace();
     });
   } catch (e) {
     console.error('[AppLayout] Failed to listen open-strategy:', e);
@@ -245,6 +212,20 @@ defineEmits<{
       </div>
     </div>
 
+    <!-- 14:35 V14 调仓日轻提醒横幅（仅在今日有行动指令或持仓突雷时出现） -->
+    <div v-else-if="strategy.actionReminder && initReady" class="warning-banner" role="status">
+      <div class="warning-banner-content">
+        <TriangleAlert class="warning-icon" :size="13" aria-hidden="true" />
+        <span class="warning-text" style="flex:1">
+          V14 调仓提醒（建议 14:40–14:50 下单）：{{ strategy.actionReminder.headline }}
+        </span>
+        <button class="error-retry-btn" @click="openStrategyWorkspace(); strategy.dismissReminder()">
+          去查看指令
+        </button>
+        <button class="error-dismiss-btn" @click="strategy.dismissReminder()" aria-label="关闭">✕</button>
+      </div>
+    </div>
+
     <div class="app-shell">
       <IconRail
         :active-workspace="activeWorkspace"
@@ -257,6 +238,7 @@ defineEmits<{
         <TopBar
           :active-workspace="activeWorkspace"
           @open-market="selectWorkspace('market')"
+          @open-strategy="selectWorkspace('strategy')"
           @open-search="openQuickSearch"
         />
 
@@ -266,20 +248,19 @@ defineEmits<{
             :class="{ parked: activeWorkspace !== 'watch' }"
             :inert="activeWorkspace !== 'watch'"
           >
-            <WatchlistTable ref="watchlistTableRef" @backtest="openBacktest" />
+            <WatchlistTable ref="watchlistTableRef" @open-strategy="openStrategyWorkspace" />
           </main>
 
           <MarketWorkspace
             v-if="activeWorkspace === 'market'"
             class="workspace-pane"
+            @open-strategy="openStrategyWorkspace"
           />
 
-          <StockBacktestPanel
-            v-if="activeWorkspace === 'backtest'"
-            :key="backtestId ?? -1"
-            :initial-id="backtestId ?? -1"
+          <StrategyWorkspace
+            v-if="activeWorkspace === 'strategy'"
             class="workspace-pane"
-            @close="closeBacktest"
+            @open-stock="openStockDetailInWatchlist"
           />
 
           <SettingsPage

@@ -257,7 +257,9 @@ describe('MobileApiClient strategy & position endpoints', () => {
       defaultServerUrl: 'https://quant.test',
     });
 
-    await client.fetchStockStrategyDetail('sh600519', 'CN', '贵州茅台');
+    await client.fetchV14Dashboard();
+    await client.fetchV14History('d5_dom60', true);
+    await client.skipV14Candidate('2026-12-25', '600368');
     await client.upsertPosition({
       code: 'sh600519',
       market: 'CN',
@@ -269,12 +271,23 @@ describe('MobileApiClient strategy & position endpoints', () => {
       entryDate: '2026-12-01', autoStopPrice: 1390, partialTpDone: true,
     });
     await client.deletePosition('sh600519', 'CN');
+    await client.fetchFeed({ nearbyMaMode: 'always', turnoverDelta: true });
 
     expect(requests).toEqual([
       {
         method: 'GET',
-        url: 'https://quant.test/api/strategy/detail?code=sh600519&market=CN&name=%E8%B4%B5%E5%B7%9E%E8%8C%85%E5%8F%B0',
+        url: 'https://quant.test/api/v14/dashboard',
         body: null,
+      },
+      {
+        method: 'GET',
+        url: 'https://quant.test/api/v14/history?tier=d5_dom60&exclude_688=true',
+        body: null,
+      },
+      {
+        method: 'POST',
+        url: 'https://quant.test/api/v14/skip',
+        body: { as_of_date: '2026-12-25', code: '600368' },
       },
       {
         method: 'PUT',
@@ -293,6 +306,11 @@ describe('MobileApiClient strategy & position endpoints', () => {
       {
         method: 'DELETE',
         url: 'https://quant.test/api/strategy/position?code=sh600519&market=CN',
+        body: null,
+      },
+      {
+        method: 'GET',
+        url: 'https://quant.test/api/ticker/feed?nearby_ma_mode=always&turnover_delta=true',
         body: null,
       },
     ]);

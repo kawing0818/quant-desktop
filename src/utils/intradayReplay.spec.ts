@@ -1,9 +1,9 @@
 import { expect, it } from 'vitest';
-import type { HistoricalMinuteData, StrategyTradeRecord } from '@/types';
-import { evaluateHistoricalIntradayReplay, matchTradeDay } from './intradayReplay';
+import type { HistoricalMinuteData } from '@/types';
+import { evaluateHistoricalIntradayReplay, matchTradeDay, type ReplayTradeLike } from './intradayReplay';
 
 const date = '2026-01-06';
-const trade = { entry_date: '2026-01-05', exit_date: date, initial_stop_price: 99 } as StrategyTradeRecord;
+const trade: ReplayTradeLike = { entry_date: '2026-01-05', exit_date: date, initial_stop_price: 99 };
 const bar = (time: string, price = 100) => ({
   time, price, open: price, low: price - 1, high: price + 0.5, avg_price: price, volume: 1,
 });

@@ -3,11 +3,9 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { ChevronLeft, ChevronRight, Minus, Plus, X } from '@lucide/vue';
 import type {
   DailyBarItem,
-  LiveSignal,
   MainOverlayType,
   PeriodType,
   StockPosition,
-  StockStrategyProfile,
   SubIndicatorType,
 } from '@/types';
 import {
@@ -19,9 +17,8 @@ import {
   marketTag,
 } from '@/utils/format';
 import {
-  bestStrategyTrades as selectBestStrategyTrades,
   calcPositionPnlPct,
-  isStrategyEligible,
+  formatV14StockBadge,
   pctToneClass,
   positionToUpsertPayload,
   supportsPosition,
@@ -34,8 +31,11 @@ import { mobileBoards } from './api';
 import { provideBoardAxis } from '@/composables/boardAxis';
 import { stockForBoards } from '@/utils/boardTrends';
 import DetailChartPane from '@/components/detail/DetailChartPane.vue';
+import TabOverflowSwitcher, { type SwitcherOption } from '@/components/detail/TabOverflowSwitcher.vue';
+import MainOverlaySwitcher from '@/components/detail/MainOverlaySwitcher.vue';
+import SubIndicatorSwitcher from '@/components/detail/SubIndicatorSwitcher.vue';
+import ChartLayersMenu from '@/components/detail/ChartLayersMenu.vue';
 import { useTickerHistory } from '@/composables/useTickerHistory';
-import DetailSignalStrip from '@/components/detail/DetailSignalStrip.vue';
 import PositionPillButton from '@/components/detail/PositionPillButton.vue';
 import HistoricalMinuteDialog from '@/components/detail/HistoricalMinuteDialog.vue';
 import { mobileApi } from './api';
@@ -46,7 +46,7 @@ import {
   type SwipeDirection,
 } from './detailSwipe';
 import { useHorizontalSwipe } from '@/composables/useHorizontalSwipe';
-import type { MobileStockStrategyDetail, MobileTickerItem } from './types';
+import type { MobileTickerItem } from './types';
 
 const props = defineProps<{
   item: MobileTickerItem | null;
@@ -60,13 +60,41 @@ const emit = defineEmits<{
   positionUpdated: [];
 }>();
 
-type DrawerTab = 'minute' | 'daily' | 'weekly' | '60min' | 'board';
+type DrawerTab = PeriodType | 'board';
+
+const MOBILE_COST_LINE_KEY = 'qd_mobile_show_cost_line';
+const PRIMARY_PERIOD_TABS: readonly SwitcherOption[] = [
+  { key: 'minute', label: '分时' },
+  { key: 'daily', label: '日K' },
+  { key: 'weekly', label: '周K' },
+  { key: '60min', label: '60分' },
+];
+const MORE_PERIOD_OPTIONS: readonly SwitcherOption[] = [
+  { key: '15min', label: '15分' },
+  { key: 'monthly', label: '月K' },
+  { key: '30min', label: '30分' },
+  { key: '5min', label: '5分' },
+  { key: '1min', label: '1分' },
+];
+const VALID_PERIODS: ReadonlySet<string> = new Set([
+  'minute', 'daily', 'weekly', 'monthly', '1min', '5min', '15min', '30min', '60min',
+]);
+
+function loadShowCostLine(): boolean {
+  try {
+    return localStorage.getItem(MOBILE_COST_LINE_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
 
 const activeTab = ref<DrawerTab>('minute');
 const activePeriod = ref<PeriodType>('minute');
 const activeMainOverlay = ref<MainOverlayType>('MA');
 const activeSubIndicator = ref<SubIndicatorType>('VOL');
+const showCostLine = ref<boolean>(loadShowCostLine());
 const chartPaneRef = ref<InstanceType<typeof DetailChartPane> | null>(null);
+const layersMenuRef = ref<InstanceType<typeof ChartLayersMenu> | null>(null);
 const hoveredDailyBar = ref<DailyBarItem | null>(null);
 const {
   markers: showStrategyMarkers, dailyCount,
@@ -74,31 +102,28 @@ const {
   historicalSelection, openMinute, closeMinute,
 } = useTickerHistory(activePeriod, { scope: 'mobile' });
 
+function setShowCostLine(val: boolean) {
+  showCostLine.value = val;
+  try {
+    localStorage.setItem(MOBILE_COST_LINE_KEY, val ? '1' : '0');
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 const boardStock = computed(() => stockForBoards(props.item));
 provideBoardAxis(() => boardStock.value);
 
-const drawerTabs = computed<Array<{ key: DrawerTab; label: string }>>(() =>
-  boardStock.value
-    ? [
-        { key: 'minute', label: '分时' },
-        { key: 'daily', label: '日K' },
-        { key: 'weekly', label: '周K' },
-        { key: '60min', label: '60m' },
-        { key: 'board', label: '板块' },
-      ]
-    : [
-        { key: 'minute', label: '分时' },
-        { key: 'daily', label: '日K' },
-        { key: 'weekly', label: '周K' },
-      ],
-);
-
 const isKlineTab = computed(
-  () => activeTab.value === 'daily' || activeTab.value === 'weekly' || activeTab.value === '60min',
+  () => activeTab.value !== 'minute' && activeTab.value !== 'board',
 );
 
-function toDrawerPeriod(period?: PeriodType): 'minute' | 'daily' | 'weekly' | '60min' {
-  if (period === 'minute' || period === 'daily' || period === 'weekly' || period === '60min') {
+const periodSwitcherValue = computed(() =>
+  activeTab.value === 'board' ? '' : activeTab.value,
+);
+
+function toDrawerPeriod(period?: PeriodType): PeriodType {
+  if (period && VALID_PERIODS.has(period)) {
     return period;
   }
   return 'minute';
@@ -109,6 +134,8 @@ function selectDrawerTab(tab: DrawerTab) {
   hoveredDailyBar.value = null;
   if (tab !== 'board') {
     activePeriod.value = tab;
+  } else {
+    layersMenuRef.value?.close();
   }
 }
 
@@ -124,10 +151,7 @@ watch(boardStock, (stock) => {
 });
 
 watch(activePeriod, (period) => {
-  if (
-    activeTab.value !== 'board' &&
-    (period === 'minute' || period === 'daily' || period === 'weekly' || period === '60min')
-  ) {
+  if (activeTab.value !== 'board' && VALID_PERIODS.has(period)) {
     activeTab.value = period;
   }
 });
@@ -150,23 +174,17 @@ const { canOverlayMarket, intradayBenchmarks } = useMarketRhythmOverlay({
   isMinute: computed(() => activeTab.value === 'minute'),
 });
 
-// ── A 股波段策略详情拉取与轻缓存 ──
-const strategyDetailCache = new Map<string, MobileStockStrategyDetail>();
-const strategyProfile = ref<StockStrategyProfile | null>(null);
-const strategySignalOverride = ref<LiveSignal | null>(null);
+// ── 持仓成本与 V14 标签状态 ──
 const strategyPositionOverride = ref<StockPosition | null | undefined>(undefined);
-let strategyAbort: AbortController | null = null;
-
-const isEligibleStock = computed(() =>
-  Boolean(props.item && props.item.kind === 'stock' && isStrategyEligible(props.item.code, props.item.market)),
-);
 
 const canPosition = computed(() =>
   Boolean(props.item && props.item.kind === 'stock' && supportsPosition(props.item.code, props.item.market)),
 );
 
-const effectiveSignal = computed<LiveSignal | null>(() =>
-  isEligibleStock.value ? (strategySignalOverride.value ?? props.item?.signal ?? null) : null,
+const v14Badge = computed(() =>
+  props.item && props.item.kind === 'stock'
+    ? formatV14StockBadge(props.item.v14_tranche, props.item.v14_alerts)
+    : null,
 );
 
 const effectivePosition = computed<StockPosition | null>(() => {
@@ -180,34 +198,6 @@ const positionPnlPct = computed(() =>
   calcPositionPnlPct(props.item?.price, effectivePosition.value?.cost_price),
 );
 
-async function loadStrategyDetail(item: MobileTickerItem) {
-  strategyAbort?.abort();
-  if (item.kind !== 'stock' || !isStrategyEligible(item.code, item.market)) {
-    strategyProfile.value = null;
-    strategySignalOverride.value = null;
-    strategyPositionOverride.value = undefined;
-    return;
-  }
-  const cacheKey = `${item.market}:${item.code}`;
-  const cached = strategyDetailCache.get(cacheKey);
-  strategyProfile.value = cached?.profile ?? null;
-  strategySignalOverride.value = cached?.signal ?? null;
-  strategyPositionOverride.value = cached ? cached.position : undefined;
-
-  const controller = new AbortController();
-  strategyAbort = controller;
-  try {
-    const res = await mobileApi.fetchStockStrategyDetail(item.code, item.market, item.name, controller.signal);
-    if (controller.signal.aborted) return;
-    strategyDetailCache.set(cacheKey, res);
-    strategyProfile.value = res.profile;
-    strategySignalOverride.value = res.signal;
-    strategyPositionOverride.value = res.position;
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') return;
-  }
-}
-
 function openPositionSheet() {
   if (!props.item || !canPosition.value) return;
   posTarget.value = {
@@ -216,7 +206,6 @@ function openPositionSheet() {
     name: props.item.name,
     price: props.item.price,
     position: effectivePosition.value,
-    signal: effectiveSignal.value,
   };
 }
 
@@ -224,15 +213,8 @@ function handlePositionSaved(ev: {
   code: string;
   market: string;
   position: StockPosition | null;
-  signal: LiveSignal | null;
 }) {
-  const key = `${ev.market}:${ev.code}`;
   strategyPositionOverride.value = ev.position;
-  if (ev.signal) strategySignalOverride.value = ev.signal;
-  const cached = strategyDetailCache.get(key);
-  if (cached) {
-    strategyDetailCache.set(key, { ...cached, position: ev.position, signal: ev.signal ?? cached.signal });
-  }
   emit('positionUpdated');
 }
 
@@ -261,18 +243,8 @@ async function handleQuickClearPosition() {
   if (!item || !prevPos || positionMutating.value) return;
   positionMutating.value = true;
   try {
-    const res = await mobileApi.deletePosition(item.code, item.market);
-    const cacheKey = `${item.market}:${item.code}`;
+    await mobileApi.deletePosition(item.code, item.market);
     strategyPositionOverride.value = null;
-    if (res.signal) strategySignalOverride.value = res.signal;
-    const cached = strategyDetailCache.get(cacheKey);
-    if (cached) {
-      strategyDetailCache.set(cacheKey, {
-        ...cached,
-        position: null,
-        signal: res.signal ?? cached.signal,
-      });
-    }
     emit('positionUpdated');
     dismissUndoToast();
     clearedUndo.value = {
@@ -302,19 +274,9 @@ async function handleUndoClearPosition() {
     const res = await mobileApi.upsertPosition(
       positionToUpsertPayload(p, { code: pending.code, market: pending.market }),
     );
-    const cacheKey = `${pending.market}:${pending.code}`;
     const restoredPos = res.position ?? p;
     if (props.item && props.item.code === pending.code && props.item.market === pending.market) {
       strategyPositionOverride.value = restoredPos;
-      if (res.signal) strategySignalOverride.value = res.signal;
-    }
-    const cached = strategyDetailCache.get(cacheKey);
-    if (cached) {
-      strategyDetailCache.set(cacheKey, {
-        ...cached,
-        position: restoredPos,
-        signal: res.signal ?? cached.signal,
-      });
     }
     emit('positionUpdated');
   } catch {
@@ -429,7 +391,6 @@ watch(() => Boolean(props.item), setKeyListener, { immediate: true });
 onBeforeUnmount(() => {
   setKeyListener(false);
   resetSwipeVisual();
-  strategyAbort?.abort();
   dismissUndoToast();
   if (switchAnimTimer !== null) {
     clearTimeout(switchAnimTimer);
@@ -447,8 +408,8 @@ watch(
       resetSwipeVisual();
     }
     if (!next) {
-      strategyAbort?.abort();
       dismissUndoToast();
+      layersMenuRef.value?.close();
       activeTab.value = 'minute';
       activePeriod.value = 'minute';
       hoveredDailyBar.value = null;
@@ -461,7 +422,6 @@ watch(
         activeTab.value = 'minute';
         activePeriod.value = 'minute';
       }
-      if (props.item) void loadStrategyDetail(props.item);
     }
   },
   { immediate: true },
@@ -477,7 +437,7 @@ const normalizedCode = computed(() => (props.item ? formatIndexCode(props.item.c
 const displayCode = computed(() => (props.item ? formatCode(props.item.code) : ''));
 const badgeText = computed(() => {
   if (!props.item) return '';
-  if (props.item.kind === 'index') return '指';
+  if (props.item.kind === 'index') return '指数';
   return marketTag(props.item.code, cnCategory(props.item.code)) || props.item.market;
 });
 const precision = computed(() =>
@@ -498,7 +458,6 @@ const liveKlineQuote = computed(() => {
 const compareBadge = computed(() =>
   formatVolumeCompareBadge(volumeCompare.value, { compact: true, ratioPrefix: '比' }),
 );
-const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfile.value));
 </script>
 
 <template>
@@ -539,11 +498,11 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
                 v-if="canPosition"
                 density="mobile"
                 clearable
-                pnl-only
+                :show-cost-prefix="false"
                 :cost-price="effectivePosition?.cost_price"
                 :pnl-pct="positionPnlPct"
                 :precision="precision"
-                :title="effectivePosition ? '编辑持仓成本' : '设置持仓成本'"
+                :title="effectivePosition ? '点击编辑持仓成本' : '设置持仓成本（分时与K线将显示成本线）'"
                 @click="openPositionSheet"
                 @clear="handleQuickClearPosition"
               />
@@ -580,30 +539,51 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
           </button>
         </div>
 
-        <div v-if="isEligibleStock && effectiveSignal" class="drawer-signal-slot">
-          <DetailSignalStrip
-            single-line
-            :signal="effectiveSignal"
-            :precision="precision"
-          />
+        <div v-if="v14Badge" class="drawer-v14-strip">
+          <span class="drawer-v14-pill" :class="`tone-${v14Badge.tone}`">{{ v14Badge.text }}</span>
+          <span class="drawer-v14-desc">{{ v14Badge.title }}</span>
         </div>
 
         <div class="drawer-tab-row">
-          <div class="qd-seg drawer-tab-seg" role="tablist" aria-label="图表周期">
+          <div data-swipe-ignore class="drawer-tab-left">
+            <TabOverflowSwitcher
+              :model-value="periodSwitcherValue"
+              :tabs="PRIMARY_PERIOD_TABS"
+              :more-options="MORE_PERIOD_OPTIONS"
+              compact
+              label="图表周期"
+              @update:model-value="selectDrawerTab($event as PeriodType)"
+            />
             <button
-              v-for="t in drawerTabs"
-              :key="t.key"
+              v-if="boardStock"
               type="button"
               role="tab"
-              class="qd-seg-btn drawer-tab-btn"
-              :class="{ active: activeTab === t.key }"
-              :aria-selected="activeTab === t.key"
-              @click="selectDrawerTab(t.key)"
+              class="drawer-board-tab"
+              :class="{ active: activeTab === 'board' }"
+              :aria-selected="activeTab === 'board'"
+              @click="selectDrawerTab('board')"
             >
-              {{ t.label }}
+              板块
             </button>
           </div>
-          <div v-if="isKlineTab" class="drawer-tab-tools">
+          <ChartLayersMenu
+            v-if="activeTab !== 'board'"
+            ref="layersMenuRef"
+            :can-overlay-market="canOverlayMarket"
+            :can-position="canPosition"
+            :show-cost-line="showCostLine"
+            compact
+            sync-note="默认同步桌面端，本机切换即时生效"
+            @update:show-cost-line="setShowCostLine"
+          />
+        </div>
+
+        <div v-if="isKlineTab" data-swipe-ignore class="drawer-kline-bar">
+          <div class="drawer-kline-indicators">
+            <MainOverlaySwitcher v-model="activeMainOverlay" compact />
+            <SubIndicatorSwitcher v-model="activeSubIndicator" compact />
+          </div>
+          <div class="drawer-tab-tools">
             <button
               type="button"
               class="drawer-zoom-btn"
@@ -660,9 +640,7 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
             :prev-close="item.prev_close ?? undefined"
             :volume-compare="volumeCompare"
             :live-quote="liveKlineQuote"
-            :strategy-trades="bestStrategyTrades"
-            :live-signal="effectiveSignal"
-            :position-cost="effectivePosition?.cost_price ?? null"
+            :position-cost="showCostLine ? (effectivePosition?.cost_price ?? null) : null"
             :can-overlay-market="canOverlayMarket"
             :intraday-benchmarks="intradayBenchmarks"
             compact
@@ -820,30 +798,86 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
 .drawer-undo-btn:disabled {
   opacity: 0.5;
 }
-.drawer-signal-slot {
+.drawer-v14-strip {
   flex-shrink: 0;
-  min-height: 26px;
-  padding: 2px 8px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 9px;
   border-radius: 8px;
   border: 1px solid var(--color-border-0);
-  background: var(--color-surface-0);
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
+  background: var(--color-surface-2);
+  font-size: 11.5px;
+  color: var(--color-text-secondary);
 }
+.drawer-v14-pill {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-weight: 700;
+  font-size: 10.5px;
+}
+.drawer-v14-pill.tone-risk { background: var(--color-error-bg); color: var(--color-error); }
+.drawer-v14-pill.tone-near { background: var(--color-accent-dim); color: var(--color-accent); }
+.drawer-v14-desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-primary); }
 .drawer-tab-row {
-  height: 28px;
+  min-height: 28px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
 }
-.drawer-tab-seg {
+.drawer-tab-left {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 0;
   min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
-.drawer-tab-btn {
-  padding: 3px 8px;
+.drawer-tab-left::-webkit-scrollbar {
+  display: none;
+}
+.drawer-board-tab {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--color-border-0);
+  background: var(--color-surface-2);
+  color: var(--color-text-tertiary);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.drawer-board-tab.active {
+  background: var(--color-surface-1);
+  border-color: color-mix(in srgb, var(--color-accent) 40%, transparent);
+  color: var(--color-accent);
+  font-weight: var(--font-weight-semibold);
+  box-shadow: var(--shadow-sm);
+}
+.drawer-kline-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.drawer-kline-bar::-webkit-scrollbar {
+  display: none;
+}
+.drawer-kline-indicators {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
 }
 .drawer-tab-tools {
   display: inline-flex;

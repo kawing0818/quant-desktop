@@ -21,7 +21,7 @@ import type { TickerChartStyle, TickerSignalMode } from '@/utils/prefs';
 import { DAILY_MA_PERIODS, isIndexSymbol } from '@/utils/nearbyMa';
 import {
   formatTickerPositionDisplay,
-  formatCompactTickerBadge,
+  formatV14StockBadge,
   pctToneClass,
 } from '@/utils/strategyFormat';
 import { getCachedSparkline, loadSparkline } from './sparklineCache';
@@ -37,6 +37,7 @@ const props = defineProps<{
   sparklineStyle: TickerChartStyle;
   showTurnoverDelta: boolean;
   nearbyMaMode: 'off' | 'nearby' | 'always';
+  nearbyMaThreshold?: number;
   signalMode?: TickerSignalMode;
   showPositionSignal?: boolean;
   showMarketTag?: boolean;
@@ -93,7 +94,7 @@ const turnoverDeltaClass = computed(() => {
 
 const focusBadge = computed(() =>
   props.item.kind === 'stock' && effectiveShowPosSig.value
-    ? formatCompactTickerBadge(props.item.signal)
+    ? formatV14StockBadge(props.item.v14_tranche, props.item.v14_alerts)
     : null,
 );
 
@@ -121,10 +122,14 @@ const nearbyMa = computed(() => {
     return null;
   }
   const ma = props.item.nearby_ma;
+  const threshold =
+    props.nearbyMaThreshold && Number.isFinite(props.nearbyMaThreshold) && props.nearbyMaThreshold > 0
+      ? props.nearbyMaThreshold
+      : 2.0;
   if (
     props.nearbyMaMode === 'nearby' &&
     ma.alert_level < 2 &&
-    Math.abs(ma.distance_pct) > 2.0 + 1e-9
+    Math.abs(ma.distance_pct) > threshold + 1e-9
   ) {
     return null;
   }

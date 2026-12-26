@@ -17,13 +17,16 @@ import { useScrollEdgeFade } from '@/composables/useScrollEdgeFade';
 import { formatPrice, getQuotePrecision } from '@/utils/format';
 import type { WatchItem } from '@/types';
 import {
-  formatWatchSignalSubrow, type WatchSignalSubrow, resolveAttentionTier,
-  buildTickerWatchSections, formatCompactTickerBadge, type CompactTickerBadge,
-  formatMarketThermometer,
+  calcPositionPnlPct,
+  formatV14StockBadge,
+  formatV14Thermometer,
+  formatV14TickerAction,
   formatTickerPositionDisplay,
   isStrategyEligible,
   supportsPosition,
+  type CompactTickerBadge,
   type TickerPositionDisplay,
+  type WatchSignalSubrow,
 } from '@/utils/strategyFormat';
 import { formatMaDistance } from '@/utils/nearbyMa';
 import {
@@ -33,11 +36,14 @@ import {
 } from '@/utils/tickerItems';
 import {
   applyFrozenOrder,
+  cycleTickerFieldSort,
   effectiveTickerSortMode,
   sortTickerItems,
   TICKER_SORT_LABELS,
+  type TickerQuickSortField,
   type TickerSortMode,
 } from '@/utils/tickerSort';
+import { selectWatchFocusItems } from '@/utils/watchFocus';
 import { useTickerStockList } from '@/composables/useTickerStockList';
 import {
   TICKER_SIGNALS_GROUP_ID,
@@ -70,17 +76,30 @@ const showOverview = computed(
 const { summary: marketSummary } = useTickerOverview(showOverview);
 
 watch(showOverview, (visible) => {
-  if (visible && !strategyStore.overview && !strategyStore.loading) {
-    void strategyStore.fetchOverview();
+  if (visible && !strategyStore.dashboard && !strategyStore.loading) {
+    void strategyStore.fetchDashboard();
   }
 }, { immediate: true });
 
 const marketThermometer = computed(() => {
-  const regimes = strategyStore.overview?.benchmark_regimes;
-  const r = regimes?.composite ?? regimes?.sh000852;
-  if (!r) return null;
-  return formatMarketThermometer(r);
+  const th = strategyStore.thermometer;
+  if (!th) return null;
+  return formatV14Thermometer(th);
 });
+
+const tickerV14Action = computed(() => {
+  if (!heightReady.value || initFailed.value || retryHintVisible.value || openError.value) {
+    return null;
+  }
+  return formatV14TickerAction(strategyStore.actionPlan);
+});
+
+function openStrategyInMain() {
+  clearHoverTimer();
+  void invoke('open_strategy_in_main', { code: null, market: null }).catch((e) => {
+    console.warn('[TickerBar] open_strategy_in_main failed:', e);
+  });
+}
 
 /** 悬浮详情窗是否处于打开状态：已开时缩短切换标的重绘防抖。 */
 const detailVisible = ref(false);
@@ -191,13 +210,21 @@ function resolveGroupIdForCurrentMode(current = activeGroupId.value): number {
   });
 }
 
-const orderedGroupItems = computed(() => watchlist.groups.flatMap(g => watchlist.itemsOfGroup(g.id)));
-const watchItems = computed(() => buildTickerWatchSections(
-  orderedGroupItems.value,
-  watchlist.items,
-  (code, market) => (strategyStore.getPosition(code, market)?.cost_price ?? 0) > 0,
-  (code, market) => strategyStore.getSignal(code, market),
-));
+const orderedGroupItems = computed(() => watchlist.groups.flatMap((g) => watchlist.itemsOfGroup(g.id)));
+const watchFocusItems = computed<WatchItem[]>(() =>
+  selectWatchFocusItems(
+    [...orderedGroupItems.value, ...watchlist.items],
+    (item) => `${item.market}:${item.code}`,
+    (item) => {
+      const pos = strategyStore.getPosition(item.code, item.market);
+      return {
+        hasAlert: strategyStore.getV14Alerts(item.code, item.market).length > 0,
+        hasV14Tranche: Boolean(strategyStore.getV14Tranche(item.code, item.market)),
+        hasPosition: Boolean(pos && pos.cost_price > 0),
+      };
+    },
+  ),
+);
 
 watch(
   [
@@ -274,6 +301,7 @@ const indexEntries = computed<TickerEntry[]>(() =>
 const sortAvailability = computed(() => ({
   ma: settings.tickerNearbyMaMode !== 'off',
   volume: settings.tickerShowTurnoverDelta,
+  position: signalMode.value !== 'off',
 }));
 
 const sortMode = computed(() =>
@@ -295,16 +323,15 @@ function stockEntriesFor(items: WatchItem[]) {
   });
 }
 
-const positionEntries = computed(() => stockEntriesFor(watchItems.value.positions));
-const focusOnlyEntries = computed(() => stockEntriesFor(watchItems.value.signals));
-const watchEntries = computed(() => [...positionEntries.value, ...focusOnlyEntries.value]);
+const watchEntries = computed(() => stockEntriesFor(watchFocusItems.value));
 const watchTotalCount = computed(() => watchEntries.value.length);
-const hasUrgentAlert = computed(() => watchEntries.value.some(item =>
-  resolveAttentionTier(strategyStore.getSignal(item.code, item.market)) === 'position_alert',
-));
-const baseStockEntries = computed(() => isWatchView.value
+const hasUrgentAlert = computed(() =>
+  strategyStore.hasPendingAction
+  || watchEntries.value.some((item) => strategyStore.getV14Alerts(item.code, item.market).length > 0),
+);
+const baseStockEntries = computed(() => (isWatchView.value
   ? watchEntries.value
-  : stockEntriesFor(watchlist.itemsOfGroup(activeGroupId.value)));
+  : stockEntriesFor(watchlist.itemsOfGroup(activeGroupId.value))));
 
 // 悬停列表时冻结排序顺序，避免实时刷新重排导致误点。
 // 两个 composable 在下面才创建，而且创建时的 immediate watch 会立刻读到 stockEntries。
@@ -317,11 +344,19 @@ const stockEntries = computed<TickerEntry[]>(() => {
   const mode = sortMode.value;
   const deltaApi = turnoverDeltaApi.value;
   const maApi = nearbyMaApi.value;
-  const sorted = sortTickerItems(baseStockEntries.value, mode, (e) => ({
-    changePct: e.changePct,
-    volumeRatio: mode.startsWith('volume') ? (deltaApi?.getVolumeRatio(e) ?? null) : null,
-    maPeriod: mode.startsWith('ma_') ? (maApi?.getNearbyMa(e)?.ma.period ?? null) : null,
-  }));
+  const sorted = sortTickerItems(baseStockEntries.value, mode, (e) => {
+    const pos = signalMode.value !== 'off' ? strategyStore.getPosition(e.code, e.market) : undefined;
+    return {
+      changePct: e.changePct,
+      price: e.price,
+      volumeRatio: mode.startsWith('volume') ? (deltaApi?.getVolumeRatio(e) ?? null) : null,
+      maPeriod: mode.startsWith('ma_') ? (maApi?.getNearbyMa(e)?.ma.period ?? null) : null,
+      positionPnlPct:
+        mode.startsWith('position') && pos && pos.cost_price > 0
+          ? calcPositionPnlPct(e.price, pos.cost_price)
+          : null,
+    };
+  });
   return frozenOrder.value ? applyFrozenOrder(sorted, frozenOrder.value) : sorted;
 });
 
@@ -354,6 +389,8 @@ const sortMenuOptions = computed<TickerSortOption[]>(() => [
   { mode: 'default', label: '默认顺序', disabled: false },
   { mode: 'change_desc', label: '涨幅 ↓', disabled: false, dividerBefore: true },
   { mode: 'change_asc', label: '跌幅 ↓', disabled: false },
+  { mode: 'price_desc', label: '现价 ↓', disabled: false, dividerBefore: true },
+  { mode: 'price_asc', label: '现价 ↑', disabled: false },
   {
     mode: 'volume_desc',
     label: '放量 ↓',
@@ -379,6 +416,19 @@ const sortMenuOptions = computed<TickerSortOption[]>(() => [
     label: '均线 ↑',
     disabled: !sortAvailability.value.ma,
     hint: !sortAvailability.value.ma ? '未开启均线' : undefined,
+  },
+  {
+    mode: 'position_desc',
+    label: '持仓浮盈 ↓',
+    disabled: !sortAvailability.value.position,
+    hint: !sortAvailability.value.position ? '未开启持仓显示' : undefined,
+    dividerBefore: true,
+  },
+  {
+    mode: 'position_asc',
+    label: '持仓浮亏 ↓',
+    disabled: !sortAvailability.value.position,
+    hint: !sortAvailability.value.position ? '未开启持仓显示' : undefined,
   },
 ]);
 
@@ -411,24 +461,17 @@ function onSortKeyDown(e: KeyboardEvent) {
   }
 }
 
-function toggleColumnSort(field: 'change' | 'volume') {
+function toggleColumnSort(field: TickerQuickSortField) {
   if (initFailed.value) return;
+  if (field === 'volume' && !sortAvailability.value.volume) return;
   clearHoverTimer();
-  const cur = sortMode.value;
-  if (field === 'change') {
-    const next = cur === 'change_desc' ? 'change_asc' : cur === 'change_asc' ? 'default' : 'change_desc';
-    void settings.setTickerSortMode(next);
-  } else {
-    if (!sortAvailability.value.volume) return;
-    const next = cur === 'volume_desc' ? 'volume_asc' : cur === 'volume_asc' ? 'default' : 'volume_desc';
-    void settings.setTickerSortMode(next);
-  }
+  void settings.setTickerSortMode(cycleTickerFieldSort(sortMode.value, field));
 }
 
 // ── 自选滚动区固定高度（按设定条数 + 显示档位锁死，切换分组零跳动） ──
 
 const {
-  stockListEl, stockInnerEl, stockListFixedHeight, stockListStyle, isStockOverflowing,
+  stockListEl, stockInnerEl, stockListFixedHeight, stockListStyle,
   indicesExpanded,
 } = useTickerStockList(computed(() => indexEntries.value.length));
 
@@ -566,10 +609,14 @@ function buildRowViewModel(item: TickerEntry, isStockRow: boolean): TickerRowVie
   const delta = showTurnoverDelta.value ? getDelta(item) : null;
   const maInfo = isStockRow ? getNearbyMa(item) : null;
   const watchMode = isStockRow && isWatchView.value;
-  const showSignal = isStockRow && (watchMode || signalMode.value !== 'off');
-  const signal = showSignal ? strategyStore.getSignal(item.code, item.market) : null;
+  const showSignal = isStockRow && signalMode.value !== 'off';
   const position = showSignal ? getTickerPosition(item) : null;
-  const compactBadge = showSignal ? formatCompactTickerBadge(signal) : null;
+  const compactBadge = showSignal
+    ? formatV14StockBadge(
+        strategyStore.getV14Tranche(item.code, item.market),
+        strategyStore.getV14Alerts(item.code, item.market),
+      )
+    : null;
   const pct = item.changePct;
   const deltaText = delta?.text ?? '';
   const ma: TickerMaRowData | null = maInfo
@@ -592,10 +639,9 @@ function buildRowViewModel(item: TickerEntry, isStockRow: boolean): TickerRowVie
     ma,
     watchMode,
     position,
-    positionAlert: watchMode && position ? compactBadge : null,
-    watchSignal: watchMode && !position
-      ? formatWatchSignalSubrow(signal, getQuotePrecision(item.code, item.price ?? undefined)) : null,
-    focusBadge: !watchMode ? compactBadge : null,
+    positionAlert: watchMode && position && compactBadge?.tone === 'risk' ? compactBadge : null,
+    watchSignal: null,
+    focusBadge: compactBadge,
     hasMeta: Boolean(isStockRow && (position || ma || (showTurnoverDelta.value && deltaText))),
     groupsTitle: isStockRow ? stockGroupsTitle(item) : undefined,
   };
@@ -672,9 +718,9 @@ watch(
     nearbyMaMode,
     signalMode,
     isWatchView,
-    () => positionEntries.value.length,
+    () => watchEntries.value.length,
     () => marketThermometer.value !== null,
-    () => strategyStore.liveSignals,
+    () => strategyStore.dashboard,
     () => strategyStore.positions,
     showTurnoverDelta,
     heightReady,
@@ -734,10 +780,8 @@ function startEventListeners() {
     detailVisible.value = payload;
     if (!payload) detailRequested = false;
   });
-  registerListener('strategy-profiles-updated', () => {
-    if (showOverview.value) {
-      void strategyStore.fetchOverview();
-    }
+  registerListener('v14-updated', () => {
+    void strategyStore.fetchDashboard();
   });
 }
 
@@ -756,9 +800,6 @@ async function bootstrap(isRetry = false) {
     await watchlist.fetchWatchlist();
     await quoteStore.startListening();
     await strategyStore.startListening({ full: false });
-    if (settings.tickerShowOverview && !strategyStore.overview && !strategyStore.loading) {
-      await strategyStore.fetchOverview();
-    }
     positionsReady.value = true;
     activeGroupId.value = resolveGroupIdForCurrentMode(0);
     startEventListeners();
@@ -1005,6 +1046,22 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
           @mouseleave="clearHoverTimer"
         />
 
+        <!-- 仅在今日存在 V14 待执行指令或持仓突发排雷时出现，平时 0px 零打扰 -->
+        <button
+          v-if="tickerV14Action"
+          type="button"
+          class="ticker-v14-banner tabular-nums"
+          :class="[`tone-${tickerV14Action.tone}`, { 'is-transparent': settings.tickerTransparent }]"
+          aria-label="打开 V14 策略查看今日指令"
+          @mousedown.stop
+          @mouseenter="clearHoverTimer"
+          @click.stop="openStrategyInMain"
+        >
+          <span class="tv14-badge">{{ tickerV14Action.badge }}</span>
+          <span class="tv14-text">{{ tickerV14Action.text }}</span>
+          <span class="tv14-count">{{ tickerV14Action.countText }} ›</span>
+        </button>
+
         <TickerIndices
           v-if="indexEntries.length"
           v-model:expanded="indicesExpanded"
@@ -1085,6 +1142,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
               @click.stop="selectGroup(g.id)"
             >
               <span class="group-tab-label">{{ g.name }}</span>
+              <span class="tab-count tabular-nums">{{ g.watch_ids.length }}</span>
             </button>
           </div>
           <div ref="sortAnchorRef" class="ticker-sort-anchor">
@@ -1135,12 +1193,6 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
               </template>
             </div>
           </div>
-          <span
-            v-if="!isWatchView && stockEntries.length > 0"
-            class="ticker-group-count tabular-nums"
-            role="status"
-            :aria-label="isStockOverflowing ? `共 ${stockEntries.length} 只，可上下滚动` : `共 ${stockEntries.length} 只`"
-          >{{ stockEntries.length }}</span>
         </div>
 
         <div
@@ -1156,7 +1208,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
           <span class="ticker-col-left">
             <span>标的</span>
             <template v-if="showTurnoverDelta">
-              <span>/</span>
+              <span class="col-sep">/</span>
               <button
                 type="button"
                 class="col-sort-btn"
@@ -1164,12 +1216,20 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
                 aria-label="按增缩量排序"
                 @mousedown.stop
                 @click.stop="toggleColumnSort('volume')"
-              >增缩量{{ sortMode === 'volume_desc' ? '↓' : sortMode === 'volume_asc' ? '↑' : '' }}</button>
+              >增缩量<span class="col-sort-arrow">{{ sortMode === 'volume_desc' ? '↓' : sortMode === 'volume_asc' ? '↑' : '↕' }}</span></button>
             </template>
           </span>
           <span v-if="showColChart" class="ticker-col-chart">分时</span>
           <span class="ticker-col-right">
-            <span>现价 /</span>
+            <button
+              type="button"
+              class="col-sort-btn"
+              :class="{ active: sortMode === 'price_desc' || sortMode === 'price_asc' }"
+              aria-label="按现价排序"
+              @mousedown.stop
+              @click.stop="toggleColumnSort('price')"
+            >现价<span class="col-sort-arrow">{{ sortMode === 'price_desc' ? '↓' : sortMode === 'price_asc' ? '↑' : '↕' }}</span></button>
+            <span class="col-sep">/</span>
             <button
               type="button"
               class="col-sort-btn"
@@ -1177,7 +1237,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
               aria-label="按涨跌幅排序"
               @mousedown.stop
               @click.stop="toggleColumnSort('change')"
-            >涨跌幅{{ sortMode === 'change_desc' ? '↓' : sortMode === 'change_asc' ? '↑' : '' }}</button>
+            >涨跌幅<span class="col-sort-arrow">{{ sortMode === 'change_desc' ? '↓' : sortMode === 'change_asc' ? '↑' : '↕' }}</span></button>
           </span>
         </div>
 
@@ -1289,6 +1349,70 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
 .ticker-bar.is-transparent:hover {
   background: transparent;
 }
+
+/* ── Conditional V14 Action Banner (Zero-clutter when idle) ── */
+.ticker-v14-banner {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 23px;
+  padding: 0 7px;
+  margin-bottom: 4px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 26%, transparent);
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: filter var(--transition-fast);
+}
+.ticker-v14-banner:hover {
+  filter: brightness(1.08);
+}
+.ticker-v14-banner.tone-warn {
+  border-color: var(--color-warning-border);
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+}
+.ticker-v14-banner.tone-danger {
+  border-color: var(--color-error-border);
+  background: var(--color-error-bg);
+  color: var(--color-error);
+}
+.ticker-v14-banner.is-transparent {
+  backdrop-filter: blur(4px);
+}
+.tv14-badge {
+  flex-shrink: 0;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: currentColor;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 14px;
+  color: #fff;
+}
+.ticker-v14-banner.tone-info .tv14-badge { background: var(--color-accent); color: #fff; }
+.ticker-v14-banner.tone-warn .tv14-badge { background: var(--color-warning); color: #fff; }
+.ticker-v14-banner.tone-danger .tv14-badge { background: var(--color-error); color: #fff; }
+.tv14-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--color-text-primary);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tv14-count {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: currentColor;
+}
 /* ── 分组切换栏 ── */
 .ticker-group-tabs {
   flex: 1;
@@ -1308,7 +1432,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   position: absolute;
   top: calc(100% + 4px);
   right: 0;
-  width: 144px;
+  width: 158px;
   max-height: calc(100vh - 82px);
   overflow-y: auto;
   padding: 4px;
@@ -1399,14 +1523,6 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
 }
 .sort-short {
   font-size: 10px;
-  line-height: 15px;
-}
-.ticker-group-count {
-  flex-shrink: 0;
-  padding-right: 1px;
-  font-size: 9.5px;
-  font-family: var(--font-mono);
-  color: var(--color-text-tertiary);
   line-height: 15px;
 }
 

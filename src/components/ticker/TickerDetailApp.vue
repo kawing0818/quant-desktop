@@ -19,9 +19,9 @@ import { useMarketStore } from '@/stores/market';
 import { useStrategyStore } from '@/stores/strategy';
 import { useMinuteKUnavailable } from '@/composables/minutePeriod';
 import {
-  bestStrategyTrades,
   calcPositionPnlPct,
-  isStrategyEligible,
+  formatV14Thermometer,
+  formatV14TickerAction,
   positionToUpsertPayload,
   supportsPosition,
 } from '@/utils/strategyFormat';
@@ -41,9 +41,12 @@ import MarketOverviewSummary from '@/components/market/MarketOverviewSummary.vue
 import MarketOverviewBody from '@/components/market/MarketOverviewBody.vue';
 import { provideBoardAxis } from '@/composables/boardAxis';
 import { stockForBoards } from '@/utils/boardTrends';
+import ChartSwitcher from '@/components/detail/ChartSwitcher.vue';
+import MainOverlaySwitcher from '@/components/detail/MainOverlaySwitcher.vue';
+import SubIndicatorSwitcher from '@/components/detail/SubIndicatorSwitcher.vue';
+import ChartLayersMenu from '@/components/detail/ChartLayersMenu.vue';
 import DetailChartPane from '@/components/detail/DetailChartPane.vue';
 import { useTickerHistory } from '@/composables/useTickerHistory';
-import DetailSignalStrip from '@/components/detail/DetailSignalStrip.vue';
 import PositionPillButton from '@/components/detail/PositionPillButton.vue';
 import HistoricalMinuteDialog from '@/components/detail/HistoricalMinuteDialog.vue';
 
@@ -97,11 +100,50 @@ watch(
   { immediate: true },
 );
 
+const COST_LINE_STORAGE_KEY = 'qd_desktop_show_cost_line';
+const PERIOD_LABELS: Record<PeriodType, string> = {
+  minute: '当日分时 · 均价线',
+  daily: '日K走势',
+  weekly: '周K走势',
+  monthly: '月K走势',
+  '1min': '1分K走势',
+  '5min': '5分K走势',
+  '15min': '15分K走势',
+  '30min': '30分K走势',
+  '60min': '60分K走势',
+};
+
+function loadShowCostLine(): boolean {
+  try {
+    return localStorage.getItem(COST_LINE_STORAGE_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
 const isDualMode = computed(() => settings.tickerHoverDetailDual);
 const singlePeriod = ref<PeriodType>('minute');
 const klinePeriod = ref<PeriodType>('daily');
 const activeSubIndicator = ref<SubIndicatorType>('VOL');
 const activeMainOverlay = ref<MainOverlayType>('MA');
+const showCostLine = ref<boolean>(loadShowCostLine());
+const layersMenuRef = ref<InstanceType<typeof ChartLayersMenu> | null>(null);
+
+function setShowCostLine(val: boolean) {
+  showCostLine.value = val;
+  try {
+    localStorage.setItem(COST_LINE_STORAGE_KEY, val ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function onStorageSync(e: StorageEvent) {
+  if (e.key === COST_LINE_STORAGE_KEY) {
+    showCostLine.value = e.newValue !== '0';
+  }
+}
+
 const historyPeriod = computed({
   get: () => isDualMode.value ? klinePeriod.value : singlePeriod.value,
   set: (period: PeriodType) => {
@@ -109,9 +151,10 @@ const historyPeriod = computed({
     else singlePeriod.value = period;
   },
 });
+const primaryPaneSubtitle = computed(() => PERIOD_LABELS[historyPeriod.value] ?? '日K走势');
 const {
-  markers: showSignalMarkers, dailyCount,
-  onSymbolChange, setHistoryMarkers, historicalSelection, openMinute, closeMinute,
+  dailyCount,
+  onSymbolChange, historicalSelection, openMinute, closeMinute,
 } = useTickerHistory(historyPeriod, { scope: 'popover' });
 
 const isRadarStock = computed(() => {
@@ -138,6 +181,10 @@ watch(
 useMinuteKUnavailable(singlePeriod);
 useMinuteKUnavailable(klinePeriod);
 useEscapeKey(() => {
+  if (layersMenuRef.value?.open) {
+    layersMenuRef.value.close();
+    return;
+  }
   if (historicalSelection.value !== null) return;
   closeNow();
 });
@@ -187,17 +234,44 @@ const displayCode = computed(() => {
 
 const isUp = computed(() => (liveInfo.value?.changePct ?? 0) >= 0);
 
-const hoverSignal = computed(() => {
+const hoverV14Tranche = computed(() => {
   const t = target.value;
-  if (!t || t.kind !== 'stock' || !isStrategyEligible(t.code, t.market)) return null;
-  return strategyStore.getSignal(t.code, t.market) ?? null;
+  if (!t || t.kind !== 'stock') return undefined;
+  return strategyStore.getV14Tranche(t.code, t.market);
 });
 
-const hoverProfile = computed(() => {
+const hoverV14Alerts = computed(() => {
   const t = target.value;
-  if (!t || t.kind !== 'stock' || !isStrategyEligible(t.code, t.market)) return null;
-  return strategyStore.getProfile(t.code, t.market) ?? null;
+  if (!t || t.kind !== 'stock') return [];
+  return strategyStore.getV14Alerts(t.code, t.market);
 });
+
+const hoverV14Candidate = computed(() => {
+  const t = target.value;
+  const snap = strategyStore.snapshot;
+  if (!t || t.kind !== 'stock' || t.market !== 'CN' || !snap) return null;
+  const list = strategyStore.userState?.config.exclude_star_688 ? snap.top_no688 : snap.top_all;
+  return list.find((s) => s.code === t.code) ?? null;
+});
+
+const overviewThermometer = computed(() => {
+  const th = strategyStore.thermometer;
+  return th ? formatV14Thermometer(th) : null;
+});
+
+const overviewV14Action = computed(() => formatV14TickerAction(strategyStore.actionPlan));
+
+function openStrategyInMain() {
+  pinned.value = false;
+  dismissClearedToast();
+  const t = target.value;
+  void invoke('open_strategy_in_main', {
+    code: t?.kind === 'stock' ? t.code : null,
+    market: t?.kind === 'stock' ? t.market : null,
+  }).catch((e) => {
+    console.warn('[TickerDetailApp] open_strategy_in_main failed:', e);
+  });
+}
 
 const canPosition = computed(() => {
   const t = target.value;
@@ -221,11 +295,6 @@ const hoverPositionPrecision = computed(() => {
 const hoverPositionPnlPct = computed(() =>
   calcPositionPnlPct(liveInfo.value?.price, hoverPositionCost.value),
 );
-
-const eligible = computed(() => {
-  const t = target.value;
-  return t?.kind === 'stock' && isStrategyEligible(t.code, t.market);
-});
 
 function openPositionDialog() {
   const t = target.value;
@@ -302,11 +371,7 @@ function openInMain() {
 
 watch(
   () => [target.value?.code, target.value?.market, target.value?.kind, visible.value] as const,
-  ([code, market, kind, isVis]) => {
-    if (isVis && kind === 'stock' && code && market && isStrategyEligible(code, market)) {
-      void strategyStore.fetchStockDetail(code, market);
-    }
-  },
+  () => {},
   { immediate: true },
 );
 
@@ -348,7 +413,15 @@ function onMouseEnter() {
 }
 
 function onMouseLeave() {
-  if (!pointerEntered || pinned.value || Date.now() < ignoreLeaveUntil || historicalSelection.value !== null) return;
+  if (
+    !pointerEntered ||
+    pinned.value ||
+    layersMenuRef.value?.open ||
+    Date.now() < ignoreLeaveUntil ||
+    historicalSelection.value !== null
+  ) {
+    return;
+  }
   pointerEntered = false;
   void invoke('schedule_hide_ticker_detail', { delayMs: 250 }).catch(() => {});
 }
@@ -365,6 +438,9 @@ let unlistenSettings: UnlistenFn | null = null;
 let unlistenDatasource: UnlistenFn | null = null;
 
 onMounted(async () => {
+  document.documentElement.addEventListener('mouseenter', onMouseEnter);
+  document.documentElement.addEventListener('mouseleave', onMouseLeave);
+  window.addEventListener('storage', onStorageSync);
   try {
     await settings.fetchSettings();
     settings.applyColorScheme(settings.colorScheme);
@@ -386,6 +462,7 @@ onMounted(async () => {
         ignoreLeaveUntil = Date.now() + 500;
       } else {
         pinned.value = false;
+        layersMenuRef.value?.close();
         dismissClearedToast();
         singlePeriod.value = 'minute';
         klinePeriod.value = 'daily';
@@ -409,6 +486,9 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  document.documentElement.removeEventListener('mouseenter', onMouseEnter);
+  document.documentElement.removeEventListener('mouseleave', onMouseLeave);
+  window.removeEventListener('storage', onStorageSync);
   dismissClearedToast();
   unlistenTarget?.();
   unlistenVis?.();
@@ -423,11 +503,7 @@ onUnmounted(() => {
 <template>
   <NConfigProvider :theme="settings.theme === 'dark' ? darkTheme : lightTheme" :theme-overrides="themeOverrides">
     <NMessageProvider>
-    <div
-      class="detail-popover"
-      @mouseenter="onMouseEnter"
-      @mouseleave="onMouseLeave"
-    >
+    <div class="detail-popover">
       <template v-if="target && isOverview">
         <header class="popover-header overview-popover-header">
           <div class="popover-title overview-title-group">
@@ -497,6 +573,27 @@ onUnmounted(() => {
             </button>
           </div>
         </header>
+
+        <div v-if="overviewThermometer || overviewV14Action" class="popover-v14-strip overview-v14-strip tabular-nums">
+          <span
+            v-if="overviewThermometer"
+            class="pv14-pill"
+            :class="`tone-${overviewThermometer.tone}`"
+          >
+            {{ overviewThermometer.label }}
+          </span>
+          <span class="pv14-desc">
+            <template v-if="overviewV14Action">
+              {{ overviewV14Action.text }}（{{ overviewV14Action.countText }}）
+            </template>
+            <template v-else-if="overviewThermometer">
+              {{ overviewThermometer.guidance }} · 今日无需操作
+            </template>
+          </span>
+          <button type="button" class="pv14-go-btn" @click="openStrategyInMain">
+            打开策略 ›
+          </button>
+        </div>
 
         <div class="popover-overview">
           <MarketOverviewBody
@@ -601,14 +698,54 @@ onUnmounted(() => {
           </div>
         </header>
 
-        <div v-if="eligible" class="popover-signal-slot">
-          <DetailSignalStrip
-            :signal="hoverSignal"
-            :precision="hoverPositionPrecision"
-          />
+        <div
+          v-if="hoverV14Alerts.length > 0 || hoverV14Tranche || hoverV14Candidate"
+          class="popover-v14-strip"
+        >
+          <span v-if="hoverV14Alerts.length > 0" class="pv14-pill tone-risk">突雷预警</span>
+          <span v-else-if="hoverV14Tranche" class="pv14-pill tone-hold">V14·{{ hoverV14Tranche }}</span>
+          <span v-else-if="hoverV14Candidate" class="pv14-pill tone-top">V14 #{{ hoverV14Candidate.rank }}</span>
+          <span class="pv14-desc">
+            <template v-if="hoverV14Alerts.length > 0">{{ hoverV14Alerts.join(' · ') }}</template>
+            <template v-else-if="hoverV14Candidate">全市场得分 {{ hoverV14Candidate.score.toFixed(2) }} · {{ hoverV14Candidate.tags.join(' · ') }}</template>
+            <template v-else>已纳入 V14 策略实盘持仓 · 6 道排雷盾全绿</template>
+          </span>
+          <button type="button" class="pv14-go-btn" @click="openStrategyInMain">
+            策略 ›
+          </button>
         </div>
 
         <MarketOverviewBody v-if="visible && boardStock && expanded" :stock="boardStock" :dual="isDualMode" :expanded="expanded" @toggle="toggleBoards" />
+
+        <div v-if="visible" class="popover-chart-toolbar">
+          <div class="popover-tb-left">
+            <ChartSwitcher
+              v-model="historyPeriod"
+              :hide-minute="isDualMode"
+              compact
+            />
+            <MainOverlaySwitcher
+              v-if="isDualMode || singlePeriod !== 'minute'"
+              v-model="activeMainOverlay"
+              compact
+            />
+            <SubIndicatorSwitcher
+              v-if="isDualMode || singlePeriod !== 'minute'"
+              v-model="activeSubIndicator"
+              compact
+            />
+          </div>
+          <div class="popover-tb-right">
+            <ChartLayersMenu
+              ref="layersMenuRef"
+              :can-overlay-market="canOverlayMarket"
+              :can-position="canPosition"
+              :show-cost-line="showCostLine"
+              compact
+              @update:show-cost-line="setShowCostLine"
+            />
+          </div>
+        </div>
 
         <div v-if="visible" class="popover-charts" :class="{ dual: isDualMode }">
           <DetailChartPane
@@ -616,26 +753,22 @@ onUnmounted(() => {
             v-model:sub-indicator="activeSubIndicator"
             v-model:main-overlay="activeMainOverlay"
             :daily-count="dailyCount"
-            :show-signals="showSignalMarkers" @update:show-signals="setHistoryMarkers"
             :code="target.code"
             :market="target.market"
             :name="target.name"
             :prev-close="liveInfo?.prevClose"
             :volume-compare="volumeCompare"
             :live-quote="liveInfo?.klineQuote ?? null"
-            :strategy-trades="bestStrategyTrades(hoverProfile)"
-            :live-signal="hoverSignal"
-            :position-cost="hoverPositionCost"
+            :position-cost="showCostLine ? hoverPositionCost : null"
             :can-overlay-market="canOverlayMarket"
             :intraday-benchmarks="intradayBenchmarks"
             :hide-minute="isDualMode"
             :compact="isDualMode"
-            :hide-toolbar="isDualMode"
-            :pane-subtitle="isDualMode ? '日K · 均线' : undefined"
+            hide-toolbar
+            :pane-subtitle="primaryPaneSubtitle"
             framed
             hide-in-range-cost
-            :signal-button="eligible ? 'compact' : 'none'"
-            signal-toggle-title="显示或隐藏日K买卖点"
+            signal-button="none"
             :chart-title="historyPeriod === 'daily' ? '双击任意日K柱查看当日历史分时' : undefined"
             :allow-minute-fallback="false"
             @select-day="openMinute"
@@ -648,7 +781,7 @@ onUnmounted(() => {
             :name="target.name"
             :prev-close="liveInfo?.prevClose"
             :volume-compare="volumeCompare"
-            :position-cost="hoverPositionCost"
+            :position-cost="showCostLine ? hoverPositionCost : null"
             :can-overlay-market="canOverlayMarket"
             :intraday-benchmarks="intradayBenchmarks"
             compact
@@ -822,19 +955,55 @@ onUnmounted(() => {
   background: var(--color-surface-2);
 }
 
-.popover-signal-slot {
+.popover-v14-strip {
   min-height: 28px;
-  padding: 1px 10px;
+  padding: 4px 10px;
   border: 1px solid var(--color-border-0);
   border-radius: 8px;
-  background: var(--color-surface-0);
+  background: var(--color-surface-2);
   display: flex;
   align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
   flex-shrink: 0;
 }
 
-.popover-signal-slot > :deep(*) {
-  width: 100%;
+.pv14-pill {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.pv14-pill.tone-risk { background: var(--color-error-bg); color: var(--color-error); }
+.pv14-pill.tone-hold { background: var(--color-accent-dim); color: var(--color-accent); }
+.pv14-pill.tone-top,
+.pv14-pill.tone-bull { background: var(--color-up-bg); color: var(--color-up); }
+.pv14-pill.tone-bear { background: var(--color-down-bg); color: var(--color-down); }
+.pv14-pill.tone-neutral { background: var(--color-warning-bg); color: var(--color-warning); }
+
+.pv14-desc {
+  flex: 1;
+  min-width: 0;
+  color: var(--color-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pv14-go-btn {
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  padding: 0 2px;
+  color: var(--color-accent);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pv14-go-btn:hover {
+  text-decoration: underline;
 }
 
 .popover-footer {
@@ -913,6 +1082,37 @@ onUnmounted(() => {
 .popover-close:hover {
   background: var(--color-surface-2);
   color: var(--color-text-primary);
+}
+
+.popover-chart-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 26px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.popover-tb-left {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  white-space: nowrap;
+}
+
+.popover-tb-left::-webkit-scrollbar {
+  display: none;
+}
+
+.popover-tb-right {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
 }
 
 .popover-charts {

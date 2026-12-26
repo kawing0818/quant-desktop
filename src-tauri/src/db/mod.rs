@@ -261,21 +261,6 @@ impl Database {
                 PRIMARY KEY (code, market, date)
             );
             CREATE INDEX IF NOT EXISTS idx_dkc_sym_date ON daily_kline_cache(code, market, date);
-            CREATE TABLE IF NOT EXISTS strategy_profiles (
-                code            TEXT NOT NULL,
-                market          TEXT NOT NULL DEFAULT 'CN',
-                best_strategy   TEXT NOT NULL,
-                confidence      TEXT NOT NULL,
-                win_rate        REAL NOT NULL,
-                oos_win_rate    REAL NOT NULL,
-                profit_factor   REAL NOT NULL,
-                expectancy      REAL NOT NULL,
-                max_drawdown    REAL NOT NULL,
-                trade_count     INTEGER NOT NULL,
-                payload_json    TEXT NOT NULL,
-                updated_at      TEXT NOT NULL,
-                PRIMARY KEY (code, market)
-            );
             CREATE TABLE IF NOT EXISTS positions (
                 code            TEXT NOT NULL,
                 market          TEXT NOT NULL DEFAULT 'CN',
@@ -289,6 +274,11 @@ impl Database {
                 partial_tp_done INTEGER NOT NULL DEFAULT 0,
                 updated_at      TEXT NOT NULL,
                 PRIMARY KEY (code, market)
+            );
+            CREATE TABLE IF NOT EXISTS v14_user_state (
+                id           INTEGER PRIMARY KEY CHECK (id = 1),
+                payload_json TEXT NOT NULL,
+                updated_at   TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS stock_industry_cache (
                 code          TEXT NOT NULL,
@@ -1502,57 +1492,155 @@ impl Database {
         Ok((count.max(0) as usize, max_date))
     }
 
-    // ── Strategy Profiles (1 年回测画像持久化) ──
+    // ── V14 All-Weather Strategy User State ──
 
-    pub fn upsert_strategy_profile(
-        &self,
-        profile: &quant_core::strategy::StockStrategyProfile,
+    pub(crate) fn read_v14_user_state_conn(
+        conn: &Connection,
+    ) -> SqliteResult<Option<quant_core::strategy::V14UserState>> {
+        let mut stmt = conn.prepare_cached("SELECT payload_json FROM v14_user_state WHERE id = 1")?;
+        let mut rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        match rows.next() {
+            Some(Ok(json)) => Ok(serde_json::from_str(&json).ok()),
+            _ => Ok(None),
+        }
+    }
+
+    pub(crate) fn save_v14_user_state_conn(
+        conn: &Connection,
+        state: &quant_core::strategy::V14UserState,
     ) -> SqliteResult<()> {
-        let payload = serde_json::to_string(profile).unwrap_or_default();
-        let confidence = serde_json::to_string(&profile.confidence)
-            .unwrap_or_else(|_| "\"low\"".to_string())
-            .trim_matches('"')
-            .to_string();
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let json = serde_json::to_string(state).unwrap_or_default();
         conn.execute(
-            "INSERT OR REPLACE INTO strategy_profiles
-             (code, market, best_strategy, confidence, win_rate, oos_win_rate,
-              profit_factor, expectancy, max_drawdown, trade_count, payload_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                profile.code,
-                profile.market,
-                "trend_pullback",
-                confidence,
-                profile.win_rate,
-                0.0f64,
-                profile.profit_factor,
-                profile.expectancy_pct,
-                profile.max_drawdown_pct,
-                profile.trade_count as i64,
-                payload,
-                profile.updated_at,
-            ],
+            "INSERT OR REPLACE INTO v14_user_state (id, payload_json, updated_at) VALUES (1, ?1, ?2)",
+            params![json, state.updated_at],
         )?;
         Ok(())
     }
 
-    pub fn get_all_strategy_profiles(
-        &self,
-    ) -> SqliteResult<Vec<quant_core::strategy::StockStrategyProfile>> {
+    pub fn get_v14_user_state(&self) -> SqliteResult<quant_core::strategy::V14UserState> {
         let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare_cached("SELECT payload_json FROM strategy_profiles")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-        let mut profiles = Vec::new();
-        for row in rows {
-            if let Ok(json) = row {
-                match serde_json::from_str::<quant_core::strategy::StockStrategyProfile>(&json) {
-                    Ok(p) => profiles.push(p),
-                    Err(e) => log::warn!("Failed to deserialize strategy profile (skipping): {}", e),
-                }
+        Ok(Self::read_v14_user_state_conn(&conn)?.unwrap_or_default())
+    }
+
+    pub fn save_v14_user_state(
+        &self,
+        state: &quant_core::strategy::V14UserState,
+    ) -> SqliteResult<()> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        Self::save_v14_user_state_conn(&conn, state)
+    }
+
+    /// Sync all active V14 holdings into the dedicated `V14策略持仓` watch group and `positions` table.
+    pub fn sync_v14_holdings_to_watchlist(
+        &self,
+        state: &quant_core::strategy::V14UserState,
+    ) -> SqliteResult<usize> {
+        let mut held: Vec<(String, String, u64, f64, String)> = Vec::new();
+        for tr in &state.tranches {
+            for h in &tr.holdings {
+                held.push((
+                    h.code.clone(),
+                    h.name.clone(),
+                    h.shares,
+                    h.cost_price,
+                    h.entry_date.clone(),
+                ));
             }
         }
-        Ok(profiles)
+        for h in state
+            .etf_holdings
+            .iter()
+            .chain(state.parking_holdings.iter())
+        {
+            held.push((
+                h.code.clone(),
+                h.name.clone(),
+                h.shares,
+                h.cost_price,
+                h.entry_date.clone(),
+            ));
+        }
+        if held.is_empty() {
+            return Ok(0);
+        }
+
+        let now = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction()?;
+
+        // Find or create `V14策略持仓` group
+        let group_id: i64 = match tx.query_row(
+            "SELECT id FROM watch_groups WHERE name = 'V14策略持仓' LIMIT 1",
+            [],
+            |r| r.get::<_, i64>(0),
+        ) {
+            Ok(id) => id,
+            Err(_) => {
+                let next_order: i32 = tx
+                    .query_row(
+                        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM watch_groups",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                tx.execute(
+                    "INSERT INTO watch_groups (name, sort_order, created_at) VALUES ('V14策略持仓', ?1, ?2)",
+                    params![next_order, &now],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+
+        tx.execute(
+            "DELETE FROM watch_group_members WHERE group_id = ?1",
+            params![group_id],
+        )?;
+
+        for (idx, (code, name, shares, cost_price, entry_date)) in held.iter().enumerate() {
+            tx.execute(
+                "INSERT OR IGNORE INTO watchlist (code, market, name, added_at) VALUES (?1, 'CN', ?2, ?3)",
+                params![code, name, &now],
+            )?;
+            let wid: i64 = tx.query_row(
+                "SELECT id FROM watchlist WHERE code = ?1 AND market = 'CN'",
+                params![code],
+                |r| r.get(0),
+            )?;
+            tx.execute(
+                "INSERT OR REPLACE INTO watch_group_members (group_id, watch_id, sort_order) VALUES (?1, ?2, ?3)",
+                params![group_id, wid, idx as i32],
+            )?;
+            if let Ok(pos) = quant_core::strategy::StockPosition::validated_new(
+                code.clone(),
+                "CN".to_string(),
+                *cost_price,
+                Some(*shares as f64),
+                None,
+                None,
+                None,
+                now.clone(),
+            ) {
+                let tracked = pos
+                    .with_tracking(Some(entry_date.clone()), None, false)
+                    .unwrap_or_else(|_| quant_core::strategy::StockPosition {
+                        code: code.clone(),
+                        market: "CN".to_string(),
+                        cost_price: *cost_price,
+                        quantity: Some(*shares as f64),
+                        stop_loss_pct: None,
+                        take_profit_pct: None,
+                        stop_loss_price: None,
+                        entry_date: None,
+                        auto_stop_price: None,
+                        partial_tp_done: false,
+                        updated_at: now.clone(),
+                    });
+                Self::upsert_position_conn(&tx, &tracked)?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(held.len())
     }
 
     // ── Positions (可选持仓成本与自定义止盈止损) ──
@@ -2602,25 +2690,13 @@ mod tests {
         db.delete_position("sh600519", "CN").unwrap();
         assert!(db.get_all_positions().unwrap().is_empty());
 
-        // strategy_profiles
-        let profile = quant_core::strategy::evaluate_stock_profile(
-            "sh600519",
-            "CN",
-            "贵州茅台",
-            &bars,
-            &std::collections::HashMap::new(),
-            "2026-01-03T15:05:00".to_string(),
-        );
-        db.upsert_strategy_profile(&profile).unwrap();
-        let all_profiles = db.get_all_strategy_profiles().unwrap();
-        assert_eq!(all_profiles.len(), 1);
-        let loaded_profile = &all_profiles[0];
-        assert_eq!(loaded_profile.code, "sh600519");
-        assert_eq!(loaded_profile.trades.len(), loaded_profile.trade_count);
-        assert_eq!(
-            loaded_profile.engine_version,
-            quant_core::strategy::STRATEGY_ENGINE_VERSION
-        );
+        // v14_user_state roundtrip
+        let mut v14 = quant_core::strategy::V14UserState::default();
+        v14.config.total_capital = 250_000.0;
+        v14.updated_at = "2026-12-25T15:30:00".to_string();
+        db.save_v14_user_state(&v14).unwrap();
+        let loaded_v14 = db.get_v14_user_state().unwrap();
+        assert!((loaded_v14.config.total_capital - 250_000.0).abs() < 1e-6);
 
         // 默认 ticker_signal_mode 为 active，ticker_signal_alert_mode 为 strong
         assert_eq!(

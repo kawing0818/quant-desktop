@@ -6,7 +6,7 @@ import { useStrategyStore } from '@/stores/strategy';
 import { useSettingsStore } from '@/stores/settings';
 import { useQuoteStore } from '@/stores/quote';
 import { formatMarketSummaryMetrics, formatPrice } from '@/utils/format';
-import { formatCompositeRegime, formatMarketThermometer } from '@/utils/strategyFormat';
+import { formatV14Thermometer } from '@/utils/strategyFormat';
 import { SECTOR_TOP_N_PRESETS } from '@/utils/prefs';
 import type { IndexQuote, MarketDirection } from '@/types';
 import DetailLoading from '@/components/detail/DetailLoading.vue';
@@ -21,6 +21,10 @@ const IndexDetail = defineAsyncComponent({
   }),
   delay: 120,
 });
+
+const emit = defineEmits<{
+  'open-strategy': [];
+}>();
 
 const market = useMarketStore();
 const strategy = useStrategyStore();
@@ -52,14 +56,8 @@ const upRatioTone = computed<'up' | 'down' | 'flat'>(() => {
   return 'flat';
 });
 
-const compositeRegime = computed(() => {
-  const benchmarks = strategy.overview?.benchmark_regimes;
-  const raw = benchmarks?.composite ?? benchmarks?.sh000852;
-  return {
-    composite: formatCompositeRegime(raw),
-    thermometer: formatMarketThermometer(raw),
-  };
-});
+const v14Thermo = computed(() => strategy.thermometer);
+const compositeRegime = computed(() => formatV14Thermometer(v14Thermo.value));
 
 /** 市场全景中栏指数卡片：优先展示用户顶栏已选指数，补足至最多 6 张卡。 */
 const marketIndices = computed<IndexQuote[]>(() => {
@@ -175,30 +173,40 @@ function idxTone(pct: number): 'up' | 'down' | 'flat' {
         </div>
       </article>
 
-      <!-- Card 3: 策略环境温度计 -->
-      <article class="kpi-box">
+      <!-- Card 3: V14 策略环境温度计 -->
+      <article class="kpi-box kpi-strategy-box" @click="emit('open-strategy')">
         <div class="kpi-top">
-          <span>策略环境温度计</span>
+          <span>V14 全市场温度计</span>
           <div class="kpi-top-right">
-            <span class="regime-badge qd-regime-tone" :class="compositeRegime.thermometer.tone">
-              {{ compositeRegime.composite.label }}
+            <span class="regime-badge qd-regime-tone" :class="compositeRegime.tone">
+              {{ compositeRegime.label }}
             </span>
             <button
               type="button"
               class="kpi-icon-btn"
-              :disabled="strategy.analyzing"
-              title="刷新市场环境与策略分析"
-              aria-label="刷新市场环境"
-              @click="strategy.refreshAnalysis()"
+              :disabled="strategy.syncing"
+              title="同步 V14 全市场温度计与选股数据"
+              aria-label="刷新 V14 温度计"
+              @click.stop="strategy.syncMarket(false)"
             >
-              <RefreshCw :size="12" :class="{ 'is-spinning': strategy.analyzing }" aria-hidden="true" />
+              <RefreshCw :size="12" :class="{ 'is-spinning': strategy.syncing }" aria-hidden="true" />
             </button>
           </div>
         </div>
-        <div class="kpi-big kpi-regime-label" :class="compositeRegime.thermometer.tone">
-          {{ compositeRegime.composite.guidance }}
+        <div class="kpi-big kpi-regime-label" :class="compositeRegime.tone">
+          {{ compositeRegime.guidance }}
         </div>
-        <div class="kpi-note">中证1000 / 综合基准多头环境评估，回调买点可正常跟踪</div>
+        <div class="kpi-note kpi-strategy-foot">
+          <span class="kpi-note-txt">
+            <template v-if="v14Thermo">
+              站上MA20 {{ v14Thermo.breadth_ma20_pct }}% · 中证1000 {{ v14Thermo.zz1000_above_ma20 ? '> MA20' : '< MA20' }} · 泊车 {{ v14Thermo.parking_etf_name }}
+            </template>
+            <template v-else>
+              点击进入策略页同步全市场并生成每日 100 股指令
+            </template>
+          </span>
+          <span class="kpi-go-link">进入策略 ›</span>
+        </div>
       </article>
     </div>
 
@@ -389,6 +397,30 @@ function idxTone(pct: number): 'up' | 'down' | 'flat' {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.kpi-strategy-box {
+  cursor: pointer;
+  transition: border-color var(--transition-fast);
+}
+.kpi-strategy-box:hover {
+  border-color: color-mix(in srgb, var(--color-accent) 45%, var(--color-border-1));
+}
+.kpi-strategy-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.kpi-note-txt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kpi-go-link {
+  flex-shrink: 0;
+  color: var(--color-accent);
+  font-weight: var(--font-weight-semibold);
 }
 
 .breadth-inline {

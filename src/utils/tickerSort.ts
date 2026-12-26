@@ -1,38 +1,77 @@
-// src/utils/tickerSort.ts — 双端行情条共享的排序模式、可用性判定、稳定排序与冻结重排
+// src/utils/tickerSort.ts — 三端列表共享的排序模式、列头快速循环、可用性判定、稳定排序与冻结重排
 
 export const TICKER_SORT_MODES = [
   'default',
   'change_desc',
   'change_asc',
+  'price_desc',
+  'price_asc',
   'volume_desc',
   'volume_asc',
   'ma_desc',
   'ma_asc',
+  'position_desc',
+  'position_asc',
 ] as const;
 
 export type TickerSortMode = (typeof TICKER_SORT_MODES)[number];
+export type TickerQuickSortField = 'change' | 'price' | 'volume';
 
 export interface TickerSortMetrics {
   changePct: number | null;
+  price?: number | null;
   volumeRatio: number | null;
   /** 当前触发警示的那条均线周期（MA5=5 … MA120=120）。没有警示为 null。 */
   maPeriod: number | null;
+  /** 持仓浮盈亏百分比；无持仓或未开启持仓显示时为 null。 */
+  positionPnlPct?: number | null;
 }
 
 export interface TickerSortAvailability {
   ma: boolean;
   volume: boolean;
+  position?: boolean;
 }
 
 export const TICKER_SORT_LABELS: Record<TickerSortMode, { menu: string; short: string; compact: string }> = {
   default: { menu: '默认顺序', short: '', compact: '' },
   change_desc: { menu: '涨幅从高到低', short: '涨↓', compact: '涨↓' },
   change_asc: { menu: '跌幅从高到低', short: '跌↓', compact: '跌↓' },
+  price_desc: { menu: '现价从高到低', short: '价↓', compact: '价↓' },
+  price_asc: { menu: '现价从低到高', short: '价↑', compact: '价↑' },
   volume_desc: { menu: '放量优先', short: '放量', compact: '量↓' },
   volume_asc: { menu: '缩量优先', short: '缩量', compact: '量↑' },
   ma_desc: { menu: '均线从高到低', short: 'MA↓', compact: 'MA↓' },
   ma_asc: { menu: '均线从低到高', short: 'MA↑', compact: 'MA↑' },
+  position_desc: { menu: '持仓浮盈优先', short: '盈↓', compact: '盈↓' },
+  position_asc: { menu: '持仓浮亏优先', short: '亏↓', compact: '亏↓' },
 };
+
+/** 点击列头字段的统一三态循环：降序 → 升序 → 默认。 */
+export function cycleTickerFieldSort(
+  current: TickerSortMode,
+  field: TickerQuickSortField,
+): TickerSortMode {
+  if (field === 'change') {
+    return current === 'change_desc'
+      ? 'change_asc'
+      : current === 'change_asc'
+        ? 'default'
+        : 'change_desc';
+  }
+  if (field === 'price') {
+    return current === 'price_desc'
+      ? 'price_asc'
+      : current === 'price_asc'
+        ? 'default'
+        : 'price_desc';
+  }
+  return current === 'volume_desc'
+    ? 'volume_asc'
+    : current === 'volume_asc'
+      ? 'default'
+      : 'volume_desc';
+}
 
 /** 非法或缺失值回退为 `default`。旧值 `ma` 按「均线从高到低」读。 */
 export function parseTickerSortMode(raw: string | null | undefined): TickerSortMode {
@@ -49,6 +88,7 @@ export function isTickerSortAvailable(
 ): boolean {
   if (mode === 'ma_desc' || mode === 'ma_asc') return availability.ma;
   if (mode === 'volume_desc' || mode === 'volume_asc') return availability.volume;
+  if (mode === 'position_desc' || mode === 'position_asc') return availability.position ?? true;
   return true;
 }
 
@@ -67,6 +107,11 @@ function extractSortKey(mode: TickerSortMode, metrics: TickerSortMetrics): numbe
       const v = metrics.changePct;
       return v !== null && Number.isFinite(v) ? v : null;
     }
+    case 'price_desc':
+    case 'price_asc': {
+      const v = metrics.price ?? null;
+      return v !== null && Number.isFinite(v) ? v : null;
+    }
     case 'volume_desc':
     case 'volume_asc': {
       const v = metrics.volumeRatio;
@@ -75,6 +120,11 @@ function extractSortKey(mode: TickerSortMode, metrics: TickerSortMetrics): numbe
     case 'ma_desc':
     case 'ma_asc': {
       const v = metrics.maPeriod;
+      return v !== null && Number.isFinite(v) ? v : null;
+    }
+    case 'position_desc':
+    case 'position_asc': {
+      const v = metrics.positionPnlPct ?? null;
       return v !== null && Number.isFinite(v) ? v : null;
     }
     default:
@@ -98,7 +148,12 @@ export function sortTickerItems<T>(
     return [...items];
   }
 
-  const descending = mode === 'change_desc' || mode === 'volume_desc' || mode === 'ma_desc';
+  const descending =
+    mode === 'change_desc'
+    || mode === 'price_desc'
+    || mode === 'volume_desc'
+    || mode === 'ma_desc'
+    || mode === 'position_desc';
   const keyed = items.map((item, idx) => ({
     item,
     idx,

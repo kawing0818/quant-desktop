@@ -1,427 +1,322 @@
 import { describe, expect, it } from 'vitest';
-import type { LiveSignal, StockStrategyProfile } from '@/types';
+import type { StockPosition, V14ActionPlan, V14Config, V14Thermometer, V14UserState } from '@/types';
 import {
-  buildTickerWatchSections,
+  buildV14HoldingsRows,
   calcPositionPnlPct,
-  exitReasonLabel,
-  focusSortScore,
-  formatBacktestPanelData,
-  formatCompactTickerBadge,
-  formatCompositeRegime,
-  formatMarketThermometer,
+  eastmoneyNoticeUrl,
   formatSignedPct,
   formatTickerPositionDisplay,
-  formatWatchSignalSubrow,
-  isActionableSignal,
-  isFocusSignal,
+  formatV14CapitalCompact,
+  formatV14StockBadge,
+  formatV14Thermometer,
+  formatV14TickerAction,
+  formatYuan,
   isStrategyEligible,
-  isStrongSignal,
-  matchesSignalAlertMode,
   pctToneClass,
-  radarBadgeTone,
-  radarSetupLabel,
-  regimeLabel,
-  resolveAttentionTier,
-  signalSortRank,
+  positionToUpsertPayload,
   sortItemsByPosition,
-  summarizeGroupSignals,
+  summarizeV14Orders,
   supportsPosition,
-  unifiedSignalSortScore,
+  v14ConfigSummaryText,
+  v14PlanStatusMeta,
+  v14TierMeta,
 } from './strategyFormat';
 
-function sampleSignal(overrides: Partial<LiveSignal> = {}): LiveSignal {
-  return {
-    code: 'sh600519',
-    market: 'CN',
-    name: '贵州茅台',
-    kind: 'buy',
-    win_rate: 68.4,
-    score: 50,
-    current_price: 1520.0,
-    stop_loss_price: 1460.0,
-    n_stop_price: 1460.0,
-    volume_ratio: 1.65,
-    market_regime: 'bullish',
-    has_position: false,
-    reason: '放量(1.7x)过15日高点1510.00 · 分时站稳均价 · 大盘共振',
-    badge_text: '平台突破',
-    updated_at: 1700000000,
-    ...overrides,
-  };
-}
-
-function sampleProfile(overrides: Partial<StockStrategyProfile> = {}): StockStrategyProfile {
-  return {
-    code: 'sh600519',
-    market: 'CN',
-    name: '贵州茅台',
-    benchmark_code: 'sh000001',
-    confidence: 'high',
-    win_rate: 65,
-    profit_factor: 2.1,
-    expectancy_pct: 2.4,
-    total_return_pct: 18.2,
-    max_drawdown_pct: 8.5,
-    trade_count: 8,
-    avg_holding_days: 9.5,
-    bar_count: 750,
-    last_bar_date: '2026-12-22',
-    trades: [],
-    updated_at: '2026-12-22T14:00:00',
-    ...overrides,
-  };
-}
-
-describe('isStrategyEligible', () => {
-  it('策略引擎纳入 CN A 股个股与场内 ETF，排除 LOF / 指数 / B 股 / 港美股', () => {
-    expect(isStrategyEligible('sh600519', 'CN')).toBe(true);
-    expect(isStrategyEligible('sh510300', 'CN')).toBe(true);
-    expect(isStrategyEligible('sh588000', 'CN')).toBe(true);
-    expect(isStrategyEligible('sz159915', 'CN')).toBe(true);
-
-    expect(isStrategyEligible('sz161725', 'CN')).toBe(false);
-    expect(isStrategyEligible('sh000001', 'CN')).toBe(false);
-    expect(isStrategyEligible('sh900901', 'CN')).toBe(false);
-    expect(isStrategyEligible('00700', 'HK')).toBe(false);
-    expect(isStrategyEligible('AAPL', 'US')).toBe(false);
-  });
-});
-
-describe('formatCompactTickerBadge', () => {
-  it('静默和缺失信号不占位', () => {
-    expect(formatCompactTickerBadge(null)).toBeNull();
-    expect(formatCompactTickerBadge(sampleSignal({ attention_tier: 'quiet', kind: 'buy' }))).toBeNull();
-  });
-
-  it.each([
-    ['stop_loss_hit', '破位', 'risk'],
-    ['near_stop_loss', '破位近', 'risk'],
-    ['intraday_fade_trim', '减仓', 'alt'],
-    ['trailing_take_profit', '止盈', 'alt'],
-    ['buy_breakout', '突破', 'buy'],
-    ['buy_pullback_ma20', '回踩', 'buy'],
-    ['buy_deep_rebound', '反包', 'alt'],
-    ['near_ma20', '近MA20', 'near'],
-    ['near_breakout', '近突破', 'near'],
-    ['deep_watch', '深调', 'near'],
-    ['early_watch', '早盘', 'near'],
-    ['afternoon_caution', '午后', 'near'],
-  ] as const)('%s', (radar_status, text, tone) => {
-    const sig = sampleSignal({
-      radar_status,
-      attention_tier: 'buy_approaching',
-      invalidation_price: 12.3,
-      has_position: false,
+describe('V14 strategy formatters', () => {
+  it('formats V14 stock badges prioritizing risk alerts over tranche tags', () => {
+    expect(formatV14StockBadge(null, null)).toBeNull();
+    expect(formatV14StockBadge('A', [])).toEqual({
+      text: 'V14·A仓',
+      tone: 'near',
+      title: 'V14 策略持仓（V14·A仓）',
     });
-    expect(formatCompactTickerBadge(sig)).toEqual({
-      text,
-      tone,
-      title: `${sig.badge_text} · ${sig.reason} · 失效 12.3`,
+    expect(formatV14StockBadge('ETF', [])).toEqual({
+      text: 'V14·ETF',
+      tone: 'near',
+      title: 'V14 策略持仓（V14·ETF）',
+    });
+    expect(formatV14StockBadge('国债', [])).toEqual({
+      text: 'V14·国债',
+      tone: 'near',
+      title: 'V14 策略持仓（V14·国债）',
+    });
+    expect(formatV14StockBadge('B', ['业绩预亏', '大额解禁'])).toEqual({
+      text: '突雷',
+      tone: 'risk',
+      title: 'V14 排雷预警：业绩预亏；大额解禁',
     });
   });
-});
 
-describe('formatMarketThermometer & formatCompositeRegime', () => {
-  it('输出复合市况温度计与指引', () => {
-    expect(formatMarketThermometer('bullish')).toEqual({
-      label: '顺风',
-      guidance: '容许趋势持有',
-      compact: '顺风 · 趋势持有',
-      tone: 'bull',
-    });
-    expect(formatMarketThermometer(null)).toEqual({
-      label: '震荡',
-      guidance: '短线快打',
-      compact: '震荡 · 短线快打',
+  it('formats 6-tier V14 thermometer across states', () => {
+    expect(formatV14Thermometer(null)).toMatchObject({
+      label: '待同步',
       tone: 'neutral',
     });
-    expect(formatMarketThermometer('bearish')).toEqual({
-      label: '防守',
-      guidance: '暂停新开仓',
-      compact: '防守 · 暂停开仓',
+
+    const bull: V14Thermometer = {
+      score: 78,
+      regime_label: '强势进攻',
+      tone: 'bull',
+      target_equity_pct: 100,
+      attack_mode: true,
+      small_cap_ok: true,
+      breadth_ma20_pct: 68.5,
+      breadth_up_pct: 62,
+      zz1000_above_ma20: true,
+      zz1000_above_ma60: true,
+      sh_above_ma60: true,
+      cap_mode_desc: '进攻档：≤50亿冷门绩优小盘',
+      parking_etf_code: '511260',
+      parking_etf_name: '十年国债ETF',
+      guidance: '满仓进攻',
+    };
+    expect(formatV14Thermometer(bull)).toMatchObject({
+      label: '强势进攻 78分',
+      compact: '强势进攻 · 股仓100%',
+      tone: 'bull',
+    });
+
+    const defense: V14Thermometer = {
+      ...bull,
+      score: 9,
+      regime_label: '寒冬防守',
+      tone: 'defense',
+      target_equity_pct: 20,
+      attack_mode: false,
+      small_cap_ok: false,
+      cap_mode_desc: '防守档：≥30亿中大盘红利',
+    };
+    expect(formatV14Thermometer(defense)).toMatchObject({
+      label: '寒冬防守 9分',
+      compact: '寒冬防守 · 股仓20%',
       tone: 'bear',
     });
-    expect(formatCompositeRegime(null).shortLabel).toBe('震荡');
-    expect(formatCompositeRegime('bullish').guidance).toBe('容许趋势持有');
-    expect(formatCompositeRegime('bearish').guidance).toBe('暂停新开仓');
-    expect(regimeLabel('bullish')).toBe('多头');
-    expect(regimeLabel('bearish')).toBe('弱势');
-    expect(regimeLabel('neutral')).toBe('震荡');
   });
-});
 
-describe('summarizeGroupSignals / alert modes / signal priority', () => {
-  it('按优先级统计分组信号并自动去重（纳入 CN ETF，排除 LOF / 指数）', () => {
-    const signals = new Map<string, LiveSignal>([
-      ['CN:sh600519', sampleSignal({ code: 'sh600519', kind: 'buy' })],
-      ['CN:sz300750', sampleSignal({ code: 'sz300750', kind: 'watch_buy' })],
-      ['CN:sz002594', sampleSignal({ code: 'sz002594', kind: 'stop_loss' })],
-      ['CN:sh510300', sampleSignal({ code: 'sh510300', kind: 'buy' })],
-      ['CN:sz161725', sampleSignal({ code: 'sz161725', kind: 'stop_loss' })],
-      ['CN:sh000001', sampleSignal({ code: 'sh000001', kind: 'stop_loss' })],
+  it('maps plan status metadata, tier metadata, Eastmoney notice URL, and Yuan formatting', () => {
+    expect(v14PlanStatusMeta('rest')).toEqual({ badge: '今日安心躺平', tone: 'ok' });
+    expect(v14PlanStatusMeta('risk_alert')).toEqual({ badge: '突发排雷告警', tone: 'danger' });
+    expect(v14PlanStatusMeta('routine_rotate')).toEqual({ badge: '例行分仓轮换', tone: 'warn' });
+    expect(v14TierMeta('d5_dom60').recommended).toBe(true);
+    expect(eastmoneyNoticeUrl('sh600519')).toBe('https://data.eastmoney.com/notices/stock/600519.html');
+    expect(eastmoneyNoticeUrl('000651')).toBe('https://data.eastmoney.com/notices/stock/000651.html');
+    expect(formatYuan(12500)).toBe('¥12,500');
+    expect(formatYuan(null)).toBe('--');
+  });
+
+  it('formats compact capital, config summary pill, order totals, holdings rows, and ticker banner', () => {
+    expect(formatV14CapitalCompact(100000)).toBe('10万');
+    expect(formatV14CapitalCompact(250000)).toBe('25万');
+    expect(formatV14CapitalCompact(15000)).toBe('1.5万');
+    expect(formatV14CapitalCompact(12345)).toBe('¥12,345');
+
+    const cfg: V14Config = {
+      tier: 'd5_dom60',
+      total_capital: 100000,
+      exclude_star_688: true,
+      exclude_bj: true,
+      enable_intraday_30m: true,
+      start_date: null,
+    };
+    expect(v14ConfigSummaryText(cfg)).toBe('均衡双核 D5 · 10万 · 不含688');
+    expect(v14ConfigSummaryText({ ...cfg, tier: 'd0d_bond', exclude_star_688: false })).toBe(
+      '纯股进攻 D0d · 10万',
+    );
+
+    const sum = summarizeV14Orders([
+      {
+        order_id: 's1',
+        action: 'sell',
+        engine: 'stock',
+        tranche_id: 'A',
+        code: '600001',
+        name: '甲股',
+        shares: 1000,
+        ref_price: 10,
+        est_amount: 10000,
+        reason: '轮出',
+        tags: [],
+        can_substitute: false,
+      },
+      {
+        order_id: 'b1',
+        action: 'buy',
+        engine: 'stock',
+        tranche_id: 'A',
+        code: '600002',
+        name: '乙股',
+        shares: 500,
+        ref_price: 15,
+        est_amount: 7500,
+        reason: '轮入',
+        tags: [],
+        can_substitute: true,
+      },
     ]);
-    const getSig = (code: string, market = 'CN') => signals.get(`${market}:${code}`);
+    expect(sum).toEqual({ sellCount: 1, buyCount: 1, sellTotal: 10000, buyTotal: 7500 });
 
-    const sum1 = summarizeGroupSignals(
-      [
-        { code: 'sh600519', market: 'CN' },
-        { code: 'sh600519', market: 'CN' },
-        { code: 'sz300750', market: 'CN' },
-        { code: 'sh510300', market: 'CN' },
-        { code: 'sz161725', market: 'CN' },
-        { code: 'sh000001', market: 'CN' },
+    const userState: V14UserState = {
+      config: cfg,
+      tranches: [
+        {
+          id: 'A',
+          offset_days: 0,
+          holdings: [
+            { code: '600001', name: '甲股', shares: 1000, cost_price: 10, entry_date: '2026-12-01' },
+          ],
+        },
       ],
-      getSig,
-    );
-    expect(sum1.strongCount).toBe(2);
-    expect(sum1.actionableCount).toBe(3);
-    expect(sum1.topTone).toBe('buy');
-    expect(sum1.tooltip).toBe('2 买点 · 1 临近观察');
-
-    const sum2 = summarizeGroupSignals(
-      [
-        { code: 'sh600519', market: 'CN' },
-        { code: 'sz002594', market: 'CN' },
+      parking_holdings: [
+        { code: '511260', name: '十年国债ETF', shares: 100, cost_price: 130, entry_date: '2026-12-01' },
       ],
-      getSig,
-    );
-    expect(sum2.topTone).toBe('stop');
-    expect(sum2.strongCount).toBe(2);
-    expect(sum2.tooltip).toBe('1 止损预警 · 1 买点');
-  });
+      etf_holdings: [
+        { code: '518880', name: '黄金ETF', shares: 1000, cost_price: 6, entry_date: '2026-12-01' },
+      ],
+      cash_balance: 50000,
+      ledger: [],
+      nav_history: [],
+      skipped_today_codes: [],
+      updated_at: '2026-12-25',
+    };
+    const rows = buildV14HoldingsRows(userState, {
+      ref_prices: { '600001': 11, '518880': 6.6 },
+    } as never);
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toMatchObject({ group: 'A仓', engine: 'stock', marketValue: 11000, pnlPct: 10 });
+    expect(rows[1]).toMatchObject({ group: '全天候ETF', engine: 'all_weather_etf', marketValue: 6600 });
+    expect(rows[2]).toMatchObject({ group: '国债避险', engine: 'parking_bond', marketValue: 13000, pnlPct: 0 });
 
-  it('优先级排序与提醒范围匹配正确', () => {
-    expect(isActionableSignal('buy')).toBe(true);
-    expect(isActionableSignal('neutral')).toBe(false);
-    expect(isStrongSignal('buy')).toBe(true);
-    expect(isStrongSignal('stop_loss')).toBe(true);
-    expect(isStrongSignal('watch_buy')).toBe(false);
-    expect(matchesSignalAlertMode('buy', 'off')).toBe(false);
-    expect(matchesSignalAlertMode('buy', 'strong')).toBe(true);
-    expect(matchesSignalAlertMode('watch_buy', 'strong')).toBe(false);
-    expect(matchesSignalAlertMode('watch_buy', 'actionable')).toBe(true);
-
-    expect(signalSortRank('stop_loss')).toBeGreaterThan(signalSortRank('buy'));
-    expect(signalSortRank('buy')).toBeGreaterThan(signalSortRank('sell'));
-    expect(signalSortRank('sell')).toBeGreaterThan(signalSortRank('watch_buy'));
-    expect(signalSortRank('watch_buy')).toBeGreaterThan(signalSortRank('hold'));
-    expect(signalSortRank('hold')).toBeGreaterThan(signalSortRank('neutral'));
+    const basePlan: V14ActionPlan = {
+      as_of_date: '2026-12-25',
+      status: 'rest',
+      headline: '今日无需操作',
+      subline: '',
+      execution_window: '14:40-14:50',
+      due_tranches: [],
+      etf_rebalance_due: false,
+      tranche_statuses: [],
+      orders: [],
+      risk_alerts: [],
+      current_equity_pct: 60,
+      target_equity_pct: 60,
+      total_market_value: 100000,
+      stock_market_value: 60000,
+      etf_market_value: 40000,
+      parking_market_value: 0,
+      cash_balance: 0,
+      next_action_hint: '',
+      etf_allocations: [],
+    };
+    expect(formatV14TickerAction(basePlan)).toBeNull();
+    expect(
+      formatV14TickerAction({
+        ...basePlan,
+        status: 'routine_rotate',
+        due_tranches: ['A'],
+        orders: [
+          {
+            order_id: 'b1',
+            action: 'buy',
+            engine: 'stock',
+            tranche_id: 'A',
+            code: '600002',
+            name: '乙股',
+            shares: 500,
+            ref_price: 15,
+            est_amount: 7500,
+            reason: '轮入',
+            tags: [],
+            can_substitute: true,
+          },
+        ],
+      }),
+    ).toEqual({
+      badge: 'V14',
+      text: 'A仓例行轮换',
+      countText: '1笔',
+      tone: 'warn',
+    });
+    expect(
+      formatV14TickerAction({
+        ...basePlan,
+        status: 'risk_alert',
+        risk_alerts: [{ code: '600001', name: '甲股', tranche_id: 'A', reasons: ['预亏'] }],
+      }),
+    ).toEqual({
+      badge: '突雷',
+      text: '甲股等 1 只持仓告警',
+      countText: '1项',
+      tone: 'danger',
+    });
   });
 });
 
-describe('supportsPosition / sortItemsByPosition / formatTickerPositionDisplay', () => {
-  it('supportsPosition 排除指数并计算盈亏；sortItemsByPosition 置顶止损/卖点', () => {
+describe('position & eligibility helpers', () => {
+  it('checks A-share eligibility and position support', () => {
+    expect(isStrategyEligible('sh600519', 'CN')).toBe(true);
+    expect(isStrategyEligible('sh510300', 'CN')).toBe(true);
+    expect(isStrategyEligible('sh000001', 'CN')).toBe(false);
+    expect(isStrategyEligible('AAPL', 'US')).toBe(false);
+
     expect(supportsPosition('sh600519', 'CN')).toBe(true);
-    expect(supportsPosition('sh510300', 'CN')).toBe(true);
+    expect(supportsPosition('AAPL', 'US')).toBe(true);
     expect(supportsPosition('sh000001', 'CN')).toBe(false);
-    expect(calcPositionPnlPct(10.5, 10)).toBeCloseTo(5, 6);
+    expect(supportsPosition('sh600519', 'CN', 'index')).toBe(false);
+  });
+
+  it('calculates PnL, ticker position display, signed pct, and tones', () => {
+    expect(calcPositionPnlPct(11, 10)).toBeCloseTo(10);
+    expect(calcPositionPnlPct(0, 10)).toBeNull();
+    expect(formatSignedPct(3.456, 2)).toBe('+3.46%');
+    expect(formatSignedPct(-1.2, 1)).toBe('-1.2%');
+    expect(pctToneClass(0.5)).toBe('up');
+    expect(pctToneClass(-0.5)).toBe('down');
+    expect(pctToneClass(0)).toBe('flat');
+
     expect(formatTickerPositionDisplay(10, 10.5, 2)).toEqual({
       costText: '10.00',
       pnlText: '+5.0%',
       tone: 'up',
     });
-    expect(pctToneClass(1)).toBe('up');
-    expect(pctToneClass(-1)).toBe('down');
-    expect(pctToneClass(0)).toBe('flat');
-    expect(formatSignedPct(1.234)).toBe('+1.23%');
-
-    const held = new Set(['CN:sh600519', 'CN:sz300750', 'CN:sz002594']);
-    const signals = new Map<string, LiveSignal>([
-      ['CN:sh600519', sampleSignal({ code: 'sh600519', kind: 'hold' })],
-      ['CN:sz300750', sampleSignal({ code: 'sz300750', kind: 'sell' })],
-      ['CN:sz002594', sampleSignal({ code: 'sz002594', kind: 'stop_loss' })],
-    ]);
-    const sorted = sortItemsByPosition(
-      [
-        { code: 'sh600519', market: 'CN', kind: 'stock' as const },
-        { code: 'sz300750', market: 'CN', kind: 'stock' as const },
-        { code: 'sz002594', market: 'CN', kind: 'stock' as const },
-      ],
-      (c, m = 'CN') => held.has(`${m}:${c}`),
-      (c, m = 'CN') => signals.get(`${m}:${c}`),
-    );
-    expect(sorted.map((i) => i.code)).toEqual(['sz002594', 'sz300750', 'sh600519']);
-  });
-});
-
-describe('buildTickerWatchSections', () => {
-  it('止损、卖点、安静持仓优先，跨组及持仓信号去重，策略按关注度稳定排序', () => {
-    const item = (code: string) => ({ code, market: 'CN' });
-    const quiet = item('sh600519');
-    const sell = item('sz300750');
-    const stop = item('sz002594');
-    const noSignal = item('sh510300');
-    const near = item('sh600036');
-    const buy = item('sh601318');
-    const tied = item('sz000858');
-    const signals = new Map([
-      [quiet.code, sampleSignal({ kind: 'hold', attention_tier: 'quiet' })],
-      [sell.code, sampleSignal({ kind: 'sell' })],
-      [stop.code, sampleSignal({ kind: 'stop_loss' })],
-      [near.code, sampleSignal({ kind: 'watch_buy' })],
-      [buy.code, sampleSignal({ kind: 'buy' })],
-      [tied.code, sampleSignal({ kind: 'buy' })],
-    ]);
-    const held = new Set([quiet.code, sell.code, stop.code, noSignal.code]);
-    const sections = buildTickerWatchSections(
-      [quiet, sell, quiet, tied, near, stop],
-      [noSignal, near, buy, sell, stop, quiet, tied, { ...buy }, item('sz000001')],
-      (code) => held.has(code),
-      (code) => signals.get(code),
-    );
-    expect(sections.positions).toEqual([stop, sell, quiet, noSignal]);
-    expect(sections.signals).toEqual([buy, tied, near]);
-  });
-});
-
-describe('重点盯盘与个股历史', () => {
-  it('分层优先于旧信号，缺失时回退到 kind，且无新版字段时仍保留兼容排序', () => {
-    expect(isFocusSignal(null)).toBe(false);
-    expect(resolveAttentionTier(sampleSignal({ kind: 'sell' }))).toBe('position_alert');
-    expect(resolveAttentionTier(sampleSignal({ kind: 'watch_buy' }))).toBe('buy_approaching');
-    expect(isFocusSignal(sampleSignal({ kind: 'buy', attention_tier: 'quiet' }))).toBe(false);
-
-    const ordered = [
-      ['position_alert', 'stop_loss_hit', 'risk'],
-      ['position_alert', 'near_stop_loss', 'risk'],
-      ['position_alert', 'intraday_fade_trim', 'alt'],
-      ['position_alert', 'trailing_take_profit', 'alt'],
-      ['buy_triggered', 'buy_breakout', 'buy'],
-      ['buy_triggered', 'buy_pullback_ma20', 'buy'],
-      ['buy_triggered', 'buy_deep_rebound', 'alt'],
-      ['buy_approaching', 'near_ma20', 'near'],
-      ['buy_approaching', 'early_watch', 'near'],
-      ['buy_approaching', 'deep_watch', 'near'],
-      ['quiet', 'holding_safe', 'quiet'],
-      ['quiet', 'watch_quiet', 'quiet'],
-      ['quiet', 'overheated', 'quiet'],
-      ['quiet', 'defense_blocked', 'quiet'],
-      ['quiet', 'weak_excluded', 'quiet'],
-    ] as const;
-    let previous = Infinity;
-    for (const [attention_tier, radar_status, tone] of ordered) {
-      const sig = sampleSignal({ attention_tier, radar_status });
-      expect(radarBadgeTone(sig)).toBe(tone);
-      expect(focusSortScore(sig)).toBeLessThan(previous);
-      previous = focusSortScore(sig);
-      expect(unifiedSignalSortScore(sig)).toBe(previous);
-    }
-
-    // Fallback ordering when attention_tier / radar_status are absent
-    expect(unifiedSignalSortScore(sampleSignal({ kind: 'stop_loss' }))).toBeGreaterThan(
-      unifiedSignalSortScore(sampleSignal({ kind: 'buy' })),
-    );
-    expect(unifiedSignalSortScore(sampleSignal({ kind: 'buy' }))).toBeGreaterThan(
-      unifiedSignalSortScore(sampleSignal({ kind: 'neutral' })),
-    );
+    expect(formatTickerPositionDisplay(0, 10.5, 2)).toBeNull();
   });
 
-  it('形态与退出原因文案与引擎对齐', () => {
-    expect(radarSetupLabel('breakout_a2')).toBe('平台突破');
-    expect(radarSetupLabel('pullback_ma20_a1')).toBe('回踩MA20');
-    expect(radarSetupLabel('deep_rebound_b1')).toBe('深调反包');
-    expect(exitReasonLabel('stop_loss')).toBe('触及止损');
-    expect(exitReasonLabel('take_profit')).toBe('达标止盈');
-    expect(exitReasonLabel('trailing_stop')).toBe('移动止盈');
-    expect(exitReasonLabel('time_stop')).toBe('到期离场');
+  it('deduplicates and filters held items in sortItemsByPosition', () => {
+    const items = [
+      { code: 'sh000001', market: 'CN' },
+      { code: 'sh600519', market: 'CN' },
+      { code: 'sh600519', market: 'CN' },
+      { code: 'sz000651', market: 'CN' },
+    ];
+    const res = sortItemsByPosition(items, (c) => c === 'sh600519' || c === 'sh000001');
+    expect(res).toEqual([{ code: 'sh600519', market: 'CN' }]);
   });
 
-  it('逐笔倒序不改变原数据，保留价格精度与逆风环境', () => {
-    const profile = sampleProfile();
-    const trades = ['2025-01-02', '2026-01-02'].map((entry_date) => ({
-      entry_date,
-      setup: 'breakout_a2' as const,
-      regime: 'bearish' as const,
-      entry_price: 1.234,
-      exit_price: 1.2,
-      exit_date: '2026-01-05',
-      holding_days: 1,
-      return_pct: -2.76,
-      exit_reason: 'stop_loss' as const,
-      entry_reason: '',
-      exit_note: '止损',
-    }));
-    profile.trades = trades;
-    const data = formatBacktestPanelData(profile, 3);
-    expect(data.rows[0]).toMatchObject({
-      entryDate: '2026-01-02',
-      setupLabel: '平台突破',
-      regimeLabel: '逆风',
-      entryPriceText: '1.234',
-      exitPriceText: '1.200',
-      returnText: '-2.76%',
+  it('converts StockPosition to upsert payload cleanly', () => {
+    const pos: StockPosition = {
+      code: 'sh600519',
+      market: 'CN',
+      cost_price: 1500,
+      quantity: 100,
+      stop_loss_pct: 6,
+      take_profit_pct: 15,
+      stop_loss_price: 1410,
+      entry_date: '2026-12-01',
+      auto_stop_price: 1400,
+      partial_tp_done: true,
+      updated_at: '2026-12-10T10:00:00',
+    };
+    expect(positionToUpsertPayload(pos)).toEqual({
+      code: 'sh600519',
+      market: 'CN',
+      costPrice: 1500,
+      quantity: 100,
+      stopLossPct: 6,
+      takeProfitPct: 15,
+      stopLossPrice: 1410,
+      entryDate: '2026-12-01',
+      autoStopPrice: 1400,
+      partialTpDone: true,
     });
-    expect(data.rows[0].entryRules).toContain('平台突破');
-    expect(data.rows[0].exitRules.join('')).toContain('止损');
-    Object.assign(trades[1], {
-      initial_stop_price: 1.111,
-      peak_return_pct: 6.2,
-      entry_rules: ['平台放量'],
-      exit_rules: ['破位'],
-    });
-    expect(formatBacktestPanelData(profile, 3).rows[0]).toMatchObject({
-      initialStopText: '1.111',
-      peakReturnText: '+6.2%',
-      entryRules: ['平台放量'],
-      exitRules: ['破位'],
-    });
-    expect(trades[0].entry_date).toBe('2025-01-02');
-    expect(data.avgReturnText).toBe('+2.40%');
-    expect(formatBacktestPanelData(null, 2).rows).toEqual([]);
-  });
-});
-
-describe('formatWatchSignalSubrow', () => {
-  it('忽略缺失或静默信号', () => {
-    expect(formatWatchSignalSubrow(null)).toBeNull();
-    expect(
-      formatWatchSignalSubrow(sampleSignal({ attention_tier: 'quiet', radar_status: 'holding_safe' })),
-    ).toBeNull();
-  });
-
-  const labels = {
-    stop_loss_hit: '破位止损',
-    near_stop_loss: '逼近止损',
-    intraday_fade_trim: '冲高减仓',
-    trailing_take_profit: '移动止盈',
-    buy_breakout: '平台突破',
-    buy_pullback_ma20: '回踩MA20',
-    buy_deep_rebound: '深调反包',
-    near_ma20: '临近MA20',
-    near_breakout: '临近突破',
-    deep_watch: '深调观察',
-    early_watch: '早盘观察',
-    afternoon_caution: '午后观察',
-  } as const;
-  for (const status of Object.keys(labels) as (keyof typeof labels)[]) {
-    it(status, () => {
-      const sig = sampleSignal({ radar_status: status });
-      expect(formatWatchSignalSubrow(sig)).toMatchObject({
-        label: labels[status],
-        tone: radarBadgeTone(sig),
-        shortTag: formatCompactTickerBadge(sig)?.text,
-      });
-    });
-  }
-
-  it('优先显示失效价，持仓时显示止损，并保留原因与精度', () => {
-    const sig = sampleSignal({ invalidation_price: 12.5, key_level_price: 13, reason: '放量', badge_text: '突破' });
-    expect(formatWatchSignalSubrow(sig, 3)).toMatchObject({
-      label: '突破',
-      title: '突破 · 放量 · 失效 12.500',
-      rightText: '失效 12.500',
-    });
-    expect(formatWatchSignalSubrow({ ...sig, has_position: true })?.rightText).toBe('止损 12.50');
-  });
-
-  it('跳过无效价位，按关键位、止损、共振依次回退', () => {
-    const sig = sampleSignal({ invalidation_price: Infinity, key_level_price: 15, stop_loss_price: null, n_stop_price: 10 });
-    expect(formatWatchSignalSubrow(sig)?.rightText).toBe('参考 15.00');
-    expect(formatWatchSignalSubrow({ ...sig, key_level_label: '平台' })?.rightText).toBe('平台 15.00');
-    expect(formatWatchSignalSubrow({ ...sig, key_level_price: NaN })?.rightText).toBe('止损 10.00');
-    const empty = { ...sig, key_level_price: -1, n_stop_price: 0, badge_text: '' };
-    expect(formatWatchSignalSubrow(empty)).toMatchObject({ label: '重点关注', rightText: '' });
-    expect(formatWatchSignalSubrow({ ...empty, resonance_tag: '共振', radar_status: 'holding_safe' }))
-      .toMatchObject({ tone: 'near', rightText: '共振' });
   });
 });

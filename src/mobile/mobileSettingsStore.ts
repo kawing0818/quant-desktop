@@ -27,7 +27,7 @@ const state: MobileChartSettingsState = reactive({
   theme: 'dark',
   colorScheme: 'cn',
   activeDatasource: 'tencent',
-  minuteShowNearbyMa: true,
+  minuteShowNearbyMa: false,
   minuteShowCompareAvg5: true,
   chartCompareMarketMode: 'leading',
   chartOverlayMarket: false,

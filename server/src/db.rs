@@ -8,9 +8,9 @@ use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use quant_core::datasource::hist_minute::is_hist_minute_complete;
 use quant_core::domain::{
-    HistoricalMinuteData, KLineData, MinuteData, SyncPayload, SyncWatchGroup, SyncWatchItem,
+    HistoricalMinuteData, MinuteData, SyncPayload, SyncWatchGroup, SyncWatchItem,
 };
-use quant_core::strategy::{StockPosition, StockStrategyProfile};
+use quant_core::strategy::StockPosition;
 use rusqlite::{params, Connection, OptionalExtension, Result as SqliteResult, Row, Transaction};
 
 fn map_user_row(row: &Row<'_>) -> SqliteResult<UserRow> {
@@ -141,23 +141,6 @@ impl ServerDb {
                  bars_zlib    BLOB NOT NULL,
                  created_at   TEXT NOT NULL,
                  PRIMARY KEY (symbol, trade_date, interval_min)
-             );
-
-             CREATE TABLE IF NOT EXISTS strategy_daily_kline_cache (
-                 code            TEXT NOT NULL,
-                 market          TEXT NOT NULL DEFAULT 'CN',
-                 bars_json       TEXT NOT NULL,
-                 last_bar_date   TEXT NOT NULL,
-                 updated_at      TEXT NOT NULL,
-                 PRIMARY KEY (code, market)
-             );
-
-             CREATE TABLE IF NOT EXISTS strategy_profiles_cache (
-                 code            TEXT NOT NULL,
-                 market          TEXT NOT NULL DEFAULT 'CN',
-                 payload_json    TEXT NOT NULL,
-                 updated_at      TEXT NOT NULL,
-                 PRIMARY KEY (code, market)
              );",
         )?;
         Ok(Self {
@@ -420,91 +403,31 @@ impl ServerDb {
         Ok(())
     }
 
-    // ── Strategy Daily K-line & Profile Shared Cache ──
+    // ── V14 Strategy User State (persisted inside SyncPayload.v14_state) ──
 
-    pub fn get_all_strategy_daily_klines(&self) -> SqliteResult<Vec<(String, String, Vec<KLineData>, String)>> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare(
-            "SELECT code, market, bars_json, updated_at FROM strategy_daily_kline_cache",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (code, market, json, updated_at) = row?;
-            if let Ok(bars) = serde_json::from_str::<Vec<KLineData>>(&json) {
-                if !bars.is_empty() {
-                    out.push((code, market, bars, updated_at));
-                }
+    pub fn mutate_v14_state<T>(
+        &self,
+        user_id: i64,
+        f: impl FnOnce(&mut SyncPayload) -> Result<T, String>,
+    ) -> Result<(i64, T), String> {
+        enum V14Err {
+            Db(rusqlite::Error),
+            Msg(String),
+        }
+        impl From<rusqlite::Error> for V14Err {
+            fn from(e: rusqlite::Error) -> Self {
+                Self::Db(e)
             }
         }
-        Ok(out)
-    }
-
-    pub fn upsert_strategy_daily_kline(
-        &self,
-        code: &str,
-        market: &str,
-        bars: &[KLineData],
-        updated_day_bj: &str,
-    ) -> SqliteResult<()> {
-        let Ok(bars_json) = serde_json::to_string(bars) else {
-            return Ok(());
-        };
-        let last_bar_date = bars
-            .last()
-            .map(|b| quant_core::strategy::day_key(&b.date).to_string())
-            .unwrap_or_default();
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        conn.execute(
-            "INSERT OR REPLACE INTO strategy_daily_kline_cache
-             (code, market, bars_json, last_bar_date, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![code, market, bars_json, last_bar_date, updated_day_bj],
-        )?;
-        Ok(())
-    }
-
-    pub fn get_all_strategy_profiles(&self) -> SqliteResult<Vec<(StockStrategyProfile, String)>> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare(
-            "SELECT payload_json, updated_at FROM strategy_profiles_cache",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (json, updated_at) = row?;
-            if let Ok(profile) = serde_json::from_str::<StockStrategyProfile>(&json) {
-                out.push((profile, updated_at));
-            }
-        }
-        Ok(out)
-    }
-
-    pub fn upsert_strategy_profile(
-        &self,
-        profile: &StockStrategyProfile,
-        updated_day_bj: &str,
-    ) -> SqliteResult<()> {
-        let Ok(json) = serde_json::to_string(profile) else {
-            return Ok(());
-        };
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        conn.execute(
-            "INSERT OR REPLACE INTO strategy_profiles_cache
-             (code, market, payload_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![profile.code, profile.market, json, updated_day_bj],
-        )?;
-        Ok(())
+        self.update_user_payload::<T, V14Err>(user_id, |existing| {
+            let mut payload = existing.unwrap_or_default();
+            let res = f(&mut payload).map_err(V14Err::Msg)?;
+            Ok((Some(payload), res))
+        })
+        .map_err(|e| match e {
+            V14Err::Db(err) => format!("数据库写入失败: {err}"),
+            V14Err::Msg(msg) => msg,
+        })
     }
 
     /// Shared transactional read-modify-write helper for mutating `user_sync_state.payload_json`.

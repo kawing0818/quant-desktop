@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import {
-  ChartNoAxesCombined,
   Cloud,
+  Compass,
   LayoutGrid,
   Moon,
   Settings,
@@ -36,7 +36,7 @@ const updater = useUpdaterStore();
 const navItems = [
   { key: 'watch', label: '看盘', icon: TrendingUp },
   { key: 'market', label: '市场', icon: LayoutGrid },
-  { key: 'backtest', label: '复盘', icon: ChartNoAxesCombined },
+  { key: 'strategy', label: '策略', icon: Compass },
 ] as const;
 
 const isDark = computed(() => settings.theme === 'dark');
@@ -78,7 +78,7 @@ function toggleTheme() {
         <component :is="item.icon" :size="18" aria-hidden="true" />
         <span class="rail-nav-label">{{ item.label }}</span>
         <span
-          v-if="item.key === 'watch' && props.hasUnreadSignals"
+          v-if="item.key === 'strategy' && props.hasUnreadSignals"
           class="alert-pip"
           aria-hidden="true"
         />

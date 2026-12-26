@@ -2,7 +2,6 @@
 import { ref, computed, watch, onMounted, onUnmounted, h } from 'vue';
 import { NButton, useNotification } from 'naive-ui';
 import {
-  ChevronRight,
   PanelRightClose,
   PanelRightOpen,
   X,
@@ -15,7 +14,6 @@ import type {
   MainOverlayType,
 } from '@/types';
 import { useQuoteStore } from '@/stores/quote';
-import { useSettingsStore } from '@/stores/settings';
 import { useStrategyStore } from '@/stores/strategy';
 import { useEscapeKey } from '@/composables/useEscapeKey';
 import { useVolumeCompare } from '@/composables/useVolumeCompare';
@@ -25,9 +23,7 @@ import { provideBoardAxis } from '@/composables/boardAxis';
 import { stockForBoards } from '@/utils/boardTrends';
 import { formatCode, formatPrice, cnCategory, getQuotePrecision } from '@/utils/format';
 import {
-  bestStrategyTrades,
   calcPositionPnlPct,
-  isStrategyEligible,
   positionToUpsertPayload,
   supportsPosition,
 } from '@/utils/strategyFormat';
@@ -39,8 +35,8 @@ import DepthPanel from './DepthPanel.vue';
 import ChartSwitcher from './ChartSwitcher.vue';
 import MainOverlaySwitcher from './MainOverlaySwitcher.vue';
 import SubIndicatorSwitcher from './SubIndicatorSwitcher.vue';
+import ChartLayersMenu from './ChartLayersMenu.vue';
 import DetailChartPane from './DetailChartPane.vue';
-import DetailSignalStrip from './DetailSignalStrip.vue';
 import PositionPillButton from './PositionPillButton.vue';
 import HistoricalMinuteDialog from './HistoricalMinuteDialog.vue';
 
@@ -80,23 +76,23 @@ const props = withDefaults(
 const emit = defineEmits<{
   close: [];
   select: [item: WatchItem];
-  backtest: [];
+  'open-strategy': [];
 }>();
 
 const quoteStore = useQuoteStore();
-const settings = useSettingsStore();
 const strategyStore = useStrategyStore();
 const notification = useNotification();
 
 const quote = computed(() => quoteStore.getQuote(props.item.code, props.item.market));
-const isEligible = computed(() => isStrategyEligible(props.item.code, props.item.market));
 const canPosition = computed(() => supportsPosition(props.item.code, props.item.market));
-const liveSignal = computed(() =>
-  isEligible.value ? strategyStore.getSignal(props.item.code, props.item.market) ?? null : null,
-);
-const strategyProfile = computed(() =>
-  isEligible.value ? strategyStore.getProfile(props.item.code, props.item.market) ?? null : null,
-);
+const v14Tranche = computed(() => strategyStore.getV14Tranche(props.item.code, props.item.market));
+const v14Alerts = computed(() => strategyStore.getV14Alerts(props.item.code, props.item.market));
+const v14Candidate = computed(() => {
+  const snap = strategyStore.snapshot;
+  if (!snap || props.item.market !== 'CN') return null;
+  const list = strategyStore.userState?.config.exclude_star_688 ? snap.top_no688 : snap.top_all;
+  return list.find((s) => s.code === props.item.code) ?? null;
+});
 const position = computed(() =>
   canPosition.value ? strategyStore.getPosition(props.item.code, props.item.market) ?? null : null,
 );
@@ -105,9 +101,6 @@ const positionPnlPct = computed(() =>
 );
 const pricePrecision = computed(() =>
   getQuotePrecision(props.item.code, quote.value?.price ?? position.value?.cost_price),
-);
-const tradeCount = computed(
-  () => strategyProfile.value?.trade_count ?? liveSignal.value?.backtest_trade_count,
 );
 const isUp = computed(() => (quote.value?.change_pct ?? 0) >= 0);
 
@@ -167,27 +160,19 @@ const PERIOD_LABELS: Record<PeriodType, string> = {
   '30min': '30分K走势',
   '60min': '60分K走势',
 };
+const COST_LINE_STORAGE_KEY = 'qd_desktop_show_cost_line';
 const primaryPaneSubtitle = computed(() => PERIOD_LABELS[historyPeriod.value] ?? '日K走势');
-const marketModeLabel = computed(() =>
-  settings.chartCompareMarketMode === 'weighted' ? '上证加权' : '上证领先',
-);
-function toggleMarketMode() {
-  const next = settings.chartCompareMarketMode === 'leading' ? 'weighted' : 'leading';
-  void settings.setChartCompareMarketMode(next);
-}
 
-const layersOpen = ref(false);
-const layersAnchorRef = ref<HTMLElement | null>(null);
-const showCostLine = ref<boolean>(loadBoolPref('qd_desktop_show_cost_line', true));
-function toggleShowCostLine() {
-  showCostLine.value = !showCostLine.value;
-  saveBoolPref('qd_desktop_show_cost_line', showCostLine.value);
+const layersMenuRef = ref<InstanceType<typeof ChartLayersMenu> | null>(null);
+const showCostLine = ref<boolean>(loadBoolPref(COST_LINE_STORAGE_KEY, true));
+function setShowCostLine(val: boolean) {
+  showCostLine.value = val;
+  saveBoolPref(COST_LINE_STORAGE_KEY, val);
 }
-function onLayersDocPointerDown(e: PointerEvent) {
-  if (!layersOpen.value) return;
-  const target = e.target as Node | null;
-  if (layersAnchorRef.value?.contains(target)) return;
-  layersOpen.value = false;
+function onStorageSync(e: StorageEvent) {
+  if (e.key === COST_LINE_STORAGE_KEY) {
+    showCostLine.value = e.newValue !== '0';
+  }
 }
 
 const boardExpanded = ref<boolean>(loadBoolPref(BOARD_STORAGE_KEY, true));
@@ -250,7 +235,7 @@ function onKey(event: KeyboardEvent) {
 
 onMounted(() => {
   window.addEventListener('keydown', onKey);
-  document.addEventListener('pointerdown', onLayersDocPointerDown, true);
+  window.addEventListener('storage', onStorageSync);
   if (typeof window.matchMedia === 'function') {
     narrowMq = window.matchMedia('(max-width: 1280px)');
     applyViewportWidth(narrowMq.matches);
@@ -260,7 +245,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKey);
-  document.removeEventListener('pointerdown', onLayersDocPointerDown, true);
+  window.removeEventListener('storage', onStorageSync);
   narrowMq?.removeEventListener('change', handleMediaChange);
   narrowMq = null;
 });
@@ -318,19 +303,16 @@ const { canOverlayMarket, intradayBenchmarks } = useMarketRhythmOverlay({
 
 watch(
   () => [props.item.code, props.item.market] as const,
-  ([code, market]) => {
+  () => {
     onSymbolChange();
-    if (isStrategyEligible(code, market)) {
-      void strategyStore.fetchStockDetail(code, market);
-    }
   },
   { immediate: true },
 );
 
 // 非嵌入模式（或窄屏抽屉/图层菜单展开时）支持 Esc 关闭
 useEscapeKey(() => {
-  if (layersOpen.value) {
-    layersOpen.value = false;
+  if (layersMenuRef.value?.open) {
+    layersMenuRef.value.close();
     return;
   }
   if (showSideOverlay.value) {
@@ -398,17 +380,6 @@ useEscapeKey(() => {
         </div>
 
         <button
-          v-if="isEligible"
-          type="button"
-          class="dh-action-btn accent"
-          :title="tradeCount != null ? `查看历史回测（共 ${tradeCount} 笔）` : '查看历史回测'"
-          @click="emit('backtest')"
-        >
-          <span>回测复盘</span>
-          <ChevronRight :size="13" aria-hidden="true" />
-        </button>
-
-        <button
           type="button"
           class="dh-action-btn"
           :class="{ active: showSide }"
@@ -432,17 +403,31 @@ useEscapeKey(() => {
       </div>
     </header>
 
-    <!-- Fixed-height Signal Strip Slot (prevents vertical shift on stock switch) -->
-    <div class="signal-slot">
-      <DetailSignalStrip
-        v-if="liveSignal"
-        class="signal-slot-strip"
-        :signal="liveSignal"
-        :precision="pricePrecision"
-      />
-      <div v-else class="signal-quiet-line">
-        <span class="quiet-dot" aria-hidden="true" />
-        <span>{{ isEligible ? '趋势雷达静默监控中 · 当前无触发信号' : '该品种暂未纳入策略信号雷达' }}</span>
+    <!-- V14 策略状态条（仅在当前标的为 V14 持仓、突发排雷或入围今日全市场前 60 时显示） -->
+    <div v-if="v14Alerts.length > 0 || v14Tranche || v14Candidate" class="signal-slot">
+      <div class="v14-detail-strip">
+        <span
+          v-if="v14Alerts.length > 0"
+          class="v14-chip tone-risk"
+        >突雷预警</span>
+        <span
+          v-else-if="v14Tranche"
+          class="v14-chip tone-hold"
+        >V14·{{ v14Tranche }}</span>
+        <span
+          v-else-if="v14Candidate"
+          class="v14-chip tone-top"
+        >V14 #{{ v14Candidate.rank }}</span>
+
+        <span class="v14-strip-text">
+          <template v-if="v14Alerts.length > 0">{{ v14Alerts.join(' · ') }}</template>
+          <template v-else-if="v14Candidate">今日全市场得分 {{ v14Candidate.score.toFixed(2) }} · {{ v14Candidate.tags.join(' · ') }}</template>
+          <template v-else>已纳入 V14 实盘持仓 · 6 道排雷盾全绿</template>
+        </span>
+
+        <button type="button" class="v14-strip-link" @click="emit('open-strategy')">
+          策略页 ›
+        </button>
       </div>
     </div>
 
@@ -474,79 +459,13 @@ useEscapeKey(() => {
 
             <div class="tb-right">
               <span class="tb-hint">拖拽平移 · 滚轮缩放 · 双击日K查分时</span>
-              <div ref="layersAnchorRef" class="popover-anchor">
-                <button
-                  type="button"
-                  class="layers-trigger-btn"
-                  :class="{ open: layersOpen }"
-                  :aria-expanded="layersOpen"
-                  @click.stop="layersOpen = !layersOpen"
-                >
-                  图层与叠加 ▾
-                </button>
-                <div v-if="layersOpen" class="layers-menu" role="menu">
-                  <button
-                    type="button"
-                    class="layer-item"
-                    :class="{ on: settings.minuteShowNearbyMa }"
-                    @click="settings.setMinuteShowNearbyMa(!settings.minuteShowNearbyMa)"
-                  >
-                    <span>分时最近日线均线</span>
-                    <span class="chk">{{ settings.minuteShowNearbyMa ? '✓' : '' }}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="layer-item"
-                    :class="{ on: settings.minuteShowCompareAvg5 }"
-                    @click="settings.setMinuteShowCompareAvg5(!settings.minuteShowCompareAvg5)"
-                  >
-                    <span>今昨量比 · 5日均量线</span>
-                    <span class="chk">{{ settings.minuteShowCompareAvg5 ? '✓' : '' }}</span>
-                  </button>
-                  <template v-if="canOverlayMarket">
-                    <button
-                      type="button"
-                      class="layer-item"
-                      :class="{ on: settings.chartOverlayMarket }"
-                      @click="settings.setChartOverlayMarket(!settings.chartOverlayMarket)"
-                    >
-                      <span>分时叠加 · 大盘对照线</span>
-                      <span class="chk">{{ settings.chartOverlayMarket ? '✓' : '' }}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="layer-item"
-                      @click="toggleMarketMode"
-                    >
-                      <span class="layer-sub-label">大盘口径</span>
-                      <span class="layer-mode-badge">{{ marketModeLabel }}</span>
-                    </button>
-                  </template>
-                  <template v-if="isEligible || canPosition">
-                    <div class="layer-sep" />
-                    <button
-                      v-if="isEligible"
-                      type="button"
-                      class="layer-item"
-                      :class="{ on: showSignalMarkers }"
-                      @click="setHistoryMarkers(!showSignalMarkers)"
-                    >
-                      <span>日K标注 · 历史买卖点 B/S</span>
-                      <span class="chk">{{ showSignalMarkers ? '✓' : '' }}</span>
-                    </button>
-                    <button
-                      v-if="canPosition"
-                      type="button"
-                      class="layer-item"
-                      :class="{ on: showCostLine }"
-                      @click="toggleShowCostLine"
-                    >
-                      <span>图表叠加 · 持仓成本线</span>
-                      <span class="chk">{{ showCostLine ? '✓' : '' }}</span>
-                    </button>
-                  </template>
-                </div>
-              </div>
+              <ChartLayersMenu
+                ref="layersMenuRef"
+                :can-overlay-market="canOverlayMarket"
+                :can-position="canPosition"
+                :show-cost-line="showCostLine"
+                @update:show-cost-line="setShowCostLine"
+              />
             </div>
           </div>
 
@@ -574,8 +493,6 @@ useEscapeKey(() => {
                     }
                   : null
               "
-              :strategy-trades="bestStrategyTrades(strategyProfile)"
-              :live-signal="liveSignal"
               :position-cost="showCostLine ? (position?.cost_price ?? null) : null"
               :can-overlay-market="canOverlayMarket"
               :intraday-benchmarks="intradayBenchmarks"
@@ -584,7 +501,7 @@ useEscapeKey(() => {
               hide-toolbar
               :pane-subtitle="primaryPaneSubtitle"
               framed
-              :signal-button="isEligible ? (isDual ? 'compact' : 'full') : 'none'"
+              signal-button="none"
               show-daily-hint
               hide-in-range-cost
               :allow-minute-fallback="false"
@@ -837,6 +754,45 @@ useEscapeKey(() => {
   padding: 0;
 }
 
+.v14-detail-strip {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  min-width: 0;
+}
+.v14-chip {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.v14-chip.tone-risk { background: var(--color-error-bg); color: var(--color-error); }
+.v14-chip.tone-hold { background: var(--color-accent-dim); color: var(--color-accent); }
+.v14-chip.tone-top { background: var(--color-up-bg); color: var(--color-up); }
+.v14-strip-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--color-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.v14-strip-link {
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  padding: 0 2px;
+  color: var(--color-accent);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.v14-strip-link:hover { text-decoration: underline; }
+
 .signal-quiet-line {
   display: inline-flex;
   align-items: center;
@@ -951,108 +907,6 @@ useEscapeKey(() => {
   user-select: none;
 }
 
-.popover-anchor {
-  position: relative;
-}
-
-.layers-trigger-btn {
-  height: 24px;
-  padding: 0 9px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
-  font-family: var(--font-sans);
-  font-size: 11.5px;
-  font-weight: var(--font-weight-semibold);
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background var(--transition-fast), border-color var(--transition-fast);
-}
-
-.layers-trigger-btn:hover,
-.layers-trigger-btn.open {
-  background: color-mix(in srgb, var(--color-accent) 22%, transparent);
-}
-
-.layers-menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  width: 224px;
-  padding: 6px;
-  background: var(--color-surface-1);
-  border: 1px solid var(--color-border-1);
-  border-radius: 10px;
-  box-shadow: var(--shadow-md);
-  z-index: 40;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.layer-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 7px 8px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  font-family: var(--font-sans);
-  font-size: 12px;
-  color: var(--color-text-secondary);
-  text-align: left;
-  cursor: pointer;
-  transition: background var(--transition-fast), color var(--transition-fast);
-}
-
-.layer-item:hover {
-  background: var(--color-surface-2);
-  color: var(--color-text-primary);
-}
-
-.layer-item .chk {
-  width: 15px;
-  height: 15px;
-  border-radius: 4px;
-  border: 1.5px solid var(--color-border-1);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 10px;
-  color: #ffffff;
-  flex-shrink: 0;
-}
-
-.layer-item.on .chk {
-  background: var(--color-accent);
-  border-color: var(--color-accent);
-}
-
-.layer-sub-label {
-  padding-left: 10px;
-  font-size: 11px;
-  color: var(--color-text-tertiary);
-}
-
-.layer-mode-badge {
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 10.5px;
-  font-weight: var(--font-weight-semibold);
-  background: color-mix(in srgb, var(--color-cost-line) 14%, transparent);
-  color: var(--color-cost-line);
-}
-
-.layer-sep {
-  height: 1px;
-  background: var(--color-border-0);
-  margin: 4px 6px;
-}
-
 .chart-canvas-grid {
   flex: 1;
   min-width: 0;
@@ -1076,7 +930,7 @@ useEscapeKey(() => {
 
 @container chart-shell (max-width: 580px) {
   .tb-left { gap: 4px; }
-  .layers-trigger-btn { padding: 0 7px; font-size: 11px; }
+  .tb-right :deep(.layers-trigger-btn) { padding: 0 7px; font-size: 11px; }
 }
 
 @container stock-detail (max-width: 820px) {

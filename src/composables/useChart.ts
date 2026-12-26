@@ -1,4 +1,3 @@
-import { isFocusSignal } from '@/utils/strategyFormat';
 import { computed, ref, watch, onUnmounted, type Ref, type MaybeRef, unref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { registerOverlay, type KLineData as KCLineData, type DataLoader, type IndicatorCreateTooltipDataSourceCallback } from 'klinecharts';
@@ -6,9 +5,7 @@ import type {
   DailyBarItem,
   DailyBarSelection,
   KLineData,
-  LiveSignal,
   PeriodType,
-  StrategyTradeRecord,
   SubIndicatorType,
   MainOverlayType,
 } from '@/types';
@@ -21,10 +18,9 @@ import { hexToRgba } from '@/utils/color';
 import {
   costLineColor,
   formatCostLevelLabel,
-  resolvePriceLevelTagX,
 } from '@/utils/costLine';
 import { minuteKSpan } from './minutePeriod';
-import { convertCandlePixelX, useChartCore } from './useChartCore';
+import { convertCandlePixelX, KLINE_Y_AXIS_WIDTH, useChartCore } from './useChartCore';
 
 export type { DailyBarItem, DailyBarSelection, LiveKlineQuote };
 
@@ -366,15 +362,9 @@ export function useChart(options: {
   mainOverlay?: MaybeRef<MainOverlayType>;
   /** 盘中实时报价快照：实时刷新日/周/月 K 今日在途最后一根柱子，与分时图保持同频 */
   liveQuote?: MaybeRef<LiveKlineQuote | null | undefined>;
-  /** 历史模拟交易记录（日 K 开启买卖点标注时在主图绘制 B/S 标记） */
-  strategyTrades?: MaybeRef<StrategyTradeRecord[] | undefined>;
-  /** 当前实时策略信号（用于在日 K 主图叠加参考止损/关键价虚线） */
-  liveSignal?: MaybeRef<LiveSignal | null | undefined>;
   /** 可选持仓成本价（在日 K 主图叠加参考成本虚线） */
   positionCost?: MaybeRef<number | null | undefined>;
-  /** 是否显示日 K 买卖点标注 */
-  showSignals?: MaybeRef<boolean | undefined>;
-  /** 日 K 主加载条数（未传时走数据源默认 200 根，策略工作台传 750 覆盖近 2.5 年） */
+  /** 日 K 主加载条数（未传时走数据源默认 200 根） */
   dailyCount?: MaybeRef<number | undefined>;
   /** 仅主加载完成时触发。向前翻页时保留用户所在位置。 */
   onDataLoaded?: () => void;
@@ -1132,120 +1122,6 @@ export function useChart(options: {
     const ch = chartExt();
     if (!ch || !chart.value) return;
     ch.removeOverlay?.({ groupId: STRATEGY_OVERLAY_GROUP });
-
-    if (currentPeriod.value !== 'daily') return;
-    const list = allData.value;
-    if (list.length === 0 || !ch.createOverlay) return;
-
-    ensureStrategyOverlaysRegistered();
-    const colors = themeColors();
-
-    const overlays: unknown[] = [];
-    if (unref(options.showSignals)) {
-      const dateToBar = new Map<string, { bar: KCLineData; idx: number }>();
-      for (let i = 0; i < list.length; i++) {
-        dateToBar.set(formatBeijingDate(list[i].timestamp), { bar: list[i], idx: i });
-      }
-
-      const trades = unref(options.strategyTrades) ?? [];
-      let lastBuyIdx = -99;
-      let lastSellIdx = -99;
-
-      for (const t of trades) {
-        const entry = dateToBar.get(t.entry_date);
-        const exit = dateToBar.get(t.exit_date);
-        if (options.review && entry && exit) {
-          overlays.push({
-            name: 'quantTradeSpan', groupId: STRATEGY_OVERLAY_GROUP, paneId: 'candle_pane', lock: true,
-            points: [entry, exit].map(({ bar }) => ({ timestamp: bar.timestamp, value: bar.close })),
-            extendData: { fill: hexToRgba(colors.lineColor, 0.06) },
-          });
-        }
-        if (entry) {
-          const stagger = entry.idx - lastBuyIdx <= 3 ? 1 : 0;
-          lastBuyIdx = entry.idx;
-          overlays.push({
-            name: 'quantSignalMarker',
-            groupId: STRATEGY_OVERLAY_GROUP,
-            paneId: 'candle_pane',
-            lock: true,
-            points: [{ timestamp: entry.bar.timestamp, value: entry.bar.low }],
-            extendData: {
-              side: 'buy',
-              label: 'B',
-              color: colors.up,
-              textColor: '#ffffff',
-              stagger,
-            } satisfies SignalMarkerExt,
-          });
-        }
-
-        if (exit) {
-          const stagger = exit.idx - lastSellIdx <= 3 ? 1 : 0;
-          lastSellIdx = exit.idx;
-          const retSign = t.return_pct >= 0 ? '+' : '';
-          overlays.push({
-            name: 'quantSignalMarker',
-            groupId: STRATEGY_OVERLAY_GROUP,
-            paneId: 'candle_pane',
-            lock: true,
-            points: [{ timestamp: exit.bar.timestamp, value: exit.bar.high }],
-            extendData: {
-              side: 'sell',
-              review: options.review,
-              label: options.review ? 'S' : `S ${retSign}${t.return_pct.toFixed(1)}%`,
-              color: !options.review && t.return_pct >= 0 ? colors.lineColor : colors.down,
-              textColor: '#ffffff',
-              stagger,
-            } satisfies SignalMarkerExt,
-          });
-        }
-      }
-    }
-
-    // 关键位 / 失效位水平虚线（锚定在最近约 30 根 K 线右侧；与持仓成本价贴近时自动向右错开胶囊）
-    const anchorBar = list[Math.max(0, list.length - 30)];
-    const sig = unref(options.liveSignal);
-    const posCost = unref(options.positionCost);
-    const precision = chart.value.getSymbol()?.pricePrecision ?? 2;
-
-    const placedPrices: number[] = [];
-    if (typeof posCost === 'number' && Number.isFinite(posCost) && posCost > 0) {
-      placedPrices.push(posCost);
-    }
-
-    const tagBg = overlayTagBg();
-    const addLevel = (price: number | null | undefined, label: string, color: string) => {
-      if (price == null || !Number.isFinite(price) || price <= 0) return;
-      const xOffset = resolvePriceLevelTagX(price, placedPrices, { closeRatio: 0.09, stepPx: 122 });
-      placedPrices.push(price);
-      overlays.push({
-        name: 'quantPriceLevel',
-        groupId: STRATEGY_OVERLAY_GROUP,
-        paneId: 'candle_pane',
-        lock: true,
-        points: [{ timestamp: anchorBar.timestamp, value: price }],
-        extendData: {
-          label: `${label} ${price.toFixed(precision)}`,
-          color,
-          xOffset,
-          tagBg,
-        } satisfies PriceLevelExt,
-      });
-    };
-
-    if (sig && (sig.has_position || isFocusSignal(sig))) {
-      const stop = sig.invalidation_price ?? sig.stop_loss_price;
-      addLevel(stop, sig.has_position ? '止损' : '失效', colors.down);
-      const key = sig.key_level_price;
-      if (key != null && (stop == null || Math.abs(key - stop) > 1e-4)) {
-        addLevel(key, sig.key_level_label ?? '关键位', colors.lineColor);
-      }
-    }
-
-    if (overlays.length > 0) {
-      ch.createOverlay(overlays);
-    }
   }
 
   const dataLoader: DataLoader = {
@@ -1377,46 +1253,89 @@ export function useChart(options: {
    * 默认 100px 在小视口下会占到图区三分之一以上，喧宾夺主。口径见 utils/paneSize
    * （分时图的成交量副图共用同一份，切周期时高度不跳）。
    */
+  let subPaneCreated = false;
+  let appliedSubPaneHeight: number | null = null;
+  let appliedCandleGapSig = '';
+  let appliedSubGapSig = '';
+
   function currentSubPaneHeight(): number {
     const height = options.chartRef.value?.clientHeight ?? 0;
     if (options.review && height) return Math.min(72, Math.max(48, Math.round(height * 0.23)));
     return subPaneHeight(height);
   }
 
-  function applySubPaneHeight() {
+  function applySubPaneHeight(opts?: { resetRightOffset?: boolean; force?: boolean }) {
     if (!chart.value) return;
-    chart.value.setPaneOptions({ id: SUB_PANE_ID, height: currentSubPaneHeight() });
+    const force = opts?.force ?? false;
+
+    if (subPaneCreated) {
+      const nextHeight = currentSubPaneHeight();
+      if (force || appliedSubPaneHeight !== nextHeight) {
+        appliedSubPaneHeight = nextHeight;
+        chart.value.setPaneOptions({ id: SUB_PANE_ID, height: nextHeight });
+      }
+    }
+
     // klinecharts 默认 offsetRightDistance=80px，窄屏手机上会在右侧留出近 1/4 空白；
     // 收紧为 12px（窄屏）/ 24px（宽屏），让最新 K 线贴近右侧纵轴且留 1–2 根呼吸感。
     const totalWidth = options.chartRef.value?.clientWidth ?? 0;
     const isNarrow = totalWidth > 0 && totalWidth < 460;
     const rightOffset = totalWidth > 0 && totalWidth < 500 ? 12 : 24;
-    // 设置右侧边距会把可见区重置到最新日，复盘时保留选中交易。
-    if (!options.review) chart.value.setOffsetRightDistance(rightOffset);
+    // 设置右侧边距会把可见区重置到最新日，仅在初始化/加载新数据时调用；
+    // 复盘模式、切副图指标及容器尺寸变化时保留当前视口位置。
+    if (opts?.resetRightOffset && !options.review) {
+      chart.value.setOffsetRightDistance(rightOffset);
+    }
+
     // 主图顶部按像素留白，保证最高价蜡烛与高点标注始终落在 OHLC + MA 两行图例下方；
     // 副图顶部同样留出图例行安全区，避免量柱/指标线顶到图例文字。
-    chart.value.overrideYAxis({
-      paneId: 'candle_pane',
-      gap: options.review ? { top: reviewTopGap(totalWidth), bottom: 24 } : { top: isNarrow ? 68 : 52, bottom: 14 },
-    });
-    chart.value.overrideYAxis({
-      paneId: SUB_PANE_ID,
-      gap: { top: 20, bottom: 4 },
-    });
+    const candleGap = options.review
+      ? { top: reviewTopGap(totalWidth), bottom: 24 }
+      : { top: isNarrow ? 68 : 52, bottom: 14 };
+    const candleGapSig = `${candleGap.top}:${candleGap.bottom}`;
+    if (force || appliedCandleGapSig !== candleGapSig) {
+      appliedCandleGapSig = candleGapSig;
+      chart.value.overrideYAxis({
+        paneId: 'candle_pane',
+        gap: candleGap,
+      });
+    }
+
+    if (subPaneCreated) {
+      const subGapSig = '20:4';
+      if (force || appliedSubGapSig !== subGapSig) {
+        appliedSubGapSig = subGapSig;
+        chart.value.overrideYAxis({
+          paneId: SUB_PANE_ID,
+          gap: { top: 20, bottom: 4 },
+        });
+      }
+    }
   }
 
   function observePaneResize() {
-    observeCoreResize(applySubPaneHeight, { once: true });
+    observeCoreResize(() => {
+      applySubPaneHeight();
+    }, { once: true });
   }
 
   function syncSubIndicator(name: SubIndicatorType) {
     if (!chart.value) return;
-    // v10：createIndicator(value, isStack?)，paneId 须写入 value 内；同一 paneId 且 isStack=false 会替换旧指标。
+    const existing = chart.value.getIndicators({ paneId: SUB_PANE_ID });
+    if (subPaneCreated && existing.length === 1 && existing[0]?.name === name) {
+      return;
+    }
+    const hadPane = subPaneCreated;
+    // v10：createIndicator(value, isStack?)，paneId 须写入 value 内；同一 paneId 且 isStack=false 会复用 pane 原地替换旧指标。
     // VOL 需带自定义外观（v10 overrideIndicator 仅对已存在指标生效，故在创建时一次性传入）。
     const create = name === 'VOL' ? volIndicatorConfig(SUB_PANE_ID) : { name, paneId: SUB_PANE_ID };
     chart.value.createIndicator(create as any);
-    // 切换指标可能重建 pane（回到默认 100px），每次创建后都按当前图高再定一次
-    applySubPaneHeight();
+    subPaneCreated = true;
+    // 仅首次创建副图 pane 时初始化高度与纵轴留白；后续在同 pane 内切换指标会保留高度与滚动位置，
+    // 避免重复触发 setPaneOptions / setOffsetRightDistance / overrideYAxis 导致图表闪动或跳回最右端。
+    if (!hadPane) {
+      applySubPaneHeight({ force: true });
+    }
   }
 
   // ---- 主图叠加指标 ----
@@ -1424,11 +1343,7 @@ export function useChart(options: {
   /** 主图叠加的指标名集合 — 切换时用于移除另一个 */
   const MAIN_OVERLAY_NAMES: MainOverlayType[] = ['MA', 'BOLL'];
 
-  // 无十字线时图表默认取最新日，复盘则要看当前这笔交易的入场日。
-  const entryIndex = computed(() => {
-    const date = unref(options.strategyTrades)?.[0]?.entry_date;
-    return date ? allData.value.findIndex(bar => formatBeijingDate(bar.timestamp) === date) : -1;
-  });
+  const entryIndex = computed(() => -1);
   const reviewMaTooltip: IndicatorCreateTooltipDataSourceCallback<unknown> = ({ chart, indicator, crosshair }) => {
     const index = crosshair.paneId ? crosshair.dataIndex
       : showLatestMa ? indicator.result.length - 1 : entryIndex.value;
@@ -1546,12 +1461,12 @@ export function useChart(options: {
           chart.value.setSymbol({ ticker: unref(options.code), name: unref(options.name) || unref(options.code) });
           chart.value.setPeriod(periodToKlinecharts(period));
           chart.value.setDataLoader(dataLoader);
-          applySubPaneHeight();
+          applySubPaneHeight({ resetRightOffset: true });
           if (!options.review && allData.value.length > 0) {
             suppressViewTrackUntil = Date.now() + 340;
             userInteractedView = false;
             viewModified.value = false;
-            const paneW = chartExt()?.getSize?.('candle_pane', 'main')?.width ?? (options.chartRef.value?.clientWidth ? options.chartRef.value.clientWidth - 60 : 0);
+            const paneW = chartExt()?.getSize?.('candle_pane', 'main')?.width ?? (options.chartRef.value?.clientWidth ? options.chartRef.value.clientWidth - KLINE_Y_AXIS_WIDTH : 0);
             if (paneW > 120) {
               const targetCount = Math.min(allData.value.length, 56);
               const space = Math.max(4, Math.min(18, paneW / Math.max(24, targetCount)));
@@ -1621,7 +1536,7 @@ export function useChart(options: {
           syncSubIndicator(currentSub);
         }
       }
-      applySubPaneHeight();
+      applySubPaneHeight({ resetRightOffset: true });
     }
   }
 
@@ -1630,6 +1545,10 @@ export function useChart(options: {
     detachDailySelectListeners();
     barSubscriber = null;
     lastCostOverlaySig = '';
+    subPaneCreated = false;
+    appliedSubPaneHeight = null;
+    appliedCandleGapSig = '';
+    appliedSubGapSig = '';
     pendingLoadPromise = null;
     pendingForwardPromise = null;
     pendingForwardEpoch = -1;
@@ -1656,29 +1575,6 @@ export function useChart(options: {
     syncStrategyOverlays();
     syncPositionCostOverlay(true);
   });
-
-  if (options.showSignals || options.strategyTrades || options.liveSignal || options.positionCost) {
-    watch(
-      () => [
-        Boolean(unref(options.showSignals)),
-        (unref(options.strategyTrades) ?? [])
-          .map((t) => `${t.setup ?? ''}:${t.entry_date}:${t.exit_date}:${t.return_pct}`)
-          .join('|'),
-        unref(options.liveSignal)?.kind ?? '',
-        unref(options.liveSignal)?.stop_loss_price ?? null,
-        unref(options.liveSignal)?.attention_tier,
-        unref(options.liveSignal)?.has_position,
-        unref(options.liveSignal)?.radar_status,
-        unref(options.liveSignal)?.key_level_price,
-        unref(options.liveSignal)?.key_level_label,
-        unref(options.liveSignal)?.invalidation_price,
-        unref(options.positionCost) ?? null,
-      ],
-      () => {
-        syncStrategyOverlays();
-      },
-    );
-  }
 
   if (options.positionCost !== undefined) {
     watch(

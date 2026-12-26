@@ -5,10 +5,8 @@ import type {
   BenchmarkIntradayOverlay,
   DailyBarItem,
   DailyBarSelection,
-  LiveSignal,
   MainOverlayType,
   PeriodType,
-  StrategyTradeRecord,
   SubIndicatorType,
   VolumeCompareData,
 } from '@/types';
@@ -32,8 +30,6 @@ const props = withDefaults(
     /** 透传 undefined 时 MinuteChart 会内部自拉；传 null 表示外层正在加载。 */
     volumeCompare?: VolumeCompareData | null;
     liveQuote?: LiveKlineQuote | null;
-    strategyTrades?: StrategyTradeRecord[];
-    liveSignal?: LiveSignal | null;
     positionCost?: number | null;
     period?: PeriodType;
     fixedPeriod?: PeriodType;
@@ -64,8 +60,6 @@ const props = withDefaults(
     prevClose: undefined,
     volumeCompare: undefined,
     liveQuote: null,
-    strategyTrades: () => [],
-    liveSignal: null,
     positionCost: null,
     period: 'minute',
     fixedPeriod: undefined,
@@ -315,10 +309,7 @@ defineExpose({ selectDailyBar, scrollToDate, scrollToLatest, zoomBy });
           :sub-indicator="subIndicator"
           :main-overlay="mainOverlay"
           :live-quote="liveQuote"
-          :strategy-trades="strategyTrades"
-          :live-signal="liveSignal"
           :position-cost="positionCost"
-          :show-signals="showSignals"
           :daily-count="dailyCount"
           @select-day="emit('selectDay', $event)"
           @hover-day="handleHoverDay"

@@ -1187,7 +1187,7 @@ pub fn run() {
                 );
             }
 
-            let db = Arc::new(Database::open(app_dir).expect("Failed to open database"));
+            let db = Arc::new(Database::open(app_dir.clone()).expect("Failed to open database"));
             log::info!("Database opened successfully");
 
             // Initialize data source manager (Sina registered first as default)
@@ -1230,11 +1230,8 @@ pub fn run() {
             );
             let strategy_engine = Arc::new(crate::strategy::StrategyEngine::new(
                 db.clone(),
-                ds_manager.clone(),
+                app_dir.clone(),
                 cache.clone(),
-                market_client.clone(),
-                volume_client.clone(),
-                board_client.clone(),
             ));
             strategy_engine.restore_from_db();
 
@@ -1633,6 +1630,7 @@ pub fn run() {
             commands::window::hide_ticker_detail_now,
             commands::window::get_ticker_detail_target,
             commands::window::open_stock_detail_in_main,
+            commands::window::open_strategy_in_main,
             commands::window::open_position_in_main,
             commands::window::show_ticker_context_menu,
             commands::updater::check_update,
@@ -1646,10 +1644,14 @@ pub fn run() {
             commands::sync::sync_now,
             commands::sync::sync_pull_overwrite,
             commands::sync::sync_push_overwrite,
-            commands::strategy::get_strategy_profiles,
-            commands::strategy::refresh_strategy_analysis,
-            commands::strategy::get_live_signals,
-            commands::strategy::get_stock_strategy_detail,
+            commands::strategy::v14_get_dashboard,
+            commands::strategy::v14_sync_market,
+            commands::strategy::v14_update_config,
+            commands::strategy::v14_record_executions,
+            commands::strategy::v14_skip_candidate,
+            commands::strategy::v14_sync_to_watchlist,
+            commands::strategy::v14_reset_ledger,
+            commands::strategy::v14_get_history,
             commands::strategy::get_positions,
             commands::strategy::upsert_position,
             commands::strategy::delete_position,

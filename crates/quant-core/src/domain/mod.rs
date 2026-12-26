@@ -1,7 +1,7 @@
 // crates/quant-core/src/domain/mod.rs
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
-use crate::strategy::StockPosition;
+use crate::strategy::{StockPosition, V14UserState};
 
 /// Canonical symbol map key across desktop & server caches (`"{market}:{code}"`).
 #[inline]
@@ -380,6 +380,10 @@ pub struct SyncPayload {
     /// (desktop pull must not overwrite local positions in that case).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub positions: Option<Vec<StockPosition>>,
+    /// V14 All-Weather strategy configuration, A/B/C/D tranche holdings & real execution ledger.
+    /// `None` when omitted by legacy snapshots so older backups stay 100% compatible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v14_state: Option<V14UserState>,
 }
 
 impl Default for SyncPayload {
@@ -389,6 +393,7 @@ impl Default for SyncPayload {
             watchlist: SyncWatchlist::default(),
             settings: HashMap::new(),
             positions: None,
+            v14_state: None,
         }
     }
 }
@@ -442,11 +447,16 @@ impl SyncPayload {
                 .collect()
         });
 
+        let v14_state = obj
+            .get("v14_state")
+            .and_then(|v| serde_json::from_value::<V14UserState>(v.clone()).ok());
+
         Self {
             schema_version: obj.get("schema_version").and_then(|v| v.as_u64()).map(|v| v as u32).unwrap_or_else(default_schema_version),
             watchlist: SyncWatchlist { items, groups },
             settings,
             positions,
+            v14_state,
         }
     }
 }

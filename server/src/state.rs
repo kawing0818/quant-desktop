@@ -1,5 +1,6 @@
 use std::any::Any;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -13,12 +14,9 @@ use quant_core::datasource::volume_compare::VolumeCompareClient;
 use quant_core::datasource::DataSourceManager;
 
 use crate::db::ServerDb;
-use crate::strategy_api::ServerStrategyEngine;
+use crate::strategy_api::ServerV14Service;
 
 /// Zero-copy in-memory TTL cache for market proxy endpoints.
-///
-/// Stores typed `Arc<dyn Any + Send + Sync>` payloads behind a `RwLock` so concurrent
-/// readers share references in O(1) without blocking or JSON serialization round-trips.
 pub struct MarketCache {
     entries: RwLock<HashMap<String, (Instant, Duration, Arc<dyn Any + Send + Sync>)>>,
 }
@@ -70,12 +68,13 @@ pub struct AppState {
     pub board_trends: Arc<tokio::sync::Mutex<crate::market_api::BoardCache>>,
     pub board_client: Arc<StockBoardClient>,
     pub market_cache: Arc<MarketCache>,
-    pub strategy_engine: Arc<ServerStrategyEngine>,
+    pub v14_service: Arc<ServerV14Service>,
 }
 
 impl AppState {
     pub fn new(
         db: Arc<ServerDb>,
+        v14_db_path: Option<&Path>,
         jwt_secret: String,
         allow_registration: bool,
         paid_hist: PaidHistConfig,
@@ -83,7 +82,7 @@ impl AppState {
         let mut ds_manager = DataSourceManager::new();
         ds_manager.register(Box::new(TencentAdapter::new()));
         ds_manager.register(Box::new(SinaAdapter::new()));
-        let strategy_engine = Arc::new(ServerStrategyEngine::new(Arc::clone(&db)));
+        let v14_service = Arc::new(ServerV14Service::new(v14_db_path));
 
         Self {
             db,
@@ -97,7 +96,7 @@ impl AppState {
             board_trends: Default::default(),
             board_client: Arc::new(StockBoardClient::new()),
             market_cache: Arc::new(MarketCache::new()),
-            strategy_engine,
+            v14_service,
         }
     }
 }

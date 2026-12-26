@@ -1,6 +1,16 @@
+export const MOBILE_WATCH_GROUP_KEY = '__watch__';
+
 export function normalizeSavedMobileGroupName(raw: string | null | undefined): string {
   const name = raw?.trim() ?? '';
-  return name === '__signals__' || name === '__positions__' || name.startsWith('__stage:') ? '' : name;
+  if (
+    name === MOBILE_WATCH_GROUP_KEY
+    || name === '__signals__'
+    || name === '__positions__'
+    || name.startsWith('__stage:')
+  ) {
+    return MOBILE_WATCH_GROUP_KEY;
+  }
+  return name;
 }
 
 export function resolveMobileActiveGroupName(options: {
@@ -8,10 +18,13 @@ export function resolveMobileActiveGroupName(options: {
   current: string;
   saved: string;
 }): string {
-  const { groupNames, current } = options;
+  const { groupNames } = options;
+  const valid = new Set<string>([MOBILE_WATCH_GROUP_KEY, ...groupNames]);
   const saved = normalizeSavedMobileGroupName(options.saved);
-  for (const name of [saved, current]) {
-    if (groupNames.includes(name)) return name;
+  const current = normalizeSavedMobileGroupName(options.current);
+  for (const name of [current, saved]) {
+    if (name && valid.has(name)) return name;
   }
-  return groupNames[0] ?? current;
+  return MOBILE_WATCH_GROUP_KEY;
 }
+

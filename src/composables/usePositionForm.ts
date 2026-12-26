@@ -1,5 +1,5 @@
 import { computed, ref, watch } from 'vue';
-import type { LiveSignal, StockPosition } from '@/types';
+import type { StockPosition } from '@/types';
 import { beijingTodayString } from '@/utils/klineLive';
 import { getQuotePrecision } from '@/utils/format';
 import { calcPositionPnlPct, isStrategyEligible as checkStrategyEligible } from '@/utils/strategyFormat';
@@ -29,7 +29,6 @@ export function usePositionForm(options: {
   target: () => PositionFormTarget | null;
   getPosition: (target: PositionFormTarget) => StockPosition | null | undefined;
   getPrice: (target: PositionFormTarget) => number | null | undefined;
-  getSignal?: (target: PositionFormTarget) => LiveSignal | null | undefined;
   onSave: (payload: PositionSavePayload) => Promise<void>;
   onClear: (target: PositionFormTarget) => Promise<void>;
   onInvalid?: (message: string) => void;
@@ -55,19 +54,11 @@ export function usePositionForm(options: {
     return t ? (options.getPrice(t) ?? null) : null;
   });
 
-  const signal = computed(() => {
-    const t = options.target();
-    return t && options.getSignal ? (options.getSignal(t) ?? null) : null;
-  });
-
   const autoNStopPrice = computed<number | null>(() => {
     const pos = existing.value;
-    if (pos && (pos.entry_date ?? '') !== entryDate.value) return null;
-    if (!entryDate.value) return pos?.auto_stop_price ?? null;
-    if (!pos && entryDate.value !== today.value) return null;
-    // Never replace the entry snapshot with a later lower low, even after cost edits.
-    const raw = pos?.auto_stop_price ?? (signal.value?.has_position === Boolean(pos)
-      ? signal.value?.n_stop_price : null);
+    if (!pos) return null;
+    if ((pos.entry_date ?? '') !== entryDate.value) return null;
+    const raw = pos.auto_stop_price ?? null;
     return raw != null && Number.isFinite(raw) && raw > 0 ? raw : null;
   });
 
@@ -214,7 +205,6 @@ export function usePositionForm(options: {
     errorMsg,
     existing,
     currentPrice,
-    signal,
     autoNStopPrice,
     precision,
     priceStep,

@@ -159,6 +159,29 @@ pub fn open_stock_detail_in_main(
     Ok(())
 }
 
+/// 唤出主窗口并直达 V14 策略工作区（供行情条行动提示条与悬停浮窗快捷跳转）。
+#[tauri::command]
+pub fn open_strategy_in_main(
+    app: tauri::AppHandle,
+    code: Option<String>,
+    market: Option<String>,
+) -> Result<(), String> {
+    crate::hide_ticker_detail_now(&app);
+    crate::show_main_window(&app).map_err(|e| {
+        log::warn!("[window] open_strategy_in_main show_main_window failed: {}", e);
+        e
+    })?;
+    crate::events::emit_or_warn(
+        &app,
+        "open-strategy",
+        OpenStrategyPayload {
+            code: code.unwrap_or_default(),
+            market: market.unwrap_or_else(|| "CN".to_string()),
+        },
+    );
+    Ok(())
+}
+
 #[derive(Clone, serde::Serialize)]
 struct OpenPositionPayload {
     code: String,
@@ -288,7 +311,7 @@ pub fn show_ticker_context_menu(
 
     if target.is_eligible_a_share {
         let strategy_item =
-            MenuItemBuilder::with_id("ticker_ctx_strategy", "在主界面查看策略详情")
+            MenuItemBuilder::with_id("ticker_ctx_strategy", "打开 V14 策略驾驶舱")
                 .build(&app)
                 .map_err(|e| e.to_string())?;
         builder = builder.item(&strategy_item);

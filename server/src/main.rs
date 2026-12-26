@@ -75,10 +75,18 @@ pub fn build_router(state: AppState, static_dir: &Path) -> Router {
         .route("/api/watchlist/add", post(market_api::watchlist_add))
         .route("/api/watchlist/group", put(market_api::watchlist_group_member))
         .route("/api/watchlist/item", delete(market_api::watchlist_remove))
-        // A-share & ETF Strategy Backtest, Live Signals & Positions
-        .route("/api/strategy/overview", get(strategy_api::strategy_overview))
-        .route("/api/strategy/refresh", post(strategy_api::strategy_refresh))
-        .route("/api/strategy/detail", get(strategy_api::strategy_detail))
+        // V14 All-Weather Strategy & Preserved Position Cost Endpoints
+        .route(
+            "/api/v14/snapshot",
+            get(strategy_api::v14_get_snapshot).put(strategy_api::v14_put_snapshot),
+        )
+        .route("/api/v14/sync", post(strategy_api::v14_trigger_sync))
+        .route("/api/v14/dashboard", get(strategy_api::v14_dashboard))
+        .route("/api/v14/config", put(strategy_api::v14_update_config))
+        .route("/api/v14/execute", post(strategy_api::v14_execute))
+        .route("/api/v14/skip", post(strategy_api::v14_skip))
+        .route("/api/v14/reset-ledger", post(strategy_api::v14_reset_ledger))
+        .route("/api/v14/history", get(strategy_api::v14_history))
         .route(
             "/api/strategy/position",
             put(strategy_api::upsert_position).delete(strategy_api::delete_position),
@@ -120,8 +128,14 @@ async fn main() {
     );
     let jwt_secret = resolve_jwt_secret(&cfg, &db);
 
+    let v14_db_path = cfg
+        .db_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("v14-market.db");
     let state = AppState::new(
         db,
+        Some(&v14_db_path),
         jwt_secret,
         cfg.allow_registration,
         cfg.paid_hist.clone(),
@@ -130,6 +144,7 @@ async fn main() {
     market_api::spawn_board_tracker(state.clone());
     if cfg.archive_enabled {
         archiver::spawn_daily_archiver(state.clone());
+        strategy_api::spawn_daily_v14_precompute(state.clone());
     }
 
     let app = build_router(state, &cfg.static_dir);
@@ -172,6 +187,7 @@ mod tests {
         let db = Arc::new(ServerDb::open_in_memory().unwrap());
         let state = AppState::new(
             db,
+            None,
             "test-secret-key-1234567890".to_string(),
             allow_registration,
             PaidHistConfig::default(),
@@ -485,18 +501,73 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(lof["version"], 5);
 
-        let (st, lof_detail) = send_req(&app, Method::GET, "/api/strategy/detail?code=sz161725&market=CN", Some(&token), None).await;
+        // V14 history endpoint returns sealed 6-year baseline for D5 no688
+        let (st, hist) = send_req(
+            &app,
+            Method::GET,
+            "/api/v14/history?tier=d5_dom60&exclude_688=true",
+            Some(&token),
+            None,
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
-        assert!(lof_detail["profile"].is_null());
-        assert!(lof_detail["signal"].is_null());
-        assert_eq!(lof_detail["position"]["cost_price"], 1.125);
+        assert_eq!(hist["selected"]["tier"], "d5_dom60");
+        assert_eq!(hist["selected"]["exclude_688"], true);
+        assert_eq!(hist["all_summaries"].as_array().unwrap().len(), 6);
 
-        for (code, market) in [("00700", "HK"), ("AAPL", "US")] {
-            let (st, detail) = send_req(&app, Method::GET, &format!("/api/strategy/detail?code={code}&market={market}"), Some(&token), None).await;
-            assert_eq!(st, StatusCode::OK);
-            assert!(detail["profile"].is_null());
-            assert!(detail["signal"].is_null());
-        }
+        // V14 config & execution mutate SyncPayload.v14_state and sync holdings to watchlist
+        let (st, cfg_res) = send_req(
+            &app,
+            Method::PUT,
+            "/api/v14/config",
+            Some(&token),
+            Some(json!({
+                "tier": "d5_dom60",
+                "total_capital": 200000.0,
+                "exclude_star_688": true,
+                "exclude_bj": true,
+                "enable_intraday_30m": true
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(cfg_res["user_state"]["config"]["total_capital"], 200000.0);
+
+        let (st, exec_res) = send_req(
+            &app,
+            Method::POST,
+            "/api/v14/execute",
+            Some(&token),
+            Some(json!({
+                "as_of_date": "2026-12-25",
+                "sync_to_watchlist": true,
+                "entries": [{
+                    "id": "e1",
+                    "date": "2026-12-25",
+                    "action": "buy",
+                    "engine": "stock",
+                    "tranche_id": "A",
+                    "code": "sh600368",
+                    "name": "五洲交通",
+                    "shares": 2800,
+                    "price": 4.55,
+                    "amount": 12740.0,
+                    "fee": 5.0,
+                    "note": "A仓建仓"
+                }]
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(exec_res["user_state"]["tranches"][0]["holdings"][0]["code"], "sh600368");
+
+        let (_, snap_after) = send_req(&app, Method::GET, "/api/sync/snapshot", Some(&token), None).await;
+        assert_eq!(snap_after["payload"]["v14_state"]["config"]["total_capital"], 200000.0);
+        assert!(snap_after["payload"]["watchlist"]["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["name"] == "V14策略持仓"));
     }
 
     #[tokio::test]
@@ -585,5 +656,300 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(jrm["version"], 5);
         assert_eq!(jrm["removed"], true);
+    }
+
+    #[tokio::test]
+    async fn ticker_feed_honors_mobile_nearby_ma_mode_override_and_defaults() {
+        use quant_core::domain::{KLineData, Quote};
+        let (app, state) = test_app(true);
+        let token = register_token(&app, "grace").await;
+
+        // Desktop synced settings have ticker_nearby_ma_mode = "off" and minute_show_nearby_ma unset
+        let (st, _) = send_req(
+            &app,
+            Method::PUT,
+            "/api/sync/snapshot",
+            Some(&token),
+            Some(json!({
+                "base_version": 0,
+                "payload": {
+                    "schema_version": 1,
+                    "watchlist": {
+                        "items": [{"code": "sz002687", "market": "CN", "name": "乔治白"}],
+                        "groups": [
+                            {"name": "自选", "sort_order": 0, "members": [["sz002687", "CN"]]}
+                        ]
+                    },
+                    "settings": {
+                        "ticker_nearby_ma_mode": "off",
+                        "ticker_nearby_ma_threshold": "3.0"
+                    }
+                }
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        // Seed quote & 10-day daily kline cache so no upstream network call is needed
+        state.market_cache.set_arc(
+            "quotes:CN:sz002687".to_string(),
+            std::time::Duration::from_secs(60),
+            Arc::new(vec![Quote {
+                code: "sz002687".to_string(),
+                market: "CN".to_string(),
+                name: "乔治白".to_string(),
+                price: 7.58,
+                change: 0.15,
+                change_pct: 2.02,
+                open: 7.35,
+                high: 7.65,
+                low: 7.31,
+                volume: 18_474_500,
+                turnover: 138_392_800.0,
+                turnover_rate: Some(4.47),
+                timestamp: 1_700_000_000,
+            }]),
+        );
+        let bars: Vec<KLineData> = (1..=10)
+            .map(|i| KLineData {
+                date: format!("2026-12-{:02}", i),
+                open: 7.0,
+                high: 7.4,
+                low: 6.9,
+                close: 7.2,
+                volume: 1_000_000,
+                turnover: 7_200_000.0,
+            })
+            .collect();
+        state.market_cache.set_arc(
+            "kline:CN:sz002687:daily::130".to_string(),
+            std::time::Duration::from_secs(60),
+            Arc::new(bars),
+        );
+
+        // Without override: nearby_ma is null, minute_show_nearby_ma defaults to false (matching desktop)
+        let (st, f0) = send_req(&app, Method::GET, "/api/ticker/feed", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(f0["settings"]["minute_show_nearby_ma"], false);
+        assert_eq!(f0["settings"]["ticker_nearby_ma_threshold"], 3.0);
+        assert!(f0["items"][0]["nearby_ma"].is_null());
+
+        // With mobile local override `nearby_ma_mode=always`: nearby_ma is populated despite desktop "off"
+        let (st, f1) = send_req(
+            &app,
+            Method::GET,
+            "/api/ticker/feed?nearby_ma_mode=always",
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(f1["settings"]["ticker_nearby_ma_mode"], "off");
+        assert_eq!(f1["items"][0]["nearby_ma"]["label"], "MA5");
+    }
+
+    #[tokio::test]
+    async fn v14_put_snapshot_publishes_desktop_snapshot_for_mobile_dashboard() {
+        use quant_core::domain::Quote;
+        use quant_core::strategy::{
+            V14EtfItem, V14FactorBreakdown, V14MarketSnapshot, V14ShieldStatus, V14StockCandidate,
+            V14Thermometer,
+        };
+        use std::collections::HashMap;
+
+        let (app, state) = test_app(true);
+        let token = register_token(&app, "v14sync").await;
+
+        // Seed quote cache for the snapshot symbols so v14_dashboard stays offline & fast in tests
+        state.market_cache.set_arc(
+            "quotes:CN:sz002399,sz159981".to_string(),
+            std::time::Duration::from_secs(60),
+            Arc::new(vec![
+                Quote {
+                    code: "sz002399".to_string(),
+                    market: "CN".to_string(),
+                    name: "海普瑞".to_string(),
+                    price: 8.21,
+                    change: 0.05,
+                    change_pct: 0.61,
+                    open: 8.16,
+                    high: 8.25,
+                    low: 8.12,
+                    volume: 200_000,
+                    turnover: 1_642_000.0,
+                    turnover_rate: None,
+                    timestamp: 1_700_000_000,
+                },
+                Quote {
+                    code: "sz159981".to_string(),
+                    market: "CN".to_string(),
+                    name: "能源化工ETF".to_string(),
+                    price: 1.86,
+                    change: 0.02,
+                    change_pct: 1.09,
+                    open: 1.84,
+                    high: 1.87,
+                    low: 1.83,
+                    volume: 500_000,
+                    turnover: 930_000.0,
+                    turnover_rate: None,
+                    timestamp: 1_700_000_000,
+                },
+            ]),
+        );
+
+        // Initially mobile dashboard has no snapshot
+        let (st, d0) = send_req(&app, Method::GET, "/api/v14/dashboard", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(d0["snapshot"].is_null());
+        assert!(d0["action_plan"].is_null());
+
+        let make_snap = |as_of: &str, updated_at: &str| V14MarketSnapshot {
+            as_of_date: as_of.to_string(),
+            updated_at: updated_at.to_string(),
+            source: "local".to_string(),
+            universe_count: 5224,
+            eligible_all_count: 2031,
+            eligible_no688_count: 1900,
+            intraday_30m_applied: true,
+            thermometer: V14Thermometer {
+                score: 9,
+                regime_label: "寒冬防守".to_string(),
+                tone: "defense".to_string(),
+                target_equity_pct: 20,
+                attack_mode: false,
+                small_cap_ok: false,
+                breadth_ma20_pct: 23.1,
+                breadth_up_pct: 18.0,
+                zz1000_above_ma20: false,
+                zz1000_above_ma60: false,
+                sh_above_ma60: false,
+                cap_mode_desc: "防守中大盘高息（≥30亿）".to_string(),
+                parking_etf_code: "sh511260".to_string(),
+                parking_etf_name: "十年国债ETF".to_string(),
+                guidance: "防守为主".to_string(),
+            },
+            top_all: vec![V14StockCandidate {
+                rank: 1,
+                code: "sz002399".to_string(),
+                name: "海普瑞".to_string(),
+                industry: "化学制药".to_string(),
+                price: 8.21,
+                fmc_yi: 102.0,
+                score: 92.5,
+                pb: Some(1.0),
+                div_yield: None,
+                amt20_wan: 5200.0,
+                r5_pct: -1.8,
+                r20_pct: 2.1,
+                tags: vec!["行业低拥挤".to_string()],
+                shields: V14ShieldStatus {
+                    non_st: true,
+                    profit_positive: true,
+                    ocf_healthy: true,
+                    no_bad_forecast: true,
+                    no_major_unlock_30d: true,
+                    no_heavy_insider_sell: true,
+                    warnings: vec![],
+                },
+                factors: V14FactorBreakdown {
+                    amihud_cold_pct: 0.85,
+                    overnight_smart_pct: 0.90,
+                    industry_anti_crowd_pct: 0.80,
+                    industry_overnight_pct: 0.70,
+                    chain_working_cap_pct: None,
+                    commodity_boost: 0.0,
+                    unlock_pre_ratio_pct: 0.0,
+                    buyback_pct: 0.0,
+                    holder_chg_pct: None,
+                    eps_rev_pct: None,
+                    intraday_30m_boost: Some(0.05),
+                },
+            }],
+            top_no688: vec![],
+            etf_dom6: vec![V14EtfItem {
+                code: "sz159981".to_string(),
+                name: "能源化工ETF".to_string(),
+                category: "commodity".to_string(),
+                price: 1.86,
+                r20_pct: 2.0,
+                r60_pct: 4.5,
+                above_ma20: true,
+                trending: true,
+                r2_trend_score: 0.8,
+                vol20_pct: 12.0,
+                target_weight: 0.4,
+            }],
+            etf_g10: vec![],
+            bond_etf: V14EtfItem {
+                code: "sh511260".to_string(),
+                name: "十年国债ETF".to_string(),
+                category: "bond".to_string(),
+                price: 134.65,
+                r20_pct: 0.4,
+                r60_pct: 1.1,
+                above_ma20: true,
+                trending: true,
+                r2_trend_score: 0.9,
+                vol20_pct: 2.5,
+                target_weight: 0.6,
+            },
+            market_alerts: HashMap::new(),
+            keep_ranks_all: HashMap::new(),
+            keep_ranks_no688: HashMap::new(),
+            ref_prices: HashMap::from([
+                ("sz002399".to_string(), 8.21),
+                ("sz159981".to_string(), 1.86),
+                ("sh511260".to_string(), 134.65),
+            ]),
+        };
+
+        // Desktop pushes its locally computed 2026-12-25 snapshot
+        let snap_new = make_snap("2026-12-25", "2026-12-26T21:40:00+08:00");
+        let (st, put_ok) = send_req(
+            &app,
+            Method::PUT,
+            "/api/v14/snapshot",
+            Some(&token),
+            Some(serde_json::to_value(&snap_new).unwrap()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(put_ok["accepted"], true);
+        assert_eq!(put_ok["as_of_date"], "2026-12-25");
+
+        // Mobile dashboard now immediately serves the snapshot and builds action_plan
+        let (st, d1) = send_req(&app, Method::GET, "/api/v14/dashboard", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(d1["snapshot"]["as_of_date"], "2026-12-25");
+        assert_eq!(d1["snapshot"]["universe_count"], 5224);
+        assert!(!d1["action_plan"].is_null());
+
+        // Older snapshot does not overwrite the newer one
+        let snap_old = make_snap("2026-12-24", "2026-12-26T22:00:00+08:00");
+        let (st, put_old) = send_req(
+            &app,
+            Method::PUT,
+            "/api/v14/snapshot",
+            Some(&token),
+            Some(serde_json::to_value(&snap_old).unwrap()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(put_old["accepted"], false);
+        assert_eq!(put_old["as_of_date"], "2026-12-25");
+
+        // Invalid empty snapshot is rejected with 400
+        let mut invalid = make_snap("2026-12-26", "2026-12-26T22:00:00+08:00");
+        invalid.universe_count = 0;
+        let (st, _) = send_req(
+            &app,
+            Method::PUT,
+            "/api/v14/snapshot",
+            Some(&token),
+            Some(serde_json::to_value(&invalid).unwrap()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
     }
 }

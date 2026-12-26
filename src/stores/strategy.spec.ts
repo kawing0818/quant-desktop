@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
+import type { V14DashboardResponse } from '@/types';
 
 const { invokeMock, listenMock, emitMock } = vi.hoisted(() => ({
   invokeMock: vi.fn(),
@@ -12,7 +13,126 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: listenMock, emit: emitMock }))
 
 import { useStrategyStore } from './strategy';
 
-describe('useStrategyStore', () => {
+function sampleDashboard(): V14DashboardResponse {
+  return {
+    snapshot: {
+      as_of_date: '2026-12-25',
+      updated_at: '2026-12-25T15:25:00+08:00',
+      source: 'server',
+      universe_count: 5100,
+      eligible_all_count: 820,
+      eligible_no688_count: 740,
+      intraday_30m_applied: true,
+      thermometer: {
+        score: 9,
+        regime_label: '寒冬防守',
+        tone: 'defense',
+        target_equity_pct: 20,
+        attack_mode: false,
+        small_cap_ok: false,
+        breadth_ma20_pct: 18.2,
+        breadth_up_pct: 31.0,
+        zz1000_above_ma20: false,
+        zz1000_above_ma60: false,
+        sh_above_ma60: false,
+        cap_mode_desc: '防守档：≥30亿中大盘红利',
+        parking_etf_code: '511260',
+        parking_etf_name: '十年国债ETF',
+        guidance: '防守避险',
+      },
+      top_all: [],
+      top_no688: [],
+      etf_dom6: [],
+      etf_g10: [],
+      bond_etf: {
+        code: '511260',
+        name: '十年国债ETF',
+        category: '债券',
+        price: 135.2,
+        r20_pct: 0.4,
+        r60_pct: 1.2,
+        above_ma20: true,
+        trending: true,
+        r2_trend_score: 0.9,
+        vol20_pct: 2.1,
+        target_weight: 1.0,
+      },
+      market_alerts: { '000651': ['业绩预亏'] },
+      keep_ranks_all: {},
+      keep_ranks_no688: {},
+      ref_prices: { '600368': 5.2, '000651': 42.1 },
+    },
+    user_state: {
+      config: {
+        tier: 'd5_dom60',
+        total_capital: 100000,
+        exclude_star_688: true,
+        exclude_bj: true,
+        enable_intraday_30m: true,
+        start_date: '2026-12-01',
+      },
+      tranches: [
+        {
+          id: 'A',
+          offset_days: 0,
+          holdings: [
+            { code: '600368', name: '五洲交通', shares: 1000, cost_price: 5.0, entry_date: '2026-12-01' },
+          ],
+        },
+      ],
+      parking_holdings: [],
+      etf_holdings: [
+        { code: '518880', name: '黄金ETF', shares: 2000, cost_price: 6.1, entry_date: '2026-12-01' },
+      ],
+      cash_balance: 80000,
+      ledger: [],
+      nav_history: [],
+      skipped_today_codes: [],
+      updated_at: '2026-12-25T15:25:00+08:00',
+    },
+    action_plan: {
+      as_of_date: '2026-12-25',
+      status: 'routine_rotate',
+      headline: '今日 A仓例行轮换（共 1 笔）',
+      subline: '建议 14:40–14:50 从容下单',
+      execution_window: '14:40–14:50',
+      due_tranches: ['A'],
+      etf_rebalance_due: false,
+      tranche_statuses: [],
+      orders: [
+        {
+          order_id: 'buy-A-600368',
+          action: 'buy',
+          engine: 'stock',
+          tranche_id: 'A',
+          code: '600368',
+          name: '五洲交通',
+          shares: 1000,
+          ref_price: 5.2,
+          est_amount: 5200,
+          reason: 'A仓轮换新入选 #1',
+          tags: ['回购'],
+          rank: 1,
+          can_substitute: true,
+        },
+      ],
+      risk_alerts: [],
+      current_equity_pct: 5,
+      target_equity_pct: 20,
+      total_market_value: 100000,
+      stock_market_value: 5200,
+      etf_market_value: 12200,
+      parking_market_value: 0,
+      cash_balance: 82600,
+      next_action_hint: '下一次换仓：B仓',
+      etf_allocations: [],
+    },
+    syncing: false,
+    progress: null,
+  };
+}
+
+describe('useStrategyStore (V14 + positions)', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     invokeMock.mockReset();
@@ -21,33 +141,23 @@ describe('useStrategyStore', () => {
     emitMock.mockResolvedValue(undefined);
   });
 
-  it('启动监听并正确接收实时信号推送与持仓 IPC 参数名', async () => {
+  it('启动监听并正确读取 V14 仪表盘、分仓标签、突发告警与持仓 IPC 参数名', async () => {
     const handlers = new Map<string, (ev: { payload: unknown }) => void>();
     listenMock.mockImplementation(async (event: string, cb: (ev: { payload: unknown }) => void) => {
       handlers.set(event, cb);
       return () => {};
     });
 
+    const dash = sampleDashboard();
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       switch (cmd) {
-        case 'get_live_signals':
-          return [];
-        case 'get_strategy_profiles':
-          return {
-            profiles: [],
-            eligible_count: 3,
-            skipped_non_a_count: 2,
-            high_confidence_count: 1,
-            medium_confidence_count: 1,
-            benchmark_regimes: { sh000001: 'bullish' },
-            analyzing: false,
-            progress_done: 3,
-            progress_total: 3,
-          };
+        case 'v14_get_dashboard':
+          return dash;
+        case 'v14_get_history':
+          return null;
         case 'get_positions':
           return [];
         case 'upsert_position':
-          // 断言 camelCase IPC 参数与 Rust snake_case 对齐
           expect(args).toEqual({
             code: 'sh600519',
             market: 'CN',
@@ -83,107 +193,20 @@ describe('useStrategyStore', () => {
 
     const store = useStrategyStore();
     await store.startListening({ full: true });
-    expect(store.overview?.skipped_non_a_count).toBe(2);
 
-    // 模拟后端推送实时信号
-    handlers.get('signals-updated')?.({
-      payload: [
-        {
-          code: 'sh600519',
-          market: 'CN',
-          name: '贵州茅台',
-          kind: 'buy',
-          win_rate: 70,
-          score: 90,
-          current_price: 1500,
-          market_regime: 'bullish',
-          has_position: false,
-          reason: '缩量回踩MA10企稳',
-          badge_text: '买·回踩',
-          updated_at: 1700000000,
-        },
-      ],
-    });
-    expect(store.getSignal('sh600519', 'CN')?.badge_text).toBe('买·回踩');
+    expect(store.thermometer?.score).toBe(9);
+    expect(store.hasPendingAction).toBe(true);
+    expect(store.getV14Tranche('600368', 'CN')).toBe('A');
+    expect(store.getV14Tranche('518880', 'CN')).toBe('ETF');
+    expect(store.getV14Alerts('000651', 'CN')).toEqual(['业绩预亏']);
 
-    // 模拟盘中新信号触发事件：支持按提醒模式过滤，并在信号回退观望时自动清理过期提醒
-    handlers.get('signal-triggered')?.({
-      payload: [
-        {
-          signal: {
-            code: 'sh600519',
-            market: 'CN',
-            name: '贵州茅台',
-            kind: 'buy',
-            strategy: 'trend_pullback',
-            strategy_name: '顺势回踩',
-            confidence: 'high',
-            win_rate: 70,
-            oos_win_rate: 66.7,
-            score: 90,
-            current_price: 1500,
-            market_regime: 'bullish',
-            has_position: false,
-            reason: '缩量回踩MA10企稳',
-            badge_text: '买·回踩',
-            updated_at: 1700000001,
-          },
-          previous_kind: 'neutral',
-          triggered_at: 1700000001,
-        },
-        {
-          signal: {
-            code: 'sz300750',
-            market: 'CN',
-            name: '宁德时代',
-            kind: 'watch_buy',
-            win_rate: 64,
-            score: 75,
-            current_price: 268,
-            market_regime: 'bullish',
-            has_position: false,
-            reason: '回踩支撑均线分时稳住2次，可轻仓试错',
-            badge_text: '试·稳2次',
-            updated_at: 1700000001,
-          },
-          previous_kind: 'neutral',
-          triggered_at: 1700000001,
-        },
-      ],
-    });
+    // 14:35 提醒事件
+    handlers.get('v14-action-reminder')?.({ payload: dash.action_plan });
+    expect(store.actionReminder?.headline).toContain('A仓例行轮换');
+    store.dismissReminder();
+    expect(store.actionReminder).toBeNull();
 
-    expect(store.getUnreadAlertKeys('off').size).toBe(0);
-    expect(store.getUnreadAlertKeys('strong').has('CN:sh600519')).toBe(true);
-    expect(store.getUnreadAlertKeys('strong').has('CN:sz300750')).toBe(false);
-    expect(store.getUnreadAlertKeys('actionable').has('CN:sz300750')).toBe(true);
-    expect(store.getRecentAlertKeys('strong').has('CN:sh600519')).toBe(true);
-
-    store.markAlertsRead();
-    expect(store.getUnreadAlertKeys('strong').size).toBe(0);
-    expect(store.getRecentAlertKeys('strong').has('CN:sh600519')).toBe(true);
-
-    // 信号恢复观望后，过期 recent 自动清理
-    handlers.get('signals-updated')?.({
-      payload: [
-        {
-          code: 'sh600519',
-          market: 'CN',
-          name: '贵州茅台',
-          kind: 'neutral',
-          win_rate: 70,
-          score: 30,
-          current_price: 1490,
-          market_regime: 'bullish',
-          has_position: false,
-          reason: '观望',
-          badge_text: '观望',
-          updated_at: 1700000010,
-        },
-      ],
-    });
-    expect(store.getRecentAlertKeys('strong').size).toBe(0);
-
-    // 保存并删除持仓
+    // 保存并删除通用持仓成本
     await store.savePosition({
       code: 'sh600519',
       market: 'CN',
@@ -197,7 +220,6 @@ describe('useStrategyStore', () => {
       partialTpDone: true,
     });
     expect(store.getPosition('sh600519', 'CN')?.cost_price).toBe(1480.5);
-    expect(store.getPosition('sh600519', 'CN')?.stop_loss_price).toBe(1420);
 
     await store.removePosition('sh600519', 'CN');
     expect(store.getPosition('sh600519', 'CN')).toBeUndefined();
@@ -206,7 +228,7 @@ describe('useStrategyStore', () => {
     store.stopListening();
   });
 
-  it('行情条/悬停浮窗 full=false 模式也会加载持仓并监听 positions-changed 实时同步', async () => {
+  it('行情条/悬停浮窗 full=false 模式加载持仓与 V14 摘要，并监听 positions-changed', async () => {
     const handlers = new Map<string, (ev: { payload: unknown }) => void>();
     listenMock.mockImplementation(async (event: string, cb: (ev: { payload: unknown }) => void) => {
       handlers.set(event, cb);
@@ -225,7 +247,7 @@ describe('useStrategyStore', () => {
       },
     ];
     invokeMock.mockImplementation(async (cmd: string) => {
-      if (cmd === 'get_live_signals') return [];
+      if (cmd === 'v14_get_dashboard') return sampleDashboard();
       if (cmd === 'get_positions') return positionsResult;
       throw new Error(`unexpected cmd in full=false mode: ${cmd}`);
     });
@@ -234,9 +256,8 @@ describe('useStrategyStore', () => {
     await store.startListening({ full: false });
     expect(store.getPosition('sh510300', 'CN')?.cost_price).toBe(3.852);
     expect(handlers.has('positions-changed')).toBe(true);
-    expect(handlers.has('strategy-profiles-updated')).toBe(false);
+    expect(handlers.has('v14-action-reminder')).toBe(false);
 
-    // 另一窗口改了持仓成本后触发 positions-changed，本窗口自动刷新
     positionsResult = [
       {
         code: 'sh510300',

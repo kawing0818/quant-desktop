@@ -2,21 +2,23 @@
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   Activity,
+  ArrowUpDown,
   BarChart3,
+  Check,
   ChevronLeft,
   ChevronRight,
+  Compass,
   LayoutGrid,
   LogOut,
   Search,
   Server,
   SlidersHorizontal,
-  Star,
   Trash2,
   Wallet,
   X,
   Zap,
 } from '@lucide/vue';
-import type { LiveSignal, PeriodType, StockPosition } from '@/types';
+import type { PeriodType, StockPosition } from '@/types';
 import { ApiError, mobileApi, STORAGE_KEYS } from './api';
 import {
   cnCategory,
@@ -28,13 +30,9 @@ import {
 } from '@/utils/format';
 import {
   calcPositionPnlPct,
-  focusSortScore,
-  formatCompositeRegime,
   formatSignedPct,
-  isFocusSignal,
-  isStrategyEligible,
+  formatV14Thermometer,
   pctToneClass,
-  resolveAttentionTier,
   sortItemsByPosition,
   supportsPosition,
 } from '@/utils/strategyFormat';
@@ -45,18 +43,21 @@ import { resolveNavigableItems } from './detailSwipe';
 import { useHorizontalSwipe } from '@/composables/useHorizontalSwipe';
 import { useScrollEdgeFade } from '@/composables/useScrollEdgeFade';
 import {
+  MOBILE_WATCH_GROUP_KEY,
   normalizeSavedMobileGroupName,
   resolveMobileActiveGroupName,
 } from './activeGroup';
 import {
   applyFrozenOrder,
+  cycleTickerFieldSort,
   effectiveTickerSortMode,
-  isTickerSortAvailable,
   parseTickerSortMode,
   sortTickerItems,
-  TICKER_SORT_MODES,
+  TICKER_SORT_LABELS,
+  type TickerQuickSortField,
   type TickerSortMode,
 } from '@/utils/tickerSort';
+import { selectWatchFocusItems } from '@/utils/watchFocus';
 import MobilePositionSheet, { type MobilePositionTarget } from './MobilePositionSheet.vue';
 import MobileSheet from './MobileSheet.vue';
 import MobileTickerRow from './MobileTickerRow.vue';
@@ -64,6 +65,7 @@ import MarketTag from '@/components/watchlist/MarketTag.vue';
 
 const MobileDetailDrawer = defineAsyncComponent(() => import('./MobileDetailDrawer.vue'));
 const MobileMarketTab = defineAsyncComponent(() => import('./MobileMarketTab.vue'));
+const MobileStrategyTab = defineAsyncComponent(() => import('./MobileStrategyTab.vue'));
 
 import type {
   AuthUser,
@@ -75,8 +77,7 @@ import type {
   MobileWatchGroup,
 } from './types';
 
-type MobileMainTab = 'watch' | 'watchlist' | 'market';
-type WatchFilterMode = 'focus' | 'positions' | 'signals';
+type MobileMainTab = 'watch' | 'market' | 'strategy';
 type WatchPrefMode = 'sync' | 'local';
 type ThemeOverrideMode = 'follow' | 'dark' | 'light';
 
@@ -95,24 +96,15 @@ const DEFAULT_SETTINGS: MobileTickerSettings = {
   ticker_show_overview: true,
   ticker_show_turnover_delta: false,
   ticker_nearby_ma_mode: 'off',
+  ticker_nearby_ma_threshold: 2,
   ticker_signal_mode: 'active',
   ticker_signal_alert_mode: 'strong',
   ticker_group_mode: 'stage',
   ticker_items_per_page: 2,
-  minute_show_nearby_ma: true,
+  minute_show_nearby_ma: false,
   minute_show_compare_avg5: true,
   chart_compare_market_mode: 'leading',
   chart_overlay_market: false,
-};
-
-const SORT_CHIP_LABELS: Record<TickerSortMode, string> = {
-  default: '默认',
-  change_desc: '涨幅↓',
-  change_asc: '跌幅↓',
-  volume_desc: '放量↓',
-  volume_asc: '缩量↑',
-  ma_desc: '均线↓',
-  ma_asc: '均线↑',
 };
 
 // ── Auth & Login Form State ──
@@ -140,11 +132,11 @@ function readStoredUsername(): string {
 
 const loggedInUsername = ref(readStoredUsername());
 
-// ── 3-Tab Shell & Lazy Mount Latches ──
+// ── 3-Tab Shell & Lazy Mount Latches (aligned with desktop: 盯盘 / 市场 / 策略) ──
 const activeTab = ref<MobileMainTab>('watch');
-const watchFilter = ref<WatchFilterMode>('focus');
 const detailMounted = ref(false);
 const marketMounted = ref(false);
+const strategyMounted = ref(false);
 
 const selectedKey = ref<string | null>(null);
 const detailInitialPeriod = ref<PeriodType>('minute');
@@ -154,7 +146,8 @@ watch(selectedKey, (k) => {
 });
 watch(activeTab, (tab) => {
   if (tab === 'market') marketMounted.value = true;
-  if (tab === 'watchlist') {
+  if (tab === 'strategy') strategyMounted.value = true;
+  if (tab === 'watch') {
     void nextTick(() => {
       updateGroupTabsFade();
       scrollActiveGroupTabIntoView();
@@ -168,6 +161,7 @@ const feedLoading = ref(false);
 const feedError = ref('');
 
 const prefsSheetOpen = ref(false);
+const sortSheetOpen = ref(false);
 const searchSheetOpen = ref(false);
 const searchQuery = ref('');
 const searchInputRef = ref<HTMLInputElement | null>(null);
@@ -334,30 +328,40 @@ function snapshotWatchPrefs(): MobileWatchPrefOverrides {
 }
 
 function setWatchPrefMode(mode: WatchPrefMode) {
+  const prevMa = effectiveNearbyMaMode.value;
+  const prevDelta = effectiveShowTurnoverDelta.value;
   if (mode === 'local' && watchPrefMode.value !== 'local') {
     watchPrefOverrides.value = snapshotWatchPrefs();
   }
   watchPrefMode.value = mode;
   persistWatchPrefs();
+  if (effectiveNearbyMaMode.value !== prevMa || effectiveShowTurnoverDelta.value !== prevDelta) {
+    handleManualRefresh();
+  }
 }
 
 function updateWatchPref(patch: Partial<MobileWatchPrefOverrides>) {
+  const prevMa = effectiveNearbyMaMode.value;
+  const prevDelta = effectiveShowTurnoverDelta.value;
   watchPrefOverrides.value = { ...snapshotWatchPrefs(), ...patch };
   watchPrefMode.value = 'local';
   persistWatchPrefs();
+  if (effectiveNearbyMaMode.value !== prevMa || effectiveShowTurnoverDelta.value !== prevDelta) {
+    handleManualRefresh();
+  }
 }
 
 const NAV_TABS: ReadonlyArray<{ id: MobileMainTab; label: string; icon: typeof Zap }> = [
   { id: 'watch', label: '盯盘', icon: Zap },
-  { id: 'watchlist', label: '自选', icon: Star },
   { id: 'market', label: '市场', icon: LayoutGrid },
+  { id: 'strategy', label: '策略', icon: Compass },
 ];
 
-const watchFilterTabs = computed<ReadonlyArray<{ id: WatchFilterMode; label: string; count: number }>>(() => [
-  { id: 'focus', label: '重点', count: watchFocusUnion.value.length },
-  { id: 'positions', label: '持仓', count: positionStocks.value.length },
-  { id: 'signals', label: '信号', count: focusStockItems.value.length },
-]);
+const NEARBY_MA_MODE_OPTIONS: ReadonlyArray<{ value: 'off' | 'nearby' | 'always'; label: string }> = [
+  { value: 'off', label: '关闭' },
+  { value: 'nearby', label: '仅靠近时' },
+  { value: 'always', label: '始终' },
+];
 
 const watchPrefToggleRows = computed(() => [
   {
@@ -373,14 +377,6 @@ const watchPrefToggleRows = computed(() => [
     desc: '展示相对昨日同期的放量/缩量金额',
     on: effectiveShowTurnoverDelta.value,
     toggle: () => updateWatchPref({ showTurnoverDelta: !effectiveShowTurnoverDelta.value }),
-  },
-  {
-    key: 'ma',
-    label: '最近均线距离',
-    desc: '轻量标注距最近日线均线的支撑/压力距',
-    on: effectiveNearbyMaMode.value !== 'off',
-    toggle: () =>
-      updateWatchPref({ nearbyMaMode: effectiveNearbyMaMode.value === 'off' ? 'nearby' : 'off' }),
   },
   {
     key: 'pos',
@@ -432,10 +428,6 @@ const effectiveShowPositionSignal = computed<boolean>(() =>
     ? watchPrefOverrides.value.showPositionSignal
     : settings.value.ticker_signal_mode !== 'off',
 );
-
-function toggleSparkline(): void {
-  updateWatchPref({ showSparkline: !effectiveShowSparkline.value });
-}
 
 const resolvedTheme = computed<'dark' | 'light'>(() => {
   if (themeOverride.value === 'dark' || themeOverride.value === 'light') {
@@ -585,30 +577,16 @@ const allStockItems = computed<MobileTickerItem[]>(() => {
   return out;
 });
 
-const eligibleStocks = computed(() =>
-  allStockItems.value.filter((item) => isStrategyEligible(item.code, item.market)),
-);
-
-const focusStockItems = computed(() =>
-  eligibleStocks.value
-    .filter((item) => isFocusSignal(item.signal))
-    .sort((a, b) => focusSortScore(b.signal) - focusSortScore(a.signal)),
-);
-
-const marketRegime = computed(
-  () =>
-    feed.value?.benchmark_regimes?.composite ??
-    feed.value?.benchmark_regimes?.sh000852 ??
-    feed.value?.zz1000_regime,
-);
-const regimePill = computed(() => formatCompositeRegime(marketRegime.value));
-
-const signalBySym = computed(() => {
-  const m = new Map<string, NonNullable<MobileTickerItem['signal']>>();
-  for (const item of stockByKey.value.values()) {
-    if (item.signal) m.set(`${item.market}:${item.code}`, item.signal);
-  }
-  return m;
+const v14Thermometer = computed(() => feed.value?.v14_thermometer ?? null);
+const v14Badge = computed(() => feed.value?.v14_badge ?? null);
+const regimePill = computed(() => {
+  const f = formatV14Thermometer(v14Thermometer.value);
+  return {
+    ...f,
+    shortLabel: v14Thermometer.value
+      ? `${v14Thermometer.value.regime_label} ${v14Thermometer.value.target_equity_pct}%`
+      : 'V14',
+  };
 });
 
 const orderedStockItems = computed<MobileTickerItem[]>(() => [
@@ -623,7 +601,6 @@ const positionStocks = computed<MobileTickerItem[]>(() =>
       const it = stockByKey.value.get(`stock:${market}:${code}`);
       return Boolean(it?.position && it.position.cost_price > 0);
     },
-    (code, market) => signalBySym.value.get(`${market}:${code}`),
   ),
 );
 
@@ -653,9 +630,11 @@ const portfolioAvgPnl = computed<number | null>(() => {
 });
 
 const urgentAlertItems = computed<MobileTickerItem[]>(() =>
-  allStockItems.value
-    .filter((it) => resolveAttentionTier(it.signal) === 'position_alert')
-    .sort((a, b) => focusSortScore(b.signal) - focusSortScore(a.signal)),
+  allStockItems.value.filter((it) => Boolean(it.v14_alerts && it.v14_alerts.length > 0)),
+);
+
+const hasUrgentWatchAlert = computed(
+  () => Boolean(v14Badge.value?.has_action) || urgentAlertItems.value.length > 0,
 );
 
 const topUrgentAlert = computed(() => urgentAlertItems.value[0] ?? null);
@@ -664,38 +643,21 @@ const topUrgentPriceText = computed(() => {
   if (!it || it.price == null) return '';
   return formatPrice(it.price, '', getQuotePrecision(formatIndexCode(it.code), it.price));
 });
-const topUrgentStopText = computed(() => {
-  const it = topUrgentAlert.value;
-  const inv = it?.signal?.invalidation_price;
-  if (!it || inv == null || !Number.isFinite(inv) || inv <= 0) return '';
-  const prec = getQuotePrecision(formatIndexCode(it.code), it.price ?? inv);
-  return ` · 止损 ${inv.toFixed(prec)}`;
-});
 
-// Tab 1 (`盯盘`): deduplicated union for `重点`
-const watchFocusUnion = computed<MobileTickerItem[]>(() => {
-  const seen = new Set<string>();
-  const out: MobileTickerItem[] = [];
-  for (const it of positionStocks.value) {
-    if (seen.has(it.key)) continue;
-    seen.add(it.key);
-    out.push(it);
-  }
-  for (const it of focusStockItems.value) {
-    if (seen.has(it.key)) continue;
-    seen.add(it.key);
-    out.push(it);
-  }
-  return out;
-});
+// 三端统一「盯盘」虚拟组：突发排雷预警 ∪ V14 策略持仓 ∪ 已录持仓
+const watchFocusItems = computed<MobileTickerItem[]>(() =>
+  selectWatchFocusItems(
+    orderedStockItems.value,
+    (it) => it.key,
+    (it) => ({
+      hasAlert: Boolean(it.v14_alerts && it.v14_alerts.length > 0),
+      hasV14Tranche: Boolean(it.v14_tranche),
+      hasPosition: Boolean(it.position && it.position.cost_price > 0),
+    }),
+  ),
+);
 
-const watchDisplayedStocks = computed<MobileTickerItem[]>(() => {
-  if (watchFilter.value === 'positions') return positionStocks.value;
-  if (watchFilter.value === 'signals') return focusStockItems.value;
-  return watchFocusUnion.value;
-});
-
-// ── Tab 2 (`自选`): Group Tabs, 1-Tap Sort Chips & Scoped List-Only Horizontal Swipe ──
+// ── Unified Group Tabs (盯盘 + Entity Groups), Column Sort & Scoped Horizontal Swipe ──
 const groupTabsEl = ref<HTMLElement | null>(null);
 const {
   canScrollLeft: canScrollTabsLeft,
@@ -712,12 +674,17 @@ function loadSavedGroupName(): string {
   }
 }
 
-const activeGroupName = ref<string>(loadSavedGroupName());
+const activeGroupName = ref<string>(loadSavedGroupName() || MOBILE_WATCH_GROUP_KEY);
 
-const orderedGroupNames = computed<string[]>(() => watchGroups.value.map((g) => g.name));
+const isWatchGroup = computed(() => activeGroupName.value === MOBILE_WATCH_GROUP_KEY);
+
+const orderedGroupNames = computed<string[]>(() => [
+  MOBILE_WATCH_GROUP_KEY,
+  ...watchGroups.value.map((g) => g.name),
+]);
 
 function groupLabelByName(name: string): string {
-  return name;
+  return name === MOBILE_WATCH_GROUP_KEY ? '盯盘' : name;
 }
 
 function persistActiveGroupName(name: string): void {
@@ -736,11 +703,10 @@ function selectGroup(name: string): void {
 }
 
 watch(
-  watchGroups,
-  (groups) => {
-    if (groups.length === 0) return;
+  () => watchGroups.value.map((g) => g.name).join('\0'),
+  () => {
     const next = resolveMobileActiveGroupName({
-      groupNames: groups.map((g) => g.name),
+      groupNames: watchGroups.value.map((g) => g.name),
       current: activeGroupName.value,
       saved: loadSavedGroupName(),
     });
@@ -755,15 +721,18 @@ watch(
   { immediate: true },
 );
 
-const activeGroup = computed<MobileWatchGroup | null>(
-  () => watchGroups.value.find((g) => g.name === activeGroupName.value) ?? watchGroups.value[0] ?? null,
+const activeGroup = computed<MobileWatchGroup | null>(() =>
+  isWatchGroup.value
+    ? null
+    : watchGroups.value.find((g) => g.name === activeGroupName.value) ?? null,
 );
 
-const activeGroupStocks = computed<MobileTickerItem[]>(() =>
-  activeGroup.value ? resolveGroupStocks(activeGroup.value) : [],
-);
+const baseDisplayedStocks = computed<MobileTickerItem[]>(() => {
+  if (isWatchGroup.value) return watchFocusItems.value;
+  return activeGroup.value ? resolveGroupStocks(activeGroup.value) : [];
+});
 
-// ── 1-Tap Horizontal Sort Chips ──
+// ── Unified Column Quick Sort + Compact Sort Sheet ──
 function loadSavedSortMode(): TickerSortMode {
   try {
     return parseTickerSortMode(localStorage.getItem(STORAGE_KEYS.tickerSortMode));
@@ -773,45 +742,73 @@ function loadSavedSortMode(): TickerSortMode {
 }
 
 const sortMode = ref<TickerSortMode>(loadSavedSortMode());
-const sortHintText = ref('');
-let sortHintTimer: ReturnType<typeof setTimeout> | null = null;
 
 const sortAvailability = computed(() => ({
   ma: effectiveNearbyMaMode.value !== 'off',
   volume: effectiveShowTurnoverDelta.value,
+  position: effectiveShowPositionSignal.value,
 }));
 
 const effectiveSortMode = computed<TickerSortMode>(() =>
   effectiveTickerSortMode(sortMode.value, sortAvailability.value),
 );
 
-function clearSortHint() {
-  if (sortHintTimer !== null) {
-    clearTimeout(sortHintTimer);
-    sortHintTimer = null;
-  }
-  sortHintText.value = '';
+interface MobileSortOption {
+  mode: TickerSortMode;
+  label: string;
+  disabled: boolean;
+  hint?: string;
+  dividerBefore?: boolean;
 }
 
-function showSortHint(message: string) {
-  if (sortHintTimer !== null) clearTimeout(sortHintTimer);
-  sortHintText.value = message;
-  sortHintTimer = setTimeout(() => {
-    sortHintText.value = '';
-    sortHintTimer = null;
-  }, 4000);
-}
+const sortMenuOptions = computed<MobileSortOption[]>(() => [
+  { mode: 'default', label: '默认顺序', disabled: false },
+  { mode: 'change_desc', label: '涨幅 ↓', disabled: false, dividerBefore: true },
+  { mode: 'change_asc', label: '跌幅 ↓', disabled: false },
+  { mode: 'price_desc', label: '现价 ↓', disabled: false, dividerBefore: true },
+  { mode: 'price_asc', label: '现价 ↑', disabled: false },
+  {
+    mode: 'volume_desc',
+    label: '放量 ↓',
+    disabled: !sortAvailability.value.volume,
+    hint: !sortAvailability.value.volume ? '未开启增缩量' : undefined,
+    dividerBefore: true,
+  },
+  {
+    mode: 'volume_asc',
+    label: '缩量 ↑',
+    disabled: !sortAvailability.value.volume,
+    hint: !sortAvailability.value.volume ? '未开启增缩量' : undefined,
+  },
+  {
+    mode: 'ma_desc',
+    label: '均线 ↓',
+    disabled: !sortAvailability.value.ma,
+    hint: !sortAvailability.value.ma ? '未开启均线' : undefined,
+    dividerBefore: true,
+  },
+  {
+    mode: 'ma_asc',
+    label: '均线 ↑',
+    disabled: !sortAvailability.value.ma,
+    hint: !sortAvailability.value.ma ? '未开启均线' : undefined,
+  },
+  {
+    mode: 'position_desc',
+    label: '持仓浮盈 ↓',
+    disabled: !sortAvailability.value.position,
+    hint: !sortAvailability.value.position ? '未开启持仓显示' : undefined,
+    dividerBefore: true,
+  },
+  {
+    mode: 'position_asc',
+    label: '持仓浮亏 ↓',
+    disabled: !sortAvailability.value.position,
+    hint: !sortAvailability.value.position ? '未开启持仓显示' : undefined,
+  },
+]);
 
-function onTapSortChip(mode: TickerSortMode): void {
-  if (!isTickerSortAvailable(mode, sortAvailability.value)) {
-    if (mode === 'volume_desc' || mode === 'volume_asc') {
-      showSortHint(`「${SORT_CHIP_LABELS[mode]}」需开启「较昨增缩量」`);
-    } else if (mode === 'ma_desc' || mode === 'ma_asc') {
-      showSortHint(`「${SORT_CHIP_LABELS[mode]}」需开启「最近均线距离」`);
-    }
-    return;
-  }
-  clearSortHint();
+function applySortMode(mode: TickerSortMode): void {
   sortMode.value = mode;
   clearTouchFreeze();
   try {
@@ -819,6 +816,17 @@ function onTapSortChip(mode: TickerSortMode): void {
   } catch {
     // Ignore storage errors
   }
+}
+
+function toggleFieldSort(field: TickerQuickSortField): void {
+  if (field === 'volume' && !sortAvailability.value.volume) return;
+  applySortMode(cycleTickerFieldSort(effectiveSortMode.value, field));
+}
+
+function selectSortOption(opt: MobileSortOption): void {
+  if (opt.disabled) return;
+  sortSheetOpen.value = false;
+  applySortMode(opt.mode);
 }
 
 const touchFrozenKeys = ref<string[] | null>(null);
@@ -861,10 +869,15 @@ watch(activeGroupName, () => {
 
 const displayedStocks = computed<MobileTickerItem[]>(() => {
   const mode = effectiveSortMode.value;
-  const sorted = sortTickerItems(activeGroupStocks.value, mode, (it) => ({
+  const sorted = sortTickerItems(baseDisplayedStocks.value, mode, (it) => ({
     changePct: it.change_pct,
-    volumeRatio: it.volume_ratio ?? null,
-    maPeriod: it.nearby_ma?.period ?? null,
+    price: it.price,
+    volumeRatio: mode.startsWith('volume') ? (it.volume_ratio ?? null) : null,
+    maPeriod: mode.startsWith('ma_') ? (it.nearby_ma?.period ?? null) : null,
+    positionPnlPct:
+      mode.startsWith('position') && effectiveShowPositionSignal.value && it.position && it.position.cost_price > 0
+        ? calcPositionPnlPct(it.price, it.position.cost_price)
+        : null,
   }));
   return touchFrozenKeys.value ? applyFrozenOrder(sorted, touchFrozenKeys.value) : sorted;
 });
@@ -927,11 +940,7 @@ const groupSwipeHint = computed<{ label: string; edge: boolean; ready: boolean; 
 // ── Detail Drawer Navigation Context ──
 const detailNavItems = computed<MobileTickerItem[]>(() => {
   const activeStocks =
-    activeTab.value === 'watch'
-      ? watchDisplayedStocks.value.length > 1
-        ? watchDisplayedStocks.value
-        : allStockItems.value
-      : displayedStocks.value;
+    displayedStocks.value.length > 0 ? displayedStocks.value : allStockItems.value;
   return resolveNavigableItems(
     selectedItem.value,
     indexItems.value,
@@ -1104,7 +1113,6 @@ function openQuickPosition(item: MobileTickerItem) {
     name: item.name,
     price: item.price,
     position: item.position ?? null,
-    signal: item.signal ?? null,
   };
 }
 
@@ -1202,7 +1210,6 @@ function patchFeedPosition(ev: {
   code: string;
   market: string;
   position: StockPosition | null;
-  signal: LiveSignal | null;
 }) {
   if (!feed.value) return;
   feed.value = {
@@ -1212,7 +1219,6 @@ function patchFeedPosition(ev: {
       return {
         ...it,
         position: ev.position,
-        signal: ev.signal ?? it.signal,
       };
     }),
   };
@@ -1222,7 +1228,6 @@ function handleQuickPositionSaved(ev: {
   code: string;
   market: string;
   position: StockPosition | null;
-  signal: LiveSignal | null;
 }) {
   patchFeedPosition(ev);
   handleManualRefresh();
@@ -1234,12 +1239,11 @@ async function handleClearPositionFromSheet() {
   clearingActionPosition.value = true;
   actionSheetError.value = '';
   try {
-    const res = await mobileApi.deletePosition(it.code, it.market);
+    await mobileApi.deletePosition(it.code, it.market);
     patchFeedPosition({
       code: it.code,
       market: it.market,
       position: null,
-      signal: res.signal ?? null,
     });
     actionSheetKey.value = null;
     handleManualRefresh();
@@ -1262,6 +1266,18 @@ function openDetail(key: string, period: PeriodType = 'minute') {
   selectedKey.value = key;
 }
 
+function openStrategyStock(target: { code: string; market: string }) {
+  const digits = target.code.replace(/^(sh|sz|bj)/i, '');
+  const found = (feed.value?.items ?? []).find(
+    (it) =>
+      it.kind === 'stock' &&
+      (it.code === target.code || it.code.replace(/^(sh|sz|bj)/i, '') === digits),
+  );
+  if (found) {
+    openDetail(found.key, 'daily');
+  }
+}
+
 // ── Polling ──
 let poller: VisibilityPoller | null = null;
 let feedAbort: AbortController | null = null;
@@ -1273,7 +1289,15 @@ async function refreshFeed(): Promise<void> {
   feedLoading.value = true;
 
   try {
-    const data = await mobileApi.fetchFeed(feedAbort.signal);
+    const data = await mobileApi.fetchFeed(
+      watchPrefMode.value === 'local'
+        ? {
+            signal: feedAbort.signal,
+            nearbyMaMode: effectiveNearbyMaMode.value,
+            turnoverDelta: effectiveShowTurnoverDelta.value,
+          }
+        : feedAbort.signal,
+    );
     feed.value = data;
     feedError.value = '';
     if (poller && data.recommended_interval_ms > 0) {
@@ -1353,9 +1377,9 @@ async function handleAuthSubmit(): Promise<void> {
 function resetSessionState(options?: { clearFeed?: boolean }): void {
   stopPolling();
   clearTouchFreeze();
-  clearSortHint();
   selectedKey.value = null;
   prefsSheetOpen.value = false;
+  sortSheetOpen.value = false;
   searchSheetOpen.value = false;
   quickPositionTarget.value = null;
   actionSheetKey.value = null;
@@ -1402,7 +1426,6 @@ onBeforeUnmount(() => {
   stopPolling();
   resetGroupSwipe();
   clearTouchFreeze();
-  clearSortHint();
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
   if (feedbackTimer) clearTimeout(feedbackTimer);
   searchAbort?.abort();
@@ -1515,14 +1538,16 @@ onBeforeUnmount(() => {
             <span class="session-dot" aria-hidden="true" />
             {{ sessionInfo.label }}
           </span>
-          <span
-            v-if="marketRegime"
+          <button
+            v-if="v14Thermometer"
+            type="button"
             class="regime-pill qd-regime-tone"
             :class="regimePill.tone"
             :title="regimePill.guidance"
+            @click="activeTab = 'strategy'"
           >
             {{ regimePill.shortLabel }}
-          </span>
+          </button>
         </div>
 
         <div class="header-actions">
@@ -1606,224 +1631,219 @@ onBeforeUnmount(() => {
             <span v-else class="pulse-more">市场 ›</span>
           </button>
 
-          <!-- 3. Conditional Urgent Position Alert Banner -->
+          <!-- 3. Conditional V14 Urgent Risk Alert or Today's Action Banner -->
           <button
-            v-if="topUrgentAlert && topUrgentAlert.signal"
+            v-if="topUrgentAlert && topUrgentAlert.v14_alerts?.length"
             type="button"
-            class="urgent-alert-banner"
+            class="urgent-alert-banner is-risk"
             @click="openDetail(topUrgentAlert.key, 'minute')"
           >
-            <span class="urgent-tag">预警</span>
+            <span class="urgent-tag">突雷</span>
             <span class="urgent-name">{{ topUrgentAlert.name }}</span>
-            <span class="urgent-badge tabular-nums">{{ topUrgentAlert.signal.badge_text }}{{ topUrgentStopText }}</span>
+            <span class="urgent-badge tabular-nums">{{ topUrgentAlert.v14_alerts.join(' · ') }}</span>
             <span class="urgent-right tabular-nums">
               <span v-if="topUrgentPriceText" class="urgent-price">{{ topUrgentPriceText }}</span>
               <ChevronRight :size="14" class="urgent-arrow" aria-hidden="true" />
             </span>
           </button>
-
-          <!-- 4. Filter Row + Portfolio Avg PnL + Quick 分时 Toggle -->
-          <div class="watch-filter-row">
-            <div class="filter-pills" role="tablist" aria-label="盯盘筛选">
-              <button
-                v-for="tab in watchFilterTabs"
-                :key="tab.id"
-                type="button"
-                role="tab"
-                class="filter-pill"
-                :class="{ active: watchFilter === tab.id }"
-                :aria-selected="watchFilter === tab.id"
-                @click="watchFilter = tab.id"
-              >
-                {{ tab.label }} <span class="pill-cnt tabular-nums">{{ tab.count }}</span>
-              </button>
-            </div>
-
-            <div class="filter-right">
-              <span
-                v-if="hasPositions && portfolioAvgPnl !== null"
-                class="portfolio-pnl tabular-nums"
-                :class="pctToneClass(portfolioAvgPnl)"
-                title="持仓等权平均浮盈亏"
-              >
-                持 {{ formatSignedPct(portfolioAvgPnl, 1) }}
-              </span>
-              <button
-                type="button"
-                class="spark-pill-btn"
-                :class="{ active: effectiveShowSparkline }"
-                :aria-pressed="effectiveShowSparkline"
-                @click="toggleSparkline"
-              >
-                分时
-              </button>
-            </div>
-          </div>
-
-          <!-- 5. Slim Column Header Strip -->
-          <div
-            class="col-head-strip"
-            :class="{ 'no-spark': !effectiveShowSparkline }"
-            aria-hidden="true"
+          <button
+            v-else-if="v14Badge?.has_action"
+            type="button"
+            class="urgent-alert-banner is-v14"
+            @click="activeTab = 'strategy'"
           >
-            <span class="col-head-left">{{ effectiveShowTurnoverDelta ? '标的 / 较昨增缩量' : '标的' }}</span>
-            <span v-if="effectiveShowSparkline" class="col-head-spark">分时</span>
-            <span class="col-head-right">现价 / 涨跌幅</span>
-          </div>
-        </div>
+            <span class="urgent-tag">策略</span>
+            <span class="urgent-badge">{{ v14Badge.headline }}</span>
+            <span class="urgent-right tabular-nums">
+              <span class="urgent-price">{{ v14Badge.order_count }}笔</span>
+              <ChevronRight :size="14" class="urgent-arrow" aria-hidden="true" />
+            </span>
+          </button>
 
-        <!-- Independent Vertical Scroll Container (#mFeedScroll) -->
-        <div id="mFeedScroll" class="list-scroll">
-          <div v-if="!feed && feedLoading" class="empty-state">正在加载行情...</div>
-          <div
-            v-else-if="feed && indexItems.length === 0 && watchGroups.length === 0"
-            class="empty-state"
-          >
-            暂无行情标的，请在桌面端添加自选并开启同步
-          </div>
-          <template v-else-if="feed">
-            <div v-if="watchDisplayedStocks.length > 0" class="ticker-list">
-              <MobileTickerRow
-                v-for="item in watchDisplayedStocks"
-                :key="item.key"
-                :item="item"
-                :session="feed.session"
-                :show-sparkline="effectiveShowSparkline"
-                :sparkline-style="settings.ticker_chart_style"
-                :show-turnover-delta="effectiveShowTurnoverDelta"
-                :nearby-ma-mode="effectiveNearbyMaMode"
-                :signal-mode="settings.ticker_signal_mode"
-                :show-position-signal="effectiveShowPositionSignal"
-                :theme-key="themeKey"
-                @select="openDetail($event.key)"
-                @edit-position="openQuickPosition($event)"
-                @quick-action="openQuickActionSheet($event)"
-              />
-            </div>
-            <div v-else class="empty-state empty-group">
-              <p v-if="watchFilter === 'positions'">当前暂无已录持仓，长按自选标的即可快捷设置</p>
-              <p v-else-if="watchFilter === 'signals'">今日暂无重点策略信号触发</p>
-              <p v-else>今日暂无持仓或重点信号</p>
-              <button type="button" class="empty-jump-btn" @click="activeTab = 'watchlist'">
-                去「自选」查看全部
-              </button>
-            </div>
-          </template>
-        </div>
-      </section>
-
-      <!-- ── TAB 2: 自选 (Fixed Group Tabs + 1-Tap Sort Chips + Scoped Swipe #mListScroll) ── -->
-      <section v-show="activeTab === 'watchlist'" class="tab-panel" aria-label="自选">
-        <div class="fixed-top-area watchlist-top-area">
-          <!-- 1. Group Tabs Strip + Quick 分时 Pill -->
-          <div v-if="watchGroups.length > 0" class="group-bar-wrap">
+          <!-- 4. Unified Group Tabs Row (盯盘 + Entity Groups) + Portfolio PnL + Sort Trigger -->
+          <div class="watch-group-row">
             <div
               ref="groupTabsEl"
               class="group-tabs-bar qd-scroll-x"
               :class="{ 'fade-left': canScrollTabsLeft, 'fade-right': canScrollTabsRight }"
               role="tablist"
-              aria-label="自选分组"
+              aria-label="盯盘与自选分组"
               @scroll.passive="updateGroupTabsFade"
             >
+              <button
+                type="button"
+                role="tab"
+                class="group-tab"
+                :class="{ active: isWatchGroup }"
+                :aria-selected="isWatchGroup"
+                @click="selectGroup(MOBILE_WATCH_GROUP_KEY)"
+              >
+                <span v-if="!isWatchGroup && hasUrgentWatchAlert" class="urgent-dot" aria-hidden="true" />
+                <span>盯盘</span>
+                <span class="pill-cnt tabular-nums">{{ watchFocusItems.length }}</span>
+              </button>
+
               <button
                 v-for="g in watchGroups"
                 :key="g.name"
                 type="button"
                 role="tab"
                 class="group-tab"
-                :class="{ active: activeGroup?.name === g.name }"
-                :aria-selected="activeGroup?.name === g.name"
+                :class="{ active: activeGroupName === g.name }"
+                :aria-selected="activeGroupName === g.name"
                 @click="selectGroup(g.name)"
               >
                 <span>{{ g.name }}</span>
+                <span class="pill-cnt tabular-nums">{{ resolveGroupStocks(g).length }}</span>
               </button>
             </div>
 
-            <div class="group-bar-right">
+            <div class="watch-group-right">
+              <span
+                v-if="isWatchGroup && hasPositions && portfolioAvgPnl !== null && effectiveShowPositionSignal"
+                class="portfolio-pnl tabular-nums"
+                :class="pctToneClass(portfolioAvgPnl)"
+                title="持仓加权/等权浮盈亏"
+              >
+                持 {{ formatSignedPct(portfolioAvgPnl, 1) }}
+              </span>
               <button
                 type="button"
-                class="spark-pill-btn"
-                :class="{ active: effectiveShowSparkline }"
-                :aria-pressed="effectiveShowSparkline"
-                @click="toggleSparkline"
+                class="sort-trigger-btn"
+                :class="{ active: effectiveSortMode !== 'default' }"
+                aria-label="切换排序方式"
+                @click="sortSheetOpen = true"
               >
-                分时
+                <ArrowUpDown :size="13" aria-hidden="true" />
+                <span v-if="effectiveSortMode !== 'default'" class="sort-trigger-text">
+                  {{ TICKER_SORT_LABELS[effectiveSortMode].compact }}
+                </span>
               </button>
             </div>
           </div>
 
-          <!-- 2. 1-Tap Horizontal Sort Chip Strip -->
-          <div class="sort-chips-bar qd-scroll-x" role="radiogroup" aria-label="排序方式">
-            <button
-              v-for="mode in TICKER_SORT_MODES"
-              :key="mode"
-              type="button"
-              role="radio"
-              class="sort-chip"
-              :class="{
-                active: effectiveSortMode === mode,
-                unavailable: !isTickerSortAvailable(mode, sortAvailability),
-              }"
-              :aria-checked="effectiveSortMode === mode"
-              @click="onTapSortChip(mode)"
-            >
-              {{ SORT_CHIP_LABELS[mode] }}
-            </button>
-          </div>
-
-          <!-- Inline Unavailable Sort Hint -->
-          <div v-if="sortHintText" class="sort-hint-bar" role="status">
-            <span>{{ sortHintText }}</span>
-            <button
-              type="button"
-              class="sort-hint-btn"
-              @click="clearSortHint(); prefsSheetOpen = true"
-            >
-              显示设置
-            </button>
+          <!-- 5. Unified Clickable Column Header Strip (Targets / Sparkline / Price · Change%) -->
+          <div
+            v-if="displayedStocks.length > 0"
+            class="col-head-strip tabular-nums"
+            :class="{ 'no-spark': !effectiveShowSparkline }"
+          >
+            <span class="col-head-left">
+              <span>标的</span>
+              <template v-if="effectiveShowTurnoverDelta">
+                <span class="col-sep">/</span>
+                <button
+                  type="button"
+                  class="col-sort-btn"
+                  :class="{
+                    active: effectiveSortMode === 'volume_desc' || effectiveSortMode === 'volume_asc',
+                  }"
+                  aria-label="按增缩量排序"
+                  @click="toggleFieldSort('volume')"
+                >
+                  增缩量<span class="col-sort-arrow">{{
+                    effectiveSortMode === 'volume_desc'
+                      ? '↓'
+                      : effectiveSortMode === 'volume_asc'
+                        ? '↑'
+                        : '↕'
+                  }}</span>
+                </button>
+              </template>
+            </span>
+            <span v-if="effectiveShowSparkline" class="col-head-spark">分时</span>
+            <span class="col-head-right">
+              <button
+                type="button"
+                class="col-sort-btn"
+                :class="{
+                  active: effectiveSortMode === 'price_desc' || effectiveSortMode === 'price_asc',
+                }"
+                aria-label="按现价排序"
+                @click="toggleFieldSort('price')"
+              >
+                现价<span class="col-sort-arrow">{{
+                  effectiveSortMode === 'price_desc'
+                    ? '↓'
+                    : effectiveSortMode === 'price_asc'
+                      ? '↑'
+                      : '↕'
+                }}</span>
+              </button>
+              <span class="col-sep">/</span>
+              <button
+                type="button"
+                class="col-sort-btn"
+                :class="{
+                  active: effectiveSortMode === 'change_desc' || effectiveSortMode === 'change_asc',
+                }"
+                aria-label="按涨跌幅排序"
+                @click="toggleFieldSort('change')"
+              >
+                涨跌幅<span class="col-sort-arrow">{{
+                  effectiveSortMode === 'change_desc'
+                    ? '↓'
+                    : effectiveSortMode === 'change_asc'
+                      ? '↑'
+                      : '↕'
+                }}</span>
+              </button>
+            </span>
           </div>
         </div>
 
-        <!-- Scoped Horizontal Group-Swipe Stage: Porcelain Card Framing + glides ONLY #mListScroll -->
+        <!-- Scoped Horizontal Group-Swipe Stage + Independent Vertical Scroll (#mFeedScroll) -->
         <div class="list-swipe-stage">
-          <div class="watchlist-card">
+          <div
+            id="mFeedScroll"
+            class="list-scroll"
+            :style="listSwipeStyle"
+            @pointerdown="onWatchlistScrollPointerDown"
+            @click.capture="onWatchlistScrollClickCapture"
+            @dragstart.prevent
+          >
+            <div v-if="!feed && feedLoading" class="empty-state">正在加载行情...</div>
             <div
-              id="mListScroll"
-              class="list-scroll"
-              :style="listSwipeStyle"
-              @pointerdown="onWatchlistScrollPointerDown"
-              @click.capture="onWatchlistScrollClickCapture"
-              @dragstart.prevent
+              v-else-if="feed && indexItems.length === 0 && watchGroups.length === 0"
+              class="empty-state"
             >
-              <div v-if="!feed && feedLoading" class="empty-state">正在加载行情...</div>
-              <div v-else-if="feed && watchGroups.length === 0" class="empty-state">
-                暂无自选股，请在桌面端添加并开启同步
-              </div>
-              <template v-else-if="feed">
-                <div v-if="displayedStocks.length > 0" class="ticker-list">
-                  <MobileTickerRow
-                    v-for="item in displayedStocks"
-                    :key="item.key"
-                    :item="item"
-                    :session="feed.session"
-                    :show-sparkline="effectiveShowSparkline"
-                    :sparkline-style="settings.ticker_chart_style"
-                    :show-turnover-delta="effectiveShowTurnoverDelta"
-                    :nearby-ma-mode="effectiveNearbyMaMode"
-                    :signal-mode="settings.ticker_signal_mode"
-                    :show-position-signal="effectiveShowPositionSignal"
-                    show-market-tag
-                    :theme-key="themeKey"
-                    @select="openDetail($event.key)"
-                    @edit-position="openQuickPosition($event)"
-                    @quick-action="openQuickActionSheet($event)"
-                  />
-                </div>
-                <div v-else-if="activeGroup" class="empty-state empty-group">
-                  「{{ activeGroup.name }}」分组下暂无自选
-                </div>
-              </template>
+              暂无行情标的，请在桌面端添加自选并开启同步
             </div>
+            <template v-else-if="feed">
+              <div v-if="displayedStocks.length > 0" class="ticker-list">
+                <MobileTickerRow
+                  v-for="item in displayedStocks"
+                  :key="item.key"
+                  :item="item"
+                  :session="feed.session"
+                  :show-sparkline="effectiveShowSparkline"
+                  :sparkline-style="settings.ticker_chart_style"
+                  :show-turnover-delta="effectiveShowTurnoverDelta"
+                  :nearby-ma-mode="effectiveNearbyMaMode"
+                  :nearby-ma-threshold="settings.ticker_nearby_ma_threshold"
+                  :signal-mode="settings.ticker_signal_mode"
+                  :show-position-signal="effectiveShowPositionSignal"
+                  :theme-key="themeKey"
+                  @select="openDetail($event.key)"
+                  @edit-position="openQuickPosition($event)"
+                  @quick-action="openQuickActionSheet($event)"
+                />
+              </div>
+              <div v-else-if="isWatchGroup" class="empty-state empty-group">
+                <p>今日暂无持仓或 V14 策略标的</p>
+                <button
+                  v-if="watchGroups.length > 0"
+                  type="button"
+                  class="empty-jump-btn"
+                  @click="selectGroup(watchGroups[0].name)"
+                >
+                  去「{{ watchGroups[0].name }}」查看全部
+                </button>
+              </div>
+              <div v-else-if="activeGroup" class="empty-state empty-group">
+                「{{ activeGroup.name }}」分组下暂无自选
+              </div>
+            </template>
           </div>
 
           <div
@@ -1850,7 +1870,7 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <!-- ── TAB 3: 市场 (Lazy-Loaded First-Class Market Tab) ── -->
+      <!-- ── TAB 2: 市场 (Lazy-Loaded First-Class Market Tab) ── -->
       <section v-show="activeTab === 'market'" class="tab-panel" aria-label="市场">
         <MobileMarketTab
           v-if="marketMounted"
@@ -1860,7 +1880,17 @@ onBeforeUnmount(() => {
         />
       </section>
 
-      <!-- ── Fixed 3-Tab Bottom Navigation Bar ── -->
+      <!-- ── TAB 3: 策略 (Lazy-Loaded V14 Dual-Core Mobile Strategy Tab) ── -->
+      <section v-show="activeTab === 'strategy'" class="tab-panel" aria-label="V14 策略">
+        <MobileStrategyTab
+          v-if="strategyMounted"
+          :active="activeTab === 'strategy'"
+          @mutated="handleManualRefresh"
+          @open-stock="openStrategyStock"
+        />
+      </section>
+
+      <!-- ── Fixed 3-Tab Bottom Navigation Bar (aligned with desktop: 盯盘 / 市场 / 策略) ── -->
       <nav class="bottom-nav" aria-label="主导航">
         <button
           v-for="tab in NAV_TABS"
@@ -1873,6 +1903,11 @@ onBeforeUnmount(() => {
         >
           <span class="nav-icon-wrap">
             <component :is="tab.icon" :size="19" aria-hidden="true" />
+            <span
+              v-if="tab.id === 'strategy' && v14Badge?.has_action"
+              class="nav-action-dot"
+              aria-hidden="true"
+            />
           </span>
           <span class="nav-label">{{ tab.label }}</span>
         </button>
@@ -1897,6 +1932,42 @@ onBeforeUnmount(() => {
         @saved="handleQuickPositionSaved"
       />
 
+      <!-- ── Sort Picker Bottom Sheet ── -->
+      <MobileSheet
+        :open="sortSheetOpen"
+        label="列表排序方式"
+        :z-index="360"
+        @close="sortSheetOpen = false"
+      >
+        <template #header>
+          <div class="sheet-head-row">
+            <h3 class="sheet-title">列表排序方式</h3>
+            <button type="button" class="sheet-close-text" @click="sortSheetOpen = false">
+              关闭
+            </button>
+          </div>
+        </template>
+
+        <div class="sort-sheet-list" role="radiogroup" aria-label="排序方式">
+          <template v-for="opt in sortMenuOptions" :key="opt.mode">
+            <div v-if="opt.dividerBefore" class="sort-sheet-sep" />
+            <button
+              type="button"
+              role="radio"
+              class="sort-sheet-item"
+              :class="{ active: effectiveSortMode === opt.mode, disabled: opt.disabled }"
+              :aria-checked="effectiveSortMode === opt.mode"
+              :disabled="opt.disabled"
+              @click="selectSortOption(opt)"
+            >
+              <span>{{ opt.label }}</span>
+              <span v-if="opt.hint" class="sort-sheet-hint">{{ opt.hint }}</span>
+              <Check v-else-if="effectiveSortMode === opt.mode" :size="15" class="sort-sheet-check" aria-hidden="true" />
+            </button>
+          </template>
+        </div>
+      </MobileSheet>
+
       <!-- ── Unified Watch Display Preferences Sheet ── -->
       <MobileSheet
         :open="prefsSheetOpen"
@@ -1916,7 +1987,7 @@ onBeforeUnmount(() => {
         <div class="prefs-body">
           <!-- Inline Sync / Local Mode Switch -->
           <div class="pref-source-row">
-            <span class="pref-source-label">盯盘显示配置来源</span>
+            <span class="pref-source-label">列表显示配置来源</span>
             <div class="qd-seg" role="radiogroup" aria-label="偏好来源">
               <button
                 type="button"
@@ -1926,7 +1997,7 @@ onBeforeUnmount(() => {
                 :aria-checked="watchPrefMode === 'sync'"
                 @click="setWatchPrefMode('sync')"
               >
-                同步桌面行情条
+                跟随三端统一
               </button>
               <button
                 type="button"
@@ -1958,6 +2029,27 @@ onBeforeUnmount(() => {
               >
                 <span class="m-switch-thumb" />
               </button>
+            </div>
+
+            <div class="pref-row">
+              <div class="pref-info">
+                <span class="pref-label">最近均线距离</span>
+                <span class="pref-desc">轻量标注距最近日线均线的支撑/压力距</span>
+              </div>
+              <div class="qd-seg" role="radiogroup" aria-label="最近均线距离">
+                <button
+                  v-for="opt in NEARBY_MA_MODE_OPTIONS"
+                  :key="opt.value"
+                  type="button"
+                  role="radio"
+                  class="qd-seg-btn pref-seg-btn"
+                  :class="{ active: effectiveNearbyMaMode === opt.value }"
+                  :aria-checked="effectiveNearbyMaMode === opt.value"
+                  @click="updateWatchPref({ nearbyMaMode: opt.value })"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
             </div>
 
             <div class="pref-row">
@@ -2450,11 +2542,13 @@ onBeforeUnmount(() => {
 
 .regime-pill {
   flex: none;
+  border: none;
   font-size: 11px;
   font-weight: 600;
   border-radius: var(--radius-full);
   padding: 2px 7px;
   white-space: nowrap;
+  cursor: pointer;
 }
 
 .header-actions {
@@ -2661,7 +2755,7 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-/* ── Tab 1: Conditional Urgent Alert Banner ── */
+/* ── Tab 1: Conditional Urgent Alert / V14 Action Banner ── */
 .urgent-alert-banner {
   width: 100%;
   display: flex;
@@ -2669,19 +2763,36 @@ onBeforeUnmount(() => {
   gap: 6px;
   padding: 7px 12px;
   border: none;
-  border-bottom: 1px solid color-mix(in srgb, var(--color-down) 22%, transparent);
-  background: var(--color-down-bg);
-  color: var(--color-down);
+  border-bottom: 1px solid var(--color-error-border);
+  background: var(--color-error-bg);
+  color: var(--color-error);
   font-size: 12px;
   text-align: left;
   cursor: pointer;
 }
 
+.urgent-alert-banner.is-v14 {
+  border-bottom-color: color-mix(in srgb, var(--color-accent) 22%, transparent);
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+}
+
 .urgent-tag {
   flex-shrink: 0;
-  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: currentColor;
+  font-size: 10px;
   font-weight: 700;
-  color: var(--color-text-primary);
+  line-height: 1.4;
+}
+.urgent-alert-banner.is-risk .urgent-tag {
+  background: var(--color-error);
+  color: #fff;
+}
+.urgent-alert-banner.is-v14 .urgent-tag {
+  background: var(--color-accent);
+  color: #fff;
 }
 
 .urgent-name {
@@ -2696,7 +2807,7 @@ onBeforeUnmount(() => {
   min-width: 0;
   font-size: 11.5px;
   font-weight: 500;
-  color: var(--color-text-secondary);
+  color: var(--color-text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2712,43 +2823,43 @@ onBeforeUnmount(() => {
 
 .urgent-price {
   font-weight: 700;
-  color: var(--color-down);
+  color: currentColor;
 }
 
 .urgent-arrow {
   flex-shrink: 0;
-  color: var(--color-down);
+  color: currentColor;
   opacity: 0.85;
 }
 
-/* ── Tab 1: Filter Row ── */
-.watch-filter-row {
+/* ── Unified Group Tabs Row ── */
+.watch-group-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 12px;
+  padding: 6px 12px;
   background: var(--color-surface-0);
   border-bottom: 1px solid var(--color-border-0);
 }
 
-.filter-pills {
-  display: inline-flex;
+.group-tabs-bar {
+  flex: 1;
+  min-width: 0;
+  display: flex;
   align-items: center;
   gap: 4px;
   padding: 0;
-  border: none;
-  background: transparent;
+  --qd-fade: 16px;
 }
 
-.filter-pill,
 .group-tab,
 .add-group-pill {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 26px;
+  height: 27px;
   padding: 0 10px;
   border: none;
   border-radius: 7px;
@@ -2760,16 +2871,6 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
-.filter-pill {
-  padding: 0 9px;
-  font-size: 12px;
-}
-
-.group-tab {
-  height: 27px;
-}
-
-.filter-pill.active,
 .group-tab.active,
 .add-group-pill.active {
   background: var(--color-accent-dim);
@@ -2777,12 +2878,20 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
+.urgent-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--color-up);
+  flex-shrink: 0;
+}
+
 .pill-cnt {
   font-size: 10.5px;
   opacity: 0.72;
 }
 
-.filter-right {
+.watch-group-right {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -2796,33 +2905,45 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.spark-pill-btn {
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid var(--color-border-0);
-  background: var(--color-surface-1);
+.sort-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--color-text-secondary);
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
 }
 
-.spark-pill-btn.active {
-  border-color: color-mix(in srgb, var(--color-accent) 45%, transparent);
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
-  font-weight: 600;
+.sort-trigger-btn:active {
+  background: var(--color-surface-2);
 }
 
-/* ── Slim Column Header Strip (Pixel-Aligned Grid with MobileTickerRow) ── */
+.sort-trigger-btn.active {
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+}
+
+.sort-trigger-text {
+  font-size: 10.5px;
+  line-height: 1;
+}
+
+/* ── Unified Clickable Column Header Strip (Pixel-Aligned Grid with MobileTickerRow) ── */
 .col-head-strip {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 54px 126px;
   align-items: center;
   gap: 5px;
-  height: 24px;
+  height: 26px;
   padding: 0 12px;
   background: var(--color-surface-2);
   border-bottom: 1px solid var(--color-border-0);
@@ -2837,9 +2958,10 @@ onBeforeUnmount(() => {
 }
 
 .col-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -2848,92 +2970,47 @@ onBeforeUnmount(() => {
 }
 
 .col-head-right {
-  text-align: right;
-}
-
-/* ── Tab 2: Group Tabs + 1-Tap Sort Chips + Porcelain Card Framing ── */
-.watchlist-top-area {
-  background: var(--color-surface-0);
-  padding: 8px 12px 6px;
-  gap: 6px;
-}
-
-.group-bar-wrap {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-}
-
-.group-tabs-bar {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 0;
-}
-
-.group-bar-right {
-  flex-shrink: 0;
-  padding: 0;
-}
-
-.sort-chips-bar {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 0;
-}
-
-.sort-chip {
-  flex: 0 0 auto;
-  height: 24px;
-  padding: 0 9px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--color-border-0);
-  background: var(--color-surface-1);
-  color: var(--color-text-secondary);
-  font-size: 11px;
-  font-weight: 500;
+  justify-content: flex-end;
+  gap: 3px;
   white-space: nowrap;
-  cursor: pointer;
 }
 
-.sort-chip.active {
-  border-color: color-mix(in srgb, var(--color-accent) 48%, transparent);
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
-  font-weight: 600;
+.col-sep {
+  opacity: 0.45;
+  font-size: 9.5px;
 }
 
-.sort-chip.unavailable {
-  opacity: 0.48;
-  border-style: dashed;
-}
-
-.sort-hint-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 5px 10px;
-  border-radius: 8px;
-  background: var(--color-warning-bg);
-  border: 1px solid var(--color-warning-border);
-  color: var(--color-warning);
-  font-size: 11.5px;
-}
-
-.sort-hint-btn {
-  border: 1px solid var(--color-warning-border);
+.col-sort-btn {
+  border: none;
   background: transparent;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: 1.3;
   color: inherit;
-  border-radius: var(--radius-sm);
-  padding: 2px 8px;
-  font-size: 11px;
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
   cursor: pointer;
-  white-space: nowrap;
+}
+
+.col-sort-arrow {
+  font-size: 9px;
+  opacity: 0.52;
+}
+
+.col-sort-btn.active {
+  color: var(--color-accent);
+  background: var(--color-accent-dim);
+  font-weight: 600;
+}
+
+.col-sort-btn.active .col-sort-arrow {
+  opacity: 1;
 }
 
 .list-swipe-stage {
@@ -2943,33 +3020,70 @@ onBeforeUnmount(() => {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  padding: 0 12px 10px;
   background: var(--color-surface-0);
 }
 
-.watchlist-card {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  border-radius: 13px;
-  background: var(--color-surface-1);
-  border: 1px solid var(--color-border-0);
-  box-shadow: var(--shadow-sm);
-  overflow: hidden;
-}
-
-.watchlist-card > .list-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  background: var(--color-surface-1);
+.list-swipe-stage > .list-scroll {
   will-change: transform;
   touch-action: pan-y;
 }
 
-.watchlist-card .ticker-list :deep(.ticker-row:last-child) {
-  border-bottom: none;
+/* ── Sort Picker Bottom Sheet ── */
+.sort-sheet-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+}
+
+.sort-sheet-sep {
+  height: 1px;
+  background: var(--color-border-0);
+  margin: 4px 4px;
+}
+
+.sort-sheet-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sort-sheet-item:active:not(:disabled) {
+  background: var(--color-surface-2);
+}
+
+.sort-sheet-item.active {
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  font-weight: 600;
+}
+
+.sort-sheet-item.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sort-sheet-hint {
+  font-size: 11.5px;
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+}
+
+.sort-sheet-check {
+  flex-shrink: 0;
+  color: var(--color-accent);
 }
 
 /* ── Empty State & Footer ── */
@@ -3015,6 +3129,17 @@ onBeforeUnmount(() => {
   padding: 5px 8px calc(6px + env(safe-area-inset-bottom, 0px));
   background: var(--color-surface-1);
   border-top: 1px solid var(--color-border-0);
+}
+
+.nav-action-dot {
+  position: absolute;
+  top: -1px;
+  right: -4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-up);
+  box-shadow: 0 0 0 1.5px var(--color-surface-1);
 }
 
 .bottom-nav-item {

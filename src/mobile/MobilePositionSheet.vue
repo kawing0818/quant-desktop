@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { X } from '@lucide/vue';
-import type { LiveSignal, StockPosition } from '@/types';
+import type { StockPosition } from '@/types';
 import { usePositionForm } from '@/composables/usePositionForm';
 import { formatCode, formatPrice } from '@/utils/format';
 import { formatSignedPct, pctToneClass } from '@/utils/strategyFormat';
@@ -13,7 +13,6 @@ export interface MobilePositionTarget {
   name: string;
   price?: number | null;
   position?: StockPosition | null;
-  signal?: LiveSignal | null;
 }
 
 const props = defineProps<{
@@ -23,7 +22,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: [];
-  saved: [payload: { code: string; market: string; position: StockPosition | null; signal: LiveSignal | null }];
+  saved: [payload: { code: string; market: string; position: StockPosition | null }];
 }>();
 
 const form = usePositionForm({
@@ -31,24 +30,21 @@ const form = usePositionForm({
   target: () => props.target,
   getPosition: () => props.target?.position ?? null,
   getPrice: () => props.target?.price ?? null,
-  getSignal: () => props.target?.signal ?? null,
   onSave: async (payload) => {
     const res = await mobileApi.upsertPosition(payload);
     emit('saved', {
       code: payload.code,
       market: payload.market,
       position: res.position,
-      signal: res.signal,
     });
     emit('close');
   },
   onClear: async (t) => {
-    const res = await mobileApi.deletePosition(t.code, t.market);
+    await mobileApi.deletePosition(t.code, t.market);
     emit('saved', {
       code: t.code,
       market: t.market,
       position: null,
-      signal: res.signal,
     });
     emit('close');
   },
@@ -189,7 +185,7 @@ function parseInput(e: Event): number | null {
               step="1"
               min="1"
               max="100"
-              placeholder="默认顺风破MA10 / 震荡破MA5"
+              placeholder="选填目标止盈涨幅"
               class="pos-input tabular-nums"
               @input="form.takeProfitPct.value = parseInput($event)"
             />
@@ -200,12 +196,7 @@ function parseInput(e: Event): number | null {
         </div>
 
         <p class="pos-hint">
-          <template v-if="form.isStrategyEligible.value">
-            止损优先顺序：手动止损价 &gt; 止损百分比 &gt; 成本下方 7% 与买入日结构低点较高者。未设自定义止盈时，顺风浮盈 ≥ 8% 破 MA10（或回落成本 +1%）止盈，震荡浮盈 ≥ 6% 破 MA5 止盈；高浮盈盘中冲高回落破均价提示减仓。
-          </template>
-          <template v-else>
-            保存后会实时写入云端并同步到桌面端，行情条与分时 / 全周期 K 线图将自动展示浮盈亏与成本线。
-          </template>
+          保存后会实时写入云端并同步到桌面端，行情条、自选列表以及分时 / 全周期 K 线图将自动展示浮盈亏与成本线。
         </p>
 
         <footer class="pos-foot">

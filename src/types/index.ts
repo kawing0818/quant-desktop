@@ -252,102 +252,331 @@ export interface UpdateInfo {
   download_size: number | null;
 }
 
-// ── V9 雷达策略与实时买卖点 ──
+// ── V14 全天候双核策略系统与通用持仓成本 ──
 
-export type ConfidenceLevel = 'high' | 'medium' | 'low';
+export type V14Tier =
+  | 'd5_dom60'
+  | 'd0d_bond'
+  | 'd2_g70'
+  | 'd3_g60'
+  | 'd4_g50'
+  | 'd6_dom50';
 
-export type MarketRegime = 'bullish' | 'neutral' | 'bearish';
-
-export type SignalKind = 'buy' | 'watch_buy' | 'sell' | 'stop_loss' | 'hold' | 'neutral';
-
-export type ExitReason =
-  | 'stop_loss'
-  | 'take_profit'
-  | 'trailing_stop'
-  | 'time_stop';
-
-export type AttentionTier =
-  | 'position_alert'
-  | 'buy_triggered'
-  | 'buy_approaching'
-  | 'quiet';
-export type RadarSetup =
-  | 'breakout_a2'
-  | 'pullback_ma20_a1'
-  | 'deep_rebound_b1';
-export type RadarStatus =
-  | 'stop_loss_hit'
-  | 'near_stop_loss'
-  | 'intraday_fade_trim'
-  | 'trailing_take_profit'
-  | 'holding_safe'
-  | 'buy_breakout'
-  | 'buy_pullback_ma20'
-  | 'buy_deep_rebound'
-  | 'early_watch'
-  | 'afternoon_caution'
-  | 'near_ma20'
-  | 'near_breakout'
-  | 'deep_watch'
-  | 'watch_quiet'
-  | 'overheated'
-  | 'weak_excluded'
-  | 'defense_blocked';
-
-export interface HistoricalMinuteTradeContext {
-  trade: StrategyTradeRecord;
-  focusSide: 'entry' | 'exit';
+export interface V14Config {
+  tier: V14Tier;
+  total_capital: number;
+  exclude_star_688: boolean;
+  exclude_bj: boolean;
+  enable_intraday_30m: boolean;
+  start_date?: string | null;
 }
 
-export interface StrategyTradeRecord {
-  initial_stop_price?: number | null;
-  peak_return_pct?: number | null;
-  entry_rules?: string[];
-  exit_rules?: string[];
-  setup?: RadarSetup;
-  regime?: MarketRegime;
-  entry_date: string;
-  entry_price: number;
-  exit_date: string;
-  exit_price: number;
-  holding_days: number;
-  return_pct: number;
-  exit_reason: ExitReason;
-  entry_reason: string;
-  exit_note: string;
+export interface V14Thermometer {
+  score: number;
+  regime_label: string;
+  tone: 'bull' | 'warm' | 'neutral' | 'defense' | 'ice' | string;
+  target_equity_pct: number;
+  attack_mode: boolean;
+  small_cap_ok: boolean;
+  breadth_ma20_pct: number;
+  breadth_up_pct: number;
+  zz1000_above_ma20: boolean;
+  zz1000_above_ma60: boolean;
+  sh_above_ma60: boolean;
+  cap_mode_desc: string;
+  parking_etf_code: string;
+  parking_etf_name: string;
+  guidance: string;
 }
 
-export interface StockStrategyProfile {
+export interface V14ShieldStatus {
+  non_st: boolean;
+  profit_positive: boolean;
+  ocf_healthy: boolean;
+  no_bad_forecast: boolean;
+  no_major_unlock_30d: boolean;
+  no_heavy_insider_sell: boolean;
+  warnings: string[];
+}
+
+export interface V14FactorBreakdown {
+  amihud_cold_pct: number;
+  overnight_smart_pct: number;
+  industry_anti_crowd_pct: number;
+  industry_overnight_pct: number;
+  chain_working_cap_pct: number | null;
+  commodity_boost: number;
+  unlock_pre_ratio_pct: number;
+  buyback_pct: number;
+  holder_chg_pct: number | null;
+  eps_rev_pct: number | null;
+  intraday_30m_boost: number | null;
+}
+
+export interface V14StockCandidate {
+  rank: number;
   code: string;
-  market: string;
   name: string;
-  benchmark_code: string;
-  confidence: ConfidenceLevel;
-  win_rate: number;
-  profit_factor: number;
-  expectancy_pct: number;
-  total_return_pct: number;
-  max_drawdown_pct: number;
-  trade_count: number;
-  avg_holding_days: number;
-  bar_count: number;
-  last_bar_date: string;
-  updated_at: string;
-  engine_version?: number;
-  industry_name?: string | null;
-  trades: StrategyTradeRecord[];
+  industry: string;
+  price: number;
+  fmc_yi: number;
+  score: number;
+  pb: number | null;
+  div_yield: number | null;
+  amt20_wan: number;
+  r5_pct: number;
+  r20_pct: number;
+  tags: string[];
+  shields: V14ShieldStatus;
+  factors: V14FactorBreakdown;
 }
 
-export interface StrategyOverviewResponse {
-  profiles: StockStrategyProfile[];
-  eligible_count: number;
-  skipped_non_a_count: number;
-  high_confidence_count: number;
-  medium_confidence_count: number;
-  benchmark_regimes: Record<string, MarketRegime>;
-  analyzing: boolean;
-  progress_done: number;
-  progress_total: number;
+export interface V14EtfItem {
+  code: string;
+  name: string;
+  category: string;
+  price: number;
+  r20_pct: number;
+  r60_pct: number;
+  above_ma20: boolean;
+  trending: boolean;
+  r2_trend_score: number;
+  vol20_pct: number;
+  target_weight: number;
+}
+
+export interface V14MarketSnapshot {
+  as_of_date: string;
+  updated_at: string;
+  source: string;
+  universe_count: number;
+  eligible_all_count: number;
+  eligible_no688_count: number;
+  intraday_30m_applied: boolean;
+  thermometer: V14Thermometer;
+  top_all: V14StockCandidate[];
+  top_no688: V14StockCandidate[];
+  etf_dom6: V14EtfItem[];
+  etf_g10: V14EtfItem[];
+  bond_etf: V14EtfItem;
+  market_alerts: Record<string, string[]>;
+  keep_ranks_all: Record<string, number>;
+  keep_ranks_no688: Record<string, number>;
+  ref_prices: Record<string, number>;
+}
+
+export interface V14Holding {
+  code: string;
+  name: string;
+  shares: number;
+  cost_price: number;
+  entry_date: string;
+}
+
+export interface V14Tranche {
+  id: string;
+  offset_days: number;
+  last_rotate_date?: string | null;
+  next_rotate_date?: string | null;
+  holdings: V14Holding[];
+}
+
+export type V14OrderAction = 'buy' | 'sell';
+export type V14EngineKind = 'stock' | 'parking_bond' | 'all_weather_etf';
+
+export interface V14LedgerEntry {
+  id: string;
+  date: string;
+  action: V14OrderAction;
+  engine: V14EngineKind;
+  tranche_id?: string | null;
+  code: string;
+  name: string;
+  shares: number;
+  price: number;
+  amount: number;
+  fee: number;
+  note: string;
+}
+
+export interface V14NavPoint {
+  date: string;
+  total_value: number;
+  nav: number;
+  stock_value: number;
+  etf_value: number;
+  cash_value: number;
+}
+
+export interface V14UserState {
+  config: V14Config;
+  tranches: V14Tranche[];
+  parking_holdings: V14Holding[];
+  etf_holdings: V14Holding[];
+  last_etf_rebalance_date?: string | null;
+  cash_balance: number;
+  ledger: V14LedgerEntry[];
+  nav_history: V14NavPoint[];
+  skipped_today_date?: string | null;
+  skipped_today_codes: string[];
+  updated_at: string;
+}
+
+export type V14PlanStatus =
+  | 'initial_build'
+  | 'rest'
+  | 'routine_rotate'
+  | 'etf_rebalance'
+  | 'brake_defense'
+  | 'risk_alert';
+
+export interface V14TradeOrder {
+  order_id: string;
+  action: V14OrderAction;
+  engine: V14EngineKind;
+  tranche_id?: string | null;
+  code: string;
+  name: string;
+  shares: number;
+  ref_price: number;
+  est_amount: number;
+  reason: string;
+  tags: string[];
+  rank?: number | null;
+  can_substitute: boolean;
+}
+
+export interface V14RiskAlert {
+  code: string;
+  name: string;
+  tranche_id: string;
+  reasons: string[];
+}
+
+export interface V14TrancheStatus {
+  id: string;
+  is_due: boolean;
+  days_remaining: number;
+  next_rotate_date?: string | null;
+  holding_count: number;
+  market_value: number;
+}
+
+export interface V14EtfTargetView {
+  code: string;
+  name: string;
+  category: string;
+  price: number;
+  trending: boolean;
+  above_ma20: boolean;
+  r20_pct: number;
+  vol20_pct: number;
+  target_weight: number;
+  target_amount: number;
+  target_shares: number;
+  current_shares: number;
+  current_amount: number;
+}
+
+export interface V14ActionPlan {
+  as_of_date: string;
+  status: V14PlanStatus;
+  headline: string;
+  subline: string;
+  execution_window: string;
+  due_tranches: string[];
+  etf_rebalance_due: boolean;
+  tranche_statuses: V14TrancheStatus[];
+  orders: V14TradeOrder[];
+  risk_alerts: V14RiskAlert[];
+  current_equity_pct: number;
+  target_equity_pct: number;
+  total_market_value: number;
+  stock_market_value: number;
+  etf_market_value: number;
+  parking_market_value: number;
+  cash_balance: number;
+  next_action_hint: string;
+  etf_allocations: V14EtfTargetView[];
+}
+
+export interface V14SyncProgress {
+  syncing: boolean;
+  stage: string;
+  done: number;
+  total: number;
+  message: string;
+}
+
+export interface V14LiveTrackPoint {
+  date: string;
+  thermo_score: number;
+  target_equity_pct: number;
+  nav_by_series: Record<string, number>;
+  hs300_nav: number;
+  zz1000_nav: number;
+}
+
+export interface V14BacktestSeries {
+  tier: string;
+  exclude_688: boolean;
+  label: string;
+  final_wan: number;
+  cagr_pct: number;
+  max_dd_pct: number;
+  sharpe: number;
+  calmar: number;
+  crash24_dd_pct: number;
+  oos_cagr_pct: number;
+  annual_returns: [string, number][];
+  nav: number[];
+  drawdown: number[];
+}
+
+export interface V14HistoricalTrade {
+  date: string;
+  tranche: string;
+  action: 'BUY' | 'SELL' | string;
+  code: string;
+  name: string;
+  price: number;
+  ret_pct?: number | null;
+  thermo_score: number;
+  reason: string;
+}
+
+export interface V14SeriesSummary {
+  key: string;
+  tier: string;
+  exclude_688: boolean;
+  label: string;
+  final_wan: number;
+  cagr_pct: number;
+  max_dd_pct: number;
+  sharpe: number;
+  calmar: number;
+  crash24_dd_pct: number;
+}
+
+export interface V14HistoryResponse {
+  period_start: string;
+  period_end: string;
+  universe_desc: string;
+  cost_desc: string;
+  dates: string[];
+  benchmarks: Record<string, number[]>;
+  selected: V14BacktestSeries;
+  all_summaries: V14SeriesSummary[];
+  recent_trades: V14HistoricalTrade[];
+  live_track: V14LiveTrackPoint[];
+}
+
+export interface V14DashboardResponse {
+  snapshot: V14MarketSnapshot | null;
+  user_state: V14UserState;
+  action_plan: V14ActionPlan | null;
+  syncing: boolean;
+  progress: V14SyncProgress | null;
 }
 
 export interface StockPosition {
@@ -362,46 +591,6 @@ export interface StockPosition {
   auto_stop_price?: number | null;
   partial_tp_done?: boolean;
   updated_at: string;
-}
-
-export interface LiveSignal {
-  attention_tier?: AttentionTier;
-  radar_status?: RadarStatus;
-  setup?: RadarSetup;
-  key_level_price?: number;
-  key_level_label?: string;
-  invalidation_price?: number;
-  invalidation_pct?: number;
-  resonance_tag?: string;
-  backtest_trade_count?: number;
-  code: string;
-  market: string;
-  name: string;
-  kind: SignalKind;
-  win_rate: number;
-  score: number;
-  current_price: number;
-  stop_loss_price?: number | null;
-  volume_ratio?: number | null;
-  market_regime: MarketRegime;
-  has_position: boolean;
-  reason: string;
-  badge_text: string;
-  n_stop_price?: number | null;
-  updated_at: number;
-}
-
-export interface StrategyProgressEvent {
-  analyzing: boolean;
-  done: number;
-  total: number;
-}
-
-/** 盘中实时触发的新买卖点提醒事件（由 Rust 侧 `StrategyEngine` 统一去重并合并推送）。 */
-export interface SignalAlertEvent {
-  signal: LiveSignal;
-  previous_kind: SignalKind | null;
-  triggered_at: number;
 }
 
 // ── 大盘分时节奏对照 ──

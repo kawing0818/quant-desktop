@@ -25,7 +25,7 @@ import TickerItemRow from '@/components/ticker/TickerItemRow.vue';
 import type { TickerMaRowData } from '@/utils/nearbyMa';
 import type { MarketSummary } from '@/types';
 import { useTickerStockList } from '@/composables/useTickerStockList';
-import { formatMarketThermometer, formatTickerPositionDisplay, type CompactTickerBadge, type WatchSignalSubrow } from '@/utils/strategyFormat';
+import { formatV14Thermometer, formatTickerPositionDisplay, type CompactTickerBadge, type WatchSignalSubrow } from '@/utils/strategyFormat';
 import {
   DAILY_MA_PERIODS,
   evaluateMaProximity,
@@ -223,7 +223,23 @@ const PREVIEW_OVERVIEW_SUMMARY: MarketSummary = {
   down: 722,
 };
 
-const PREVIEW_THERMOMETER = formatMarketThermometer('bullish');
+const PREVIEW_THERMOMETER = formatV14Thermometer({
+  score: 76,
+  regime_label: '强势进攻',
+  tone: 'bull',
+  target_equity_pct: 90,
+  attack_mode: true,
+  small_cap_ok: true,
+  breadth_ma20_pct: 58,
+  breadth_up_pct: 64,
+  zz1000_above_ma20: true,
+  zz1000_above_ma60: true,
+  sh_above_ma60: true,
+  cap_mode_desc: '进攻小盘',
+  parking_etf_code: 'sh511260',
+  parking_etf_name: '十年国债ETF',
+  guidance: '',
+});
 
 interface PreviewRow {
   name: string;
@@ -344,7 +360,7 @@ function previewStockSparklineSize(hasMeta: boolean) {
 }
 
 function previewRowProps(row: PreviewRow) {
-  const showSignal = previewWatch.value || settings.tickerSignalMode !== 'off';
+  const showSignal = settings.tickerSignalMode !== 'off';
   const position = showSignal ? formatTickerPositionDisplay(row.cost, Number(row.price), 2) : null;
   const ma = previewMaOf(row);
   const compactBadge: CompactTickerBadge | null = !showSignal
@@ -360,9 +376,9 @@ function previewRowProps(row: PreviewRow) {
     deltaText: row.delta,
     deltaTone: rowTone(row.delta),
     position,
-    positionAlert: previewWatch.value && position ? row.focusBadge ?? null : null,
-    watchSignal: previewWatch.value && !position ? row.watchSignal ?? null : null,
-    focusBadge: !previewWatch.value ? compactBadge : null,
+    positionAlert: showSignal && previewWatch.value && position ? row.focusBadge ?? null : null,
+    watchSignal: showSignal && previewWatch.value && !position ? row.watchSignal ?? null : null,
+    focusBadge: showSignal && !previewWatch.value ? compactBadge : null,
     hasMeta,
   };
 }
@@ -392,13 +408,13 @@ function rowTone(pct: string): 'up' | 'down' {
 
 <template>
   <section class="panel">
-    <p class="panel-hint">桌面行情条与移动端共用同一套「盯盘列表显示」开关，下方仅保留桌面窗口专属形态。</p>
+    <p class="panel-hint">桌面主界面分栏列表、桌面行情条与移动端共用同一套「通用盯盘列表显示」开关，下方仅保留桌面行情条窗口专属形态。</p>
 
-    <!-- Card 1: 通用盯盘列表显示（桌面行情条与移动端共用） -->
+    <!-- Card 1: 通用盯盘列表显示（桌面主界面分栏、桌面行情条与移动端三端统一） -->
     <div class="card">
       <div class="card-head">
         <h3>通用盯盘列表显示</h3>
-        <span class="sync-unified-badge">桌面行情条 &amp; 移动端统一</span>
+        <span class="sync-unified-badge">三端统一</span>
       </div>
       <div class="card-body">
         <SettingsRow
@@ -613,12 +629,13 @@ function rowTone(pct: string): 'up' | 'down' {
                 盯盘<span class="tab-count tabular-nums">{{ previewHoldings.length + previewSignals.length }}</span>
                 <span v-if="!previewWatch" class="urgent-dot" role="img" aria-label="持仓预警" />
               </button>
-              <button type="button" class="ticker-group-tab" :class="{ active: !previewWatch }" :aria-pressed="!previewWatch" @click="previewWatch = false">自选</button>
+              <button type="button" class="ticker-group-tab" :class="{ active: !previewWatch }" :aria-pressed="!previewWatch" @click="previewWatch = false">
+                自选<span class="tab-count tabular-nums">{{ PREVIEW_ROWS.length }}</span>
+              </button>
               <span class="preview-sort-pill">
                 <ArrowUpDown v-if="settings.tickerWidthMode === 'narrow'" :size="11" aria-hidden="true" />
                 <span v-else>排序 ▾</span>
               </span>
-              <span v-if="!previewWatch" class="preview-group-count tabular-nums">{{ PREVIEW_ROWS.length }}</span>
             </div>
 
             <div
@@ -837,15 +854,6 @@ function rowTone(pct: string): 'up' | 'down' {
   height: 17px;
   border-radius: var(--radius-sm);
   font-size: 9.5px;
-  color: var(--color-text-tertiary);
-}
-.preview-group-count {
-  display: inline-flex;
-  align-items: center;
-  padding-right: 1px;
-  line-height: 15px;
-  font-size: 9.5px;
-  font-family: var(--font-mono);
   color: var(--color-text-tertiary);
 }
 

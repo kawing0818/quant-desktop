@@ -1,4 +1,17 @@
-import type { HistoricalMinuteData, HistoricalMinuteTradeContext } from '@/types';
+import type { HistoricalMinuteData } from '@/types';
+
+export interface ReplayTradeLike {
+  entry_date: string;
+  exit_date: string;
+  exit_price?: number;
+  exit_reason?: string;
+  initial_stop_price?: number | null;
+}
+
+export interface HistoricalMinuteTradeContext {
+  trade: ReplayTradeLike;
+  focusSide: 'entry' | 'exit';
+}
 
 export function matchTradeDay(ctx: HistoricalMinuteTradeContext | null | undefined, date?: string): HistoricalMinuteTradeContext | null {
   if (!ctx || !date) return null;

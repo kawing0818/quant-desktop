@@ -1,6 +1,6 @@
 import { effectScope } from 'vue';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { LiveSignal, StockPosition } from '@/types';
+import type { StockPosition } from '@/types';
 import { beijingTodayString } from '@/utils/klineLive';
 import { usePositionForm, type PositionSavePayload } from './usePositionForm';
 
@@ -21,31 +21,35 @@ describe('持仓跟踪', () => {
       open: () => true,
       getPrice: () => 100,
       getPosition: () => position,
-      getSignal: () => ({ has_position: Boolean(position), n_stop_price: position ? 90 : 95 } as LiveSignal),
       onSave: async (payload) => { saved.push(payload); },
       onClear: async () => {},
     }))!;
     return { form, saved };
   }
 
-  it('当日新仓保存当时的结构低点，补录历史交易不套用今天的低点', async () => {
+  it('新仓默认填入当日买入日期并支持补录历史交易日', async () => {
     const { form, saved } = setup();
     expect(await form.handleSave()).toBe(true);
     expect(saved[0]).toMatchObject({
-      entryDate: beijingTodayString(), autoStopPrice: 95, partialTpDone: false,
+      entryDate: beijingTodayString(),
+      autoStopPrice: null,
+      partialTpDone: false,
     });
     form.entryDate.value = '2025-05-06';
     await form.handleSave();
     expect(saved[1]).toMatchObject({ entryDate: '2025-05-06', autoStopPrice: null });
   });
 
-  it('改成本和确认止盈保留原买入日和止损快照，改日期则重新计算', async () => {
+  it('改成本和确认止盈保留原买入日和止损快照，改日期则清空旧快照', async () => {
     const { form, saved } = setup({ ...legacy, entry_date: '2025-05-06', auto_stop_price: 97 });
     form.costPrice.value = 101;
     form.partialTpDone.value = true;
     await form.handleSave();
     expect(saved[0]).toMatchObject({
-      entryDate: '2025-05-06', autoStopPrice: 97, partialTpDone: true, costPrice: 101,
+      entryDate: '2025-05-06',
+      autoStopPrice: 97,
+      partialTpDone: true,
+      costPrice: 101,
     });
     form.entryDate.value = '2025-05-07';
     expect(form.autoNStopPrice.value).toBeNull();

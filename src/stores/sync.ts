@@ -105,8 +105,7 @@ export const useSyncStore = defineStore('sync', () => {
       watchlistStore.fetchWatchlist(),
       settingsStore.fetchSettings(),
       strategyStore.fetchPositions(),
-      strategyStore.fetchOverview(),
-      strategyStore.fetchSignals(),
+      strategyStore.fetchDashboard(),
     ]);
     settingsStore.applyColorScheme(settingsStore.colorScheme);
   }

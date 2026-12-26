@@ -1,25 +1,19 @@
-// src/stores/strategy.ts — 自选 A 股/场内 ETF 近 2.5 年策略回测画像、实时买卖信号与持仓成本 Store
-//
-// 主窗口、行情条与悬停详情浮窗共用：
-// - 实时信号来自 Rust 侧 `StrategyEngine` 统一推送的 `signals-updated` 事件，三端完全同口径；
-// - 持仓增删与手动重算通过 IPC 触发，后端落库并立刻广播最新快照。
+// src/stores/strategy.ts — V14 全天候双核策略驾驶舱、历史回测与持仓成本 Store
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
-  LiveSignal,
-  SignalAlertEvent,
   StockPosition,
-  StockStrategyProfile,
-  StrategyOverviewResponse,
-  StrategyProgressEvent,
+  V14ActionPlan,
+  V14Config,
+  V14DashboardResponse,
+  V14HistoryResponse,
+  V14LedgerEntry,
+  V14MarketSnapshot,
+  V14SyncProgress,
+  V14Tier,
 } from '@/types';
-import type { TickerSignalAlertMode } from '@/utils/prefs';
-import {
-  isActionableSignal,
-  matchesSignalAlertMode,
-} from '@/utils/strategyFormat';
 import { useSyncStore } from './sync';
 
 function symKey(market: string, code: string): string {
@@ -27,125 +21,70 @@ function symKey(market: string, code: string): string {
 }
 
 export const useStrategyStore = defineStore('strategy', () => {
-  const overview = ref<StrategyOverviewResponse | null>(null);
-  const profiles = ref<Map<string, StockStrategyProfile>>(new Map());
-  const liveSignals = ref<Map<string, LiveSignal>>(new Map());
+  const dashboard = ref<V14DashboardResponse | null>(null);
+  const history = ref<V14HistoryResponse | null>(null);
   const positions = ref<Map<string, StockPosition>>(new Map());
+  const syncProgress = ref<V14SyncProgress | null>(null);
+  const actionReminder = ref<V14ActionPlan | null>(null);
 
-  /** 尚未被用户点开信号视图或工作台查看的新触发标的（用于角标脉冲）。 */
-  const unreadAlerts = ref<Map<string, SignalAlertEvent>>(new Map());
-  /** 刚触发过且仍处于可操作态的新信号标的（用于切入「买卖点」Tab 时置顶并标注「新」）。 */
-  const recentAlerts = ref<Map<string, SignalAlertEvent>>(new Map());
-
-  const analyzing = ref(false);
+  const syncing = ref(false);
   const loading = ref(false);
+  const historyLoading = ref(false);
   const error = ref<string | null>(null);
 
-  let unlistenSignals: UnlistenFn | null = null;
-  let unlistenTriggered: UnlistenFn | null = null;
-  let unlistenProfiles: UnlistenFn | null = null;
+  let unlistenUpdated: UnlistenFn | null = null;
   let unlistenProgress: UnlistenFn | null = null;
+  let unlistenReminder: UnlistenFn | null = null;
   let unlistenPositions: UnlistenFn | null = null;
   let listening = false;
 
-  function getUnreadAlertKeys(mode: TickerSignalAlertMode): Set<string> {
-    const out = new Set<string>();
-    if (mode === 'off') return out;
-    for (const [key, ev] of unreadAlerts.value.entries()) {
-      if (matchesSignalAlertMode(ev.signal.kind, mode)) {
-        out.add(key);
+  const snapshot = computed<V14MarketSnapshot | null>(() => dashboard.value?.snapshot ?? null);
+  const thermometer = computed(() => dashboard.value?.snapshot?.thermometer ?? null);
+  const userState = computed(() => dashboard.value?.user_state ?? null);
+  const actionPlan = computed<V14ActionPlan | null>(() => dashboard.value?.action_plan ?? null);
+
+  const hasPendingAction = computed(() => {
+    const p = actionPlan.value;
+    if (!p) return false;
+    return p.status !== 'rest' && (p.orders.length > 0 || p.risk_alerts.length > 0);
+  });
+
+  const v14TrancheByCode = computed<Map<string, string>>(() => {
+    const m = new Map<string, string>();
+    const st = userState.value;
+    if (!st) return m;
+    for (const tr of st.tranches) {
+      for (const h of tr.holdings) {
+        m.set(h.code, tr.id);
       }
     }
-    return out;
-  }
-
-  function getRecentAlertKeys(mode: TickerSignalAlertMode): Set<string> {
-    const out = new Set<string>();
-    if (mode === 'off') return out;
-    for (const [key, ev] of recentAlerts.value.entries()) {
-      if (matchesSignalAlertMode(ev.signal.kind, mode)) {
-        out.add(key);
-      }
+    for (const h of st.etf_holdings) {
+      m.set(h.code, 'ETF');
     }
-    return out;
-  }
-
-  function applyTriggeredAlerts(events: SignalAlertEvent[]) {
-    if (events.length === 0) return;
-    const nextUnread = new Map(unreadAlerts.value);
-    const nextRecent = new Map(recentAlerts.value);
-    for (const ev of events) {
-      if (!isActionableSignal(ev.signal.kind)) continue;
-      const key = symKey(ev.signal.market, ev.signal.code);
-      nextUnread.set(key, ev);
-      nextRecent.set(key, ev);
+    for (const h of st.parking_holdings) {
+      m.set(h.code, '国债');
     }
-    unreadAlerts.value = nextUnread;
-    recentAlerts.value = nextRecent;
+    return m;
+  });
+
+  function getV14Tranche(code: string, market = 'CN'): string | undefined {
+    if (market !== 'CN') return undefined;
+    return v14TrancheByCode.value.get(code);
   }
 
-  function markAlertsRead() {
-    if (unreadAlerts.value.size > 0) {
-      unreadAlerts.value = new Map();
-    }
-  }
-
-  function clearRecentAlerts() {
-    if (recentAlerts.value.size > 0) {
-      recentAlerts.value = new Map();
-    }
-  }
-
-  function getSignal(code: string, market = 'CN'): LiveSignal | undefined {
-    return liveSignals.value.get(symKey(market, code));
-  }
-
-  function getProfile(code: string, market = 'CN'): StockStrategyProfile | undefined {
-    return profiles.value.get(symKey(market, code));
+  function getV14Alerts(code: string, market = 'CN'): string[] {
+    if (market !== 'CN') return [];
+    return snapshot.value?.market_alerts?.[code] ?? [];
   }
 
   function getPosition(code: string, market = 'CN'): StockPosition | undefined {
     return positions.value.get(symKey(market, code));
   }
 
-  function pruneStaleAlertMap(
-    map: Map<string, SignalAlertEvent>,
-    latestSignals: Map<string, LiveSignal>,
-  ): Map<string, SignalAlertEvent> {
-    if (map.size === 0) return map;
-    let changed = false;
-    const next = new Map<string, SignalAlertEvent>();
-    for (const [key, ev] of map.entries()) {
-      const cur = latestSignals.get(key);
-      if (cur && isActionableSignal(cur.kind)) {
-        // 同步最新价格/理由，保留首次触发时间戳
-        next.set(key, cur !== ev.signal ? { ...ev, signal: cur } : ev);
-        if (cur !== ev.signal) changed = true;
-      } else {
-        changed = true;
-      }
-    }
-    return changed ? next : map;
-  }
-
-  function applySignalList(list: LiveSignal[]) {
-    const next = new Map<string, LiveSignal>();
-    for (const s of list) {
-      next.set(symKey(s.market, s.code), s);
-    }
-    liveSignals.value = next;
-    unreadAlerts.value = pruneStaleAlertMap(unreadAlerts.value, next);
-    recentAlerts.value = pruneStaleAlertMap(recentAlerts.value, next);
-  }
-
-  function applyOverview(res: StrategyOverviewResponse) {
-    overview.value = res;
-    analyzing.value = res.analyzing;
-    const next = new Map<string, StockStrategyProfile>();
-    for (const p of res.profiles) {
-      next.set(symKey(p.market, p.code), p);
-    }
-    profiles.value = next;
+  function applyDashboard(res: V14DashboardResponse) {
+    dashboard.value = res;
+    syncing.value = res.syncing;
+    if (res.progress) syncProgress.value = res.progress;
   }
 
   function applyPositionList(list: StockPosition[]) {
@@ -156,27 +95,106 @@ export const useStrategyStore = defineStore('strategy', () => {
     positions.value = next;
   }
 
-  async function fetchSignals() {
-    try {
-      const list = await invoke<LiveSignal[]>('get_live_signals');
-      applySignalList(Array.isArray(list) ? list : []);
-    } catch (e) {
-      console.warn('[strategy] fetchSignals failed:', e);
-    }
-  }
-
-  async function fetchOverview() {
+  async function fetchDashboard() {
     loading.value = true;
     error.value = null;
     try {
-      const res = await invoke<StrategyOverviewResponse>('get_strategy_profiles');
-      applyOverview(res);
+      const res = await invoke<V14DashboardResponse>('v14_get_dashboard');
+      applyDashboard(res);
     } catch (e) {
-      error.value = `加载策略分析失败: ${e}`;
-      console.warn('[strategy] fetchOverview failed:', e);
+      error.value = `加载策略驾驶舱失败: ${e}`;
+      console.warn('[strategy] fetchDashboard failed:', e);
     } finally {
       loading.value = false;
     }
+  }
+
+  async function syncMarket(forceLocal = false) {
+    syncing.value = true;
+    error.value = null;
+    try {
+      await invoke<V14MarketSnapshot>('v14_sync_market', { forceLocal });
+      await fetchDashboard();
+    } catch (e) {
+      error.value = `${e}`;
+      console.warn('[strategy] syncMarket failed:', e);
+    } finally {
+      syncing.value = false;
+    }
+  }
+
+  async function updateConfig(config: V14Config) {
+    error.value = null;
+    try {
+      const res = await invoke<V14DashboardResponse>('v14_update_config', { config });
+      applyDashboard(res);
+      useSyncStore().scheduleAutoPush();
+      if (history.value) {
+        void fetchHistory(config.tier, config.exclude_star_688);
+      }
+    } catch (e) {
+      error.value = `保存策略配置失败: ${e}`;
+      throw e;
+    }
+  }
+
+  async function recordExecutions(
+    asOfDate: string,
+    entries: V14LedgerEntry[],
+    syncToWatchlist = true,
+  ) {
+    error.value = null;
+    const res = await invoke<V14DashboardResponse>('v14_record_executions', {
+      asOfDate,
+      entries,
+      syncToWatchlist,
+    });
+    applyDashboard(res);
+    if (syncToWatchlist) {
+      await fetchPositions();
+    }
+    useSyncStore().scheduleAutoPush();
+    return res;
+  }
+
+  async function skipCandidate(asOfDate: string, code: string) {
+    error.value = null;
+    const res = await invoke<V14DashboardResponse>('v14_skip_candidate', { asOfDate, code });
+    applyDashboard(res);
+    useSyncStore().scheduleAutoPush();
+    return res;
+  }
+
+  async function syncHoldingsToWatchlist(): Promise<number> {
+    const n = await invoke<number>('v14_sync_to_watchlist');
+    await fetchPositions();
+    useSyncStore().scheduleAutoPush();
+    return n;
+  }
+
+  async function resetLedger() {
+    const res = await invoke<V14DashboardResponse>('v14_reset_ledger');
+    applyDashboard(res);
+    useSyncStore().scheduleAutoPush();
+    return res;
+  }
+
+  async function fetchHistory(tier?: V14Tier, excludeStar688?: boolean) {
+    historyLoading.value = true;
+    try {
+      history.value = await invoke<V14HistoryResponse>('v14_get_history', {
+        tier: tier ?? null,
+        excludeStar688: excludeStar688 ?? null,
+      });
+    } catch (e) {
+      console.warn('[strategy] fetchHistory failed:', e);
+    } finally {
+      historyLoading.value = false;
+    }
+  }
+
+  function dismissReminder() {
+    actionReminder.value = null;
   }
 
   async function fetchPositions() {
@@ -185,44 +203,6 @@ export const useStrategyStore = defineStore('strategy', () => {
       applyPositionList(Array.isArray(list) ? list : []);
     } catch (e) {
       console.warn('[strategy] fetchPositions failed:', e);
-    }
-  }
-
-  async function fetchStockDetail(
-    code: string,
-    market = 'CN',
-  ): Promise<StockStrategyProfile | null> {
-    try {
-      const res = await invoke<StockStrategyProfile | null>('get_stock_strategy_detail', {
-        code,
-        market,
-      });
-      if (res) {
-        const next = new Map(profiles.value);
-        next.set(symKey(res.market, res.code), res);
-        profiles.value = next;
-      }
-      return res;
-    } catch (e) {
-      console.warn('[strategy] fetchStockDetail failed:', code, e);
-      return null;
-    }
-  }
-
-  async function refreshAnalysis(code?: string, market?: string) {
-    analyzing.value = true;
-    error.value = null;
-    try {
-      const res = await invoke<StrategyOverviewResponse>('refresh_strategy_analysis', {
-        code: code ?? null,
-        market: market ?? null,
-      });
-      applyOverview(res);
-      await fetchSignals();
-    } catch (e) {
-      error.value = `重新分析失败: ${e}`;
-      console.warn('[strategy] refreshAnalysis failed:', e);
-      analyzing.value = false;
     }
   }
 
@@ -254,7 +234,6 @@ export const useStrategyStore = defineStore('strategy', () => {
     next.set(symKey(saved.market, saved.code), saved);
     positions.value = next;
     useSyncStore().scheduleAutoPush();
-    // 行情条/悬停浮窗各自独立 Pinia 实例，未持登录态；向主窗口发事件触发防抖自动云同步。
     void emit('request-auto-sync').catch(() => {});
     return saved;
   }
@@ -273,37 +252,27 @@ export const useStrategyStore = defineStore('strategy', () => {
     if (listening) return;
     listening = true;
 
-    // 持仓列表轻量且三端都需要实时展示成本线与盈亏，不论 full 与否都拉取并订阅 positions-changed
-    const tasks: Promise<unknown>[] = [fetchSignals(), fetchPositions()];
+    const tasks: Promise<unknown>[] = [fetchPositions(), fetchDashboard()];
     if (full) {
-      tasks.push(fetchOverview());
+      tasks.push(fetchHistory());
     }
     await Promise.all(tasks);
 
     try {
-      unlistenSignals = await listen<LiveSignal[]>('signals-updated', (ev) => {
-        if (Array.isArray(ev.payload)) {
-          applySignalList(ev.payload);
-        }
-      });
-      unlistenTriggered = await listen<SignalAlertEvent[]>('signal-triggered', (ev) => {
-        if (Array.isArray(ev.payload) && ev.payload.length > 0) {
-          applyTriggeredAlerts(ev.payload);
-        }
-      });
       unlistenPositions = await listen('positions-changed', () => {
         void fetchPositions();
       });
+      unlistenUpdated = await listen('v14-updated', () => {
+        void fetchDashboard();
+      });
       if (full) {
-        unlistenProfiles = await listen('strategy-profiles-updated', () => {
-          void fetchOverview();
+        unlistenProgress = await listen<V14SyncProgress>('v14-sync-progress', (ev) => {
+          syncProgress.value = ev.payload;
+          syncing.value = ev.payload.syncing;
         });
-        unlistenProgress = await listen<StrategyProgressEvent>(
-          'strategy-analysis-progress',
-          (ev) => {
-            analyzing.value = ev.payload.analyzing;
-          },
-        );
+        unlistenReminder = await listen<V14ActionPlan>('v14-action-reminder', (ev) => {
+          actionReminder.value = ev.payload;
+        });
       }
     } catch (e) {
       console.warn('[strategy] startListening failed:', e);
@@ -312,41 +281,44 @@ export const useStrategyStore = defineStore('strategy', () => {
 
   function stopListening() {
     listening = false;
-    unlistenSignals?.();
-    unlistenSignals = null;
-    unlistenTriggered?.();
-    unlistenTriggered = null;
-    unlistenProfiles?.();
-    unlistenProfiles = null;
+    unlistenUpdated?.();
+    unlistenUpdated = null;
     unlistenProgress?.();
     unlistenProgress = null;
+    unlistenReminder?.();
+    unlistenReminder = null;
     unlistenPositions?.();
     unlistenPositions = null;
   }
 
   return {
-    overview,
-    profiles,
-    liveSignals,
+    dashboard,
+    history,
+    snapshot,
+    thermometer,
+    userState,
+    actionPlan,
+    hasPendingAction,
     positions,
-    unreadAlerts,
-    recentAlerts,
-    analyzing,
+    syncProgress,
+    actionReminder,
+    syncing,
     loading,
+    historyLoading,
     error,
-    getSignal,
-    getProfile,
+    getV14Tranche,
+    getV14Alerts,
     getPosition,
-    getUnreadAlertKeys,
-    getRecentAlertKeys,
-    applyTriggeredAlerts,
-    markAlertsRead,
-    clearRecentAlerts,
-    fetchSignals,
-    fetchOverview,
+    fetchDashboard,
+    syncMarket,
+    updateConfig,
+    recordExecutions,
+    skipCandidate,
+    syncHoldingsToWatchlist,
+    resetLedger,
+    fetchHistory,
+    dismissReminder,
     fetchPositions,
-    fetchStockDetail,
-    refreshAnalysis,
     savePosition,
     removePosition,
     startListening,
