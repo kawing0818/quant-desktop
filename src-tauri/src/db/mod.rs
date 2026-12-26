@@ -9,123 +9,115 @@ pub const DEFAULT_GROUP_NAME: &str = "自选股";
 /// 分组名称长度上限 —— 与前端输入框 maxlength 一致，避免超长名撑破分组标签栏。
 pub const GROUP_NAME_MAX_LEN: usize = 20;
 
-/// `settings` 表里所有键名的单一出处。
-///
-/// 为什么值得单列一层:这些键在 Rust 侧散落在启动恢复、窗口几何持久化、托盘开关、
-/// 迁移标记等六七处,而且同一个键常被读写多次(`window_x` 三处、`ticker_x` 三处)。
-/// 拼错一个字符串字面量不会有任何编译期报错 —— `get_setting` 返回 `None`,
-/// 调用方按 `unwrap_or` 静默走兜底值;症状只是"窗口位置又没记住"这类模糊现象,
-/// 追起来很费劲。
-///
-/// 值(如 `DEFAULT_INDEX_CODES_JSON`)不在这里,它们不是键。
+/// 编译期受约束的设置键句柄，防止调用 `get_setting`/`set_setting`/`delete_setting` 时误传裸字符串字面量。
+/// 唯一允许动态字符串写入的入口是前端 IPC 命令 `set_setting_raw`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SettingKey(&'static str);
+
+impl SettingKey {
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+impl std::fmt::Display for SettingKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl PartialEq<&str> for SettingKey {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl PartialEq<SettingKey> for &str {
+    fn eq(&self, other: &SettingKey) -> bool {
+        *self == other.0
+    }
+}
+
+impl PartialEq<SettingKey> for String {
+    fn eq(&self, other: &SettingKey) -> bool {
+        self.as_str() == other.0
+    }
+}
+
+impl PartialEq<SettingKey> for &String {
+    fn eq(&self, other: &SettingKey) -> bool {
+        self.as_str() == other.0
+    }
+}
+
+/// `settings` 表里所有键名的单一出处（强类型 `SettingKey`，编译期杜绝拼错键名）。
 pub mod keys {
+    use super::SettingKey;
+
     // ── 用户可见配置(设置页能改的) ──
-    pub const ACTIVE_DATASOURCE: &str = "active_datasource";
-    pub const THEME: &str = "theme";
-    pub const AUTO_LAUNCH: &str = "auto_launch";
+    pub const ACTIVE_DATASOURCE: SettingKey = SettingKey("active_datasource");
+    pub const THEME: SettingKey = SettingKey("theme");
+    pub const AUTO_LAUNCH: SettingKey = SettingKey("auto_launch");
     /// 静默启动：启动程序时不打开主界面，仅在系统托盘（及已开启的行情条）后台运行。默认 "1"。
-    pub const SILENT_START: &str = "silent_start";
-    pub const INDEX_CODES: &str = "index_codes";
-    pub const BOARD_TREND_POOL: &str = "board_trend_pool";
-    pub const TICKER_BOARD_EXPANDED: &str = "ticker_board_expanded";
-    pub const MARKET_OVERVIEW_VISIBLE: &str = "market_overview_visible";
-    pub const SECTOR_TOP_N: &str = "sector_top_n";
-    pub const TICKER_VISIBLE: &str = "ticker_visible";
-    pub const TICKER_TRANSPARENT: &str = "ticker_transparent";
-    /// 行情条底板：`solid` 实心 / `translucent` 半透明 / `clear` 无底板。
-    ///
-    /// 故意不进 `DEFAULT_SETTINGS`。缺键时前端按 `ticker_transparent` 回退
-    /// （`"1"` = 全透明，其余 = 不透明）。写上默认 `solid` 的话，老用户下次启动
-    /// 会被补上这个键，回退不再发生，已经打开的透明背景会变回实心。
-    pub const TICKER_PLATE_MODE: &str = "ticker_plate_mode";
-    /// 半透明底板的不透明度（百分数）。界面夹在 30–90，默认 60。只在 `translucent` 时使用。
-    pub const TICKER_PLATE_OPACITY: &str = "ticker_plate_opacity";
-    /// 点击行情条是否唤醒主窗口。默认开；关闭后点击只是纯展示，不叫出主界面。
-    pub const TICKER_CLICK_WAKES: &str = "ticker_click_wakes";
-    pub const TICKER_ITEMS_PER_PAGE: &str = "ticker_items_per_page";
-    /// 行情条迷你分时线开关：off / on（历史 price / limit / both 前端按「开」处理）。
-    pub const TICKER_CHART_MODE: &str = "ticker_chart_mode";
-    /// 行情条迷你分时线的画法：axis（带 x 轴线与刻度）/ plain（只有虚线与曲线）。
-    pub const TICKER_CHART_STYLE: &str = "ticker_chart_style";
-    /// 行情条是否限制在显示器工作区内（默认 "1"）。
-    ///
-    /// 关闭后允许拖到屏幕外（例如只露出一半），位置照常落库；启动/显示时
-    /// 也不再钳制存档。见 `crate::window_bounds`。
-    pub const TICKER_KEEP_IN_SCREEN: &str = "ticker_keep_in_screen";
-    /// 行情条全局显隐快捷键（按下切换显示/隐藏）。空串表示不设 —— 见 `crate::hotkey`。
-    pub const TICKER_HOTKEY: &str = "ticker_hotkey";
-    /// 行情条是否合并显示主界面勾选的指数（默认 "0"）。
-    pub const TICKER_SHOW_INDICES: &str = "ticker_show_indices";
-    /// 行情条顶部是否固定展示精简市场概览条（默认 "0"）。
-    pub const TICKER_SHOW_OVERVIEW: &str = "ticker_show_overview";
-    /// 悬停行情条标的时是否弹出分时/K 线浮窗（默认 "1"）。
-    pub const TICKER_HOVER_DETAIL: &str = "ticker_hover_detail";
-    /// 悬停浮窗是否采用左右并排双图（左分时 + 右日K，默认 "1"）；"0" 为单图。
-    pub const TICKER_HOVER_DETAIL_DUAL: &str = "ticker_hover_detail_dual";
-    /// 行情条每行是否显示较昨日同期的放量/缩量资金（默认 "0"）。
-    pub const TICKER_SHOW_TURNOVER_DELTA: &str = "ticker_show_turnover_delta";
-    /// 行情条最近日线均线显示模式：off（关）/ nearby（仅靠近时）/ always（始终显示）。默认 "off"。
-    pub const TICKER_NEARBY_MA_MODE: &str = "ticker_nearby_ma_mode";
-    /// 行情条最近均线进入警示的距离阈值（百分比整数：1 / 2 / 3，默认 "2"）。
-    pub const TICKER_NEARBY_MA_THRESHOLD: &str = "ticker_nearby_ma_threshold";
-    /// 行情条买卖点信号副行模式：off（关）/ active（仅买卖点与临近买点时）/ always（始终显示）。默认 "active"。
-    pub const TICKER_SIGNAL_MODE: &str = "ticker_signal_mode";
-    /// 盘中新出买卖点提醒范围：off（关）/ strong（仅强买/卖/止损，默认）/ actionable（含临近买点）。
-    pub const TICKER_SIGNAL_ALERT_MODE: &str = "ticker_signal_alert_mode";
-    /// 行情条自选列表排序。取值与前端 `TickerSortMode` 一致：
-    /// default / change_desc / change_asc / volume_desc / volume_asc / ma_desc / ma_asc。
-    /// 旧值 `ma` 由前端按 ma_desc 读取。
-    /// 显示开关关掉时前端把对应模式退回 default，键值保留，重新打开后恢复。
-    pub const TICKER_SORT_MODE: &str = "ticker_sort_mode";
-    /// 行情条分组视图模式：策略自动分队 "stage"（默认） / 手动自选分组 "group"。
-    pub const TICKER_GROUP_MODE: &str = "ticker_group_mode";
-    /// 行情条宽度档位："narrow"（248px） / "comfort"（324px，默认）。
-    pub const TICKER_WIDTH_MODE: &str = "ticker_width_mode";
-    pub const WATCHLIST_COLUMNS: &str = "watchlist_columns";
-    pub const WATCHLIST_DEFAULT_SORT: &str = "watchlist_default_sort";
-    pub const COLOR_SCHEME: &str = "color_scheme";
-    /// 分时图是否显示离当前价格最近的上下两条日线均线（MA5/10/20/30/60/120，默认 "0"）。
-    pub const MINUTE_SHOW_NEARBY_MA: &str = "minute_show_nearby_ma";
-    /// 分时图「今昨成交比」副图是否显示近 5 日均量曲线（默认 "1"）。
-    pub const MINUTE_SHOW_COMPARE_AVG5: &str = "minute_show_compare_avg5";
-    /// 分时/对比默认大盘基准模式：leading（上证领先黄线）/ weighted（上证指数加权）。
-    pub const CHART_COMPARE_MARKET_MODE: &str = "chart_compare_market_mode";
-    /// 分时图是否叠加指数对照曲线（默认 "0"）。
-    pub const CHART_OVERLAY_MARKET: &str = "chart_overlay_market";
-    /// 老板键(全局快捷键,按下即隐藏主窗口)。空串表示不设 —— 见 `crate::hotkey`。
-    pub const BOSS_KEY: &str = "boss_key";
+    pub const SILENT_START: SettingKey = SettingKey("silent_start");
+    pub const INDEX_CODES: SettingKey = SettingKey("index_codes");
+    pub const BOARD_TREND_POOL: SettingKey = SettingKey("board_trend_pool");
+    pub const TICKER_BOARD_EXPANDED: SettingKey = SettingKey("ticker_board_expanded");
+    pub const MARKET_OVERVIEW_VISIBLE: SettingKey = SettingKey("market_overview_visible");
+    pub const SECTOR_TOP_N: SettingKey = SettingKey("sector_top_n");
+    pub const TICKER_VISIBLE: SettingKey = SettingKey("ticker_visible");
+    pub const TICKER_TRANSPARENT: SettingKey = SettingKey("ticker_transparent");
+    /// 行情条底板：`solid` 实心 / `translucent` 半透明 / `clear` 无底板（故意不进 DEFAULT_SETTINGS）。
+    pub const TICKER_PLATE_MODE: SettingKey = SettingKey("ticker_plate_mode");
+    pub const TICKER_PLATE_OPACITY: SettingKey = SettingKey("ticker_plate_opacity");
+    pub const TICKER_CLICK_WAKES: SettingKey = SettingKey("ticker_click_wakes");
+    pub const TICKER_ITEMS_PER_PAGE: SettingKey = SettingKey("ticker_items_per_page");
+    pub const TICKER_CHART_MODE: SettingKey = SettingKey("ticker_chart_mode");
+    pub const TICKER_CHART_STYLE: SettingKey = SettingKey("ticker_chart_style");
+    pub const TICKER_KEEP_IN_SCREEN: SettingKey = SettingKey("ticker_keep_in_screen");
+    pub const TICKER_HOTKEY: SettingKey = SettingKey("ticker_hotkey");
+    pub const TICKER_SHOW_INDICES: SettingKey = SettingKey("ticker_show_indices");
+    pub const TICKER_SHOW_OVERVIEW: SettingKey = SettingKey("ticker_show_overview");
+    pub const TICKER_HOVER_DETAIL: SettingKey = SettingKey("ticker_hover_detail");
+    pub const TICKER_HOVER_DETAIL_DUAL: SettingKey = SettingKey("ticker_hover_detail_dual");
+    pub const TICKER_SHOW_TURNOVER_DELTA: SettingKey = SettingKey("ticker_show_turnover_delta");
+    pub const TICKER_NEARBY_MA_MODE: SettingKey = SettingKey("ticker_nearby_ma_mode");
+    pub const TICKER_NEARBY_MA_THRESHOLD: SettingKey = SettingKey("ticker_nearby_ma_threshold");
+    pub const TICKER_SIGNAL_MODE: SettingKey = SettingKey("ticker_signal_mode");
+    pub const TICKER_SIGNAL_ALERT_MODE: SettingKey = SettingKey("ticker_signal_alert_mode");
+    pub const TICKER_SORT_MODE: SettingKey = SettingKey("ticker_sort_mode");
+    pub const TICKER_GROUP_MODE: SettingKey = SettingKey("ticker_group_mode");
+    pub const TICKER_WIDTH_MODE: SettingKey = SettingKey("ticker_width_mode");
+    pub const WATCHLIST_COLUMNS: SettingKey = SettingKey("watchlist_columns");
+    pub const WATCHLIST_DEFAULT_SORT: SettingKey = SettingKey("watchlist_default_sort");
+    pub const COLOR_SCHEME: SettingKey = SettingKey("color_scheme");
+    pub const MINUTE_SHOW_NEARBY_MA: SettingKey = SettingKey("minute_show_nearby_ma");
+    pub const MINUTE_SHOW_COMPARE_AVG5: SettingKey = SettingKey("minute_show_compare_avg5");
+    pub const CHART_COMPARE_MARKET_MODE: SettingKey = SettingKey("chart_compare_market_mode");
+    pub const CHART_OVERLAY_MARKET: SettingKey = SettingKey("chart_overlay_market");
+    pub const BOSS_KEY: SettingKey = SettingKey("boss_key");
 
     // ── 窗口几何:不在设置页里,由窗口 move/resize/close 事件自动持久化 ──
-    pub const WINDOW_X: &str = "window_x";
-    pub const WINDOW_Y: &str = "window_y";
-    pub const WINDOW_WIDTH: &str = "window_width";
-    pub const WINDOW_HEIGHT: &str = "window_height";
-    pub const WINDOW_MAXIMIZED: &str = "window_maximized";
-
-    /// 行情条窗口位置(用户拖动后保存,越界会被钳回显示器工作区并集)。
-    pub const TICKER_X: &str = "ticker_x";
-    pub const TICKER_Y: &str = "ticker_y";
-
-    /// 行情条窗口的逻辑高度(前端按内容量出来后写回)。
-    ///
-    /// 不在 `DEFAULT_SETTINGS` 里:它是运行时状态,不是用户配置。启动和
-    /// `set_ticker_visible` 都先按它设尺寸,再恢复 `ticker_y` —— 否则窗口先以
-    /// 配置里的 40px 建出来、前端再按内容长高时,下边缘锚定会把这段高度差当成
-    /// 一次位移,每次重启都把行情条往上推同样的距离。
-    pub const TICKER_HEIGHT: &str = "ticker_height";
-
-    /// 一次性迁移的完成标记。内部键,不对用户暴露,因而不在 `DEFAULT_SETTINGS` 里:
-    /// 它必须"不存在"才能触发迁移,给它写默认值会让迁移永不执行。
-    pub const GROUPS_MIGRATED: &str = "groups_migrated";
+    pub const WINDOW_X: SettingKey = SettingKey("window_x");
+    pub const WINDOW_Y: SettingKey = SettingKey("window_y");
+    pub const WINDOW_WIDTH: SettingKey = SettingKey("window_width");
+    pub const WINDOW_HEIGHT: SettingKey = SettingKey("window_height");
+    pub const WINDOW_MAXIMIZED: SettingKey = SettingKey("window_maximized");
+    pub const TICKER_X: SettingKey = SettingKey("ticker_x");
+    pub const TICKER_Y: SettingKey = SettingKey("ticker_y");
+    /// 行情条窗口的逻辑高度（运行时状态，不进 DEFAULT_SETTINGS）。
+    pub const TICKER_HEIGHT: SettingKey = SettingKey("ticker_height");
+    /// 一次性迁移的完成标记（必须不存在才触发迁移，不进 DEFAULT_SETTINGS）。
+    pub const GROUPS_MIGRATED: SettingKey = SettingKey("groups_migrated");
 
     // ── 云端账号同步状态: 内部键, 不在 `DEFAULT_SETTINGS` 里 ──
-    pub const SYNC_SERVER_URL: &str = "sync_server_url";
-    pub const SYNC_USERNAME: &str = "sync_username";
-    pub const SYNC_ACCESS_TOKEN: &str = "sync_access_token";
-    pub const SYNC_REFRESH_TOKEN: &str = "sync_refresh_token";
-    pub const SYNC_VERSION: &str = "sync_version";
-    pub const SYNC_AUTO_ENABLED: &str = "sync_auto_enabled";
-    pub const SYNC_LAST_AT: &str = "sync_last_at";
+    pub const SYNC_SERVER_URL: SettingKey = SettingKey("sync_server_url");
+    pub const SYNC_USERNAME: SettingKey = SettingKey("sync_username");
+    pub const SYNC_ACCESS_TOKEN: SettingKey = SettingKey("sync_access_token");
+    pub const SYNC_REFRESH_TOKEN: SettingKey = SettingKey("sync_refresh_token");
+    pub const SYNC_VERSION: SettingKey = SettingKey("sync_version");
+    pub const SYNC_AUTO_ENABLED: SettingKey = SettingKey("sync_auto_enabled");
+    pub const SYNC_LAST_AT: SettingKey = SettingKey("sync_last_at");
 }
 
 /// 指数区默认勾选的指数(JSON 数组,顺序即顶栏展示顺序)。
@@ -350,7 +342,7 @@ impl Database {
             log::info!("Migration: created default watch group '{}'", DEFAULT_GROUP_NAME);
         }
 
-        if Self::get_setting_conn(conn, keys::GROUPS_MIGRATED)?.is_some() {
+        if Self::get_setting_conn(conn, keys::GROUPS_MIGRATED.as_str())?.is_some() {
             return Ok(());
         }
 
@@ -383,7 +375,7 @@ impl Database {
                 params![default_gid, wid, seq as i32],
             )?;
         }
-        Self::set_setting_conn(&tx, keys::GROUPS_MIGRATED, "1")?;
+        Self::set_setting_conn(&tx, keys::GROUPS_MIGRATED.as_str(), "1")?;
         tx.commit()?;
 
         if !watch_ids.is_empty() {
@@ -452,7 +444,7 @@ impl Database {
     /// 值只在 key 不存在时写入，所以用户改过的设置不会被启动流程覆盖。
     /// 与前端 `src/stores/settings.ts` 的 `DEFAULTS` / `src/utils/prefs.ts` 的
     /// 兜底值对应，由 `default_settings_keys_are_pinned` 守住键名。
-    pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
+    pub const DEFAULT_SETTINGS: &[(SettingKey, &str)] = &[
         (keys::ACTIVE_DATASOURCE, "tencent"),
         // 三态：dark / light / system。"system" = 跟随系统（Windows 的「默认应用模式」），
         // 是首启默认 —— 系统深色下默认给亮色，透明行情条上的文字会落在深色桌面上
@@ -530,7 +522,7 @@ impl Database {
                 "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, ?2)",
             )?;
             for (k, v) in Self::DEFAULT_SETTINGS {
-                stmt.execute(params![k, v])?;
+                stmt.execute(params![k.as_str(), v])?;
             }
         }
         tx.commit()?;
@@ -686,17 +678,8 @@ impl Database {
             params![code, market],
             |row| row.get(0),
         )?;
-        for gid in &gids {
-            let next_sort: i32 = tx.query_row(
-                "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM watch_group_members WHERE group_id = ?1",
-                params![gid],
-                |row| row.get(0),
-            )?;
-            tx.execute(
-                "INSERT OR IGNORE INTO watch_group_members (group_id, watch_id, sort_order)
-                 VALUES (?1, ?2, ?3)",
-                params![gid, watch_id, next_sort],
-            )?;
+        for &gid in &gids {
+            Self::insert_group_member_ignore(&tx, gid, watch_id)?;
         }
         tx.commit()?;
         Ok(())
@@ -785,18 +768,8 @@ impl Database {
             tx.execute(&mut sql, args.as_slice())?;
         }
 
-        for gid in &group_ids {
-            // 已在该组则 IGNORE，保持其原有组内位置不变
-            let next_sort: i32 = tx.query_row(
-                "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM watch_group_members WHERE group_id = ?1",
-                params![gid],
-                |row| row.get(0),
-            )?;
-            tx.execute(
-                "INSERT OR IGNORE INTO watch_group_members (group_id, watch_id, sort_order)
-                 VALUES (?1, ?2, ?3)",
-                params![gid, watch_id, next_sort],
-            )?;
+        for &gid in &group_ids {
+            Self::insert_group_member_ignore(&tx, gid, watch_id)?;
         }
         tx.commit()?;
         Ok(())
@@ -1250,19 +1223,25 @@ impl Database {
 
     // ── Settings CRUD ──
 
-    pub fn get_setting(&self, key: &str) -> SqliteResult<Option<String>> {
+    pub fn get_setting(&self, key: SettingKey) -> SqliteResult<Option<String>> {
         let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
-        Self::get_setting_conn(&conn, key)
+        Self::get_setting_conn(&conn, key.as_str())
     }
 
-    pub fn set_setting(&self, key: &str, value: &str) -> SqliteResult<()> {
+    pub fn set_setting(&self, key: SettingKey, value: &str) -> SqliteResult<()> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        Self::set_setting_conn(&conn, key.as_str(), value)
+    }
+
+    /// 动态键写入入口，仅限前端 `set_setting` IPC 命令调用。
+    pub fn set_setting_raw(&self, key: &str, value: &str) -> SqliteResult<()> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         Self::set_setting_conn(&conn, key, value)
     }
 
-    pub fn delete_setting(&self, key: &str) -> SqliteResult<()> {
+    pub fn delete_setting(&self, key: SettingKey) -> SqliteResult<()> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        conn.execute("DELETE FROM settings WHERE key = ?1", params![key])?;
+        conn.execute("DELETE FROM settings WHERE key = ?1", params![key.as_str()])?;
         Ok(())
     }
 
@@ -1578,11 +1557,10 @@ impl Database {
 
     // ── Positions (可选持仓成本与自定义止盈止损) ──
 
-    pub fn upsert_position(
-        &self,
+    pub(crate) fn upsert_position_conn(
+        conn: &Connection,
         pos: &quant_core::strategy::StockPosition,
     ) -> SqliteResult<()> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "INSERT OR REPLACE INTO positions
              (code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, stop_loss_price, updated_at, entry_date, auto_stop_price, partial_tp_done)
@@ -1604,12 +1582,16 @@ impl Database {
         Ok(())
     }
 
-    pub fn get_all_positions(&self) -> SqliteResult<Vec<quant_core::strategy::StockPosition>> {
-        let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare_cached(
+    pub(crate) fn read_positions_conn(
+        conn: &Connection,
+        order_by: &str,
+    ) -> SqliteResult<Vec<quant_core::strategy::StockPosition>> {
+        let sql = format!(
             "SELECT code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, stop_loss_price, updated_at, entry_date, auto_stop_price, partial_tp_done
-             FROM positions ORDER BY updated_at DESC",
-        )?;
+             FROM positions ORDER BY {}",
+            order_by
+        );
+        let mut stmt = conn.prepare_cached(&sql)?;
         let rows = stmt.query_map([], |row| {
             Ok(quant_core::strategy::StockPosition {
                 code: row.get(0)?,
@@ -1626,6 +1608,19 @@ impl Database {
             })
         })?;
         rows.collect()
+    }
+
+    pub fn upsert_position(
+        &self,
+        pos: &quant_core::strategy::StockPosition,
+    ) -> SqliteResult<()> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        Self::upsert_position_conn(&conn, pos)
+    }
+
+    pub fn get_all_positions(&self) -> SqliteResult<Vec<quant_core::strategy::StockPosition>> {
+        let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
+        Self::read_positions_conn(&conn, "updated_at DESC")
     }
 
     pub fn delete_position(&self, code: &str, market: &str) -> SqliteResult<()> {
@@ -2429,7 +2424,10 @@ mod tests {
     /// 动，看盘界面不生效」。这里把线格式钉死。
     #[test]
     fn default_settings_keys_are_pinned() {
-        let keys: Vec<&str> = Database::DEFAULT_SETTINGS.iter().map(|(k, _)| *k).collect();
+        let keys: Vec<&str> = Database::DEFAULT_SETTINGS
+            .iter()
+            .map(|(k, _)| k.as_str())
+            .collect();
         assert_eq!(
             keys,
             vec![
@@ -2474,57 +2472,26 @@ mod tests {
     }
 
     #[test]
-    fn default_settings_have_no_duplicate_keys() {
+    fn default_settings_invariants_and_wire_formats() {
         let mut seen = std::collections::HashSet::new();
         for (k, _) in Database::DEFAULT_SETTINGS {
             assert!(seen.insert(*k), "默认设置里 {} 出现了两次，后者会覆盖前者", k);
         }
-    }
-
-    /// 迁移标记必须**不存在**才会触发迁移。把它写进默认值会让
-    /// `migrate_watch_groups` 的一次性灌入永远不执行 —— 老用户的全部自选
-    /// 会落在所有分组之外，界面上看不见。这条测试挡住"顺手把所有键都补进默认值"
-    /// 这类看起来无害的重构。
-    #[test]
-    fn migration_marker_is_not_a_default() {
-        assert!(
-            !Database::DEFAULT_SETTINGS
+        // 内部缺键触发键严禁进默认值表
+        for omitted in [keys::GROUPS_MIGRATED, keys::TICKER_PLATE_MODE] {
+            assert!(
+                !Database::DEFAULT_SETTINGS.iter().any(|(k, _)| *k == omitted),
+                "把 {} 写进默认值会破坏缺键触发/回退语义",
+                omitted
+            );
+        }
+        let default_of = |key: SettingKey| {
+            Database::DEFAULT_SETTINGS
                 .iter()
-                .any(|(k, _)| *k == keys::GROUPS_MIGRATED),
-            "把 {} 写进默认值会让分组迁移永不执行",
-            keys::GROUPS_MIGRATED
-        );
-    }
-
-    /// 底板模式缺键才表示「还没选过，按旧的 ticker_transparent 回退」。
-    /// 写进默认值会在下次启动补上 `solid`，把已经打开透明背景的老用户盖回实心。
-    #[test]
-    fn ticker_plate_mode_is_not_a_default() {
-        assert!(
-            !Database::DEFAULT_SETTINGS
-                .iter()
-                .any(|(k, _)| *k == keys::TICKER_PLATE_MODE),
-            "把 {} 写进默认值会盖掉老用户的透明背景",
-            keys::TICKER_PLATE_MODE
-        );
-    }
-
-    #[test]
-    fn ticker_plate_opacity_defaults_to_sixty() {
-        let v = Database::DEFAULT_SETTINGS
-            .iter()
-            .find(|(k, _)| *k == keys::TICKER_PLATE_OPACITY)
-            .map(|(_, v)| *v)
-            .expect("ticker_plate_opacity 应在默认值表里");
-        assert_eq!(v, "60");
-    }
-
-    /// 布尔型默认值必须是 "0"/"1"。
-    ///
-    /// 前端 `parseBool`（src/utils/prefs.ts）只认这两个值，其余一律退回 fallback。
-    /// 写成 "true" 不会报错，只会让设置页显示的值与实际生效的值不一致。
-    #[test]
-    fn boolean_defaults_use_the_0_1_wire_format() {
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| *v)
+                .unwrap_or_else(|| panic!("{} 不在默认值表里", key))
+        };
         for key in [
             keys::SILENT_START,
             keys::MARKET_OVERVIEW_VISIBLE,
@@ -2541,101 +2508,29 @@ mod tests {
             keys::MINUTE_SHOW_COMPARE_AVG5,
             keys::CHART_OVERLAY_MARKET,
         ] {
-            let v = Database::DEFAULT_SETTINGS
-                .iter()
-                .find(|(k, _)| *k == key)
-                .map(|(_, v)| *v)
-                .unwrap_or_else(|| panic!("{} 不在默认值表里", key));
+            let v = default_of(key);
             assert!(v == "0" || v == "1", "{} 的默认值 {:?} 应为 \"0\" 或 \"1\"", key, v);
         }
-    }
-
-    /// 数值型默认值必须能解析成正整数 —— 前端用 `parseInt` 读，写出 "abc"
-    /// 只会让设置页静默显示兜底值。
-    #[test]
-    fn numeric_defaults_parse() {
         for key in [
             keys::SECTOR_TOP_N,
             keys::TICKER_ITEMS_PER_PAGE,
             keys::TICKER_PLATE_OPACITY,
             keys::TICKER_NEARBY_MA_THRESHOLD,
         ] {
-            let v = Database::DEFAULT_SETTINGS
-                .iter()
-                .find(|(k, _)| *k == key)
-                .map(|(_, v)| *v)
-                .unwrap_or_else(|| panic!("{} 不在默认值表里", key));
+            let v = default_of(key);
             assert!(v.parse::<u32>().is_ok(), "{} 的默认值 {:?} 应是正整数", key, v);
         }
-    }
-
-    /// 迷你分时线默认关：新装先看到紧凑的一行三段，需要时再打开。
-    ///
-    /// 键名与取值都是 wire format：前端 `parseTickerChartEnabled` 把 `on`（以及
-    /// 历史 `price` / `limit` / `both`）当开，其余当关；默认值写成拼错的值不会
-    /// 报错，只会让「设置页显示关、实际画着图」这类不一致静默发生。
-    #[test]
-    fn ticker_chart_mode_defaults_to_off() {
-        let v = Database::DEFAULT_SETTINGS
-            .iter()
-            .find(|(k, _)| *k == keys::TICKER_CHART_MODE)
-            .map(|(_, v)| *v)
-            .expect("ticker_chart_mode 应在默认值表里");
-        assert_eq!(v, "off", "迷你分时线默认关");
-    }
-
-    /// 排序默认是分组原顺序。写成别的模式等于悄悄改掉现有用户看到的列表。
-    #[test]
-    fn ticker_sort_mode_defaults_to_default() {
-        let v = Database::DEFAULT_SETTINGS
-            .iter()
-            .find(|(k, _)| *k == keys::TICKER_SORT_MODE)
-            .map(|(_, v)| *v)
-            .expect("ticker_sort_mode 应在默认值表里");
-        assert_eq!(v, "default", "行情条默认按分组顺序");
-    }
-
-    #[test]
-    fn ticker_group_mode_defaults_to_stage() {
-        let v = Database::DEFAULT_SETTINGS
-            .iter()
-            .find(|(k, _)| *k == keys::TICKER_GROUP_MODE)
-            .map(|(_, v)| *v)
-            .expect("ticker_group_mode 应在默认值表里");
-        assert_eq!(v, "stage", "行情条默认按策略自动分队");
-    }
-
-    #[test]
-    fn ticker_width_mode_defaults_to_comfort() {
-        let v = Database::DEFAULT_SETTINGS
-            .iter()
-            .find(|(k, _)| *k == keys::TICKER_WIDTH_MODE)
-            .map(|(_, v)| *v)
-            .expect("ticker_width_mode 应在默认值表里");
-        assert_eq!(v, "comfort", "行情条宽度默认舒适档");
-    }
-
-    /// 画法默认带刻度（`axis`）—— 拼错的值只会静默退回默认，症状是
-    /// 「设置页选了带刻度、实际画的是纯曲线」。
-    #[test]
-    fn ticker_chart_style_defaults_to_axis() {
-        let v = Database::DEFAULT_SETTINGS
-            .iter()
-            .find(|(k, _)| *k == keys::TICKER_CHART_STYLE)
-            .map(|(_, v)| *v)
-            .expect("ticker_chart_style 应在默认值表里");
-        assert_eq!(v, "axis", "分时线默认带刻度");
-    }
-
-    /// 静默启动默认开启：启动程序时不自动打开主界面，只在托盘与行情条后台运行。
-    #[test]
-    fn silent_start_defaults_to_enabled() {
-        let v = Database::DEFAULT_SETTINGS
-            .iter()
-            .find(|(k, _)| *k == keys::SILENT_START)
-            .map(|(_, v)| *v)
-            .expect("silent_start 应在默认值表里");
-        assert_eq!(v, "1", "静默启动默认开启");
+        for (key, expected) in [
+            (keys::TICKER_PLATE_OPACITY, "60"),
+            (keys::TICKER_CHART_MODE, "off"),
+            (keys::TICKER_SORT_MODE, "default"),
+            (keys::TICKER_GROUP_MODE, "stage"),
+            (keys::TICKER_WIDTH_MODE, "comfort"),
+            (keys::TICKER_CHART_STYLE, "axis"),
+            (keys::SILENT_START, "1"),
+        ] {
+            assert_eq!(default_of(key), expected, "{} 默认值不匹配", key);
+        }
     }
 
     #[test]

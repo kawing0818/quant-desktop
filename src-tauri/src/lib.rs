@@ -118,40 +118,32 @@ mod windows_util {
     }
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) fn win32_hwnd(window: &tauri::WebviewWindow) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = window.window_handle().ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get() as isize),
+        _ => None,
+    }
+}
+
 /// Apply WS_EX_TOOLWINDOW to a Tauri window so it stays hidden from the
-/// Windows taskbar even after Explorer restarts.  No-op on non-Windows.
+/// Windows taskbar even after Explorer restarts. No-op on non-Windows.
 ///
-/// **必须在 `show()`/`hide()`/`set_always_on_top()` 等改变窗口标志的调用之后
-/// 执行**：tao 的 `WindowFlags::apply_diff` 会用自己那份 flag 集合重写整个
-/// `GWL_EXSTYLE`，既抹掉这里加的 WS_EX_TOOLWINDOW，又把建窗时的
-/// WS_EX_APPWINDOW 写回来。启动路径曾经把本函数放在 `show()` 之前，结果
-/// 每次启动都悄悄丢失工具窗口样式 —— 平时看不出来，Explorer 重启后行情条
-/// 就回到任务栏里，还能被右键「关闭窗口」连带关掉。
+/// **必须在 `show()`/`hide()`/`set_always_on_top()` 等改变窗口标志的调用之后执行**。
 fn apply_tool_window_style(window: &tauri::WebviewWindow) {
     #[cfg(target_os = "windows")]
-    {
-        use raw_window_handle::HasWindowHandle;
-        if let Ok(handle) = window.window_handle() {
-            if let raw_window_handle::RawWindowHandle::Win32(h) = handle.as_raw() {
-                unsafe {
-                    windows_util::set_tool_window(h.hwnd.get() as isize);
-                }
-            }
-        }
+    if let Some(hwnd) = win32_hwnd(window) {
+        unsafe { windows_util::set_tool_window(hwnd) };
     }
-    let _ = window; // suppress unused warning on non-Windows
+    let _ = window;
 }
 
 fn cursor_in_window_rect(window: &tauri::WebviewWindow, margin: i32) -> bool {
     #[cfg(target_os = "windows")]
     {
-        use raw_window_handle::HasWindowHandle;
-        if let Ok(handle) = window.window_handle() {
-            if let raw_window_handle::RawWindowHandle::Win32(h) = handle.as_raw() {
-                return unsafe { windows_util::cursor_in_window(h.hwnd.get() as isize, margin) };
-            }
-        }
-        false
+        win32_hwnd(window).is_some_and(|hwnd| unsafe { windows_util::cursor_in_window(hwnd, margin) })
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -1929,215 +1921,28 @@ mod repo_invariants {
         src
     }
 
-    /// Strip `//` and nested `/* ... */` comments while preserving string literals.
-    /// When `mask_strings` is true, string literal contents are replaced with spaces
-    /// (keeping quotes intact) so code-pattern scans never match text inside logs.
-    fn scan_rust_code(src: &str, mask_strings: bool) -> String {
-        let bytes = src.as_bytes();
-        let mut out = String::with_capacity(src.len());
-        let mut i = 0;
-
-        while i < bytes.len() {
-            let b = bytes[i];
-            let next = bytes.get(i + 1).copied();
-
-            // Line comment
-            if b == b'/' && next == Some(b'/') {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            // Block comment (supports nesting)
-            if b == b'/' && next == Some(b'*') {
-                i += 2;
-                let mut depth = 1usize;
-                while i < bytes.len() && depth > 0 {
-                    if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-                        depth += 1;
-                        i += 2;
-                    } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
-                        depth -= 1;
-                        i += 2;
-                    } else {
-                        if bytes[i] == b'\n' {
-                            out.push('\n');
-                        }
-                        i += 1;
+    /// Strip `//` line comments (skipping `//` inside string literals like URLs) for lightweight invariant checks.
+    /// Setting-key type safety is now enforced at compile time via `db::SettingKey`.
+    fn strip_comments(src: &str) -> String {
+        src.lines()
+            .map(|line| {
+                let mut in_str = false;
+                let mut esc = false;
+                let bytes = line.as_bytes();
+                for i in 0..bytes.len() {
+                    let b = bytes[i];
+                    if in_str {
+                        if esc { esc = false; } else if b == b'\\' { esc = true; } else if b == b'"' { in_str = false; }
+                    } else if b == b'"' {
+                        in_str = true;
+                    } else if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                        return &line[..i];
                     }
                 }
-                continue;
-            }
-            // Raw string literal: r"..." or r#"..."# (including br"...")
-            if b == b'r'
-                && (i == 0
-                    || !matches!(bytes[i - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')
-                    || bytes[i - 1] == b'b')
-            {
-                let mut j = i + 1;
-                while j < bytes.len() && bytes[j] == b'#' {
-                    j += 1;
-                }
-                if bytes.get(j) == Some(&b'"') {
-                    let hashes = j - (i + 1);
-                    let closing: Vec<u8> = std::iter::once(b'"')
-                        .chain(std::iter::repeat(b'#').take(hashes))
-                        .collect();
-                    if mask_strings {
-                        out.push('r');
-                        for _ in 0..hashes {
-                            out.push('#');
-                        }
-                        out.push('"');
-                    } else {
-                        out.push_str(&src[i..=j]);
-                    }
-                    i = j + 1;
-                    while i < bytes.len() {
-                        if bytes[i..].starts_with(&closing) {
-                            if mask_strings {
-                                out.push('"');
-                                for _ in 0..hashes {
-                                    out.push('#');
-                                }
-                            } else {
-                                out.push_str(&src[i..i + closing.len()]);
-                            }
-                            i += closing.len();
-                            break;
-                        }
-                        let ch = src[i..].chars().next().unwrap();
-                        if !mask_strings || ch == '\n' {
-                            out.push(ch);
-                        } else {
-                            out.push(' ');
-                        }
-                        i += ch.len_utf8();
-                    }
-                    continue;
-                }
-            }
-            // Normal string literal
-            if b == b'"' {
-                out.push('"');
-                i += 1;
-                while i < bytes.len() {
-                    let ch = src[i..].chars().next().unwrap();
-                    if ch == '\\' {
-                        let esc_len = ch.len_utf8();
-                        if let Some(escaped) = src[i + esc_len..].chars().next() {
-                            if mask_strings {
-                                out.push_str(if escaped == '\n' { "\n" } else { "  " });
-                            } else {
-                                out.push(ch);
-                                out.push(escaped);
-                            }
-                            i += esc_len + escaped.len_utf8();
-                            continue;
-                        }
-                    }
-                    if ch == '"' {
-                        out.push('"');
-                        i += 1;
-                        break;
-                    }
-                    if !mask_strings || ch == '\n' {
-                        out.push(ch);
-                    } else {
-                        out.push(' ');
-                    }
-                    i += ch.len_utf8();
-                }
-                continue;
-            }
-            // Character literal (ignore lifetimes like 'a / 'static)
-            if b == b'\'' {
-                let rest = &src[i..];
-                let mut chars = rest.chars();
-                chars.next(); // opening '
-                if let Some(c1) = chars.next() {
-                    if c1 == '\\' {
-                        if let Some(c2) = chars.next() {
-                            if chars.next() == Some('\'') {
-                                let len = 1 + c1.len_utf8() + c2.len_utf8() + 1;
-                                out.push_str(&src[i..i + len]);
-                                i += len;
-                                continue;
-                            }
-                        }
-                    } else if chars.next() == Some('\'') {
-                        let len = 1 + c1.len_utf8() + 1;
-                        out.push_str(&src[i..i + len]);
-                        i += len;
-                        continue;
-                    }
-                }
-            }
-
-            let ch = src[i..].chars().next().unwrap();
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-        out
-    }
-
-    fn has_raw_setting_key_call(code_without_comments_or_strings: &str) -> bool {
-        let targets = ["get_setting", "set_setting", "delete_setting"];
-        let bytes = code_without_comments_or_strings.as_bytes();
-        for target in targets {
-            let mut search_from = 0;
-            while let Some(rel_idx) = code_without_comments_or_strings[search_from..].find(target) {
-                let start = search_from + rel_idx;
-                let end = start + target.len();
-                let prev_is_ident = start > 0
-                    && matches!(
-                        bytes[start - 1],
-                        b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'
-                    );
-                if !prev_is_ident {
-                    let mut j = end;
-                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                        j += 1;
-                    }
-                    if bytes.get(j) == Some(&b'(') {
-                        j += 1;
-                        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                            j += 1;
-                        }
-                        if bytes.get(j) == Some(&b'"') {
-                            return true;
-                        }
-                    }
-                }
-                search_from = end;
-            }
-        }
-        false
-    }
-
-    #[test]
-    fn settings_calls_use_db_keys_constants() {
-        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        collect_rs_files(&src_dir, &mut files);
-        files.sort();
-
-        let mut offenders = Vec::new();
-        for file in files {
-            let raw = std::fs::read_to_string(&file)
-                .unwrap_or_else(|e| panic!("failed to read {}: {e}", file.display()));
-            let non_test = strip_test_module(&raw);
-            let code = scan_rust_code(non_test, true);
-            if has_raw_setting_key_call(&code) {
-                let rel = file.strip_prefix(&src_dir).unwrap_or(&file);
-                offenders.push(rel.to_string_lossy().replace('\\', "/"));
-            }
-        }
-        assert!(
-            offenders.is_empty(),
-            "raw string literal passed to get_setting/set_setting/delete_setting in: {:?}",
-            offenders
-        );
+                line
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     #[test]
@@ -2155,8 +1960,7 @@ mod repo_invariants {
                 .replace('\\', "/");
             let raw = std::fs::read_to_string(&file)
                 .unwrap_or_else(|e| panic!("failed to read {}: {e}", file.display()));
-            let non_test = strip_test_module(&raw);
-            let code = scan_rust_code(non_test, true);
+            let code = strip_comments(strip_test_module(&raw));
             let count = code.matches(".primary_monitor()").count();
             if count == 0 {
                 continue;
@@ -2180,7 +1984,7 @@ mod repo_invariants {
         let settings_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/commands/settings.rs");
         let raw = std::fs::read_to_string(&settings_path).unwrap();
-        let code = scan_rust_code(&raw, false);
+        let code = strip_comments(&raw);
         let fn_start = code
             .find("pub fn switch_datasource")
             .expect("switch_datasource not found");
@@ -2206,7 +2010,7 @@ mod repo_invariants {
     fn linux_backend_fallback_list_and_startup_order() {
         let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let linux_raw = std::fs::read_to_string(manifest_dir.join("src/linux_backend.rs")).unwrap();
-        let linux_code = scan_rust_code(strip_test_module(&linux_raw), false);
+        let linux_code = strip_comments(strip_test_module(&linux_raw));
         assert!(
             linux_code.contains(r#".env("GDK_BACKEND", "x11,wayland")"#),
             "linux_backend.rs must set GDK_BACKEND to \"x11,wayland\""
@@ -2217,7 +2021,7 @@ mod repo_invariants {
         );
 
         let lib_raw = std::fs::read_to_string(manifest_dir.join("src/lib.rs")).unwrap();
-        let lib_code = scan_rust_code(strip_test_module(&lib_raw), false);
+        let lib_code = strip_comments(strip_test_module(&lib_raw));
         let run_start = lib_code.find("pub fn run()").expect("pub fn run() not found");
         let run_body = &lib_code[run_start..];
         let backend_idx = run_body

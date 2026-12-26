@@ -8,8 +8,9 @@
 // 本模块只管几何与调用时机；平台差异只在「从哪拿工作区」和「什么时候调用」。
 
 use crate::db::{keys, Database};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WorkArea {
@@ -756,71 +757,34 @@ pub(crate) fn position_popover_near(
 /// 拖拽中途贴边，太长则松手后回弹有明显的滞后感；200ms 是两者的折中。
 const SETTLE_DELAY: Duration = Duration::from_millis(200);
 
-struct SettleState {
-    last_change: Instant,
-    dirty: bool,
-}
-
-/// 监听行情条的移动与改尺寸，静默后钳制并落库。
+/// 监听行情条的移动与改尺寸，静默 200ms 后钳制并落库（基于 tokio 定时 + 代际序号去抖，
+/// 不再为偶发拖拽常驻一条空闲 OS 线程）。
 ///
 /// Windows 的拖拽已由 `WM_MOVING` 实时修正，这里只负责落库；macOS/Linux
 /// 的实际钳制由它完成。监听 `Resized` 是因为高度随内容变化：前端把下边缘
 /// 钉住，长高可能把窗口顶进任务栏，而这条路径没有 Moved 事件。
 pub(crate) fn spawn_settle_worker(window: tauri::WebviewWindow, db: Arc<Database>) {
-    let signal = Arc::new((
-        std::sync::Mutex::new(SettleState {
-            last_change: Instant::now(),
-            dirty: false,
-        }),
-        std::sync::Condvar::new(),
-    ));
-
-    let event_signal = signal.clone();
+    let gen = Arc::new(AtomicU64::new(0));
+    let win_cb = window.clone();
     window.on_window_event(move |event| {
         if matches!(
             event,
             tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)
         ) {
-            let (lock, cv) = &*event_signal;
-            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-            state.last_change = Instant::now();
-            state.dirty = true;
-            cv.notify_all();
+            let token = gen.fetch_add(1, Ordering::Relaxed) + 1;
+            let gen_wait = gen.clone();
+            let win_wait = win_cb.clone();
+            let db_wait = db.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(SETTLE_DELAY).await;
+                if gen_wait.load(Ordering::Relaxed) == token {
+                    if let Some(pos) = clamp_and_save(&win_wait, &db_wait) {
+                        log::debug!("[bounds] 行情条位置已收敛于 {:?}", pos);
+                    }
+                }
+            });
         }
     });
-
-    let spawned = std::thread::Builder::new()
-        .name("ticker-bounds".into())
-        .spawn(move || {
-            let (lock, cv) = &*signal;
-            loop {
-                let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-                while !state.dirty {
-                    state = cv.wait(state).unwrap_or_else(|e| e.into_inner());
-                }
-                // 等到最后一次几何变化之后连续 SETTLE_DELAY 没有新事件。
-                loop {
-                    let elapsed = state.last_change.elapsed();
-                    if elapsed >= SETTLE_DELAY {
-                        break;
-                    }
-                    state = cv
-                        .wait_timeout(state, SETTLE_DELAY - elapsed)
-                        .unwrap_or_else(|e| e.into_inner())
-                        .0;
-                }
-                state.dirty = false;
-                drop(state);
-
-                if let Some(pos) = clamp_and_save(&window, &db) {
-                    log::debug!("[bounds] 行情条位置已收敛于 {:?}", pos);
-                }
-            }
-        });
-
-    if let Err(e) = spawned {
-        log::warn!("[bounds] 启动位置收敛线程失败，位置只在下次显示时校正: {e}");
-    }
 }
 
 /// 给行情条挂 Win32 移动子类：拖拽过程中直接修正系统给出的候选矩形。
@@ -968,18 +932,12 @@ mod win32 {
     }
 
     pub(super) fn install(window: &tauri::WebviewWindow, enabled: bool) {
-        use raw_window_handle::HasWindowHandle;
         super::MOVE_CLAMP_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
-        let Ok(handle) = window.window_handle() else {
-            log::warn!("[bounds] 取不到行情条窗口句柄，拖拽实时钳制未启用");
+        let Some(hwnd) = crate::win32_hwnd(window) else {
+            log::warn!("[bounds] 取不到行情条 Win32 窗口句柄，拖拽实时钳制未启用");
             return;
         };
-        let raw_window_handle::RawWindowHandle::Win32(h) = handle.as_raw() else {
-            log::warn!("[bounds] 行情条窗口不是 Win32 句柄，拖拽实时钳制未启用");
-            return;
-        };
-        let hwnd = h.hwnd.get() as HWND;
-        let ok = unsafe { SetWindowSubclass(hwnd, ticker_move_proc, SUBCLASS_ID, 0) };
+        let ok = unsafe { SetWindowSubclass(hwnd as HWND, ticker_move_proc, SUBCLASS_ID, 0) };
         if ok == 0 {
             log::warn!("[bounds] SetWindowSubclass 失败，拖拽实时钳制未启用");
         } else {

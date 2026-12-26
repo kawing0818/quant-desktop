@@ -21,6 +21,14 @@ fn map_user_row(row: &Row<'_>) -> SqliteResult<UserRow> {
     })
 }
 
+fn map_sync_snapshot_row(row: &Row<'_>) -> SqliteResult<SyncSnapshotRow> {
+    Ok(SyncSnapshotRow {
+        version: row.get(0)?,
+        payload_json: row.get(1)?,
+        updated_at: row.get(2)?,
+    })
+}
+
 fn upsert_sync_state_tx(
     tx: &Transaction<'_>,
     user_id: i64,
@@ -275,13 +283,7 @@ impl ServerDb {
         conn.query_row(
             "SELECT version, payload_json, updated_at FROM user_sync_state WHERE user_id = ?1",
             params![user_id],
-            |row| {
-                Ok(SyncSnapshotRow {
-                    version: row.get(0)?,
-                    payload_json: row.get(1)?,
-                    updated_at: row.get(2)?,
-                })
-            },
+            map_sync_snapshot_row,
         )
         .optional()
     }
@@ -301,13 +303,7 @@ impl ServerDb {
             .query_row(
                 "SELECT version, payload_json, updated_at FROM user_sync_state WHERE user_id = ?1",
                 params![user_id],
-                |row| {
-                    Ok(SyncSnapshotRow {
-                        version: row.get(0)?,
-                        payload_json: row.get(1)?,
-                        updated_at: row.get(2)?,
-                    })
-                },
+                map_sync_snapshot_row,
             )
             .optional()
             .map_err(SyncUpdateError::Db)?;
@@ -511,15 +507,12 @@ impl ServerDb {
         Ok(())
     }
 
-    /// Atomically upsert or remove a stock position inside `user_sync_state.payload_json`
-    /// and increment `version` so desktop auto-sync pulls mobile edits seamlessly.
-    pub fn mutate_user_position(
+    /// Shared transactional read-modify-write helper for mutating `user_sync_state.payload_json`.
+    fn update_user_payload<T, E: From<rusqlite::Error>>(
         &self,
         user_id: i64,
-        code: &str,
-        market: &str,
-        upsert: Option<StockPosition>,
-    ) -> SqliteResult<(i64, Vec<StockPosition>)> {
+        mutate: impl FnOnce(Option<SyncPayload>) -> Result<(Option<SyncPayload>, T), E>,
+    ) -> Result<(i64, T), E> {
         let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction()?;
 
@@ -531,30 +524,52 @@ impl ServerDb {
             )
             .optional()?;
 
-        let (current_version, mut payload) = match current {
-            Some((v, raw)) => {
-                let parsed = serde_json::from_str::<serde_json::Value>(&raw)
-                    .map(|val| SyncPayload::from_json_value_compat(&val))
-                    .unwrap_or_default();
-                (v, parsed)
-            }
-            None => (0, SyncPayload::default()),
+        let (current_version, parsed) = match current {
+            Some((v, raw)) => (
+                v,
+                Some(
+                    serde_json::from_str::<serde_json::Value>(&raw)
+                        .map(|val| SyncPayload::from_json_value_compat(&val))
+                        .unwrap_or_default(),
+                ),
+            ),
+            None => (0, None),
         };
 
-        let mut positions = payload.positions.take().unwrap_or_default();
-        positions.retain(|p| !(p.code == code && p.market.eq_ignore_ascii_case(market)));
-        if let Some(pos) = upsert {
-            positions.push(pos);
-        }
-        positions.sort_by(|a, b| a.market.cmp(&b.market).then_with(|| a.code.cmp(&b.code)));
-        payload.positions = Some(positions.clone());
-
-        let payload_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
-        let new_version = current_version + 1;
-        let _ = upsert_sync_state_tx(&tx, user_id, new_version, &payload_json)?;
+        let (updated, out) = mutate(parsed)?;
+        let new_version = if let Some(payload) = updated {
+            let payload_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+            let v = current_version + 1;
+            let _ = upsert_sync_state_tx(&tx, user_id, v, &payload_json)?;
+            v
+        } else {
+            current_version
+        };
 
         tx.commit()?;
-        Ok((new_version, positions))
+        Ok((new_version, out))
+    }
+
+    /// Atomically upsert or remove a stock position inside `user_sync_state.payload_json`
+    /// and increment `version` so desktop auto-sync pulls mobile edits seamlessly.
+    pub fn mutate_user_position(
+        &self,
+        user_id: i64,
+        code: &str,
+        market: &str,
+        upsert: Option<StockPosition>,
+    ) -> SqliteResult<(i64, Vec<StockPosition>)> {
+        self.update_user_payload(user_id, |existing| {
+            let mut payload = existing.unwrap_or_default();
+            let mut positions = payload.positions.take().unwrap_or_default();
+            positions.retain(|p| !(p.code == code && p.market.eq_ignore_ascii_case(market)));
+            if let Some(pos) = upsert {
+                positions.push(pos);
+            }
+            positions.sort_by(|a, b| a.market.cmp(&b.market).then_with(|| a.code.cmp(&b.code)));
+            payload.positions = Some(positions.clone());
+            Ok::<_, rusqlite::Error>((Some(payload), positions))
+        })
     }
 
     /// Atomically add a stock to the user's watchlist (and target group) inside
@@ -567,111 +582,82 @@ impl ServerDb {
         name: &str,
         group_name: Option<&str>,
     ) -> SqliteResult<(i64, bool, String)> {
-        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let tx = conn.transaction()?;
-
-        let current: Option<(i64, String)> = tx
-            .query_row(
-                "SELECT version, payload_json FROM user_sync_state WHERE user_id = ?1",
-                params![user_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-
-        let (current_version, mut payload) = match current {
-            Some((v, raw)) => {
-                let parsed = serde_json::from_str::<serde_json::Value>(&raw)
-                    .map(|val| SyncPayload::from_json_value_compat(&val))
-                    .unwrap_or_default();
-                (v, parsed)
-            }
-            None => (0, SyncPayload::default()),
-        };
-
-        let mut changed = false;
-        let already_in_items = payload
-            .watchlist
-            .items
-            .iter()
-            .any(|it| it.code == code && it.market.eq_ignore_ascii_case(market));
-        if !already_in_items {
-            payload.watchlist.items.push(SyncWatchItem {
-                code: code.to_string(),
-                market: market.to_string(),
-                name: name.to_string(),
-            });
-            changed = true;
-        }
-
-        // Ensure at least one group exists
-        if payload.watchlist.groups.is_empty() {
-            let existing_members = payload
+        let (v, (changed, resolved)) = self.update_user_payload(user_id, |existing| {
+            let mut payload = existing.unwrap_or_default();
+            let mut changed = false;
+            if !payload
                 .watchlist
                 .items
                 .iter()
-                .map(|it| (it.code.clone(), it.market.clone()))
-                .collect();
-            let default_name = group_name
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("自选")
-                .to_string();
-            payload.watchlist.groups.push(SyncWatchGroup {
-                name: default_name,
-                sort_order: 0,
-                members: existing_members,
-            });
-            changed = true;
-        }
-
-        let requested_group = group_name.map(str::trim).filter(|s| !s.is_empty());
-        let target_idx = if let Some(gn) = requested_group {
-            if let Some(idx) = payload.watchlist.groups.iter().position(|g| g.name == gn) {
-                idx
-            } else {
-                let next_order = payload
-                    .watchlist
-                    .groups
-                    .iter()
-                    .map(|g| g.sort_order)
-                    .max()
-                    .unwrap_or(-1)
-                    + 1;
-                payload.watchlist.groups.push(SyncWatchGroup {
-                    name: gn.to_string(),
-                    sort_order: next_order,
-                    members: Vec::new(),
+                .any(|it| it.code == code && it.market.eq_ignore_ascii_case(market))
+            {
+                payload.watchlist.items.push(SyncWatchItem {
+                    code: code.to_string(),
+                    market: market.to_string(),
+                    name: name.to_string(),
                 });
                 changed = true;
-                payload.watchlist.groups.len() - 1
             }
-        } else {
-            0
-        };
 
-        let resolved_group_name = payload.watchlist.groups[target_idx].name.clone();
-        let already_in_group = payload.watchlist.groups[target_idx]
-            .members
-            .iter()
-            .any(|(c, m)| c == code && m.eq_ignore_ascii_case(market));
-        if !already_in_group {
-            payload.watchlist.groups[target_idx]
+            if payload.watchlist.groups.is_empty() {
+                let members = payload
+                    .watchlist
+                    .items
+                    .iter()
+                    .map(|it| (it.code.clone(), it.market.clone()))
+                    .collect();
+                let default_name = group_name
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("自选")
+                    .to_string();
+                payload.watchlist.groups.push(SyncWatchGroup {
+                    name: default_name,
+                    sort_order: 0,
+                    members,
+                });
+                changed = true;
+            }
+
+            let target_idx = match group_name.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(gn) => match payload.watchlist.groups.iter().position(|g| g.name == gn) {
+                    Some(idx) => idx,
+                    None => {
+                        let next_order = payload
+                            .watchlist
+                            .groups
+                            .iter()
+                            .map(|g| g.sort_order)
+                            .max()
+                            .unwrap_or(-1)
+                            + 1;
+                        payload.watchlist.groups.push(SyncWatchGroup {
+                            name: gn.to_string(),
+                            sort_order: next_order,
+                            members: Vec::new(),
+                        });
+                        changed = true;
+                        payload.watchlist.groups.len() - 1
+                    }
+                },
+                None => 0,
+            };
+
+            let resolved_group_name = payload.watchlist.groups[target_idx].name.clone();
+            if !payload.watchlist.groups[target_idx]
                 .members
-                .push((code.to_string(), market.to_string()));
-            changed = true;
-        }
+                .iter()
+                .any(|(c, m)| c == code && m.eq_ignore_ascii_case(market))
+            {
+                payload.watchlist.groups[target_idx]
+                    .members
+                    .push((code.to_string(), market.to_string()));
+                changed = true;
+            }
 
-        let new_version = if changed {
-            let payload_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
-            let v = current_version + 1;
-            let _ = upsert_sync_state_tx(&tx, user_id, v, &payload_json)?;
-            v
-        } else {
-            current_version
-        };
-
-        tx.commit()?;
-        Ok((new_version, changed, resolved_group_name))
+            Ok::<_, rusqlite::Error>((changed.then_some(payload), (changed, resolved_group_name)))
+        })?;
+        Ok((v, changed, resolved))
     }
 
     /// Atomically add or remove a stock from a specific watchlist group inside
@@ -684,93 +670,65 @@ impl ServerDb {
         group_name: &str,
         member: bool,
     ) -> Result<(i64, bool, Vec<String>), String> {
-        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
-
-        let current: Option<(i64, String)> = tx
-            .query_row(
-                "SELECT version, payload_json FROM user_sync_state WHERE user_id = ?1",
-                params![user_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-
-        let (current_version, mut payload) = match current {
-            Some((v, raw)) => {
-                let parsed = serde_json::from_str::<serde_json::Value>(&raw)
-                    .map(|val| SyncPayload::from_json_value_compat(&val))
-                    .unwrap_or_default();
-                (v, parsed)
+        enum GroupErr {
+            Db(rusqlite::Error),
+            Msg(String),
+        }
+        impl From<rusqlite::Error> for GroupErr {
+            fn from(e: rusqlite::Error) -> Self {
+                Self::Db(e)
             }
-            None => return Err("尚未同步自选数据".to_string()),
-        };
-
-        let target_idx = payload
-            .watchlist
-            .groups
-            .iter()
-            .position(|g| g.name == group_name)
-            .ok_or_else(|| format!("未找到分组「{}」", group_name))?;
-
-        let belongs_count = payload
-            .watchlist
-            .groups
-            .iter()
-            .filter(|g| {
-                g.members
-                    .iter()
-                    .any(|(c, m)| c == code && m.eq_ignore_ascii_case(market))
-            })
-            .count();
-
-        let in_target = payload.watchlist.groups[target_idx]
-            .members
-            .iter()
-            .any(|(c, m)| c == code && m.eq_ignore_ascii_case(market));
-
-        let mut changed = false;
-        if member {
-            if !in_target {
-                payload.watchlist.groups[target_idx]
-                    .members
-                    .push((code.to_string(), market.to_string()));
-                changed = true;
-            }
-        } else if in_target {
-            if belongs_count <= 1 {
-                return Err("至少保留一个所属分组".to_string());
-            }
-            payload.watchlist.groups[target_idx]
-                .members
-                .retain(|(c, m)| !(c == code && m.eq_ignore_ascii_case(market)));
-            changed = true;
         }
 
-        let groups_after: Vec<String> = payload
-            .watchlist
-            .groups
-            .iter()
-            .filter(|g| {
+        let res = self.update_user_payload::<_, GroupErr>(user_id, |existing| {
+            let mut payload = existing.ok_or_else(|| GroupErr::Msg("尚未同步自选数据".to_string()))?;
+            let target_idx = payload
+                .watchlist
+                .groups
+                .iter()
+                .position(|g| g.name == group_name)
+                .ok_or_else(|| GroupErr::Msg(format!("未找到分组「{}」", group_name)))?;
+
+            let has_sym = |g: &SyncWatchGroup| {
                 g.members
                     .iter()
                     .any(|(c, m)| c == code && m.eq_ignore_ascii_case(market))
-            })
-            .map(|g| g.name.clone())
-            .collect();
+            };
+            let belongs_count = payload.watchlist.groups.iter().filter(|g| has_sym(g)).count();
+            let in_target = has_sym(&payload.watchlist.groups[target_idx]);
 
-        let new_version = if changed {
-            let payload_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
-            let v = current_version + 1;
-            let _ = upsert_sync_state_tx(&tx, user_id, v, &payload_json)
-                .map_err(|e| e.to_string())?;
-            v
-        } else {
-            current_version
-        };
+            let mut changed = false;
+            if member {
+                if !in_target {
+                    payload.watchlist.groups[target_idx]
+                        .members
+                        .push((code.to_string(), market.to_string()));
+                    changed = true;
+                }
+            } else if in_target {
+                if belongs_count <= 1 {
+                    return Err(GroupErr::Msg("至少保留一个所属分组".to_string()));
+                }
+                payload.watchlist.groups[target_idx]
+                    .members
+                    .retain(|(c, m)| !(c == code && m.eq_ignore_ascii_case(market)));
+                changed = true;
+            }
 
-        tx.commit().map_err(|e| e.to_string())?;
-        Ok((new_version, changed, groups_after))
+            let groups_after = payload
+                .watchlist
+                .groups
+                .iter()
+                .filter(|g| has_sym(g))
+                .map(|g| g.name.clone())
+                .collect();
+            Ok((changed.then_some(payload), (changed, groups_after)))
+        });
+        match res {
+            Ok((v, (changed, groups))) => Ok((v, changed, groups)),
+            Err(GroupErr::Db(e)) => Err(e.to_string()),
+            Err(GroupErr::Msg(m)) => Err(m),
+        }
     }
 
     /// Atomically remove a stock from `watchlist.items` and all group member lists inside
@@ -781,54 +739,27 @@ impl ServerDb {
         code: &str,
         market: &str,
     ) -> SqliteResult<(i64, bool)> {
-        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let tx = conn.transaction()?;
+        self.update_user_payload(user_id, |existing| {
+            let Some(mut payload) = existing else {
+                return Ok::<_, rusqlite::Error>((None, false));
+            };
+            let prev_items = payload.watchlist.items.len();
+            payload
+                .watchlist
+                .items
+                .retain(|it| !(it.code == code && it.market.eq_ignore_ascii_case(market)));
+            let mut changed = payload.watchlist.items.len() != prev_items;
 
-        let current: Option<(i64, String)> = tx
-            .query_row(
-                "SELECT version, payload_json FROM user_sync_state WHERE user_id = ?1",
-                params![user_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-
-        let (current_version, mut payload) = match current {
-            Some((v, raw)) => {
-                let parsed = serde_json::from_str::<serde_json::Value>(&raw)
-                    .map(|val| SyncPayload::from_json_value_compat(&val))
-                    .unwrap_or_default();
-                (v, parsed)
+            for g in &mut payload.watchlist.groups {
+                let prev_len = g.members.len();
+                g.members
+                    .retain(|(c, m)| !(c == code && m.eq_ignore_ascii_case(market)));
+                if g.members.len() != prev_len {
+                    changed = true;
+                }
             }
-            None => return Ok((0, false)),
-        };
-
-        let prev_items = payload.watchlist.items.len();
-        payload
-            .watchlist
-            .items
-            .retain(|it| !(it.code == code && it.market.eq_ignore_ascii_case(market)));
-        let mut changed = payload.watchlist.items.len() != prev_items;
-
-        for g in &mut payload.watchlist.groups {
-            let prev_len = g.members.len();
-            g.members
-                .retain(|(c, m)| !(c == code && m.eq_ignore_ascii_case(market)));
-            if g.members.len() != prev_len {
-                changed = true;
-            }
-        }
-
-        let new_version = if changed {
-            let payload_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
-            let v = current_version + 1;
-            let _ = upsert_sync_state_tx(&tx, user_id, v, &payload_json)?;
-            v
-        } else {
-            current_version
-        };
-
-        tx.commit()?;
-        Ok((new_version, changed))
+            Ok((changed.then_some(payload), changed))
+        })
     }
 }
 

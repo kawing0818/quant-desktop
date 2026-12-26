@@ -5,7 +5,7 @@ use std::time::Duration;
 use rusqlite::params;
 use serde::Deserialize;
 
-use crate::db::{keys, Database, DEFAULT_GROUP_NAME};
+use crate::db::{keys, Database, SettingKey, DEFAULT_GROUP_NAME};
 pub use quant_core::domain::{
     AuthTokensResp, AuthUserInfo, ErrorBody, RefreshTokensResp, SnapshotConflictResp,
     SnapshotPutOkResp, SyncPayload, SyncWatchGroup, SyncWatchItem, SyncWatchlist,
@@ -17,7 +17,7 @@ use quant_core::strategy::StockPosition;
 /// Device-local keys (`WINDOW_*`, `TICKER_X/Y/HEIGHT`, `TICKER_VISIBLE`,
 /// `AUTO_LAUNCH`, `SILENT_START`, `BOSS_KEY`, `TICKER_HOTKEY`, `GROUPS_MIGRATED`,
 /// `SYNC_*`) must NEVER appear here.
-pub const SYNCABLE_SETTING_KEYS: &[&str] = &[
+pub const SYNCABLE_SETTING_KEYS: &[SettingKey] = &[
     keys::ACTIVE_DATASOURCE,
     keys::THEME,
     keys::INDEX_CODES,
@@ -132,7 +132,8 @@ pub fn export_sync_payload(db: &Database) -> Result<SyncPayload, String> {
             out
         };
 
-        let syncable_set: HashSet<&str> = SYNCABLE_SETTING_KEYS.iter().copied().collect();
+        let syncable_set: HashSet<&str> =
+            SYNCABLE_SETTING_KEYS.iter().map(|k| k.as_str()).collect();
         let mut settings = HashMap::new();
         {
             let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
@@ -147,32 +148,7 @@ pub fn export_sync_payload(db: &Database) -> Result<SyncPayload, String> {
             }
         }
 
-        let positions: Vec<StockPosition> = {
-            let mut stmt = conn.prepare(
-                "SELECT code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, stop_loss_price, updated_at, entry_date, auto_stop_price, partial_tp_done
-                 FROM positions ORDER BY market ASC, code ASC",
-            )?;
-            let rows = stmt.query_map([], |row| {
-                Ok(StockPosition {
-                    code: row.get(0)?,
-                    market: row.get(1)?,
-                    cost_price: row.get(2)?,
-                    quantity: row.get(3)?,
-                    stop_loss_pct: row.get(4)?,
-                    take_profit_pct: row.get(5)?,
-                    stop_loss_price: row.get(6)?,
-                    updated_at: row.get(7)?,
-                    entry_date: row.get(8)?,
-                    auto_stop_price: row.get(9)?,
-                    partial_tp_done: row.get(10)?,
-                })
-            })?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row?);
-            }
-            out
-        };
+        let positions = Database::read_positions_conn(conn, "market ASC, code ASC")?;
 
         Ok(SyncPayload {
             schema_version: 1,
@@ -291,12 +267,12 @@ pub fn apply_sync_payload(
         // Apply only whitelisted cross-device settings.
         let mut applied_settings = Vec::new();
         for &key in SYNCABLE_SETTING_KEYS {
-            if let Some(val) = payload.settings.get(key) {
+            if let Some(val) = payload.settings.get(key.as_str()) {
                 tx.execute(
                     "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
-                    params![key, val],
+                    params![key.as_str(), val],
                 )?;
-                applied_settings.push((key.to_string(), val.clone()));
+                applied_settings.push((key.as_str().to_string(), val.clone()));
             }
         }
 
@@ -308,34 +284,21 @@ pub fn apply_sync_payload(
                 if code.is_empty() || !pos.cost_price.is_finite() || pos.cost_price <= 0.0 {
                     continue;
                 }
-                let market = if pos.market.trim().is_empty() {
-                    "CN"
-                } else {
-                    pos.market.trim()
+                let normalized = StockPosition {
+                    code: code.to_string(),
+                    market: if pos.market.trim().is_empty() {
+                        "CN".to_string()
+                    } else {
+                        pos.market.trim().to_string()
+                    },
+                    updated_at: if pos.updated_at.trim().is_empty() {
+                        now.clone()
+                    } else {
+                        pos.updated_at.trim().to_string()
+                    },
+                    ..pos.clone()
                 };
-                let updated = if pos.updated_at.trim().is_empty() {
-                    now.as_str()
-                } else {
-                    pos.updated_at.trim()
-                };
-                tx.execute(
-                    "INSERT OR REPLACE INTO positions
-                     (code, market, cost_price, quantity, stop_loss_pct, take_profit_pct, stop_loss_price, updated_at, entry_date, auto_stop_price, partial_tp_done)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                    params![
-                        code,
-                        market,
-                        pos.cost_price,
-                        pos.quantity,
-                        pos.stop_loss_pct,
-                        pos.take_profit_pct,
-                        pos.stop_loss_price,
-                        updated,
-                        pos.entry_date,
-                        pos.auto_stop_price,
-                        pos.partial_tp_done,
-                    ],
-                )?;
+                Database::upsert_position_conn(&tx, &normalized)?;
             }
         }
 
@@ -675,7 +638,7 @@ mod tests {
             );
         }
         // Ensure no duplicate keys
-        let set: HashSet<&str> = SYNCABLE_SETTING_KEYS.iter().copied().collect();
+        let set: HashSet<SettingKey> = SYNCABLE_SETTING_KEYS.iter().copied().collect();
         assert_eq!(set.len(), SYNCABLE_SETTING_KEYS.len());
     }
 
@@ -751,11 +714,11 @@ mod tests {
         let payload = export_sync_payload(&src_db).unwrap();
         let json_val = serde_json::to_value(&payload).unwrap();
         assert!(json_val.pointer("/watchlist/items").unwrap().is_array());
-        assert!(!payload.settings.contains_key(keys::WINDOW_X));
-        assert!(!payload.settings.contains_key(keys::BOSS_KEY));
-        assert!(!payload.settings.contains_key(keys::SYNC_ACCESS_TOKEN));
-        assert_eq!(payload.settings.get(keys::THEME).map(String::as_str), Some("dark"));
-        assert_eq!(payload.settings.get(keys::COLOR_SCHEME).map(String::as_str), Some("us"));
+        assert!(!payload.settings.contains_key(keys::WINDOW_X.as_str()));
+        assert!(!payload.settings.contains_key(keys::BOSS_KEY.as_str()));
+        assert!(!payload.settings.contains_key(keys::SYNC_ACCESS_TOKEN.as_str()));
+        assert_eq!(payload.settings.get(keys::THEME.as_str()).map(String::as_str), Some("dark"));
+        assert_eq!(payload.settings.get(keys::COLOR_SCHEME.as_str()).map(String::as_str), Some("us"));
 
         // Apply to destination DB
         let applied = apply_sync_payload(&dst_db, &payload).unwrap();

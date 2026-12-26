@@ -22,7 +22,7 @@ pub fn set_setting(
     key: String,
     value: String,
 ) -> Result<(), String> {
-    db.set_setting(&key, &value).map_err(|e| {
+    db.set_setting_raw(&key, &value).map_err(|e| {
         // 只记键名不记值：值是 JSON 串，落进日志既冗长又可能被用户当成配置泄露。
         log::warn!("[settings] set_setting('{}') failed: {}", key, e);
         e.to_string()

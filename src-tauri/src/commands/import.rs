@@ -12,7 +12,6 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use calamine::{open_workbook_auto_from_rs, Data, Reader};
-use rust_xlsxwriter::{Color, Format, FormatAlign, Workbook};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -30,11 +29,8 @@ pub const MAX_IMPORT_ROWS: usize = 500;
 /// 控制在半分钟内。再高只会互相抢连接，而这些 suggest 接口并不保证对高频请求友好。
 const SEARCH_CONCURRENCY: usize = 6;
 
-/// 示例行（用户在模板里覆盖掉即可）
-const TEMPLATE_EXAMPLES: [(&str, &str); 2] = [("600519", "贵州茅台"), ("000001", "平安银行")];
-
-/// 表头底色。与应用的强调色同一族（深蓝），白字压在上面足够读。
-const HEADER_BG: u32 = 0x1f6feb;
+/// 预构建的带样式导入模板（表头 `#1f6feb` 白字居中、代码列 `@` 文本格式防丢前导零、两行示例）。
+const IMPORT_TEMPLATE_XLSX: &[u8] = include_bytes!("../../assets/import_template.xlsx");
 
 #[derive(Debug, Deserialize)]
 pub struct ImportEntry {
@@ -236,56 +232,12 @@ pub fn save_import_template(path: String) -> Result<String, String> {
             })?;
         }
     }
-    let bytes = build_template().map_err(|e| {
-        log::warn!("[import] failed to build template: {}", e);
-        e
-    })?;
-    std::fs::write(&path, bytes).map_err(|e| {
+    std::fs::write(&path, IMPORT_TEMPLATE_XLSX).map_err(|e| {
         log::warn!("[import] failed to write template {:?}: {}", path, e);
         format!("写入模板失败: {}", e)
     })?;
     log::info!("[import] template written to {:?}", path);
     Ok(path.to_string_lossy().to_string())
-}
-
-/// 生成模板工作簿（表头样式 + 列宽 + 代码列文本格式 + 两行示例）。
-fn build_template() -> Result<Vec<u8>, String> {
-    let mut workbook = Workbook::new();
-    let sheet = workbook.add_worksheet();
-    sheet.set_name("自选").map_err(|e| e.to_string())?;
-
-    let header = Format::new()
-        .set_bold()
-        .set_font_color(Color::White)
-        .set_background_color(Color::RGB(HEADER_BG))
-        .set_align(FormatAlign::Center);
-    // 代码列整列按文本存：不然 Excel 会把 000001 显示成 1，导回来就丢前导零
-    let code_text = Format::new().set_num_format("@");
-
-    sheet
-        .write_string_with_format(0, 0, "代码", &header)
-        .map_err(|e| e.to_string())?;
-    sheet
-        .write_string_with_format(0, 1, "名称", &header)
-        .map_err(|e| e.to_string())?;
-    sheet.set_row_height(0, 22).map_err(|e| e.to_string())?;
-    sheet.set_column_width(0, 14).map_err(|e| e.to_string())?;
-    sheet.set_column_width(1, 24).map_err(|e| e.to_string())?;
-    sheet
-        .set_column_format(0, &code_text)
-        .map_err(|e| e.to_string())?;
-
-    for (i, (code, name)) in TEMPLATE_EXAMPLES.iter().enumerate() {
-        let row = i as u32 + 1;
-        sheet
-            .write_string_with_format(row, 0, *code, &code_text)
-            .map_err(|e| e.to_string())?;
-        sheet
-            .write_string(row, 1, *name)
-            .map_err(|e| e.to_string())?;
-    }
-
-    workbook.save_to_buffer().map_err(|e| e.to_string())
 }
 
 /// 补 `.xlsx` 扩展名。原生对话框通常按过滤器补，但各平台不保证。
@@ -423,8 +375,7 @@ mod tests {
     /// 中间任何一处改坏了（工作表名、单元格类型），导出的模板就成了死文件。
     #[test]
     fn template_round_trips_through_the_reader() {
-        let bytes = build_template().expect("生成模板");
-        let grid = read_spreadsheet(bytes).expect("读回模板");
+        let grid = read_spreadsheet(IMPORT_TEMPLATE_XLSX.to_vec()).expect("读回模板");
         assert_eq!(grid[0], vec!["代码", "名称"], "表头是解析端约定的列名");
         assert_eq!(grid[1], vec!["600519", "贵州茅台"]);
         // 代码列是文本格式，前导零原样保留

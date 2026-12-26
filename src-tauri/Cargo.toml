@@ -64,7 +64,6 @@ raw-window-handle = "0.6"
 # @tauri-apps/plugin-dialog 必须跟着钉在 ~2.7 —— tauri build 启动时会核对
 # 两侧的 major/minor（v1.6.3 tag 第一次 release 就是这样挂的）。
 tauri-plugin-dialog = "~2.7"
-rust_xlsxwriter = "0.102"
 calamine = "0.38"
 
 # WinRT StartupTask API for the store build's autostart (Windows only, pulled in
