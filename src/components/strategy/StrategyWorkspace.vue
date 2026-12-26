@@ -33,6 +33,7 @@ import {
   formatSignedPct,
   formatYuan,
   pctToneClass,
+  resolveV14ExecutionDate,
   summarizeV14Orders,
   v14ConfigSummaryText,
   v14PlanStatusMeta,
@@ -222,8 +223,12 @@ async function handleSkip(code: string, name: string) {
   }
 }
 
+const executionDate = computed(() =>
+  resolveV14ExecutionDate(actionPlan.value?.as_of_date ?? snapshot.value?.as_of_date),
+);
+
 async function handleSubmitExec(payload: { entries: V14LedgerEntry[]; syncWatchlist: boolean }) {
-  const date = actionPlan.value?.as_of_date ?? snapshot.value?.as_of_date;
+  const date = executionDate.value;
   if (!date || submittingExec.value) return;
   submittingExec.value = true;
   try {
@@ -923,7 +928,7 @@ function engineBadgeLabel(engine: string, trancheId?: string | null): string {
 
     <V14ExecCheckinModal
       :show="showExecModal"
-      :as-of-date="actionPlan?.as_of_date ?? snapshot?.as_of_date ?? ''"
+      :as-of-date="executionDate"
       :orders="actionPlan?.orders ?? []"
       :submitting="submittingExec"
       @close="showExecModal = false"

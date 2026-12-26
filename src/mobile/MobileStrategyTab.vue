@@ -28,10 +28,12 @@ import type {
 import {
   buildV14HoldingsRows,
   eastmoneyNoticeUrl,
+  estimateV14OrderFee,
   formatSignedPct,
   formatV14CapitalCompact,
   formatYuan,
   pctToneClass,
+  resolveV14ExecutionDate,
   summarizeV14Orders,
   V14_CAPITAL_PRESETS,
   V14_TIER_OPTIONS,
@@ -77,7 +79,6 @@ const execSheetOpen = ref(false);
 const draftTier = ref<V14Tier>('d5_dom60');
 const draftCapital = ref<number>(100000);
 const draftEx688 = ref<boolean>(true);
-const draftExBj = ref<boolean>(true);
 const draft30m = ref<boolean>(true);
 const configCapErr = ref('');
 
@@ -312,16 +313,12 @@ const diagShields = computed(() => {
 const diagFactors = computed(() => {
   const f = diagStock.value?.factors;
   if (!f) return [];
-  const rows = [
-    { label: '冷门流动性溢价', pct: Math.round(f.amihud_cold_pct * 100) },
-    { label: '隔夜聪明钱吸筹', pct: Math.round(f.overnight_smart_pct * 100) },
-    { label: '行业防拥挤度', pct: Math.round(f.industry_anti_crowd_pct * 100) },
-    { label: '行业隔夜动量', pct: Math.round(f.industry_overnight_pct * 100) },
+  return [
+    { label: '冷门流动性溢价', pct: Math.round(f.amihud_cold_pct) },
+    { label: '隔夜聪明钱吸筹', pct: Math.round(f.overnight_smart_pct) },
+    { label: '行业防拥挤度', pct: Math.round(f.industry_anti_crowd_pct) },
+    { label: '行业隔夜动量', pct: Math.round(f.industry_overnight_pct) },
   ];
-  if (f.chain_working_cap_pct != null) {
-    rows.push({ label: '产业链占款优势', pct: Math.round(f.chain_working_cap_pct * 100) });
-  }
-  return rows;
 });
 
 // ── Actions ──
@@ -406,7 +403,6 @@ function openConfigSheet() {
   draftTier.value = config.value.tier;
   draftCapital.value = Math.max(10000, Math.round(config.value.total_capital || 100000));
   draftEx688.value = config.value.exclude_star_688;
-  draftExBj.value = config.value.exclude_bj;
   draft30m.value = config.value.enable_intraday_30m;
   configCapErr.value = '';
   configSheetOpen.value = true;
@@ -426,7 +422,7 @@ async function saveConfigDraft() {
     tier: draftTier.value,
     total_capital: cap,
     exclude_star_688: draftEx688.value,
-    exclude_bj: draftExBj.value,
+    exclude_bj: true,
     enable_intraday_30m: draft30m.value,
   });
   configSheetOpen.value = false;
@@ -499,7 +495,7 @@ function openExecSheet() {
 }
 
 async function submitExec() {
-  const date = plan.value?.as_of_date ?? snapshot.value?.as_of_date;
+  const date = resolveV14ExecutionDate(plan.value?.as_of_date ?? snapshot.value?.as_of_date);
   if (!date || mutating.value) return;
   const chosen = fillRows.value.filter((r) => r.checked && r.shares > 0 && r.price > 0);
   if (chosen.length === 0) {
@@ -510,7 +506,6 @@ async function submitExec() {
   try {
     const entries: V14LedgerEntry[] = chosen.map((f) => {
       const amount = f.shares * f.price;
-      const rate = f.engine === 'stock' ? (f.action === 'sell' ? 0.0007 : 0.0002) : 0.0001;
       return {
         id: `${date}-${f.order_id}-${Math.random().toString(36).slice(2, 6)}`,
         date,
@@ -522,7 +517,7 @@ async function submitExec() {
         shares: Math.round(f.shares),
         price: f.price,
         amount,
-        fee: Number((amount * rate).toFixed(2)),
+        fee: estimateV14OrderFee(f.engine, f.action, amount),
         note: f.note,
       };
     });
@@ -1055,7 +1050,7 @@ onUnmounted(() => {
           </div>
           <div v-if="userState.ledger.length === 0" class="ms-empty-sm">暂无打卡成交记录</div>
           <div v-else class="mini-list tabular-nums">
-            <div v-for="e in [...userState.ledger].reverse().slice(0, 40)" :key="e.id" class="ledger-row">
+            <div v-for="e in userState.ledger.slice(0, 40)" :key="e.id" class="ledger-row">
               <span class="side-tag" :class="e.action">{{ e.action === 'buy' ? '买' : '卖' }}</span>
               <div class="nm-col">
                 <div class="nm-line">
@@ -1228,13 +1223,13 @@ onUnmounted(() => {
             </div>
             <span class="m-sw" :class="{ on: draftEx688 }"><i /></span>
           </button>
-          <button type="button" class="m-tog-row" @click="draftExBj = !draftExBj">
+          <div class="m-tog-row is-readonly">
             <div>
-              <strong>排除北交所</strong>
-              <small>过滤北交所低流动性标的</small>
+              <strong>北交所与 ST/*ST 标的</strong>
+              <small>底层引擎默认强制排除</small>
             </div>
-            <span class="m-sw" :class="{ on: draftExBj }"><i /></span>
-          </button>
+            <span class="muted-xs">已强制排除</span>
+          </div>
           <button type="button" class="m-tog-row" @click="draft30m = !draft30m">
             <div>
               <strong>30m 聪明钱精排</strong>
@@ -1295,6 +1290,21 @@ onUnmounted(() => {
               <div class="m-fb-track"><div class="m-fb-fill" :style="{ width: `${Math.min(100, Math.max(0, f.pct))}%` }" /></div>
               <strong>{{ f.pct }}%</strong>
             </div>
+          </div>
+          <div
+            v-if="diagStock.factors.chain_working_cap_pct != null || diagStock.factors.buyback_pct > 0 || diagStock.factors.holder_chg_pct != null"
+            class="muted-xs"
+            style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px;"
+          >
+            <span v-if="diagStock.factors.chain_working_cap_pct != null">
+              产业链占款 {{ formatSignedPct(diagStock.factors.chain_working_cap_pct, 1) }}
+            </span>
+            <span v-if="diagStock.factors.buyback_pct > 0">
+              回购 {{ diagStock.factors.buyback_pct.toFixed(2) }}%
+            </span>
+            <span v-if="diagStock.factors.holder_chg_pct != null">
+              股东户数 {{ formatSignedPct(diagStock.factors.holder_chg_pct, 1) }}
+            </span>
           </div>
         </div>
 

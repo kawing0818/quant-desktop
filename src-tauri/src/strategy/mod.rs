@@ -278,6 +278,26 @@ impl StrategyEngine {
         }
     }
 
+    fn is_cloud_snapshot_fresh(as_of_date: &str) -> bool {
+        let Ok(cloud_d) = chrono::NaiveDate::parse_from_str(as_of_date.trim(), "%Y-%m-%d") else {
+            return false;
+        };
+        let now = beijing_now();
+        let today = now.date_naive();
+        let close_cutoff = NaiveTime::from_hms_opt(15, 25, 0).expect("valid 15:25");
+        let mut expected = if !matches!(now.weekday(), Weekday::Sat | Weekday::Sun)
+            && now.time() >= close_cutoff
+        {
+            today
+        } else {
+            today - chrono::Duration::days(1)
+        };
+        while matches!(expected.weekday(), Weekday::Sat | Weekday::Sun) {
+            expected -= chrono::Duration::days(1);
+        }
+        cloud_d >= expected
+    }
+
     pub async fn sync_market(
         self: &Arc<Self>,
         app_handle: &AppHandle,
@@ -306,7 +326,8 @@ impl StrategyEngine {
                 let local_is_newer = local_snap
                     .as_ref()
                     .is_some_and(|l| l.is_newer_than(&cloud_snap));
-                if !local_is_newer {
+                let cloud_is_fresh = Self::is_cloud_snapshot_fresh(&cloud_snap.as_of_date);
+                if !local_is_newer && cloud_is_fresh {
                     let _ = self.v14_db.save_snapshot(&cloud_snap);
                     *self
                         .latest_snapshot
@@ -328,6 +349,11 @@ impl StrategyEngine {
                     emit_or_warn(app_handle, "v14-sync-progress", &done_p);
                     emit_or_warn(app_handle, "v14-updated", ());
                     return Ok(cloud_snap);
+                } else if !cloud_is_fresh {
+                    log::info!(
+                        "[v14] Cloud snapshot ({}) is stale relative to latest closed weekday; falling back to local sync",
+                        cloud_snap.as_of_date
+                    );
                 }
             }
         }

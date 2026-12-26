@@ -228,6 +228,19 @@ impl V14MarketDb {
         })
     }
 
+    pub fn previous_snapshot(&self, before_date: &str) -> SqliteResult<Option<V14MarketSnapshot>> {
+        self.with_conn(|conn| {
+            let raw: Option<String> = conn
+                .query_row(
+                    "SELECT payload_json FROM v14_snapshots WHERE as_of_date < ?1 ORDER BY as_of_date DESC LIMIT 1",
+                    params![before_date],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(raw.and_then(|s| serde_json::from_str::<V14MarketSnapshot>(&s).ok()))
+        })
+    }
+
     pub fn save_snapshot(&self, snap: &V14MarketSnapshot) -> SqliteResult<()> {
         let json = serde_json::to_string(snap).unwrap_or_default();
         self.with_conn(|conn| {

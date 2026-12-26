@@ -107,8 +107,8 @@ export const V14_TIER_OPTIONS: ReadonlyArray<V14TierOption> = [
     shortLabel: '均衡双核 D5',
     label: '均衡双核 D5（推荐）',
     split: '60% 股票 + 40% 国内商品ETF',
-    highlight: '零 QDII 溢价 · 历史回撤约 -10%',
-    desc: '60% V14(国债) + 40% 纯国内6只商品全天候 · 零QDII溢价坑 · 回撤约-10%',
+    highlight: '零 QDII 溢价 · 历史回撤约 -8.9%',
+    desc: '60% V14(国债) + 40% 纯国内6只商品全天候 · 零QDII溢价坑 · 回撤约-8.9%',
     domesticOnly: true,
     recommended: true,
   },
@@ -321,7 +321,7 @@ export function v14PlanStatusMeta(status: V14PlanStatus) {
     case 'routine_rotate':
       return { badge: '例行分仓轮换', tone: 'warn' as const };
     case 'etf_rebalance':
-      return { badge: '月度 ETF 再平衡', tone: 'warn' as const };
+      return { badge: '双周 ETF 再平衡', tone: 'warn' as const };
     case 'initial_build':
       return { badge: '首次建仓引导', tone: 'info' as const };
     default:
@@ -451,4 +451,41 @@ export function sortItemsByPosition<T extends { code: string; market: string; ki
 export function pctToneClass(v: number | null | undefined): 'up' | 'down' | 'flat' {
   if (v == null || !Number.isFinite(v) || Math.abs(v) < 1e-6) return 'flat';
   return v > 0 ? 'up' : 'down';
+}
+
+/**
+ * 解析成交打卡的实际交易日期（北京时间 YYYY-MM-DD）：
+ * 盘中 14:40–14:50 按昨收快照下单时，自动记账到「今日」而非昨天快照日；
+ * 周末或快照已是今日时，沿用快照日期。
+ */
+export function resolveV14ExecutionDate(snapshotDate?: string | null, now = new Date()): string {
+  const bjMs = now.getTime() + 8 * 3600 * 1000;
+  const bj = new Date(bjMs);
+  const dow = bj.getUTCDay(); // 0=Sun, 6=Sat
+  const todayStr = `${bj.getUTCFullYear()}-${String(bj.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    bj.getUTCDate(),
+  ).padStart(2, '0')}`;
+  const isWeekday = dow >= 1 && dow <= 5;
+  if (snapshotDate && /^\d{4}-\d{2}-\d{2}$/.test(snapshotDate)) {
+    if (isWeekday && todayStr > snapshotDate) {
+      return todayStr;
+    }
+    return snapshotDate;
+  }
+  return todayStr;
+}
+
+/** 估算券商真实手续费与印花税（与后端 `record_executions` 口径一致）。 */
+export function estimateV14OrderFee(
+  engine: 'stock' | 'parking_bond' | 'all_weather_etf',
+  action: 'buy' | 'sell',
+  amount: number,
+): number {
+  if (!Number.isFinite(amount) || amount <= 0) return 0;
+  if (engine === 'stock') {
+    const comm = Math.max(5, amount * 0.00025);
+    const stamp = action === 'sell' ? amount * 0.0005 : 0;
+    return Number((comm + stamp).toFixed(2));
+  }
+  return Number(Math.max(1, amount * 0.0002).toFixed(2));
 }

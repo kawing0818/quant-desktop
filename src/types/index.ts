@@ -363,6 +363,7 @@ export interface V14MarketSnapshot {
   keep_ranks_all: Record<string, number>;
   keep_ranks_no688: Record<string, number>;
   ref_prices: Record<string, number>;
+  index_closes?: Record<string, number>;
 }
 
 export interface V14Holding {
@@ -414,6 +415,7 @@ export interface V14UserState {
   parking_holdings: V14Holding[];
   etf_holdings: V14Holding[];
   last_etf_rebalance_date?: string | null;
+  last_brake_date?: string | null;
   cash_balance: number;
   ledger: V14LedgerEntry[];
   nav_history: V14NavPoint[];

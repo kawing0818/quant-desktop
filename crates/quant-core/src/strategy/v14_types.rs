@@ -253,6 +253,9 @@ pub struct V14MarketSnapshot {
     /// 最近收盘价查找表（仅涵盖 Top 250 + 全部 ETF + 历史交易标的，实时价格由行情源补充）
     #[serde(default)]
     pub ref_prices: HashMap<String, f64>,
+    /// 基准指数收盘点位（`sh000300` / `sh000852` / `sh000001`），用于服务端每日样本外真实基准净值计算
+    #[serde(default)]
+    pub index_closes: HashMap<String, f64>,
 }
 
 impl V14MarketSnapshot {
@@ -353,6 +356,9 @@ pub struct V14UserState {
     pub etf_holdings: Vec<V14Holding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_etf_rebalance_date: Option<String>,
+    /// 最近一次触发大盘周频仓位刹车/升温加仓的日期（用于严格 5 交易日冷却，杜绝每日均线假破位损耗）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_brake_date: Option<String>,
     #[serde(default = "default_capital")]
     pub cash_balance: f64,
     #[serde(default)]
@@ -385,6 +391,7 @@ impl Default for V14UserState {
             parking_holdings: Vec::new(),
             etf_holdings: Vec::new(),
             last_etf_rebalance_date: None,
+            last_brake_date: None,
             cash_balance: default_capital(),
             ledger: Vec::new(),
             nav_history: Vec::new(),

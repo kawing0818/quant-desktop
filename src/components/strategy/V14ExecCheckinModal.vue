@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { NCard, NModal } from 'naive-ui';
 import { X } from '@lucide/vue';
 import type { V14LedgerEntry, V14TradeOrder } from '@/types';
-import { formatYuan } from '@/utils/strategyFormat';
+import { estimateV14OrderFee, formatYuan } from '@/utils/strategyFormat';
 
 interface EditableFill {
   checked: boolean;
@@ -77,7 +77,6 @@ function handleSubmit() {
   if (chosenFills.value.length === 0 || props.submitting) return;
   const entries: V14LedgerEntry[] = chosenFills.value.map((f) => {
     const amount = f.shares * f.price;
-    const feeRate = f.engine === 'stock' ? (f.action === 'sell' ? 0.0007 : 0.0002) : 0.0001;
     return {
       id: `${props.asOfDate}-${f.order_id}-${Math.random().toString(36).slice(2, 6)}`,
       date: props.asOfDate,
@@ -89,7 +88,7 @@ function handleSubmit() {
       shares: Math.round(f.shares),
       price: f.price,
       amount,
-      fee: Number((amount * feeRate).toFixed(2)),
+      fee: estimateV14OrderFee(f.engine, f.action, amount),
       note: f.note,
     };
   });
@@ -108,7 +107,7 @@ function handleSubmit() {
         <div class="exec-head">
           <div>
             <h3 class="exec-title">确认成交打卡</h3>
-            <p class="exec-sub">按券商实际成交价与股数微调后确认，将自动记入账本并云同步</p>
+            <p class="exec-sub">记账日期 {{ asOfDate || '--' }} · 按券商实际成交价与股数微调后确认</p>
           </div>
           <button
             type="button"

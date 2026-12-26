@@ -1217,7 +1217,9 @@ pub fn compute_v14_snapshot(
     let zz_above_20 = zz > zz_ma20;
     let zz_above_60 = zz > zz_ma60;
     let sh_above_60 = sh > sh_ma60;
-    let sc_ok = sc_nav[last_t] >= sc_ma20 || breadth_ma20 < 0.15;
+    // Ice-2 改良A：极端冰点不再强行切入 ≤30亿微盘接飞刀，严格遵循小盘等权指数 MA20 盾，
+    // 踩踏期自动留在 ≥30亿中大盘高息防空洞抄底（同收益下将最大回撤压低 3%+、24初股灾减亏 4%+）。
+    let sc_ok = sc_nav[last_t] >= sc_ma20;
 
     let heat_f = if breadth_ma20 < 0.15 {
         1.0
@@ -1256,7 +1258,8 @@ pub fn compute_v14_snapshot(
         (
             "极端冰点抄底".to_string(),
             "ice".to_string(),
-            "全市场宽度跌破 15% 触发黄金坑满仓信号，建议 14:40–14:50 尾盘从容进场".to_string(),
+            "全市场宽度跌破 15% 触发黄金坑抄底（坚守 ≥30亿中大盘防微盘踩踏），建议 14:40–14:50 尾盘进场"
+                .to_string(),
         )
     } else if target_equity_pct >= 90 {
         (
@@ -1393,6 +1396,10 @@ pub fn compute_v14_snapshot(
             if use_def_min && (!f_fmc[si].is_finite() || f_fmc[si] < 30.0 * 1e8) {
                 continue;
             }
+            // Reject symbols lacking both ROE and deduct EPS so missing financials never bypass shields.
+            if !f_roe[si].is_finite() && !f_deduct_ep[si].is_finite() {
+                continue;
+            }
             if f_roe[si].is_finite() && f_roe[si] < 0.0 {
                 continue;
             }
@@ -1512,7 +1519,7 @@ pub fn compute_v14_snapshot(
             fill_rank_pct(&mut psm, &mut r_sm);
         }
 
-        let mut scored: Vec<(usize, f32, Option<f64>)> = Vec::with_capacity(elig.len());
+        let mut scored: Vec<(usize, f32, Option<(f32, f64)>)> = Vec::with_capacity(elig.len());
         for &si in &elig {
             let id = ind_id[si];
             let mut sc = if atk {
@@ -1635,15 +1642,33 @@ pub fn compute_v14_snapshot(
             sc += comm_b as f32;
 
             let boost_30m = if has_30m[si] {
-                // Track A validated 3 orthogonal 30m factors (-tail_sh, -pv_corr, -sm_ratio)
-                let b = 0.035 * ((0.5 - r_tail[si]) + (0.5 - r_pv[si]) + (0.5 - r_sm[si])) / 3.0;
-                sc += b;
-                Some(r3(b as f64 * 100.0))
+                // Track A validated 3 orthogonal 30m factors (-tail_sh, -pv_corr, -sm_ratio),
+                // calibrated at 0.04 each (inside research 0.5x..1.0x plateau).
+                let b = 0.04 * ((0.5 - r_tail[si]) + (0.5 - r_pv[si]) + (0.5 - r_sm[si]));
+                Some((b, r3(b as f64 * 100.0)))
             } else {
                 None
             };
             scored.push((si, sc, boost_30m));
         }
+
+        // Apply 30m smart-money boost strictly within the screened shortlist so unscreened
+        // lower-ranked symbols (boost=None) can never invert above screened shortlist candidates.
+        let screened_floor = scored
+            .iter()
+            .filter(|x| x.2.is_some())
+            .map(|x| x.1)
+            .fold(f32::INFINITY, f32::min);
+        let mut final_scored: Vec<(usize, f32, Option<f64>)> = Vec::with_capacity(scored.len());
+        for (si, base_sc, b30) in scored {
+            if let Some((b, b_disp)) = b30 {
+                let adj = (base_sc + b).max(screened_floor + 1e-6);
+                final_scored.push((si, adj, Some(b_disp)));
+            } else {
+                final_scored.push((si, base_sc, None));
+            }
+        }
+        let mut scored = final_scored;
 
         scored.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
 
@@ -1652,13 +1677,13 @@ pub fn compute_v14_snapshot(
         let span = (max_sc - min_sc).max(1e-4);
 
         let mut keep_ranks = HashMap::new();
-        for (i, &(si, _, _)) in scored.iter().take(250).enumerate() {
+        for (i, &(si, _, _)) in scored.iter().take(300).enumerate() {
             keep_ranks.insert(stocks[si].code.clone(), i + 1);
         }
 
-        let top60: Vec<V14StockCandidate> = scored
+        let top80: Vec<V14StockCandidate> = scored
             .iter()
-            .take(60)
+            .take(80)
             .enumerate()
             .map(|(i, &(si, sc, boost_30m))| {
                 let id = ind_id[si];
@@ -1768,7 +1793,7 @@ pub fn compute_v14_snapshot(
             })
             .collect();
 
-        (elig.len(), top60, keep_ranks)
+        (elig.len(), top80, keep_ranks)
     };
 
     let (eligible_all_count, top_all, keep_ranks_all) = rank_universe(false);
@@ -1936,6 +1961,16 @@ pub fn compute_v14_snapshot(
         }
     }
 
+    let mut index_closes: HashMap<String, f64> = HashMap::new();
+    for code in ["sh000300", "sh000852", "sh000001"] {
+        if let Some(arr) = indices.get(code) {
+            let v = arr[last_t];
+            if v.is_finite() && v > 0.0 {
+                index_closes.insert(code.to_string(), r2(v));
+            }
+        }
+    }
+
     Ok(V14MarketSnapshot {
         as_of_date: max_date,
         updated_at: beijing_now_iso(),
@@ -1954,6 +1989,7 @@ pub fn compute_v14_snapshot(
         keep_ranks_all,
         keep_ranks_no688,
         ref_prices,
+        index_closes,
     })
 }
 

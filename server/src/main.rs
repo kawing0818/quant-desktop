@@ -513,7 +513,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(hist["selected"]["tier"], "d5_dom60");
         assert_eq!(hist["selected"]["exclude_688"], true);
-        assert_eq!(hist["all_summaries"].as_array().unwrap().len(), 6);
+        assert_eq!(hist["all_summaries"].as_array().unwrap().len(), 12);
 
         // V14 config & execution mutate SyncPayload.v14_state and sync holdings to watchlist
         let (st, cfg_res) = send_req(
@@ -902,6 +902,7 @@ mod tests {
                 ("sz159981".to_string(), 1.86),
                 ("sh511260".to_string(), 134.65),
             ]),
+            index_closes: HashMap::new(),
         };
 
         // Desktop pushes its locally computed 2026-12-25 snapshot

@@ -1531,20 +1531,38 @@ impl Database {
     }
 
     /// Sync all active V14 holdings into the dedicated `V14策略持仓` watch group and `positions` table.
+    /// Aggregates duplicate codes (e.g. `sh511260` across parking + ETF or multi-tranche stocks) by
+    /// summing shares and computing weighted-average cost; clears `V14策略持仓` when holdings are empty.
     pub fn sync_v14_holdings_to_watchlist(
         &self,
         state: &quant_core::strategy::V14UserState,
     ) -> SqliteResult<usize> {
-        let mut held: Vec<(String, String, u64, f64, String)> = Vec::new();
+        let mut order: Vec<String> = Vec::new();
+        let mut agg: std::collections::HashMap<String, (String, u64, f64, String)> =
+            std::collections::HashMap::new();
+        let mut push_holding = |h: &quant_core::strategy::V14Holding| {
+            if h.shares == 0 {
+                return;
+            }
+            if let Some(entry) = agg.get_mut(&h.code) {
+                let old_val = entry.1 as f64 * entry.2;
+                let new_val = h.shares as f64 * h.cost_price;
+                entry.1 += h.shares;
+                entry.2 = ((old_val + new_val) / entry.1.max(1) as f64 * 100.0).round() / 100.0;
+                if !h.entry_date.is_empty() && (entry.3.is_empty() || h.entry_date < entry.3) {
+                    entry.3 = h.entry_date.clone();
+                }
+            } else {
+                order.push(h.code.clone());
+                agg.insert(
+                    h.code.clone(),
+                    (h.name.clone(), h.shares, h.cost_price, h.entry_date.clone()),
+                );
+            }
+        };
         for tr in &state.tranches {
             for h in &tr.holdings {
-                held.push((
-                    h.code.clone(),
-                    h.name.clone(),
-                    h.shares,
-                    h.cost_price,
-                    h.entry_date.clone(),
-                ));
+                push_holding(h);
             }
         }
         for h in state
@@ -1552,21 +1570,35 @@ impl Database {
             .iter()
             .chain(state.parking_holdings.iter())
         {
-            held.push((
-                h.code.clone(),
-                h.name.clone(),
-                h.shares,
-                h.cost_price,
-                h.entry_date.clone(),
-            ));
+            push_holding(h);
         }
-        if held.is_empty() {
-            return Ok(0);
-        }
+
+        let held: Vec<(String, String, u64, f64, String)> = order
+            .into_iter()
+            .filter_map(|code| {
+                agg.remove(&code)
+                    .map(|(name, shares, cost, dt)| (code, name, shares, cost, dt))
+            })
+            .collect();
 
         let now = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
         let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction()?;
+
+        if held.is_empty() {
+            if let Ok(group_id) = tx.query_row(
+                "SELECT id FROM watch_groups WHERE name = 'V14策略持仓' LIMIT 1",
+                [],
+                |r| r.get::<_, i64>(0),
+            ) {
+                tx.execute(
+                    "DELETE FROM watch_group_members WHERE group_id = ?1",
+                    params![group_id],
+                )?;
+            }
+            tx.commit()?;
+            return Ok(0);
+        }
 
         // Find or create `V14策略持仓` group
         let group_id: i64 = match tx.query_row(

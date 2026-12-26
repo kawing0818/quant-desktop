@@ -38,16 +38,12 @@ const shieldItems = computed(() => {
 const factorItems = computed(() => {
   const f = props.stock?.factors;
   if (!f) return [];
-  const rows: Array<{ label: string; pct: number }> = [
-    { label: '冷门流动性溢价 (Amihud)', pct: Math.round(f.amihud_cold_pct * 100) },
-    { label: '隔夜聪明钱吸筹', pct: Math.round(f.overnight_smart_pct * 100) },
-    { label: '行业防拥挤度', pct: Math.round(f.industry_anti_crowd_pct * 100) },
-    { label: '行业隔夜动量', pct: Math.round(f.industry_overnight_pct * 100) },
+  return [
+    { label: '冷门流动性溢价 (Amihud)', pct: Math.round(f.amihud_cold_pct) },
+    { label: '隔夜聪明钱吸筹', pct: Math.round(f.overnight_smart_pct) },
+    { label: '行业防拥挤度', pct: Math.round(f.industry_anti_crowd_pct) },
+    { label: '行业隔夜动量', pct: Math.round(f.industry_overnight_pct) },
   ];
-  if (f.chain_working_cap_pct != null) {
-    rows.push({ label: '产业链占款优势 (AP-AR)', pct: Math.round(f.chain_working_cap_pct * 100) });
-  }
-  return rows;
 });
 </script>
 
@@ -135,6 +131,9 @@ const factorItems = computed(() => {
           <div class="diag-extra tabular-nums">
             <span v-if="stock.pb != null">PB {{ stock.pb.toFixed(2) }}</span>
             <span v-if="stock.div_yield != null">股息率 {{ stock.div_yield.toFixed(2) }}%</span>
+            <span v-if="stock.factors.chain_working_cap_pct != null">
+              产业链占款 {{ formatSignedPct(stock.factors.chain_working_cap_pct, 1) }}
+            </span>
             <span v-if="stock.factors.buyback_pct > 0">回购 {{ stock.factors.buyback_pct.toFixed(2) }}%</span>
             <span v-if="stock.factors.holder_chg_pct != null">
               股东户数 {{ formatSignedPct(stock.factors.holder_chg_pct, 1) }}

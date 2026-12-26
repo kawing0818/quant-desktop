@@ -1412,7 +1412,12 @@ async function handleDropWatchesToGroup(payload: {
 }
 
 // ── Stream 行数据助手 ──
+const STREAM_SPARK_2LINE_WIDTH = 48;
+const STREAM_SPARK_1LINE_WIDTH = 38;
+const STREAM_SPARK_HEIGHT = 18;
+
 function streamPositionPnl(row: WatchItem) {
+  if (!supportsPosition(row.code, row.market)) return null;
   const pos = strategyStore.getPosition(row.code, row.market);
   if (!pos || !(pos.cost_price > 0)) return null;
   const q = quoteStore.getQuote(row.code, row.market);
@@ -1425,6 +1430,13 @@ function streamPositionPnl(row: WatchItem) {
     title: `持仓成本 ${pos.cost_price.toFixed(prec)}`,
     tone: pnl === null || Math.abs(pnl) < 1e-6 ? 'flat' : pnl > 0 ? 'up' : 'down',
   };
+}
+
+function handleStreamPosClick(row: WatchItem, e: MouseEvent) {
+  if (batchMode.value) return;
+  if (!supportsPosition(row.code, row.market)) return;
+  e.stopPropagation();
+  openPositionFor(row);
 }
 
 function streamNearbyMa(row: WatchItem) {
@@ -1487,6 +1499,13 @@ const streamRows = computed(() =>
       pctTone,
     };
   }),
+);
+
+// 与行情条紧凑模式一致：仅当全部可见行都是无徽标单行且开启分时时，列头才显式保留「分时」列
+const isStreamSingleSpark = computed(() =>
+  showStreamSparkline.value
+  && streamRows.value.length > 0
+  && streamRows.value.every((r) => !r.hasMeta && !r.sigBadge),
 );
 
 function handleStreamRowClick(row: WatchItem, e: MouseEvent) {
@@ -1799,7 +1818,7 @@ defineExpose({
       <template v-else-if="masterDetail">
         <div
           class="wl-stream-head tabular-nums"
-          :class="{ 'batch-mode': batchMode, 'with-sparkline': showStreamSparkline }"
+          :class="{ 'batch-mode': batchMode, 'with-single-spark': isStreamSingleSpark }"
         >
           <span class="col-h-group">
             <span>标的</span>
@@ -1824,7 +1843,7 @@ defineExpose({
               </button>
             </template>
           </span>
-          <span v-if="showStreamSparkline" class="col-h-spark">分时</span>
+          <span v-if="isStreamSingleSpark" class="col-h-spark">分时</span>
           <span class="col-h-group right">
             <button
               type="button"
@@ -1876,6 +1895,7 @@ defineExpose({
               selected: !batchMode && selectedRow?.id === item.row.id,
               'batch-mode': batchMode,
               'batch-selected': batchMode && selectedWatchIds.has(item.row.id),
+              'has-meta': item.hasMeta,
               'is-single-line': !item.hasMeta,
               'with-sparkline': showStreamSparkline,
               dragging: dragRowId === item.row.id,
@@ -1908,7 +1928,82 @@ defineExpose({
             </span>
 
             <div class="stream-row-main">
-              <div class="stream-row-l">
+              <!-- 有副行元数据：参考行情条窄屏两行布局（第 1 行标的+报价，第 2 行元数据+右下角迷你分时） -->
+              <div v-if="item.hasMeta" class="stream-narrow-2line">
+                <div class="stream-row-top">
+                  <div class="stream-name-line">
+                    <span class="stream-name" :title="item.row.name">{{ item.row.name }}</span>
+                    <span
+                      v-if="item.sigBadge"
+                      class="stream-sig-pill"
+                      :class="`sig-${item.sigBadge.tone}`"
+                      :title="item.sigBadge.title"
+                    >
+                      {{ item.sigBadge.text }}
+                    </span>
+                  </div>
+
+                  <div class="stream-row-r tabular-nums">
+                    <span class="stream-price" :class="{ muted: !item.q }">{{ item.priceText }}</span>
+                    <span class="stream-pct-pill qd-pct-pill" :class="item.pctTone">{{ item.pctText }}</span>
+                  </div>
+                </div>
+
+                <div class="stream-row-bottom">
+                  <div class="stream-meta tabular-nums">
+                    <button
+                      v-if="item.pos"
+                      type="button"
+                      class="stream-pos"
+                      :class="item.pos.tone"
+                      :title="batchMode ? item.pos.title : `${item.pos.title}，点击修改`"
+                      :aria-label="`编辑 ${item.row.name} ${item.pos.title}`"
+                      :tabindex="batchMode ? -1 : 0"
+                      @click="handleStreamPosClick(item.row, $event)"
+                    >
+                      {{ item.pos.text }}
+                    </button>
+                    <span
+                      v-if="item.ma"
+                      class="stream-ma"
+                      :class="[`ma-c-${item.ma.colorIndex}`, { 'is-touch': item.ma.isTouch }]"
+                      :title="item.ma.title"
+                    >
+                      {{ item.ma.text }}
+                    </span>
+                    <span
+                      v-if="item.delta"
+                      class="stream-delta"
+                      :class="item.delta.tone || 'flat'"
+                      title="较昨同期增缩量"
+                    >
+                      {{ item.delta.text }}
+                    </span>
+                  </div>
+
+                  <div v-if="showStreamSparkline" class="stream-spark stream-spark-bottom" aria-hidden="true">
+                    <TickerSparkline
+                      v-if="isStreamSparkActive(item.streamKey)"
+                      :code="item.row.code"
+                      :market="item.row.market"
+                      :chart-style="settings.tickerChartStyle"
+                      :prev-close="item.entry?.prevClose"
+                      :price="item.entry?.price ?? null"
+                      :quote-time="item.entry?.quoteTime"
+                      :width="STREAM_SPARK_2LINE_WIDTH"
+                      :height="STREAM_SPARK_HEIGHT"
+                    />
+                    <span v-else class="stream-spark-placeholder is-2line" />
+                  </div>
+                </div>
+              </div>
+
+              <!-- 无副行元数据：高密度单行折叠（无徽标时行内嵌迷你分时） -->
+              <div
+                v-else
+                class="stream-narrow-1line"
+                :class="{ 'has-inline-spark': showStreamSparkline && !item.sigBadge }"
+              >
                 <div class="stream-name-line">
                   <span class="stream-name" :title="item.row.name">{{ item.row.name }}</span>
                   <span
@@ -1921,52 +2016,29 @@ defineExpose({
                   </span>
                 </div>
 
-                <div v-if="item.hasMeta" class="stream-meta tabular-nums">
-                  <span
-                    v-if="item.pos"
-                    class="stream-pos"
-                    :class="item.pos.tone"
-                    :title="item.pos.title"
-                  >
-                    {{ item.pos.text }}
-                  </span>
-                  <span
-                    v-if="item.ma"
-                    class="stream-ma"
-                    :class="[`ma-c-${item.ma.colorIndex}`, { 'is-touch': item.ma.isTouch }]"
-                    :title="item.ma.title"
-                  >
-                    {{ item.ma.text }}
-                  </span>
-                  <span
-                    v-if="item.delta"
-                    class="stream-delta"
-                    :class="item.delta.tone || 'flat'"
-                    title="较昨同期增缩量"
-                  >
-                    {{ item.delta.text }}
-                  </span>
+                <div
+                  v-if="showStreamSparkline && !item.sigBadge"
+                  class="stream-spark stream-spark-inline"
+                  aria-hidden="true"
+                >
+                  <TickerSparkline
+                    v-if="isStreamSparkActive(item.streamKey)"
+                    :code="item.row.code"
+                    :market="item.row.market"
+                    :chart-style="settings.tickerChartStyle"
+                    :prev-close="item.entry?.prevClose"
+                    :price="item.entry?.price ?? null"
+                    :quote-time="item.entry?.quoteTime"
+                    :width="STREAM_SPARK_1LINE_WIDTH"
+                    :height="STREAM_SPARK_HEIGHT"
+                  />
+                  <span v-else class="stream-spark-placeholder is-1line" />
                 </div>
-              </div>
 
-              <div v-if="showStreamSparkline" class="stream-spark" aria-hidden="true">
-                <TickerSparkline
-                  v-if="isStreamSparkActive(item.streamKey)"
-                  :code="item.row.code"
-                  :market="item.row.market"
-                  :chart-style="settings.tickerChartStyle"
-                  :prev-close="item.entry?.prevClose"
-                  :price="item.entry?.price ?? null"
-                  :quote-time="item.entry?.quoteTime"
-                  :width="40"
-                  :height="22"
-                />
-                <span v-else class="stream-spark-placeholder" />
-              </div>
-
-              <div class="stream-row-r tabular-nums">
-                <span class="stream-price" :class="{ muted: !item.q }">{{ item.priceText }}</span>
-                <span class="stream-pct-pill qd-pct-pill" :class="item.pctTone">{{ item.pctText }}</span>
+                <div class="stream-row-r tabular-nums">
+                  <span class="stream-price" :class="{ muted: !item.q }">{{ item.priceText }}</span>
+                  <span class="stream-pct-pill qd-pct-pill" :class="item.pctTone">{{ item.pctText }}</span>
+                </div>
               </div>
             </div>
           </div>
@@ -2579,7 +2651,7 @@ defineExpose({
   line-height: 1.25;
 }
 
-/* ── Subtle Column Header Strip (Grid-Aligned with .stream-row-main) ── */
+/* ── Subtle Column Header Strip (Grid-Aligned with .stream-row-top / .stream-narrow-1line) ── */
 .wl-stream-head {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 110px;
@@ -2594,8 +2666,9 @@ defineExpose({
   flex-shrink: 0;
   transition: padding-left 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-.wl-stream-head.with-sparkline {
-  grid-template-columns: minmax(0, 1fr) 40px 110px;
+.wl-stream-head.with-single-spark {
+  grid-template-columns: minmax(0, 1fr) 38px 110px;
+  gap: 4px;
 }
 .wl-stream-head.batch-mode {
   padding-left: 38px;
@@ -2669,7 +2742,7 @@ defineExpose({
   align-items: center;
   min-height: 50px;
   gap: 0;
-  padding: 7px 9px 7px 13px;
+  padding: 6px 9px 6px 13px;
   border-radius: 8px;
   border: none;
   border-bottom: 1px solid color-mix(in srgb, var(--color-border-0) 68%, transparent);
@@ -2687,14 +2760,46 @@ defineExpose({
 .stream-row-main {
   flex: 1;
   min-width: 0;
+}
+
+.stream-narrow-2line {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
+}
+
+.stream-row-top {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 110px;
   align-items: center;
   gap: 5px;
+  width: 100%;
+  min-width: 0;
 }
 
-.stream-row.with-sparkline .stream-row-main {
-  grid-template-columns: minmax(0, 1fr) 40px 110px;
+.stream-row-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.stream-narrow-1line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 110px;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+}
+
+.stream-narrow-1line.has-inline-spark {
+  grid-template-columns: minmax(0, 1fr) 38px 110px;
+  gap: 4px;
 }
 
 .stream-spark {
@@ -2706,8 +2811,13 @@ defineExpose({
 
 .stream-spark-placeholder {
   display: block;
-  width: 40px;
-  height: 22px;
+  height: 18px;
+}
+.stream-spark-placeholder.is-2line {
+  width: 48px;
+}
+.stream-spark-placeholder.is-1line {
+  width: 38px;
 }
 
 .stream-row:last-child,
@@ -2791,21 +2901,17 @@ defineExpose({
   opacity: 0.65;
 }
 
-.stream-row-l {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
 .stream-name-line {
   display: flex;
   align-items: center;
   gap: 5px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .stream-name {
+  flex: 0 1 auto;
+  min-width: 0;
   font-size: 13px;
   font-weight: var(--font-weight-semibold);
   color: var(--color-text-primary);
@@ -2826,6 +2932,8 @@ defineExpose({
 }
 
 .stream-meta {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -2837,8 +2945,31 @@ defineExpose({
 }
 
 .stream-pos {
-  font-weight: var(--font-weight-semibold);
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 2px;
+  background: transparent;
+  font: inherit;
+  font-weight: var(--font-weight-semibold);
+  line-height: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.stream-pos:hover {
+  text-decoration: underline;
+}
+.stream-pos.flat {
+  color: var(--color-cost-line);
+}
+.stream-row.batch-mode .stream-pos {
+  cursor: inherit;
+}
+.stream-row.batch-mode .stream-pos:hover {
+  text-decoration: none;
 }
 
 .stream-ma {
@@ -2847,6 +2978,7 @@ defineExpose({
 .stream-ma.is-touch { font-weight: var(--font-weight-semibold); }
 
 .stream-delta {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -2872,7 +3004,7 @@ defineExpose({
 
 .stream-pct-pill {
   min-width: 54px;
-  height: 23px;
+  height: 22px;
   padding: 0 5px;
   border-radius: 6px;
   font-size: 11px;
@@ -2881,6 +3013,7 @@ defineExpose({
 
 .up { color: var(--color-up); }
 .down { color: var(--color-down); }
+.flat { color: var(--color-text-secondary); }
 .muted { color: var(--color-text-tertiary); }
 
 /* ── Right Panel ── */
@@ -3262,11 +3395,12 @@ defineExpose({
 @media (max-width: 1360px) {
   .watch-left { width: 252px; }
   .wl-stream-head,
-  .stream-row-main { grid-template-columns: minmax(0, 1fr) 104px; gap: 4px; }
-  .wl-stream-head.with-sparkline,
-  .stream-row.with-sparkline .stream-row-main { grid-template-columns: minmax(0, 1fr) 40px 104px; gap: 4px; }
+  .stream-row-top,
+  .stream-narrow-1line { grid-template-columns: minmax(0, 1fr) 104px; gap: 4px; }
+  .wl-stream-head.with-single-spark,
+  .stream-narrow-1line.has-inline-spark { grid-template-columns: minmax(0, 1fr) 38px 104px; gap: 4px; }
   .stream-price { font-size: 12px; }
-  .stream-pct-pill { min-width: 50px; height: 22px; font-size: 10.5px; padding: 0 4px; }
+  .stream-pct-pill { min-width: 50px; height: 21px; font-size: 10.5px; padding: 0 4px; }
   .stream-row-r { gap: 4px; }
   .stream-meta { font-size: 9.5px; gap: 4px; }
 }
@@ -3274,20 +3408,24 @@ defineExpose({
 @media (max-width: 1180px) {
   .watch-left { width: 232px; }
   .wl-stream-head { padding: 4px 10px 4px 14px; font-size: 9.5px; }
-  .wl-stream-head.with-sparkline,
-  .stream-row.with-sparkline .stream-row-main { grid-template-columns: minmax(0, 1fr) 96px; }
+  .wl-stream-head,
+  .wl-stream-head.with-single-spark,
+  .stream-row-top,
+  .stream-narrow-1line,
+  .stream-narrow-1line.has-inline-spark { grid-template-columns: minmax(0, 1fr) 96px; }
   .wl-stream-head .col-h-spark,
-  .stream-row .stream-spark { display: none; }
-  .stream-row { min-height: 46px; padding: 6px 8px 6px 12px; }
+  .stream-spark-inline { display: none; }
+  .stream-row { min-height: 46px; padding: 5px 8px 5px 12px; }
   .stream-row.is-single-line { min-height: 36px; }
+  .stream-row-bottom { gap: 5px; }
   .stream-name { font-size: 12px; }
-  .stream-meta .stream-ma { display: none; }
   .stream-row-r { gap: 4px; }
   .stream-price { font-size: 11.5px; }
-  .stream-pct-pill { min-width: 50px; height: 21px; font-size: 10px; padding: 0 4px; }
+  .stream-pct-pill { min-width: 48px; height: 20px; font-size: 10px; padding: 0 4px; }
 }
 
 @media (max-width: 960px) {
   .watch-left { width: 216px; }
+  .stream-row-bottom { gap: 4px; }
 }
 </style>

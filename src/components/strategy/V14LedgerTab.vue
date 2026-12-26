@@ -80,7 +80,8 @@ const totalReturnPct = computed(
 );
 const totalReturnYuan = computed(() => totalMarketValue.value - totalCapital.value);
 
-const ledgerReversed = computed(() => [...props.userState.ledger].reverse());
+// Backend stores `ledger` newest-first via `insert(0, logged)` — preserve order without reversing.
+const ledgerReversed = computed(() => props.userState.ledger);
 
 // ── Interactive SVG Real NAV Curve ──
 const NAV_W = 860;

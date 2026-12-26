@@ -24,7 +24,6 @@ const emit = defineEmits<{
 const draftTier = ref<V14Tier>('d5_dom60');
 const draftCapital = ref<number>(100000);
 const draftExclude688 = ref<boolean>(true);
-const draftExcludeBj = ref<boolean>(true);
 const draftIntraday30m = ref<boolean>(true);
 const capitalError = ref('');
 
@@ -35,7 +34,6 @@ watch(
     draftTier.value = cfg.tier;
     draftCapital.value = Math.max(10000, Math.round(cfg.total_capital || 100000));
     draftExclude688.value = cfg.exclude_star_688;
-    draftExcludeBj.value = cfg.exclude_bj;
     draftIntraday30m.value = cfg.enable_intraday_30m;
     capitalError.value = '';
   },
@@ -69,7 +67,7 @@ function handleSave() {
     tier: draftTier.value,
     total_capital: cap,
     exclude_star_688: draftExclude688.value,
-    exclude_bj: draftExcludeBj.value,
+    exclude_bj: true,
     enable_intraday_30m: draftIntraday30m.value,
   });
 }
@@ -205,21 +203,13 @@ function handleSave() {
               </span>
             </button>
 
-            <button
-              type="button"
-              role="switch"
-              class="toggle-row"
-              :aria-checked="draftExcludeBj"
-              @click="draftExcludeBj = !draftExcludeBj"
-            >
+            <div class="toggle-row is-readonly" aria-label="北交所与ST默认排除">
               <div class="tg-text">
-                <span class="tg-name">排除北交所</span>
-                <span class="tg-desc">规避低流动性或未开通北交所交易权限的标的</span>
+                <span class="tg-name">北交所与 ST/*ST 标的</span>
+                <span class="tg-desc">策略引擎底层已默认强制排除北交所、ST/*ST 及退市警示股</span>
               </div>
-              <span class="tg-switch" :class="{ on: draftExcludeBj }" aria-hidden="true">
-                <span class="tg-thumb" />
-              </span>
-            </button>
+              <span class="tg-fixed-badge">已强制排除</span>
+            </div>
 
             <button
               type="button"
@@ -538,7 +528,19 @@ function handleSave() {
   transition: background var(--transition-fast);
 }
 .toggle-row:last-child { border-bottom: none; }
-.toggle-row:hover { background: var(--color-bg-elevated); }
+.toggle-row:hover:not(.is-readonly) { background: var(--color-bg-elevated); }
+.toggle-row.is-readonly { cursor: default; }
+
+.tg-fixed-badge {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--color-surface-1);
+  border: 1px solid var(--color-border-0);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
 
 .tg-text {
   display: flex;

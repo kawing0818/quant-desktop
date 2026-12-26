@@ -4,6 +4,7 @@ import {
   buildV14HoldingsRows,
   calcPositionPnlPct,
   eastmoneyNoticeUrl,
+  estimateV14OrderFee,
   formatSignedPct,
   formatTickerPositionDisplay,
   formatV14CapitalCompact,
@@ -14,6 +15,7 @@ import {
   isStrategyEligible,
   pctToneClass,
   positionToUpsertPayload,
+  resolveV14ExecutionDate,
   sortItemsByPosition,
   summarizeV14Orders,
   supportsPosition,
@@ -97,11 +99,30 @@ describe('V14 strategy formatters', () => {
     expect(v14PlanStatusMeta('rest')).toEqual({ badge: '今日安心躺平', tone: 'ok' });
     expect(v14PlanStatusMeta('risk_alert')).toEqual({ badge: '突发排雷告警', tone: 'danger' });
     expect(v14PlanStatusMeta('routine_rotate')).toEqual({ badge: '例行分仓轮换', tone: 'warn' });
+    expect(v14PlanStatusMeta('etf_rebalance')).toEqual({ badge: '双周 ETF 再平衡', tone: 'warn' });
     expect(v14TierMeta('d5_dom60').recommended).toBe(true);
     expect(eastmoneyNoticeUrl('sh600519')).toBe('https://data.eastmoney.com/notices/stock/600519.html');
     expect(eastmoneyNoticeUrl('000651')).toBe('https://data.eastmoney.com/notices/stock/000651.html');
     expect(formatYuan(12500)).toBe('¥12,500');
     expect(formatYuan(null)).toBe('--');
+  });
+
+  it('resolves execution date to today on weekdays after yesterday snapshot and estimates broker fees', () => {
+    // Monday 2026-12-28 14:45 Beijing (06:45 UTC) acting on Friday 2026-12-25 snapshot -> stamps 2026-12-28
+    expect(resolveV14ExecutionDate('2026-12-25', new Date('2026-12-28T06:45:00Z'))).toBe('2026-12-28');
+    // Sunday 2026-12-27 14:00 Beijing (06:00 UTC) acting on Friday 2026-12-25 snapshot -> keeps 2026-12-25
+    expect(resolveV14ExecutionDate('2026-12-25', new Date('2026-12-27T06:00:00Z'))).toBe('2026-12-25');
+    // Friday 2026-12-25 15:30 Beijing (07:30 UTC) with Friday snapshot -> keeps 2026-12-25
+    expect(resolveV14ExecutionDate('2026-12-25', new Date('2026-12-25T07:30:00Z'))).toBe('2026-12-25');
+
+    // Stock buy ¥10,000 -> min ¥5 commission; stock sell ¥10,000 -> ¥5 comm + ¥5 stamp = ¥10
+    expect(estimateV14OrderFee('stock', 'buy', 10000)).toBe(5);
+    expect(estimateV14OrderFee('stock', 'sell', 10000)).toBe(10);
+    // Stock sell ¥50,000 -> ¥12.50 comm + ¥25 stamp = ¥37.50
+    expect(estimateV14OrderFee('stock', 'sell', 50000)).toBe(37.5);
+    // ETF ¥10,000 -> ¥2.00; small ETF ¥1,000 -> min ¥1.00
+    expect(estimateV14OrderFee('all_weather_etf', 'buy', 10000)).toBe(2);
+    expect(estimateV14OrderFee('parking_bond', 'sell', 1000)).toBe(1);
   });
 
   it('formats compact capital, config summary pill, order totals, holdings rows, and ticker banner', () => {

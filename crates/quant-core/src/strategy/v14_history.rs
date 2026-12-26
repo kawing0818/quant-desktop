@@ -38,10 +38,11 @@ pub fn build_history_response(
         .expect("baseline must contain at least one series")
         .clone();
 
+    // Include all 12 series summaries (both exclude_688 scopes) so config modals can
+    // immediately preview CAGR/MaxDD when the user toggles the 688 switch before saving.
     let all_summaries: Vec<V14SeriesSummary> = base
         .series
         .iter()
-        .filter(|(_, s)| s.exclude_688 == exclude_688)
         .map(|(k, s)| V14SeriesSummary {
             key: k.clone(),
             tier: s.tier.clone(),
@@ -93,6 +94,6 @@ mod tests {
         assert!(resp.selected.exclude_688);
         assert!(resp.selected.cagr_pct > 18.0);
         assert!(resp.selected.max_dd_pct > -12.0);
-        assert_eq!(resp.all_summaries.len(), 6);
+        assert_eq!(resp.all_summaries.len(), 12);
     }
 }
