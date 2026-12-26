@@ -266,12 +266,12 @@ const rankSwipeHint = computed<{ label: string; ready: boolean; side: 'left' | '
 }
 
 .hero-label {
-  font-size: 11px;
+  font-size: 13px;
   color: var(--color-text-tertiary);
 }
 
 .hero-turnover-val {
-  font-size: 22px;
+  font-size: 26px;
   font-weight: 700;
   font-family: var(--font-mono);
   line-height: 1.1;
@@ -282,18 +282,18 @@ const rankSwipeHint = computed<{ label: string; ready: boolean; side: 'left' | '
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 3px;
+  gap: 4px;
 }
 
 .hero-delta-val {
-  font-size: 13.5px;
+  font-size: 15px;
   font-weight: 700;
   font-family: var(--font-mono);
   color: var(--color-text-secondary);
 }
 
 .hero-est {
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--color-text-tertiary);
   font-family: var(--font-mono);
 }
@@ -309,7 +309,7 @@ const rankSwipeHint = computed<{ label: string; ready: boolean; side: 'left' | '
   background: var(--color-surface-1);
   border: 1px solid var(--color-border-0);
   box-shadow: var(--shadow-sm);
-  padding: 10px 12px;
+  padding: 12px 13px;
 }
 
 .market-trend-card {
@@ -320,7 +320,7 @@ const rankSwipeHint = computed<{ label: string; ready: boolean; side: 'left' | '
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   overflow: hidden;
   touch-action: pan-y;
 }
@@ -335,20 +335,20 @@ const rankSwipeHint = computed<{ label: string; ready: boolean; side: 'left' | '
 .rank-head-left {
   display: inline-flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
 }
 
 .rank-card-title {
   margin: 0;
-  font-size: 13px;
+  font-size: 15.5px;
   font-weight: 700;
   color: var(--color-text-primary);
   white-space: nowrap;
 }
 
 .rank-swipe-hint-text {
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--color-text-tertiary);
   white-space: nowrap;
   user-select: none;

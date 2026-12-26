@@ -104,6 +104,7 @@ const statCards = computed(() => {
         :live-quote="{ price: index.price, volume: index.volume }"
         :show-signals="false"
         show-daily-hint
+        framed
         @select-day="historicalSelection = $event"
       />
     </div>

@@ -767,6 +767,7 @@ onUnmounted(() => {
             hide-toolbar
             :pane-subtitle="primaryPaneSubtitle"
             framed
+            dense-header
             hide-in-range-cost
             signal-button="none"
             :chart-title="historyPeriod === 'daily' ? '双击任意日K柱查看当日历史分时' : undefined"
@@ -788,17 +789,11 @@ onUnmounted(() => {
             hide-toolbar
             pane-subtitle="当日分时 · 均价线"
             framed
+            dense-header
             hide-in-range-cost
             :allow-minute-fallback="false"
           />
         </div>
-
-        <footer class="popover-footer">
-          <span>悬停股票/指数/顶栏市场概览即可直接看全图，无需跳转主窗口</span>
-          <span :class="{ 'is-pinned': pinned }">
-            {{ pinned ? '已钉住常驻（点击取消）' : '鼠标移出自动收起' }}
-          </span>
-        </footer>
 
         <HistoricalMinuteDialog
           :visible="historicalSelection !== null"
@@ -826,9 +821,9 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   height: 100%;
-  padding: 10px 12px;
+  padding: 8px 10px;
   box-sizing: border-box;
-  gap: 8px;
+  gap: 6px;
   background: var(--color-surface-1);
   color: var(--color-text-primary);
   user-select: none;
@@ -956,8 +951,8 @@ onUnmounted(() => {
 }
 
 .popover-v14-strip {
-  min-height: 28px;
-  padding: 4px 10px;
+  min-height: 26px;
+  padding: 3px 10px;
   border: 1px solid var(--color-border-0);
   border-radius: 8px;
   background: var(--color-surface-2);
@@ -1004,28 +999,6 @@ onUnmounted(() => {
 }
 .pv14-go-btn:hover {
   text-decoration: underline;
-}
-
-.popover-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-shrink: 0;
-  font-size: 11px;
-  color: var(--color-text-tertiary);
-  white-space: nowrap;
-  overflow: hidden;
-}
-
-.popover-footer > span:first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.popover-footer > span.is-pinned {
-  color: var(--color-accent);
-  font-weight: var(--font-weight-medium);
 }
 
 .popover-toast {
@@ -1089,7 +1062,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  min-height: 26px;
+  min-height: 24px;
   min-width: 0;
   flex-shrink: 0;
 }
@@ -1117,10 +1090,10 @@ onUnmounted(() => {
 
 .popover-charts {
   flex: 1;
-  min-height: 220px;
+  min-height: 200px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
+  gap: 8px;
 }
 
 .popover-charts.dual {

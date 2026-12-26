@@ -1558,7 +1558,7 @@ onBeforeUnmount(() => {
             aria-label="快速搜索"
             @click="searchSheetOpen = true"
           >
-            <Search :size="16" />
+            <Search :size="20" />
           </button>
 
           <button
@@ -1568,7 +1568,7 @@ onBeforeUnmount(() => {
             aria-label="盯盘显示偏好"
             @click="prefsSheetOpen = true"
           >
-            <SlidersHorizontal :size="16" />
+            <SlidersHorizontal :size="20" />
           </button>
         </div>
       </header>
@@ -1643,7 +1643,7 @@ onBeforeUnmount(() => {
             <span class="urgent-badge tabular-nums">{{ topUrgentAlert.v14_alerts.join(' · ') }}</span>
             <span class="urgent-right tabular-nums">
               <span v-if="topUrgentPriceText" class="urgent-price">{{ topUrgentPriceText }}</span>
-              <ChevronRight :size="14" class="urgent-arrow" aria-hidden="true" />
+              <ChevronRight :size="16" class="urgent-arrow" aria-hidden="true" />
             </span>
           </button>
           <button
@@ -1656,7 +1656,7 @@ onBeforeUnmount(() => {
             <span class="urgent-badge">{{ v14Badge.headline }}</span>
             <span class="urgent-right tabular-nums">
               <span class="urgent-price">{{ v14Badge.order_count }}笔</span>
-              <ChevronRight :size="14" class="urgent-arrow" aria-hidden="true" />
+              <ChevronRight :size="16" class="urgent-arrow" aria-hidden="true" />
             </span>
           </button>
 
@@ -1714,7 +1714,7 @@ onBeforeUnmount(() => {
                 aria-label="切换排序方式"
                 @click="sortSheetOpen = true"
               >
-                <ArrowUpDown :size="13" aria-hidden="true" />
+                <ArrowUpDown :size="15" aria-hidden="true" />
                 <span v-if="effectiveSortMode !== 'default'" class="sort-trigger-text">
                   {{ TICKER_SORT_LABELS[effectiveSortMode].compact }}
                 </span>
@@ -1902,7 +1902,7 @@ onBeforeUnmount(() => {
           @click="activeTab = tab.id"
         >
           <span class="nav-icon-wrap">
-            <component :is="tab.icon" :size="19" aria-hidden="true" />
+            <component :is="tab.icon" :size="22" aria-hidden="true" />
             <span
               v-if="tab.id === 'strategy' && v14Badge?.has_action"
               class="nav-action-dot"
@@ -2363,13 +2363,13 @@ onBeforeUnmount(() => {
 
 .auth-title {
   margin: 0;
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 700;
 }
 
 .auth-subtitle {
-  margin: 2px 0 0;
-  font-size: 12px;
+  margin: 3px 0 0;
+  font-size: 13.5px;
   color: var(--color-text-secondary);
 }
 
@@ -2385,12 +2385,12 @@ onBeforeUnmount(() => {
 
 .mode-tab {
   flex: 1;
-  height: 32px;
+  height: 36px;
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: 14.5px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -2409,34 +2409,34 @@ onBeforeUnmount(() => {
 .error-banner,
 .add-error-bar,
 .qs-error {
-  padding: 7px 10px;
+  padding: 8px 11px;
   border-radius: var(--radius-md);
   background: var(--color-error-bg);
   border: 1px solid var(--color-error-border);
   color: var(--color-error);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .field {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .field-label {
-  font-size: 12px;
+  font-size: 13.5px;
   color: var(--color-text-secondary);
   font-weight: 500;
 }
 
 .field-input {
-  height: 40px;
+  height: 44px;
   padding: 0 12px;
   border-radius: var(--radius-md);
   border: 1px solid var(--color-border-1);
   background: var(--color-surface-0);
   color: var(--color-text-primary);
-  font-size: 14px;
+  font-size: 15px;
   outline: none;
 }
 
@@ -2446,7 +2446,7 @@ onBeforeUnmount(() => {
 
 .field-input.mono {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13.5px;
 }
 
 .server-toggle-row {
@@ -2458,22 +2458,22 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 4px;
+  padding: 3px 4px;
   border: none;
   background: transparent;
   color: var(--color-text-secondary);
-  font-size: 12px;
+  font-size: 13px;
   cursor: pointer;
 }
 
 .submit-btn {
-  height: 42px;
+  height: 46px;
   margin-top: 4px;
   border: none;
   border-radius: var(--radius-md);
   background: var(--color-accent);
   color: #ffffff;
-  font-size: 14px;
+  font-size: 15.5px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -2483,16 +2483,16 @@ onBeforeUnmount(() => {
   cursor: not-allowed;
 }
 
-/* ── Fixed Top Header (48px + safe-area) ── */
+/* ── Fixed Top Header (48px + tightened safe-area) ── */
 .top-header {
   flex-shrink: 0;
   z-index: var(--z-sticky);
-  min-height: calc(48px + env(safe-area-inset-top, 0px));
+  min-height: calc(48px + var(--m-safe-top, 0px));
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: calc(6px + env(safe-area-inset-top, 0px)) 12px 6px;
+  padding: var(--m-safe-top, 6px) 12px 7px;
   background: var(--color-surface-1);
   border-bottom: 1px solid var(--color-border-0);
 }
@@ -2505,7 +2505,7 @@ onBeforeUnmount(() => {
 }
 
 .app-title {
-  font-size: 16px;
+  font-size: 19px;
   font-weight: 700;
   letter-spacing: -0.01em;
   white-space: nowrap;
@@ -2514,10 +2514,10 @@ onBeforeUnmount(() => {
 .session-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 11px;
+  gap: 5px;
+  font-size: 12px;
   font-weight: 600;
-  padding: 2px 7px;
+  padding: 3px 8px;
   border-radius: var(--radius-full);
   background: var(--color-surface-2);
   color: var(--color-text-secondary);
@@ -2525,8 +2525,8 @@ onBeforeUnmount(() => {
 }
 
 .session-dot {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--color-text-tertiary);
 }
@@ -2543,10 +2543,10 @@ onBeforeUnmount(() => {
 .regime-pill {
   flex: none;
   border: none;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   border-radius: var(--radius-full);
-  padding: 2px 7px;
+  padding: 3px 9px;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -2559,9 +2559,9 @@ onBeforeUnmount(() => {
 }
 
 .icon-btn {
-  width: 34px;
-  height: 34px;
-  border-radius: 8px;
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
   border: none;
   background: transparent;
   color: var(--color-text-secondary);
@@ -2591,11 +2591,11 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 12px;
+  padding: 8px 12px;
   background: var(--color-warning-bg);
   border-bottom: 1px solid var(--color-warning-border);
   color: var(--color-warning);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .stale-retry {
@@ -2603,8 +2603,8 @@ onBeforeUnmount(() => {
   background: transparent;
   color: inherit;
   border-radius: var(--radius-sm);
-  padding: 2px 8px;
-  font-size: 11px;
+  padding: 3px 10px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -2645,7 +2645,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 12px 5px;
+  padding: 8px 12px 6px;
 }
 
 .index-chip {
@@ -2653,13 +2653,13 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 26px;
-  padding: 0 8px;
-  border-radius: 7px;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 8px;
   border: 1px solid var(--color-border-0);
   background: var(--color-surface-2);
   color: var(--color-text-primary);
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -2675,7 +2675,7 @@ onBeforeUnmount(() => {
 
 .index-chip-pct {
   font-family: var(--font-mono);
-  font-weight: 600;
+  font-weight: 700;
 }
 
 /* ── Tab 1: 1-Line Market Pulse Strip ── */
@@ -2685,12 +2685,12 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 12px 6px;
+  padding: 7px 12px 8px;
   border: none;
   border-bottom: 1px solid var(--color-border-0);
   background: transparent;
   color: var(--color-text-secondary);
-  font-size: 11.5px;
+  font-size: 13px;
   text-align: left;
   cursor: pointer;
 }
@@ -2712,7 +2712,7 @@ onBeforeUnmount(() => {
 .pulse-turnover strong {
   color: var(--color-text-primary);
   font-family: var(--font-mono);
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .pulse-delta {
@@ -2723,16 +2723,16 @@ onBeforeUnmount(() => {
 .pulse-breadth {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   font-family: var(--font-mono);
-  font-weight: 500;
+  font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
 }
 
 .pulse-mini-breadth {
-  width: 44px;
-  height: 4px;
+  width: 48px;
+  height: 5px;
   gap: 1px;
   margin: 0 3px;
   flex-shrink: 0;
@@ -2760,13 +2760,13 @@ onBeforeUnmount(() => {
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 12px;
+  gap: 7px;
+  padding: 9px 12px;
   border: none;
   border-bottom: 1px solid var(--color-error-border);
   background: var(--color-error-bg);
   color: var(--color-error);
-  font-size: 12px;
+  font-size: 13px;
   text-align: left;
   cursor: pointer;
 }
@@ -2779,12 +2779,12 @@ onBeforeUnmount(() => {
 
 .urgent-tag {
   flex-shrink: 0;
-  padding: 1px 5px;
-  border-radius: 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
   background: currentColor;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
-  line-height: 1.4;
+  line-height: 1.35;
 }
 .urgent-alert-banner.is-risk .urgent-tag {
   background: var(--color-error);
@@ -2805,7 +2805,7 @@ onBeforeUnmount(() => {
 .urgent-badge {
   flex: 1;
   min-width: 0;
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--color-text-primary);
   overflow: hidden;
@@ -2838,7 +2838,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 12px;
+  padding: 7px 12px;
   background: var(--color-surface-0);
   border-bottom: 1px solid var(--color-border-0);
 }
@@ -2848,7 +2848,7 @@ onBeforeUnmount(() => {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   padding: 0;
   --qd-fade: 16px;
 }
@@ -2858,14 +2858,14 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 27px;
-  padding: 0 10px;
+  gap: 5px;
+  height: 33px;
+  padding: 0 11px;
   border: none;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--color-text-secondary);
-  font-size: 12.5px;
+  font-size: 14.5px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -2879,16 +2879,16 @@ onBeforeUnmount(() => {
 }
 
 .urgent-dot {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--color-up);
   flex-shrink: 0;
 }
 
 .pill-cnt {
-  font-size: 10.5px;
-  opacity: 0.72;
+  font-size: 12px;
+  opacity: 0.78;
 }
 
 .watch-group-right {
@@ -2900,7 +2900,7 @@ onBeforeUnmount(() => {
 
 .portfolio-pnl {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -2909,15 +2909,15 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  min-width: 26px;
-  height: 26px;
-  padding: 0 6px;
-  border-radius: 7px;
+  gap: 4px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--color-text-secondary);
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -2933,34 +2933,34 @@ onBeforeUnmount(() => {
 }
 
 .sort-trigger-text {
-  font-size: 10.5px;
+  font-size: 12px;
   line-height: 1;
 }
 
 /* ── Unified Clickable Column Header Strip (Pixel-Aligned Grid with MobileTickerRow) ── */
 .col-head-strip {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 54px 126px;
+  grid-template-columns: minmax(0, 1fr) 62px 152px;
   align-items: center;
-  gap: 5px;
-  height: 26px;
+  gap: 6px;
+  height: 32px;
   padding: 0 12px;
   background: var(--color-surface-2);
   border-bottom: 1px solid var(--color-border-0);
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--color-text-tertiary);
   user-select: none;
   flex-shrink: 0;
 }
 
 .col-head-strip.no-spark {
-  grid-template-columns: minmax(0, 1fr) 126px;
+  grid-template-columns: minmax(0, 1fr) 152px;
 }
 
 .col-head-left {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
   white-space: nowrap;
 }
@@ -2973,34 +2973,34 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 3px;
+  gap: 4px;
   white-space: nowrap;
 }
 
 .col-sep {
   opacity: 0.45;
-  font-size: 9.5px;
+  font-size: 11px;
 }
 
 .col-sort-btn {
   border: none;
   background: transparent;
-  padding: 2px 4px;
-  margin: -2px -4px;
-  border-radius: 4px;
+  padding: 3px 5px;
+  margin: -3px -5px;
+  border-radius: 5px;
   font-family: inherit;
   font-size: inherit;
   line-height: 1.3;
   color: inherit;
   display: inline-flex;
   align-items: center;
-  gap: 1px;
+  gap: 2px;
   cursor: pointer;
 }
 
 .col-sort-arrow {
-  font-size: 9px;
-  opacity: 0.52;
+  font-size: 10.5px;
+  opacity: 0.65;
 }
 
 .col-sort-btn.active {
@@ -3048,13 +3048,13 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 10px;
   width: 100%;
-  height: 40px;
+  height: 46px;
   padding: 0 12px;
   border: none;
   border-radius: 8px;
   background: transparent;
   color: var(--color-text-primary);
-  font-size: 13.5px;
+  font-size: 15px;
   font-weight: 500;
   text-align: left;
   cursor: pointer;
@@ -3076,7 +3076,7 @@ onBeforeUnmount(() => {
 }
 
 .sort-sheet-hint {
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--color-text-tertiary);
   white-space: nowrap;
 }
@@ -3093,11 +3093,11 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 12px;
   text-align: center;
   padding: 40px 24px;
   color: var(--color-text-secondary);
-  font-size: 13.5px;
+  font-size: 14.5px;
 }
 
 .empty-state p {
@@ -3106,17 +3106,17 @@ onBeforeUnmount(() => {
 
 .empty-group {
   padding: 36px 24px;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .empty-jump-btn {
-  height: 32px;
-  padding: 0 14px;
+  height: 38px;
+  padding: 0 18px;
   border-radius: var(--radius-full);
   border: 1px solid var(--color-accent);
   background: var(--color-accent-dim);
   color: var(--color-accent);
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -3126,7 +3126,7 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  padding: 5px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+  padding: 6px 8px var(--m-safe-bottom, 8px);
   background: var(--color-surface-1);
   border-top: 1px solid var(--color-border-0);
 }
@@ -3135,8 +3135,8 @@ onBeforeUnmount(() => {
   position: absolute;
   top: -1px;
   right: -4px;
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: var(--color-up);
   box-shadow: 0 0 0 1.5px var(--color-surface-1);
@@ -3147,8 +3147,9 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
+  gap: 3px;
   min-height: 44px;
+  padding: 2px 0;
   border: none;
   border-radius: var(--radius-md);
   background: transparent;
@@ -3169,7 +3170,7 @@ onBeforeUnmount(() => {
 }
 
 .nav-label {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.2;
 }
@@ -3184,7 +3185,7 @@ onBeforeUnmount(() => {
 
 .sheet-title {
   margin: 0;
-  font-size: 16px;
+  font-size: 17px;
   font-weight: 700;
   color: var(--color-text-primary);
 }
@@ -3193,7 +3194,7 @@ onBeforeUnmount(() => {
   border: none;
   background: transparent;
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: 14.5px;
   font-weight: 500;
   padding: 4px 2px;
   cursor: pointer;
@@ -3211,19 +3212,20 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 0 10px;
+  padding: 6px 0 12px;
   border-bottom: 1px solid var(--color-border-0);
 }
 
 .pref-source-label {
-  font-size: 12px;
+  font-size: 13.5px;
   color: var(--color-text-secondary);
   white-space: nowrap;
 }
 
 .pref-seg-btn {
-  height: 24px;
-  padding: 0 9px;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12.5px;
 }
 
 .pref-list {
@@ -3236,7 +3238,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 0;
+  padding: 13px 0;
   border-bottom: 1px solid var(--color-border-0);
 }
 
@@ -3247,25 +3249,25 @@ onBeforeUnmount(() => {
 .pref-info {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
 }
 
 .pref-label {
-  font-size: 13.5px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--color-text-primary);
 }
 
 .pref-desc {
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--color-text-tertiary);
 }
 
 .m-switch {
   flex-shrink: 0;
-  width: 40px;
-  height: 22px;
+  width: 44px;
+  height: 24px;
   padding: 2px;
   border-radius: var(--radius-full);
   border: none;
@@ -3281,8 +3283,8 @@ onBeforeUnmount(() => {
 }
 
 .m-switch-thumb {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
   background: #ffffff;
   transform: translateX(0);
@@ -3290,7 +3292,7 @@ onBeforeUnmount(() => {
 }
 
 .m-switch.on .m-switch-thumb {
-  transform: translateX(18px);
+  transform: translateX(20px);
 }
 
 .prefs-account-footer {
@@ -3298,12 +3300,12 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 0 2px;
+  padding: 12px 0 2px;
   border-top: 1px solid var(--color-border-0);
 }
 
 .account-meta-inline {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--color-text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3314,13 +3316,13 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 7px;
   border: 1px solid var(--color-error-border);
   background: var(--color-error-bg);
   color: var(--color-error);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
@@ -3339,7 +3341,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 40px;
+  height: 44px;
   padding: 0 12px;
   border-radius: 10px;
   border: 1.5px solid var(--color-border-1);
@@ -3358,7 +3360,7 @@ onBeforeUnmount(() => {
   border: none;
   background: transparent;
   color: var(--color-text-primary);
-  font-size: 13.5px;
+  font-size: 15px;
   outline: none;
 }
 
@@ -3367,8 +3369,8 @@ onBeforeUnmount(() => {
 }
 
 .search-clear-btn {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border: none;
   border-radius: 50%;
   background: var(--color-surface-2);
@@ -3388,7 +3390,7 @@ onBeforeUnmount(() => {
 }
 
 .add-group-label {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--color-text-tertiary);
   white-space: nowrap;
   flex-shrink: 0;
@@ -3401,11 +3403,11 @@ onBeforeUnmount(() => {
 }
 
 .add-feedback-bar {
-  padding: 6px 10px;
+  padding: 7px 11px;
   border-radius: 8px;
   background: var(--color-accent-dim);
   color: var(--color-accent);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
 }
 
@@ -3426,7 +3428,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 12px 13px;
   border-radius: 10px;
   border: 1px solid var(--color-border-0);
   background: var(--color-surface-1);
@@ -3451,7 +3453,7 @@ onBeforeUnmount(() => {
 }
 
 .sr-name {
-  font-size: 14px;
+  font-size: 15.5px;
   font-weight: 700;
   color: var(--color-text-primary);
   white-space: nowrap;
@@ -3460,7 +3462,7 @@ onBeforeUnmount(() => {
 }
 
 .sr-code {
-  font-size: 12px;
+  font-size: 13px;
   font-family: var(--font-mono);
   color: var(--color-text-tertiary);
   flex-shrink: 0;
@@ -3475,18 +3477,18 @@ onBeforeUnmount(() => {
 
 .add-card-pct {
   font-family: var(--font-mono);
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 700;
 }
 
 .add-stock-btn {
-  height: 28px;
-  padding: 0 11px;
+  height: 32px;
+  padding: 0 12px;
   border: none;
   border-radius: 7px;
   background: var(--color-accent);
   color: #ffffff;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -3512,23 +3514,23 @@ onBeforeUnmount(() => {
 .quick-sheet-head {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 0 2px 6px;
+  gap: 4px;
+  padding: 0 2px 8px;
   border-bottom: 1px solid var(--color-border-0);
 }
 
 .qs-title-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
 }
 
 .qs-close-btn {
   margin-left: auto;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   border: none;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
   color: var(--color-text-secondary);
   display: inline-flex;
@@ -3540,29 +3542,29 @@ onBeforeUnmount(() => {
 .qs-groups-block {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
   padding: 6px 2px;
 }
 
 .qs-groups-label {
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--color-text-tertiary);
 }
 
 .qs-groups-pills {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 7px;
 }
 
 .qs-group-pill {
-  height: 28px;
-  padding: 0 11px;
+  height: 32px;
+  padding: 0 12px;
   border: none;
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--color-surface-2);
   color: var(--color-text-secondary);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   transition: background var(--transition-fast), color var(--transition-fast);
@@ -3577,13 +3579,13 @@ onBeforeUnmount(() => {
 .qs-chart-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
+  gap: 8px;
 }
 
 .qs-btn-half {
   justify-content: center;
-  height: 40px;
-  font-size: 13px;
+  height: 44px;
+  font-size: 14.5px;
 }
 
 .qs-btn.is-cost {
@@ -3593,13 +3595,13 @@ onBeforeUnmount(() => {
 }
 
 .qs-name {
-  font-size: 16px;
+  font-size: 17.5px;
   font-weight: 700;
   color: var(--color-text-primary);
 }
 
 .qs-code {
-  font-size: 11.5px;
+  font-size: 13px;
   font-family: var(--font-mono);
   color: var(--color-text-tertiary);
 }
@@ -3610,23 +3612,23 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 8px;
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: 14.5px;
 }
 
 .qs-price {
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .qs-pos-summary {
   margin-left: auto;
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--color-cost-line);
 }
 
 .quick-sheet-actions {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .qs-btn {
@@ -3634,13 +3636,13 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 10px;
   width: 100%;
-  height: 44px;
+  height: 48px;
   padding: 0 14px;
   border: 1px solid var(--color-border-0);
   border-radius: var(--radius-md);
   background: var(--color-surface-0);
   color: var(--color-text-primary);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 500;
   cursor: pointer;
   text-align: left;

@@ -467,7 +467,7 @@ const compareBadge = computed(() =>
     :z-index="300"
     height="92%"
     max-height="92%"
-    padding="6px 10px calc(10px + env(safe-area-inset-bottom, 0px))"
+    padding="6px 12px max(10px, calc(env(safe-area-inset-bottom, 0px) - 12px))"
     gap="6px"
     handle-margin="0 auto"
     overflow-hidden
@@ -739,27 +739,27 @@ const compareBadge = computed(() =>
   from { opacity: 0.72; transform: translate3d(-24px, 0, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
-.drawer-header { display: flex; flex-direction: column; gap: 4px; padding: 0 2px; flex-shrink: 0; }
+.drawer-header { display: flex; flex-direction: column; gap: 5px; padding: 0 2px; flex-shrink: 0; }
 .drawer-header-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .drawer-name-row { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
-.drawer-badge { font-size: 9.5px; font-weight: 600; padding: 2px 4px; border-radius: 3px; background: var(--color-surface-2); color: var(--color-text-secondary); border: 1px solid var(--color-border-0); flex-shrink: 0; }
+.drawer-badge { font-size: 11px; font-weight: 600; padding: 2px 5px; border-radius: 4px; background: var(--color-surface-2); color: var(--color-text-secondary); border: 1px solid var(--color-border-0); flex-shrink: 0; }
 .drawer-badge.is-index { background: var(--color-accent-dim); color: var(--color-accent); border-color: transparent; }
-.drawer-name { margin: 0; font-size: 16px; font-weight: 700; color: var(--color-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.drawer-code { font-size: 11.5px; color: var(--color-text-tertiary); font-family: var(--font-mono); flex-shrink: 0; }
+.drawer-name { margin: 0; font-size: 18px; font-weight: 700; color: var(--color-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.drawer-code { font-size: 13px; color: var(--color-text-tertiary); font-family: var(--font-mono); flex-shrink: 0; }
 .drawer-quote-row { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: nowrap; gap: 8px; width: 100%; overflow-x: auto; scrollbar-width: none; }
-.drawer-quote-main { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; flex-shrink: 0; }
+.drawer-quote-main { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; flex-shrink: 0; }
 .drawer-price, .drawer-change, .compare-badge, .drawer-index-hint { white-space: nowrap; flex-shrink: 0; }
-.drawer-price { font-size: 22px; font-weight: 700; font-family: var(--font-mono); line-height: 1.15; }
-.drawer-change { font-size: 12px; font-weight: 600; font-family: var(--font-mono); }
-.drawer-index-hint { font-size: 11px; color: var(--color-text-tertiary); }
-.compare-badge { font-size: 11.5px; font-weight: 600; font-family: var(--font-mono); color: var(--color-text-secondary); padding: 0; background: transparent; }
+.drawer-price { font-size: 25px; font-weight: 700; font-family: var(--font-mono); line-height: 1.15; }
+.drawer-change { font-size: 14px; font-weight: 600; font-family: var(--font-mono); }
+.drawer-index-hint { font-size: 12.5px; color: var(--color-text-tertiary); }
+.compare-badge { font-size: 13px; font-weight: 600; font-family: var(--font-mono); color: var(--color-text-secondary); padding: 0; background: transparent; }
 .compare-badge.up { color: var(--color-up); background: transparent; }
 .compare-badge.down { color: var(--color-down); background: transparent; }
 .drawer-header-actions { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; }
 .drawer-close {
   flex: 0 0 auto;
-  width: 28px;
-  height: 28px;
+  width: 34px;
+  height: 34px;
   border-radius: var(--radius-sm);
   border: none;
   background: transparent;
@@ -778,20 +778,20 @@ const compareBadge = computed(() =>
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 10px;
+  padding: 6px 11px;
   border-radius: var(--radius-md);
   background: var(--color-surface-2);
   border: 1px solid var(--color-border-1);
   color: var(--color-text-secondary);
-  font-size: 12px;
+  font-size: 13px;
 }
 .drawer-undo-btn {
   border: none;
   background: var(--color-accent-dim);
   color: var(--color-accent);
   border-radius: var(--radius-sm);
-  padding: 2px 9px;
-  font-size: 12px;
+  padding: 3px 10px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -802,26 +802,26 @@ const compareBadge = computed(() =>
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 9px;
+  gap: 8px;
+  padding: 7px 10px;
   border-radius: 8px;
   border: 1px solid var(--color-border-0);
   background: var(--color-surface-2);
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--color-text-secondary);
 }
 .drawer-v14-pill {
   flex-shrink: 0;
-  padding: 1px 6px;
+  padding: 2px 7px;
   border-radius: 5px;
   font-weight: 700;
-  font-size: 10.5px;
+  font-size: 12px;
 }
 .drawer-v14-pill.tone-risk { background: var(--color-error-bg); color: var(--color-error); }
 .drawer-v14-pill.tone-near { background: var(--color-accent-dim); color: var(--color-accent); }
 .drawer-v14-desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-primary); }
 .drawer-tab-row {
-  min-height: 28px;
+  min-height: 32px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -831,7 +831,7 @@ const compareBadge = computed(() =>
 .drawer-tab-left {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   flex: 1 1 0;
   min-width: 0;
   overflow-x: auto;
@@ -840,15 +840,19 @@ const compareBadge = computed(() =>
 .drawer-tab-left::-webkit-scrollbar {
   display: none;
 }
+.drawer-tab-left :deep(.tab-switcher.compact) {
+  --sw-pad: 4px 9px;
+  --sw-fs: 12.5px;
+}
 .drawer-board-tab {
-  height: 24px;
-  padding: 0 8px;
+  height: 28px;
+  padding: 0 10px;
   border-radius: 7px;
   border: 1px solid var(--color-border-0);
   background: var(--color-surface-2);
   color: var(--color-text-tertiary);
   font-family: var(--font-sans);
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: var(--font-weight-medium);
   white-space: nowrap;
   flex-shrink: 0;
@@ -882,15 +886,15 @@ const compareBadge = computed(() =>
 .drawer-tab-tools {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex-shrink: 0;
 }
 .drawer-zoom-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border-radius: 6px;
   border: 1px solid var(--color-border-0);
@@ -906,13 +910,13 @@ const compareBadge = computed(() =>
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  height: 24px;
-  padding: 0 8px;
+  height: 28px;
+  padding: 0 10px;
   border-radius: 6px;
   border: none;
   background: var(--color-accent-dim);
   color: var(--color-accent);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -927,14 +931,14 @@ const compareBadge = computed(() =>
 .drawer-nav-btn {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  height: 32px;
-  padding: 0 8px;
+  gap: 4px;
+  height: 36px;
+  padding: 0 10px;
   border-radius: var(--radius-md);
   border: 1px solid var(--color-border-0);
   background: var(--color-surface-2);
   color: var(--color-text-primary);
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 500;
   min-width: 0;
   cursor: pointer;
@@ -944,7 +948,7 @@ const compareBadge = computed(() =>
 .drawer-nav-btn:active:not(:disabled) { background: var(--color-surface-3, var(--color-border-0)); }
 .drawer-nav-btn:disabled { opacity: 0.36; cursor: not-allowed; }
 .nav-stock-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.drawer-nav-pos { font-size: 11px; font-family: var(--font-mono); color: var(--color-text-tertiary); white-space: nowrap; padding: 0 4px; }
+.drawer-nav-pos { font-size: 12.5px; font-family: var(--font-mono); color: var(--color-text-tertiary); white-space: nowrap; padding: 0 4px; }
 .up { color: var(--color-up); }
 .down { color: var(--color-down); }
 .flat { color: var(--color-text-secondary); }

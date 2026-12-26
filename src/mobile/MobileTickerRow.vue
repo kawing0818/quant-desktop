@@ -27,8 +27,8 @@ import {
 import { getCachedSparkline, loadSparkline } from './sparklineCache';
 import type { MarketSession, MobileTickerItem } from './types';
 
-const MOBILE_SPARKLINE_WIDTH = 56;
-const MOBILE_SPARKLINE_HEIGHT = 24;
+const MOBILE_SPARKLINE_WIDTH = 62;
+const MOBILE_SPARKLINE_HEIGHT = 28;
 
 const props = defineProps<{
   item: MobileTickerItem;
@@ -386,16 +386,16 @@ watch(
 <style scoped>
 .ticker-row {
   width: 100%;
-  min-height: 54px;
+  min-height: 64px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 54px 126px;
+  grid-template-columns: minmax(0, 1fr) 62px 152px;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   text-align: left;
   background: var(--color-surface-1);
   border: none;
   border-bottom: 1px solid var(--color-border-0);
-  padding: 9px 12px;
+  padding: 10px 12px;
   cursor: pointer;
   color: inherit;
   user-select: none;
@@ -405,12 +405,12 @@ watch(
 }
 
 .ticker-row.no-spark {
-  grid-template-columns: minmax(0, 1fr) 126px;
+  grid-template-columns: minmax(0, 1fr) 152px;
 }
 
 .ticker-row.is-single-line {
-  min-height: 44px;
-  padding: 8px 12px;
+  min-height: 54px;
+  padding: 10px 12px;
 }
 
 .ticker-row:active {
@@ -422,7 +422,7 @@ watch(
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .name-line {
@@ -433,7 +433,7 @@ watch(
 }
 
 .stock-name {
-  font-size: 14px;
+  font-size: 16.5px;
   font-weight: 600;
   line-height: 1.25;
   color: var(--color-text-primary);
@@ -443,17 +443,17 @@ watch(
 }
 
 .row-signal-badge {
-  font-size: 10px;
-  line-height: 16px;
-  padding: 0 4px;
+  font-size: 11px;
+  line-height: 18px;
+  padding: 0 5px;
   border-radius: 4px;
 }
 
 .meta-line {
   display: flex;
   align-items: center;
-  gap: 5px;
-  font-size: 10.5px;
+  gap: 6px;
+  font-size: 12.5px;
   line-height: 1.25;
   font-family: var(--font-mono);
   white-space: nowrap;
@@ -503,25 +503,42 @@ watch(
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 7px;
+  gap: 8px;
   font-family: var(--font-mono);
 }
 
 .stock-price {
-  font-size: 14px;
+  font-size: 16.5px;
   font-weight: 700;
+  letter-spacing: -0.01em;
   color: var(--color-text-primary);
   text-align: right;
   white-space: nowrap;
 }
 
 .stock-pct-pill {
-  min-width: 64px;
-  height: 26px;
-  padding: 0 6px;
-  border-radius: 6px;
-  font-size: 12.5px;
+  min-width: 78px;
+  height: 32px;
+  padding: 0 7px;
+  border-radius: 7px;
+  font-size: 14.5px;
   font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.stock-pct-pill.up {
+  background: var(--m-pct-up-bg);
+  color: #ffffff;
+}
+
+.stock-pct-pill.down {
+  background: var(--m-pct-down-bg);
+  color: #ffffff;
+}
+
+.stock-pct-pill.flat {
+  background: var(--m-pct-flat-bg);
+  color: var(--color-text-secondary);
 }
 
 .up { color: var(--color-up); }

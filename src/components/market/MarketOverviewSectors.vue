@@ -176,12 +176,12 @@ function barWidth(pct: number) {
   overflow: hidden;
 }
 .is-mobile .sector-row {
-  grid-template-columns: 16px minmax(0, 1fr) auto 68px;
+  grid-template-columns: 20px minmax(0, 1fr) auto 76px;
   gap: 8px;
-  padding: 6px 9px;
-  min-height: 36px;
+  padding: 8px 10px;
+  min-height: 44px;
   border-radius: 8px;
-  font-size: 13px;
+  font-size: 15px;
 }
 .sector-row.is-skeleton { pointer-events: none; }
 .skel-bar {
@@ -220,7 +220,7 @@ function barWidth(pct: number) {
   font-size: 11px;
   color: var(--color-text-tertiary);
 }
-.is-mobile .sector-rank { font-size: 11.5px; }
+.is-mobile .sector-rank { font-size: 13px; }
 .rank-top { color: var(--color-text-secondary); font-weight: var(--font-weight-semibold); }
 .sector-name {
   position: relative;
@@ -245,7 +245,7 @@ function barWidth(pct: number) {
   border-radius: 4px;
   white-space: nowrap;
 }
-.is-mobile .sector-pct { font-size: 12px; }
+.is-mobile .sector-pct { font-size: 14px; padding: 2px 7px; }
 .pct-up { background: var(--color-up-bg); color: var(--color-up); }
 .pct-down { background: var(--color-down-bg); color: var(--color-down); }
 .pct-flat { background: var(--color-surface-3); color: var(--color-text-secondary); }
@@ -259,7 +259,7 @@ function barWidth(pct: number) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.is-mobile .sector-leader { font-size: 12px; text-align: right; }
+.is-mobile .sector-leader { font-size: 13.5px; text-align: right; }
 .leader-label { margin-right: 4px; color: var(--color-text-tertiary); }
 .sector-empty,
 .sector-error {
@@ -269,6 +269,6 @@ function barWidth(pct: number) {
   color: var(--color-text-tertiary);
 }
 .is-mobile .sector-empty,
-.is-mobile .sector-error { font-size: 12px; }
+.is-mobile .sector-error { font-size: 13.5px; }
 .sector-error { color: var(--color-text-secondary); }
 </style>

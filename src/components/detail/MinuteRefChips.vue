@@ -10,6 +10,8 @@ const props = defineProps<{
   /** 外层顶栏已展示持仓成本且画布内已画橙色成本线时，仅在成本超出纵轴可视范围时提示 ↑/↓ */
   hideInRangeCost?: boolean;
   compact?: boolean;
+  /** 紧凑单行模式（用于行情条浮窗单行分时卡头，禁止换行撑高标题栏） */
+  singleLine?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -49,7 +51,7 @@ function costChipTitle(): string {
   <div
     v-if="hasAny"
     class="minute-ref-chips tabular-nums"
-    :class="{ compact }"
+    :class="{ compact, 'single-line': singleLine }"
     data-swipe-ignore
     role="group"
     aria-label="分时参考线"
@@ -121,6 +123,11 @@ function costChipTitle(): string {
   row-gap: 1px;
   column-gap: 5px;
   font-size: 10.5px;
+}
+
+.minute-ref-chips.compact.single-line {
+  flex-wrap: nowrap;
+  column-gap: 4px;
 }
 
 .nearby-ma-chip {

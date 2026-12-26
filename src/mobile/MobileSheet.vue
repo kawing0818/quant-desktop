@@ -260,12 +260,14 @@ const panelStyle = computed(() => ({
 @media (display-mode: standalone), (display-mode: fullscreen) {
   .m-sheet-backdrop {
     height: 100vh;
+    height: 100lvh;
     min-height: 100vh;
   }
 }
 
 :global(html.is-standalone) .m-sheet-backdrop {
   height: 100vh;
+  height: 100lvh;
   min-height: 100vh;
 }
 
@@ -273,7 +275,7 @@ const panelStyle = computed(() => ({
   --sheet-h: auto;
   --sheet-max-h: 92%;
   --sheet-bg: var(--color-surface-1);
-  --sheet-pad: 8px 14px calc(14px + env(safe-area-inset-bottom, 0px));
+  --sheet-pad: 10px 14px var(--m-safe-sheet-bottom, max(14px, calc(env(safe-area-inset-bottom, 0px) - 8px)));
   --sheet-gap: 10px;
   --sheet-handle-m: 0 auto 2px;
   background: var(--sheet-bg);

@@ -437,14 +437,6 @@ fn parse_ticker_detail_dual(raw: Option<&str>) -> bool {
     raw.map(|v| v != "0").unwrap_or(true)
 }
 
-fn ticker_detail_size_for(dual: bool) -> (u32, u32) {
-    if dual {
-        (TICKER_DETAIL_DUAL_WIDTH, TICKER_DETAIL_DUAL_HEIGHT)
-    } else {
-        (TICKER_DETAIL_SINGLE_WIDTH, TICKER_DETAIL_SINGLE_HEIGHT)
-    }
-}
-
 fn ticker_detail_overview_size(top_n: usize) -> (u32, u32) {
     if top_n <= 5 {
         (TICKER_DETAIL_OVERVIEW_WIDTH, TICKER_DETAIL_OVERVIEW_HEIGHT_COMPACT)
@@ -453,18 +445,29 @@ fn ticker_detail_overview_size(top_n: usize) -> (u32, u32) {
     }
 }
 
-fn stock_detail_size(target: &TickerDetailTarget, dual: bool, expanded: bool) -> (u32, u32) {
-    let (w, h) = ticker_detail_size_for(dual);
-    if target.kind == "stock" && target.market.eq_ignore_ascii_case("CN")
+fn has_a_share_boards(target: &TickerDetailTarget) -> bool {
+    target.kind == "stock"
+        && target.market.eq_ignore_ascii_case("CN")
         && datasource::board_trends::a_share(&target.code)
-    {
-        (w, h + if expanded { 220 } else { 36 })
+}
+
+fn stock_detail_spec(
+    target: &TickerDetailTarget,
+    dual: bool,
+    expanded: bool,
+) -> window_bounds::PopoverSizeSpec {
+    let board_expanded = expanded && has_a_share_boards(target);
+    if dual {
+        window_bounds::PopoverSizeSpec::Dual { board_expanded }
     } else {
-        (w, h)
+        window_bounds::PopoverSizeSpec::Single { board_expanded }
     }
 }
 
-fn ticker_detail_size_for_target(target: &TickerDetailTarget, db: &Database) -> (u32, u32) {
+fn ticker_detail_spec_for_target(
+    target: &TickerDetailTarget,
+    db: &Database,
+) -> window_bounds::PopoverSizeSpec {
     if target.kind == "overview" {
         let top_n = db
             .get_setting(keys::SECTOR_TOP_N)
@@ -472,10 +475,17 @@ fn ticker_detail_size_for_target(target: &TickerDetailTarget, db: &Database) -> 
             .flatten()
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(5);
-        ticker_detail_overview_size(top_n)
+        window_bounds::PopoverSizeSpec::Overview {
+            default_height: ticker_detail_overview_size(top_n).1,
+        }
     } else {
-        let expanded = db.get_setting(keys::TICKER_BOARD_EXPANDED).ok().flatten().as_deref() == Some("1");
-        stock_detail_size(target, should_ticker_detail_dual(db), expanded)
+        let expanded = db
+            .get_setting(keys::TICKER_BOARD_EXPANDED)
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("1");
+        stock_detail_spec(target, should_ticker_detail_dual(db), expanded)
     }
 }
 
@@ -530,7 +540,7 @@ pub fn resize_ticker_detail(app: &tauri::AppHandle, dual: bool, expanded: bool) 
     let state = app.state::<Arc<TickerDetailState>>();
     let target = state.target.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let Some(target) = target.filter(|t| t.kind != "overview") else { return Ok(()) };
-    let target_size = window_bounds::fit_popover(app, stock_detail_size(&target, dual, expanded));
+    let target_size = window_bounds::fit_popover(app, stock_detail_spec(&target, dual, expanded));
     if let Some(popup) = app.get_webview_window("ticker-detail") {
         apply_ticker_detail_geometry(app, &popup, &state, target_size, true, false);
     } else {
@@ -563,7 +573,7 @@ pub async fn show_ticker_detail(
     }
 
     let db = app.state::<Arc<Database>>();
-    let target_size = window_bounds::fit_popover(app, ticker_detail_size_for_target(&target, &db));
+    let target_size = window_bounds::fit_popover(app, ticker_detail_spec_for_target(&target, &db));
 
     let (popup, newly_created) = if let Some(existing) = app.get_webview_window("ticker-detail") {
         (existing, false)
@@ -1829,6 +1839,18 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    fn ticker_detail_size_for(dual: bool) -> (u32, u32) {
+        if dual {
+            (TICKER_DETAIL_DUAL_WIDTH, TICKER_DETAIL_DUAL_HEIGHT)
+        } else {
+            (TICKER_DETAIL_SINGLE_WIDTH, TICKER_DETAIL_SINGLE_HEIGHT)
+        }
+    }
+
+    fn stock_detail_size(target: &TickerDetailTarget, dual: bool, expanded: bool) -> (u32, u32) {
+        window_bounds::align_popover_size(stock_detail_spec(target, dual, expanded), None)
+    }
+
     #[test]
     fn stock_boards_only_extend_a_share_popovers() {
         let mut target = TickerDetailTarget {
@@ -1836,8 +1858,11 @@ mod tests {
         };
         for dual in [false, true] {
             let (w, h) = ticker_detail_size_for(dual);
-            assert_eq!(stock_detail_size(&target, dual, true), (w, h + 220));
-            assert_eq!(stock_detail_size(&target, dual, false), (w, h + 36));
+            assert_eq!(
+                stock_detail_size(&target, dual, true),
+                (w, h + window_bounds::POPOVER_BOARD_EXPANDED_DELTA)
+            );
+            assert_eq!(stock_detail_size(&target, dual, false), (w, h));
         }
         target.kind = "index".into();
         assert_eq!(stock_detail_size(&target, true, true), ticker_detail_size_for(true));

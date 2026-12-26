@@ -33,7 +33,7 @@ const emit = defineEmits<{
 const hasPosition = computed(
   () => props.costPrice != null && Number.isFinite(props.costPrice) && props.costPrice > 0,
 );
-const iconSize = computed(() => (props.density === 'compact' ? 11 : props.density === 'mobile' ? 13 : 12));
+const iconSize = computed(() => (props.density === 'compact' ? 11 : props.density === 'mobile' ? 14 : 12));
 const resolvedTitle = computed(
   () => props.title ?? (hasPosition.value ? '编辑持仓成本' : '设置持仓成本（分时与K线将显示成本线）'),
 );
@@ -122,12 +122,12 @@ const pnlClass = computed(() => {
 
 .pos-pill-btn.density-mobile,
 .pos-split-pill.density-mobile {
-  --pill-h: 24px;
-  --pill-px: 8px;
+  --pill-h: 28px;
+  --pill-px: 9px;
   --pill-gap: 4px;
   --pill-radius: 7px;
   --pill-bg: color-mix(in srgb, var(--color-cost-line) 13%, transparent);
-  --pill-fs: 11.5px;
+  --pill-fs: 12.5px;
   --pill-fw: 600;
   --pill-active-alpha: 13%;
   --pill-active-border: 30%;

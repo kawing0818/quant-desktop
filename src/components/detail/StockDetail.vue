@@ -2,6 +2,8 @@
 import { ref, computed, watch, onMounted, onUnmounted, h } from 'vue';
 import { NButton, useNotification } from 'naive-ui';
 import {
+  PanelLeftClose,
+  PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
   X,
@@ -23,6 +25,12 @@ import { provideBoardAxis } from '@/composables/boardAxis';
 import { stockForBoards } from '@/utils/boardTrends';
 import { formatCode, formatPrice, cnCategory, getQuotePrecision } from '@/utils/format';
 import {
+  DEFAULT_DUAL_SPLIT_RATIO,
+  clampDualSplitRatio,
+  dualGridTemplateColumns,
+  parseDualSplitRatio,
+} from '@/utils/paneSize';
+import {
   calcPositionPnlPct,
   positionToUpsertPayload,
   supportsPosition,
@@ -41,7 +49,24 @@ import PositionPillButton from './PositionPillButton.vue';
 import HistoricalMinuteDialog from './HistoricalMinuteDialog.vue';
 
 const DUAL_STORAGE_KEY = 'qd_desktop_detail_dual';
+const DUAL_SPLIT_STORAGE_KEY = 'qd_desktop_dual_split_ratio';
 const BOARD_STORAGE_KEY = 'qd_desktop_board_expanded';
+
+function loadDualSplitRatio(): number {
+  try {
+    return parseDualSplitRatio(localStorage.getItem(DUAL_SPLIT_STORAGE_KEY));
+  } catch {
+    return DEFAULT_DUAL_SPLIT_RATIO;
+  }
+}
+
+function saveDualSplitRatio(val: number) {
+  try {
+    localStorage.setItem(DUAL_SPLIT_STORAGE_KEY, clampDualSplitRatio(val).toFixed(3));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function loadBoolPref(key: string, fallback: boolean): boolean {
   try {
@@ -67,9 +92,13 @@ const props = withDefaults(
     item: WatchItem;
     items?: WatchItem[];
     embedded?: boolean;
+    showListToggle?: boolean;
+    listCollapsed?: boolean;
   }>(),
   {
     embedded: false,
+    showListToggle: false,
+    listCollapsed: false,
   },
 );
 
@@ -77,6 +106,7 @@ const emit = defineEmits<{
   close: [];
   select: [item: WatchItem];
   'open-strategy': [];
+  'toggle-list': [];
 }>();
 
 const quoteStore = useQuoteStore();
@@ -115,6 +145,60 @@ function setDual(next: boolean) {
   if (isDual.value === next) return;
   isDual.value = next;
   saveBoolPref(DUAL_STORAGE_KEY, next);
+}
+
+// 双图左右比例（默认 56% : 44%，支持中缝拖拽调节并记忆）
+const chartGridRef = ref<HTMLElement | null>(null);
+const dualSplitRatio = ref<number>(loadDualSplitRatio());
+const isDraggingSplit = ref(false);
+const DUAL_HANDLE_WIDTH = 10;
+
+const chartGridStyle = computed(() =>
+  isDual.value
+    ? { gridTemplateColumns: dualGridTemplateColumns(dualSplitRatio.value, DUAL_HANDLE_WIDTH) }
+    : undefined,
+);
+
+function onSplitPointerDown(e: PointerEvent) {
+  if (e.button !== 0 || !chartGridRef.value) return;
+  e.preventDefault();
+  (e.currentTarget as HTMLElement | null)?.setPointerCapture?.(e.pointerId);
+  isDraggingSplit.value = true;
+}
+
+function onSplitPointerMove(e: PointerEvent) {
+  if (!isDraggingSplit.value || !chartGridRef.value) return;
+  const rect = chartGridRef.value.getBoundingClientRect();
+  const usable = rect.width - DUAL_HANDLE_WIDTH;
+  if (usable <= 0) return;
+  const raw = (e.clientX - rect.left - DUAL_HANDLE_WIDTH / 2) / usable;
+  dualSplitRatio.value = clampDualSplitRatio(raw);
+}
+
+function onSplitPointerUp() {
+  if (!isDraggingSplit.value) return;
+  isDraggingSplit.value = false;
+  saveDualSplitRatio(dualSplitRatio.value);
+}
+
+function resetDualSplit() {
+  dualSplitRatio.value = DEFAULT_DUAL_SPLIT_RATIO;
+  saveDualSplitRatio(dualSplitRatio.value);
+}
+
+function onSplitKeydown(e: KeyboardEvent) {
+  if (e.key === 'ArrowLeft') {
+    e.preventDefault();
+    dualSplitRatio.value = clampDualSplitRatio(dualSplitRatio.value - 0.02);
+    saveDualSplitRatio(dualSplitRatio.value);
+  } else if (e.key === 'ArrowRight') {
+    e.preventDefault();
+    dualSplitRatio.value = clampDualSplitRatio(dualSplitRatio.value + 0.02);
+    saveDualSplitRatio(dualSplitRatio.value);
+  } else if (e.key === 'Home') {
+    e.preventDefault();
+    resetDualSplit();
+  }
 }
 
 const singlePeriod = ref<PeriodType>('minute');
@@ -162,6 +246,11 @@ const PERIOD_LABELS: Record<PeriodType, string> = {
 };
 const COST_LINE_STORAGE_KEY = 'qd_desktop_show_cost_line';
 const primaryPaneSubtitle = computed(() => PERIOD_LABELS[historyPeriod.value] ?? '日K走势');
+const primaryFramedHint = computed(() =>
+  historyPeriod.value === 'daily'
+    ? '拖拽平移 · 滚轮缩放 · 双击查分时'
+    : '拖拽平移 · 滚轮缩放',
+);
 
 const layersMenuRef = ref<InstanceType<typeof ChartLayersMenu> | null>(null);
 const showCostLine = ref<boolean>(loadBoolPref(COST_LINE_STORAGE_KEY, true));
@@ -328,6 +417,19 @@ useEscapeKey(() => {
     <!-- Top Stock Header -->
     <header class="detail-header">
       <div class="dh-left">
+        <button
+          v-if="props.showListToggle"
+          type="button"
+          class="dh-list-toggle"
+          :class="{ active: !props.listCollapsed }"
+          :title="props.listCollapsed ? '展开自选列表' : '收起自选列表'"
+          :aria-label="props.listCollapsed ? '展开自选列表' : '收起自选列表'"
+          :aria-pressed="props.listCollapsed"
+          @click="emit('toggle-list')"
+        >
+          <PanelLeftOpen v-if="props.listCollapsed" :size="14" aria-hidden="true" />
+          <PanelLeftClose v-else :size="14" aria-hidden="true" />
+        </button>
         <MarketTag :code="item.code" :category="cnCategory(item.code)" />
         <h2 class="dh-name" :title="item.name">{{ item.name }}</h2>
         <span class="dh-code tabular-nums">{{ formatCode(item.code) }}</span>
@@ -458,7 +560,6 @@ useEscapeKey(() => {
             </div>
 
             <div class="tb-right">
-              <span class="tb-hint">拖拽平移 · 滚轮缩放 · 双击日K查分时</span>
               <ChartLayersMenu
                 ref="layersMenuRef"
                 :can-overlay-market="canOverlayMarket"
@@ -469,7 +570,12 @@ useEscapeKey(() => {
             </div>
           </div>
 
-          <div class="chart-canvas-grid" :class="{ dual: isDual }">
+          <div
+            ref="chartGridRef"
+            class="chart-canvas-grid"
+            :class="{ dual: isDual, 'is-resizing': isDraggingSplit }"
+            :style="chartGridStyle"
+          >
             <DetailChartPane
               v-model:period="historyPeriod"
               v-model:sub-indicator="activeSubIndicator"
@@ -501,11 +607,35 @@ useEscapeKey(() => {
               hide-toolbar
               :pane-subtitle="primaryPaneSubtitle"
               framed
+              framed-header="always"
+              dense-header
+              :framed-hint="primaryFramedHint"
               signal-button="none"
               show-daily-hint
               hide-in-range-cost
               :allow-minute-fallback="false"
               @select-day="openMinute"
+            />
+
+            <div
+              v-if="isDual"
+              class="chart-split-handle"
+              :class="{ dragging: isDraggingSplit }"
+              role="separator"
+              tabindex="0"
+              aria-orientation="vertical"
+              aria-label="调整左右图表宽度比例"
+              :aria-valuenow="Math.round(dualSplitRatio * 100)"
+              aria-valuemin="38"
+              aria-valuemax="72"
+              title="左右拖动调整图表比例，双击恢复默认 (56:44)"
+              @pointerdown="onSplitPointerDown"
+              @pointermove="onSplitPointerMove"
+              @pointerup="onSplitPointerUp"
+              @pointercancel="onSplitPointerUp"
+              @lostpointercapture="onSplitPointerUp"
+              @dblclick="resetDualSplit"
+              @keydown="onSplitKeydown"
             />
 
             <DetailChartPane
@@ -523,6 +653,8 @@ useEscapeKey(() => {
               hide-toolbar
               pane-subtitle="当日分时 · 均价线"
               framed
+              framed-header="always"
+              dense-header
               hide-in-range-cost
               :allow-minute-fallback="false"
             />
@@ -620,6 +752,34 @@ useEscapeKey(() => {
   min-width: 0;
   overflow: hidden;
   flex-wrap: nowrap;
+}
+
+.dh-list-toggle {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--color-border-1);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
+}
+
+.dh-list-toggle:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-accent-dim);
+}
+
+.dh-list-toggle.active {
+  color: var(--color-text-primary);
+  background: var(--color-surface-2);
 }
 
 .dh-name {
@@ -820,7 +980,7 @@ useEscapeKey(() => {
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 244px;
+  grid-template-columns: minmax(0, 1fr) 216px;
   gap: 10px;
 }
 
@@ -900,13 +1060,6 @@ useEscapeKey(() => {
   white-space: nowrap;
 }
 
-.tb-hint {
-  font-size: 11px;
-  color: var(--color-text-tertiary);
-  white-space: nowrap;
-  user-select: none;
-}
-
 .chart-canvas-grid {
   flex: 1;
   min-width: 0;
@@ -917,15 +1070,49 @@ useEscapeKey(() => {
 }
 
 .chart-canvas-grid.dual {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 56fr) 10px minmax(0, 44fr);
+  gap: 0;
+}
+
+.chart-canvas-grid.is-resizing {
+  user-select: none;
+  cursor: col-resize;
+}
+
+.chart-split-handle {
+  position: relative;
+  width: 10px;
+  height: 100%;
+  cursor: col-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+
+.chart-split-handle::after {
+  content: '';
+  width: 2px;
+  height: 28px;
+  border-radius: 99px;
+  background: var(--color-border-1);
+  opacity: 0.65;
+  transition: width var(--transition-fast), height var(--transition-fast), background var(--transition-fast), opacity var(--transition-fast);
+}
+
+.chart-split-handle:hover::after,
+.chart-split-handle.dragging::after,
+.chart-split-handle:focus-visible::after {
+  width: 3px;
+  height: 44px;
+  background: var(--color-accent);
+  opacity: 1;
 }
 
 .linked-board-card {
   flex-shrink: 0;
-}
-
-@container chart-shell (max-width: 880px) {
-  .tb-hint { display: none; }
 }
 
 @container chart-shell (max-width: 580px) {
@@ -985,7 +1172,7 @@ useEscapeKey(() => {
 }
 
 @media (max-width: 1360px) {
-  .detail-workspace-grid:not(.hide-side) { grid-template-columns: minmax(0, 1fr) 220px; }
+  .detail-workspace-grid:not(.hide-side) { grid-template-columns: minmax(0, 1fr) 204px; }
   .dh-name { font-size: 16px; }
   .dh-price { font-size: 18px; }
 }

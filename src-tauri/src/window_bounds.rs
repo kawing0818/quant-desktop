@@ -672,11 +672,114 @@ pub(crate) fn resolve_popover_position_aligned(
     clamp_rect((fallback.0 as i32, fallback.1 as i32), popup_size, areas)
 }
 
-/// 按行情条所在屏幕的工作区与 DPI 限制逻辑尺寸。
-pub(crate) fn fit_popover(app: &tauri::AppHandle, requested: (u32, u32)) -> (u32, u32) {
+/// 悬浮详情窗动态对齐行情条高度的策略规格（逻辑像素）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PopoverSizeSpec {
+    Dual { board_expanded: bool },
+    Single { board_expanded: bool },
+    Overview { default_height: u32 },
+}
+
+/// 竖条行情条下浮窗常规态对齐高度的安全区间（逻辑像素）。
+/// 低于 420px 会把分时三联图（主图 + 成交量 + 今昨成交比）压扁；高于 620px 则显得过高。
+pub(crate) const POPOVER_ALIGN_MIN_HEIGHT: u32 = 420;
+pub(crate) const POPOVER_ALIGN_MAX_HEIGHT: u32 = 620;
+/// A 股展开「关联板块走势」时在对齐高度基础上追加的高度（逻辑像素）。
+pub(crate) const POPOVER_BOARD_EXPANDED_DELTA: u32 = 220;
+/// 双图/单图随高度温和收敛时的宽度下限与比例：
+/// 双图下限 980px 保证单侧图宽 > 460px，避免触发日 K 顶部均线图例换行；
+/// 单图下限 520px 保证顶栏与单行分时卡头不裁切。
+pub(crate) const POPOVER_DUAL_MIN_WIDTH: u32 = 980;
+pub(crate) const POPOVER_SINGLE_MIN_WIDTH: u32 = 520;
+const POPOVER_DUAL_ASPECT: f64 = 2.18;
+const POPOVER_SINGLE_ASPECT: f64 = 1.18;
+
+/// 按行情条逻辑高度计算浮窗目标逻辑尺寸（纯函数，便于单测）。
+///
+/// - 竖条行情条（高度 >= 120px）：常规态对齐行情条高度并夹在 `[420, 620]`，宽度随基线高度温和联动，
+///   展开板块时保持同宽并向下/上追加 `POPOVER_BOARD_EXPANDED_DELTA`，避免切换板块时宽度跳动。
+/// - 极矮单行条（高度 < 120px，浮窗摆在上方/下方）或拿不到锚点：沿用默认尺寸。
+pub(crate) fn align_popover_size(
+    spec: PopoverSizeSpec,
+    anchor_logical_h: Option<u32>,
+) -> (u32, u32) {
+    let side_by_side_h = anchor_logical_h.filter(|&h| h >= 120);
+    match (spec, side_by_side_h) {
+        (PopoverSizeSpec::Dual { board_expanded }, Some(ah)) => {
+            let base_h = ah.clamp(POPOVER_ALIGN_MIN_HEIGHT, POPOVER_ALIGN_MAX_HEIGHT);
+            let width = ((base_h as f64 * POPOVER_DUAL_ASPECT).round() as u32)
+                .clamp(POPOVER_DUAL_MIN_WIDTH, crate::TICKER_DETAIL_DUAL_WIDTH);
+            let height = base_h + if board_expanded { POPOVER_BOARD_EXPANDED_DELTA } else { 0 };
+            (width, height)
+        }
+        (PopoverSizeSpec::Single { board_expanded }, Some(ah)) => {
+            let base_h = ah.clamp(POPOVER_ALIGN_MIN_HEIGHT, POPOVER_ALIGN_MAX_HEIGHT);
+            let width = ((base_h as f64 * POPOVER_SINGLE_ASPECT).round() as u32)
+                .clamp(POPOVER_SINGLE_MIN_WIDTH, crate::TICKER_DETAIL_SINGLE_WIDTH);
+            let height = base_h + if board_expanded { POPOVER_BOARD_EXPANDED_DELTA } else { 0 };
+            (width, height)
+        }
+        (PopoverSizeSpec::Overview { .. }, Some(ah)) => {
+            let base_h = ah.clamp(POPOVER_ALIGN_MIN_HEIGHT, POPOVER_ALIGN_MAX_HEIGHT);
+            (crate::TICKER_DETAIL_OVERVIEW_WIDTH, base_h)
+        }
+        (PopoverSizeSpec::Dual { board_expanded }, None) => (
+            crate::TICKER_DETAIL_DUAL_WIDTH,
+            crate::TICKER_DETAIL_DUAL_HEIGHT
+                + if board_expanded { POPOVER_BOARD_EXPANDED_DELTA } else { 0 },
+        ),
+        (PopoverSizeSpec::Single { board_expanded }, None) => (
+            crate::TICKER_DETAIL_SINGLE_WIDTH,
+            crate::TICKER_DETAIL_SINGLE_HEIGHT
+                + if board_expanded { POPOVER_BOARD_EXPANDED_DELTA } else { 0 },
+        ),
+        (PopoverSizeSpec::Overview { default_height }, None) => {
+            (crate::TICKER_DETAIL_OVERVIEW_WIDTH, default_height)
+        }
+    }
+}
+
+/// 结合锚点逻辑高度与工作区可用空间收敛最终浮窗逻辑尺寸（纯函数，便于单测）。
+pub(crate) fn clamp_popover_to_work_area(
+    spec: PopoverSizeSpec,
+    anchor_logical_h: u32,
+    work_w: u32,
+    work_h: u32,
+    max_side: u32,
+    max_vertical: u32,
+) -> (u32, u32) {
+    let requested = align_popover_size(spec, Some(anchor_logical_h));
+    if anchor_logical_h >= 120 {
+        // 侧边空间足以舒适展示浮窗时按侧边可用宽收敛，避免因宽出几十像素被迫跳到上方
+        let fit_w = if max_side >= 480 {
+            requested.0.min(max_side).min(work_w)
+        } else {
+            requested.0.min(work_w)
+        };
+        // 对齐到行情条本身高度时只需不超过工作区高度，避免因固定 -8px 留白把已完全可见的对齐高度砍短几像素
+        let height_limit = if requested.1 <= anchor_logical_h {
+            work_h.max(320)
+        } else {
+            work_h.saturating_sub(8).max(320)
+        };
+        let fit_h = requested.1.min(height_limit);
+        return (fit_w, fit_h);
+    }
+
+    let limit = if max_vertical >= 480 {
+        max_vertical.min(work_h)
+    } else {
+        work_h
+    };
+    (requested.0.min(work_w), requested.1.min(limit))
+}
+
+/// 按行情条当前高度、所在屏幕工作区与 DPI 计算并收敛浮窗逻辑尺寸。
+pub(crate) fn fit_popover(app: &tauri::AppHandle, spec: PopoverSizeSpec) -> (u32, u32) {
     use tauri::Manager;
-    let Some(anchor) = app.get_webview_window("ticker") else { return requested };
-    let (Ok(pos), Ok(size)) = (anchor.outer_position(), anchor.outer_size()) else { return requested };
+    let fallback = align_popover_size(spec, None);
+    let Some(anchor) = app.get_webview_window("ticker") else { return fallback };
+    let (Ok(pos), Ok(size)) = (anchor.outer_position(), anchor.outer_size()) else { return fallback };
     let center = (pos.x + size.width as i32 / 2, pos.y + size.height as i32 / 2);
     let scale = nearest_monitor_scale(&anchor, center)
         .unwrap_or_else(|| anchor.scale_factor().unwrap_or(1.0));
@@ -685,33 +788,28 @@ pub(crate) fn fit_popover(app: &tauri::AppHandle, requested: (u32, u32)) -> (u32
         let dx = axis_distance(center.0 as i64, a.x as i64, a.x as i64 + a.w as i64);
         let dy = axis_distance(center.1 as i64, a.y as i64, a.y as i64 + a.h as i64);
         dx * dx + dy * dy
-    }) else { return requested };
+    }) else { return fallback };
 
     let work_w = (area.w as f64 / scale).floor() as u32;
     let work_h = (area.h as f64 / scale).floor() as u32;
-    let anchor_logical_h = size.height as f64 / scale;
-
-    if anchor_logical_h >= 120.0 {
-        let left_space = ((pos.x - area.x).max(0) as f64 / scale - 8.0).floor().max(0.0) as u32;
-        let right_space = ((area.x + area.w as i32 - pos.x - size.width as i32).max(0) as f64 / scale - 8.0)
-            .floor()
-            .max(0.0) as u32;
-        let max_side = left_space.max(right_space);
-        // 侧边空间足以舒适展示浮窗时按侧边可用宽收敛，避免因宽出几十像素被迫跳到上方
-        let fit_w = if max_side >= 480 {
-            requested.0.min(max_side).min(work_w)
-        } else {
-            requested.0.min(work_w)
-        };
-        let fit_h = requested.1.min(work_h.saturating_sub(8).max(320));
-        return (fit_w, fit_h);
-    }
-
+    // 用 round 还原逻辑高度，确保在 125%/150%/175% DPI 下再乘回 scale 时与行情条物理高度严丝合缝。
+    let anchor_logical_h = (size.height as f64 / scale).round().max(1.0) as u32;
+    let left_space = ((pos.x - area.x).max(0) as f64 / scale - 8.0).floor().max(0.0) as u32;
+    let right_space = ((area.x + area.w as i32 - pos.x - size.width as i32).max(0) as f64 / scale - 8.0)
+        .floor()
+        .max(0.0) as u32;
     let above = pos.y - area.y;
     let below = area.h as i32 - above - size.height as i32;
-    let available = (above.max(below) as f64 / scale - 6.).floor().max(0.0) as u32;
-    let limit = if available >= 480 { available.min(work_h) } else { work_h };
-    (requested.0.min(work_w), requested.1.min(limit))
+    let max_vertical = (above.max(below) as f64 / scale - 6.0).floor().max(0.0) as u32;
+
+    clamp_popover_to_work_area(
+        spec,
+        anchor_logical_h,
+        work_w,
+        work_h,
+        left_space.max(right_space),
+        max_vertical,
+    )
 }
 
 /// 把悬浮详情窗摆放到行情条旁边（按锚点所在显示器的缩放换算物理尺寸）。
@@ -1399,5 +1497,100 @@ mod tests {
         // 普通个股（align_top=false）仍与底缘对齐
         let pos_bottom = resolve_popover_position_aligned((1640, 320), (260, 620), (780, 468), &areas, 6, false);
         assert_eq!(pos_bottom, Some((1640 - 780 - 6, 320 + 620 - 468)));
+    }
+
+    #[test]
+    fn align_popover_size_matches_ticker_height_within_safe_range_and_scales_width() {
+        // 行情条高 462px：收起态上下严丝合缝对齐，宽度温和联动到 ~1007px（双图）/ 545px（单图）
+        assert_eq!(
+            align_popover_size(PopoverSizeSpec::Dual { board_expanded: false }, Some(462)),
+            (1007, 462)
+        );
+        assert_eq!(
+            align_popover_size(PopoverSizeSpec::Dual { board_expanded: true }, Some(462)),
+            (1007, 462 + POPOVER_BOARD_EXPANDED_DELTA)
+        );
+        assert_eq!(
+            align_popover_size(PopoverSizeSpec::Single { board_expanded: false }, Some(462)),
+            (545, 462)
+        );
+        assert_eq!(
+            align_popover_size(PopoverSizeSpec::Overview { default_height: 468 }, Some(462)),
+            (crate::TICKER_DETAIL_OVERVIEW_WIDTH, 462)
+        );
+
+        // 极矮竖条（如最小 1 行档 280px）：保底 420px，双图宽不低于 980px
+        assert_eq!(
+            align_popover_size(PopoverSizeSpec::Dual { board_expanded: false }, Some(280)),
+            (POPOVER_DUAL_MIN_WIDTH, POPOVER_ALIGN_MIN_HEIGHT)
+        );
+        assert_eq!(
+            align_popover_size(PopoverSizeSpec::Single { board_expanded: false }, Some(280)),
+            (POPOVER_SINGLE_MIN_WIDTH, POPOVER_ALIGN_MIN_HEIGHT)
+        );
+
+        // 极高竖条（如 12 条档 760px）：封顶 620px，宽封顶到默认最大宽度
+        assert_eq!(
+            align_popover_size(PopoverSizeSpec::Dual { board_expanded: false }, Some(760)),
+            (crate::TICKER_DETAIL_DUAL_WIDTH, POPOVER_ALIGN_MAX_HEIGHT)
+        );
+        assert_eq!(
+            align_popover_size(PopoverSizeSpec::Single { board_expanded: false }, Some(760)),
+            (crate::TICKER_DETAIL_SINGLE_WIDTH, POPOVER_ALIGN_MAX_HEIGHT)
+        );
+        assert_eq!(
+            align_popover_size(PopoverSizeSpec::Overview { default_height: 520 }, Some(760)),
+            (crate::TICKER_DETAIL_OVERVIEW_WIDTH, POPOVER_ALIGN_MAX_HEIGHT)
+        );
+
+        // 极矮单行条（< 120px，上下摆放）或拿不到锚点：沿用默认尺寸
+        assert_eq!(
+            align_popover_size(PopoverSizeSpec::Dual { board_expanded: false }, Some(40)),
+            (crate::TICKER_DETAIL_DUAL_WIDTH, crate::TICKER_DETAIL_DUAL_HEIGHT)
+        );
+        assert_eq!(
+            align_popover_size(PopoverSizeSpec::Overview { default_height: 520 }, None),
+            (crate::TICKER_DETAIL_OVERVIEW_WIDTH, 520)
+        );
+    }
+
+    #[test]
+    fn clamp_popover_to_work_area_preserves_aligned_height_and_respects_side_space() {
+        // 正常桌面空间：严格保持 1007×462
+        assert_eq!(
+            clamp_popover_to_work_area(
+                PopoverSizeSpec::Dual { board_expanded: false },
+                462,
+                1920,
+                1040,
+                1500,
+                400,
+            ),
+            (1007, 462)
+        );
+        // 紧贴工作区高度（如 1366×768@150% work_h=466）：已对齐行情条高度时不因 -8px 留白多砍高度
+        assert_eq!(
+            clamp_popover_to_work_area(
+                PopoverSizeSpec::Dual { board_expanded: false },
+                462,
+                910,
+                466,
+                640,
+                0,
+            ),
+            (640, 462)
+        );
+        // 展开板块超过工作区高度时仍钳回 work_h - 8
+        assert_eq!(
+            clamp_popover_to_work_area(
+                PopoverSizeSpec::Dual { board_expanded: true },
+                462,
+                1920,
+                650,
+                1500,
+                180,
+            ),
+            (1007, 642)
+        );
     }
 }

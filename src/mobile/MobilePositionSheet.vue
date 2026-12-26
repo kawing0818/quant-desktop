@@ -225,11 +225,11 @@ function parseInput(e: Event): number | null {
 <style scoped>
 .pos-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .pos-title-wrap { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; }
-.pos-title { margin: 0; font-size: 15px; font-weight: 700; color: var(--color-text-primary); }
-.pos-code { font-size: 11.5px; font-family: var(--font-mono); color: var(--color-text-tertiary); }
+.pos-title { margin: 0; font-size: 17px; font-weight: 700; color: var(--color-text-primary); }
+.pos-code { font-size: 13px; font-family: var(--font-mono); color: var(--color-text-tertiary); }
 .pos-close {
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   border-radius: var(--radius-full);
   border: 1px solid var(--color-border-0);
   background: var(--color-surface-2);
@@ -244,64 +244,64 @@ function parseInput(e: Event): number | null {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  padding: 7px 10px;
+  padding: 9px 11px;
   border-radius: var(--radius-md);
   background: var(--color-surface-0);
   border: 1px solid var(--color-border-0);
-  font-size: 12px;
+  font-size: 13.5px;
   color: var(--color-text-secondary);
 }
 .pos-quote-strip strong { color: var(--color-text-primary); font-family: var(--font-mono); margin-left: 3px; }
 .pos-quote-strip strong.up { color: var(--color-up); }
 .pos-quote-strip strong.down { color: var(--color-down); }
-.pos-ref { margin-left: auto; font-size: 11px; font-family: var(--font-mono); color: var(--color-text-tertiary); }
+.pos-ref { margin-left: auto; font-size: 12.5px; font-family: var(--font-mono); color: var(--color-text-tertiary); }
 .pos-error {
-  padding: 7px 10px;
+  padding: 8px 11px;
   border-radius: var(--radius-md);
   background: var(--color-error-bg);
   border: 1px solid var(--color-error-border);
   color: var(--color-error);
-  font-size: 12px;
+  font-size: 13px;
 }
-.pos-form { display: flex; flex-direction: column; gap: 10px; }
+.pos-form { display: flex; flex-direction: column; gap: 11px; }
 .pos-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .pos-grid .pos-input { box-sizing: border-box; min-width: 0; width: 100%; }
-.pos-field { display: flex; flex-direction: column; gap: 4px; }
-.pos-label { font-size: 12px; color: var(--color-text-secondary); }
+.pos-field { display: flex; flex-direction: column; gap: 5px; }
+.pos-label { font-size: 13.5px; color: var(--color-text-secondary); }
 .pos-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .pos-fill-btn {
   border: none;
   background: var(--color-accent-dim);
   color: var(--color-accent);
   border-radius: var(--radius-sm);
-  padding: 2px 7px;
-  font-size: 11px;
+  padding: 3px 8px;
+  font-size: 12px;
   font-weight: 600;
   font-family: var(--font-mono);
   cursor: pointer;
 }
 .req { color: var(--color-up); font-style: normal; margin-left: 2px; }
 .pos-input {
-  height: 36px;
-  padding: 0 10px;
+  height: 42px;
+  padding: 0 11px;
   border-radius: var(--radius-md);
   border: 1px solid var(--color-border-1);
   background: var(--color-surface-0);
   color: var(--color-text-primary);
-  font-size: 14px;
+  font-size: 15.5px;
   font-family: var(--font-mono);
   outline: none;
 }
 .pos-input:focus { border-color: var(--color-accent); }
-.pos-sub { font-size: 11px; font-family: var(--font-mono); color: var(--color-text-tertiary); }
-.pos-hint { margin: 0; font-size: 11px; line-height: 1.5; color: var(--color-text-tertiary); }
+.pos-sub { font-size: 12.5px; font-family: var(--font-mono); color: var(--color-text-tertiary); }
+.pos-hint { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--color-text-tertiary); }
 .pos-foot { display: flex; align-items: center; gap: 8px; padding-top: 4px; }
 .foot-spacer { flex: 1; }
 .m-btn {
-  height: 34px;
-  padding: 0 14px;
+  height: 40px;
+  padding: 0 16px;
   border-radius: var(--radius-md);
-  font-size: 13px;
+  font-size: 14.5px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;

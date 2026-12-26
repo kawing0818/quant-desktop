@@ -4,7 +4,7 @@
  *
  * Exposes the exact subset of reactive properties and toggles consumed by desktop chart
  * composables (`useChartCore`, `useChart`, `useMinuteChart`, `useMarketRhythmOverlay`)
- * and toolbar controls (`MinuteSettingToggle`, `DetailChartPane`) with zero Pinia / Tauri overhead.
+ * and toolbar controls (`ChartLayersMenu`, `DetailChartPane`) with zero Pinia / Tauri overhead.
  */
 import { reactive } from 'vue';
 import type { MarketCompareMode } from '@/types';

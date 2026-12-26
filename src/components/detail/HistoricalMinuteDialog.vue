@@ -17,10 +17,9 @@ import {
   getQuotePrecision,
 } from '@/utils/format';
 import { formatVolumeCompareBadge } from '@/utils/volumeCompare';
-import { evaluateHistoricalIntradayReplay } from '@/utils/intradayReplay';
-import MarketOverlayToggle from './MarketOverlayToggle.vue';
-import MinuteChart from './MinuteChart.vue';
-import MinuteSettingToggle from './MinuteSettingToggle.vue';
+import ChartLayersMenu from './ChartLayersMenu.vue';
+import MinuteChart, { type MinuteRefState } from './MinuteChart.vue';
+import MinuteRefChips from './MinuteRefChips.vue';
 
 const props = defineProps<{
   visible: boolean;
@@ -61,6 +60,18 @@ const hasNext = computed(
   () => currentIndex.value >= 0 && currentIndex.value < historyDays.value.length - 1,
 );
 
+const prevShortDate = computed(() =>
+  hasPrev.value ? (historyDays.value[currentIndex.value - 1]?.date.slice(5) ?? '') : '',
+);
+const nextShortDate = computed(() =>
+  hasNext.value ? (historyDays.value[currentIndex.value + 1]?.date.slice(5) ?? '') : '',
+);
+const navPositionText = computed(() =>
+  currentIndex.value >= 0 && historyDays.value.length > 0
+    ? `${currentIndex.value + 1}/${historyDays.value.length} · 滑切`
+    : '滑切交易日',
+);
+
 function goPrev() {
   if (hasPrev.value) {
     currentIndex.value -= 1;
@@ -92,17 +103,35 @@ const { canOverlayMarket, intradayBenchmarks } = useMarketRhythmOverlay({
   date: computed(() => (props.visible ? currentDay.value?.date : undefined)),
 });
 
+const marketOverlayLabel = computed(() => intradayBenchmarks.value[0]?.label ?? '');
+
 const precision = computed(() =>
   getQuotePrecision(props.code, currentDay.value?.close ?? 0),
 );
 
-const expanded = ref(false);
-watch(() => currentDay.value?.date, () => { expanded.value = false; });
-const { data, loading, error, dailyBars: historicalDailyKlines, prevClose: resolvedPrevClose, retry: fetchHistoricalIntraday } =
-  useHistoricalMinute(props, computed(() => props.visible ? currentDay.value?.date : undefined), historyDays);
-const replay = computed(() => data.value && currentDay.value ? evaluateHistoricalIntradayReplay({
-  data: data.value, date: currentDay.value.date, precision: precision.value,
-}) : null);
+const layersMenuRef = ref<InstanceType<typeof ChartLayersMenu> | null>(null);
+const minuteChartRef = ref<InstanceType<typeof MinuteChart> | null>(null);
+const minuteRefState = ref<MinuteRefState>({ nearbyMaItems: [], costDisplay: null });
+
+watch(
+  () => [props.code, props.market, currentDay.value?.date] as const,
+  () => {
+    minuteRefState.value = { nearbyMaItems: [], costDisplay: null };
+  },
+);
+
+const {
+  data,
+  loading,
+  error,
+  dailyBars: historicalDailyKlines,
+  prevClose: resolvedPrevClose,
+  retry: fetchHistoricalIntraday,
+} = useHistoricalMinute(
+  props,
+  computed(() => (props.visible ? currentDay.value?.date : undefined)),
+  historyDays,
+);
 
 const daySummary = computed(() => {
   const day = currentDay.value;
@@ -152,7 +181,7 @@ watch(
   { immediate: true },
 );
 
-// 捕获阶段监听 Esc 与左右方向键：Esc 只关闭本弹窗，不冒泡到下层详情面板的 useEscapeKey
+// 捕获阶段监听 Esc 与左右方向键：Esc 优先关闭图层菜单，再关闭本弹窗，不冒泡到下层详情面板
 let keyListenerAttached = false;
 
 function onKeydown(e: KeyboardEvent) {
@@ -160,10 +189,14 @@ function onKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
     e.preventDefault();
     e.stopImmediatePropagation();
+    if (layersMenuRef.value?.open) {
+      layersMenuRef.value.close();
+      return;
+    }
     emit('close');
     return;
   }
-  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || layersMenuRef.value?.open) return;
   if (e.key === 'ArrowLeft') {
     if (hasPrev.value) {
       e.preventDefault();
@@ -209,7 +242,12 @@ const {
   bounds: () => ({ hasPrev: hasPrev.value, hasNext: hasNext.value }),
   canStart: (e) => {
     if (!props.visible || typeof window === 'undefined' || window.innerWidth > 640) return false;
-    if (e.target instanceof Element && e.target.closest('input, select, textarea')) return false;
+    if (layersMenuRef.value?.open) return false;
+    if (e.target instanceof Element) {
+      if (e.target.closest('input, select, textarea, .hist-mobile-nav')) return false;
+      const scrollStrip = e.target.closest('[data-swipe-ignore]');
+      if (scrollStrip && scrollStrip.scrollWidth > scrollStrip.clientWidth + 1) return false;
+    }
     return Boolean(dialogRef.value);
   },
   onCommit: (dir) => (dir === 'prev' ? goPrev() : goNext()),
@@ -247,6 +285,7 @@ watch(
     if (vis) attachKeyListener();
     else {
       detachKeyListener();
+      layersMenuRef.value?.close();
       resetGesture();
     }
   },
@@ -255,6 +294,7 @@ watch(
 
 onUnmounted(() => {
   detachKeyListener();
+  layersMenuRef.value?.close();
   resetGesture();
 });
 </script>
@@ -280,14 +320,15 @@ onUnmounted(() => {
         <div class="hist-sheet-handle-hit" aria-hidden="true">
           <div class="hist-sheet-handle" />
         </div>
+
         <header class="hist-header">
           <div class="hist-title-group">
-            <span class="hist-name">{{ name || displayCode }}</span>
+            <span class="hist-name" :title="name || displayCode">{{ name || displayCode }}</span>
             <span class="hist-code tabular-nums">{{ displayCode }}</span>
             <span class="hist-date-pill tabular-nums">{{ dateLabel }}</span>
             <span
               v-if="sourceBadge"
-              class="hist-source-badge"
+              class="hist-source-badge hist-source-desktop"
               :class="{ degraded: sourceBadge.degraded }"
             >
               {{ sourceBadge.text }}
@@ -323,26 +364,29 @@ onUnmounted(() => {
               aria-label="关闭历史分时"
               @click="emit('close')"
             >
-              <X :size="15" aria-hidden="true" />
+              <X :size="16" aria-hidden="true" />
             </button>
           </div>
         </header>
 
         <div v-if="daySummary" class="hist-summary tabular-nums">
-          <div class="hist-summary-stats">
-            <span class="sum-item">
-              <span class="sum-label">收</span>
+          <div class="hist-summary-primary">
+            <span class="sum-item sum-close">
+              <span class="sum-label sum-close-label">收</span>
               <span class="sum-val strong" :class="daySummary.dir">
                 {{ formatPrice(daySummary.day.close, '--', precision) }}
               </span>
             </span>
-            <span v-if="daySummary.changePct != null && daySummary.change != null" class="sum-item">
-              <span class="sum-label">涨跌</span>
+            <span v-if="daySummary.changePct != null && daySummary.change != null" class="sum-item sum-change">
+              <span class="sum-label sum-change-label">涨跌</span>
               <span class="sum-val" :class="daySummary.dir">
                 {{ daySummary.change > 0 ? '+' : '' }}{{ formatPrice(daySummary.change, '--', precision) }}
                 ({{ daySummary.changePct > 0 ? '+' : '' }}{{ daySummary.changePct.toFixed(2) }}%)
               </span>
             </span>
+          </div>
+
+          <div data-swipe-ignore class="hist-summary-ohlc">
             <span class="sum-item">
               <span class="sum-label">开</span>
               <span class="sum-val" :class="daySummary.openDir">
@@ -365,9 +409,6 @@ onUnmounted(() => {
               <span class="sum-label">量</span>
               <span class="sum-val">{{ formatVolume(daySummary.day.volume) }}</span>
             </span>
-          </div>
-
-          <div class="hist-summary-tools">
             <span
               v-if="compareBadge"
               class="hist-compare-badge"
@@ -376,55 +417,78 @@ onUnmounted(() => {
             >
               {{ compareBadge.compactText }}
             </span>
-            <MinuteSettingToggle kind="nearby-ma" compact />
-            <MinuteSettingToggle v-if="data?.volume_compare" kind="compare-avg5" compact />
-            <MarketOverlayToggle :visible="canOverlayMarket" variant="surface" />
+          </div>
+
+          <div class="hist-summary-tools">
+            <ChartLayersMenu
+              ref="layersMenuRef"
+              :can-overlay-market="canOverlayMarket"
+              compact
+            />
           </div>
         </div>
 
-        <section v-if="replay" class="hist-replay">
-          <div class="replay-strip">
-            <strong>分时复盘</strong>
-            <span :class="{ warn: replay.isApproximate }">{{ replay.granularityLabel }}</span>
-            <span v-for="badge in replay.badges.slice(0, 3)" :key="badge.text" :class="badge.tone">{{ badge.text }}</span>
-            <button type="button" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起' : '详情' }}</button>
-          </div>
-          <div v-if="expanded" class="replay-details">
-            <ul><li v-for="detail in replay.details" :key="detail">{{ detail }}</li></ul>
-            <div class="replay-scope-note">{{ replay.scopeNote }}</div>
-          </div>
-        </section>
         <div class="hist-body">
-          <div v-if="loading" class="hist-state">
-            <span class="hist-state-text">加载历史分时数据...</span>
-          </div>
+          <div class="hist-chart-card">
+            <div v-if="loading" class="hist-state">
+              <span class="hist-state-text">加载历史分时数据...</span>
+            </div>
 
-          <div v-else-if="error" class="hist-state hist-error" role="alert">
-            <CircleAlert :size="18" class="hist-state-icon" aria-hidden="true" />
-            <p class="hist-state-title">{{ error }}</p>
-            <button type="button" class="hist-retry-btn" @click="fetchHistoricalIntraday">
-              重试
-            </button>
-          </div>
+            <div v-else-if="error" class="hist-state hist-error" role="alert">
+              <CircleAlert :size="18" class="hist-state-icon" aria-hidden="true" />
+              <p class="hist-state-title">{{ error }}</p>
+              <button type="button" class="hist-retry-btn" @click="fetchHistoricalIntraday">
+                重试
+              </button>
+            </div>
 
-          <MinuteChart
-            v-else-if="data && data.bars.length > 0"
-            :code="code"
-            :market="market"
-            :name="name"
-            :prev-close="resolvedPrevClose"
-            :volume-compare="data.volume_compare ?? null"
-            :historical-bars="data.bars"
-            :historical-daily-bars="historicalDailyKlines"
-            :overlay-benchmarks="intradayBenchmarks"
-          />
+            <template v-else-if="data && data.bars.length > 0">
+              <div class="hist-chart-head">
+                <div class="hist-head-top">
+                  <span class="hist-head-subtitle">历史分时 · 均价线</span>
+                  <span class="hist-head-hint">← / → 切换交易日 · Esc 关闭</span>
+                  <span
+                    v-if="sourceBadge"
+                    class="hist-source-badge hist-source-mobile"
+                    :class="{ degraded: sourceBadge.degraded }"
+                  >
+                    {{ sourceBadge.text }}
+                  </span>
+                </div>
+                <MinuteRefChips
+                  compact
+                  :nearby-ma-items="minuteRefState.nearbyMaItems"
+                  :cost-display="minuteRefState.costDisplay"
+                  :market-label="marketOverlayLabel"
+                  @hover-ma="minuteChartRef?.setHoveredNearbyMa($event)"
+                  @hover-cost="minuteChartRef?.setHoveredPositionCost($event)"
+                />
+              </div>
 
-          <div v-else class="hist-state hist-empty">
-            <Clock :size="20" class="hist-state-icon muted" aria-hidden="true" />
-            <p class="hist-state-title">该交易日暂无分时数据</p>
-            <p class="hist-state-desc">
-              免费源覆盖近 5 日腾讯 / 近 ~90 日通达信 1 分钟 / 近 ~2 年 5 分钟，更早日期可通过云端归档或付费源扩展查看。
-            </p>
+              <div class="hist-canvas-wrap">
+                <MinuteChart
+                  ref="minuteChartRef"
+                  :code="code"
+                  :market="market"
+                  :name="name"
+                  :prev-close="resolvedPrevClose"
+                  :volume-compare="data.volume_compare ?? null"
+                  :historical-bars="data.bars"
+                  :historical-daily-bars="historicalDailyKlines"
+                  :overlay-benchmarks="intradayBenchmarks"
+                  hide-ref-bar
+                  @ref-state="minuteRefState = $event"
+                />
+              </div>
+            </template>
+
+            <div v-else class="hist-state hist-empty">
+              <Clock :size="20" class="hist-state-icon muted" aria-hidden="true" />
+              <p class="hist-state-title">该交易日暂无分时数据</p>
+              <p class="hist-state-desc">
+                免费源覆盖近 5 日腾讯 / 近 ~90 日通达信 1 分钟 / 近 ~2 年 5 分钟，更早日期可通过云端归档或付费源扩展查看。
+              </p>
+            </div>
           </div>
 
           <div
@@ -438,30 +502,38 @@ onUnmounted(() => {
             <ChevronRight v-if="daySwipeHint.side === 'right'" :size="13" aria-hidden="true" />
           </div>
         </div>
+
+        <nav v-if="historyDays.length > 1" class="hist-mobile-nav" aria-label="切换交易日">
+          <button
+            type="button"
+            class="hist-mobile-nav-btn is-prev"
+            :disabled="!hasPrev"
+            :aria-label="prevShortDate ? `上一交易日：${prevShortDate}` : '已是最早交易日'"
+            @click="goPrev"
+          >
+            <ChevronLeft :size="15" aria-hidden="true" />
+            <span class="hist-mobile-nav-label">{{ prevShortDate ? `${prevShortDate} 上一日` : '已是最早' }}</span>
+          </button>
+
+          <span class="hist-mobile-nav-pos tabular-nums">{{ navPositionText }}</span>
+
+          <button
+            type="button"
+            class="hist-mobile-nav-btn is-next"
+            :disabled="!hasNext"
+            :aria-label="nextShortDate ? `下一交易日：${nextShortDate}` : '已是最新交易日'"
+            @click="goNext"
+          >
+            <span class="hist-mobile-nav-label">{{ nextShortDate ? `下一日 ${nextShortDate}` : '已是最新' }}</span>
+            <ChevronRight :size="15" aria-hidden="true" />
+          </button>
+        </nav>
       </div>
     </div>
   </Teleport>
 </template>
 
 <style scoped>
-.hist-replay {
-  flex: none;
-  padding: 5px 14px;
-  font-size: 11px;
-  color: var(--color-text-secondary);
-  background: var(--color-surface-0);
-  border-bottom: 1px solid var(--color-border-0);
-}
-.replay-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
-.replay-strip strong { color: var(--color-text-primary); font-weight: 600; }
-.replay-strip span { padding: 1px 6px; border-radius: 4px; background: var(--color-surface-2); }
-.replay-strip .good { color: var(--color-up); background: var(--color-up-bg); }
-.replay-strip .warn { color: var(--color-warning); background: var(--color-warning-bg); }
-.replay-strip .risk { color: var(--color-down); background: var(--color-down-bg); }
-.replay-strip button { color: var(--color-accent); border: none; background: none; margin-left: auto; padding: 0 2px; cursor: pointer; font: inherit; }
-.replay-details { max-height: 18dvh; overflow-y: auto; line-height: 1.6; margin-top: 4px; }
-.replay-details ul { margin: 2px 0 4px; padding-left: 16px; }
-.replay-scope-note { color: var(--color-text-tertiary); font-size: 10px; }
 .hist-backdrop {
   position: fixed;
   inset: 0;
@@ -488,6 +560,10 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
+.hist-sheet-handle-hit {
+  display: none;
+}
+
 .hist-header {
   display: flex;
   align-items: center;
@@ -496,27 +572,33 @@ onUnmounted(() => {
   padding: 10px 14px;
   border-bottom: 1px solid var(--color-border-0);
   flex-shrink: 0;
-  flex-wrap: wrap;
 }
 
 .hist-title-group {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
-  flex-wrap: wrap;
+  flex: 1;
+  overflow: hidden;
 }
 
 .hist-name {
   font-size: 14px;
   font-weight: var(--font-weight-semibold);
   color: var(--color-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .hist-code {
   font-size: 12px;
   font-family: var(--font-mono);
   color: var(--color-text-tertiary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .hist-date-pill {
@@ -530,6 +612,8 @@ onUnmounted(() => {
   font-family: var(--font-mono);
   font-weight: var(--font-weight-medium);
   color: var(--color-text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .hist-source-badge {
@@ -539,15 +623,20 @@ onUnmounted(() => {
   border-radius: var(--radius-sm);
   background: var(--color-accent-dim);
   color: var(--color-accent);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: var(--font-weight-medium);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .hist-source-badge.degraded {
   background: var(--color-warning-bg);
   color: var(--color-warning);
   border: 1px solid var(--color-warning-border);
+}
+
+.hist-source-mobile {
+  display: none;
 }
 
 .hist-actions {
@@ -595,8 +684,8 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border: none;
   border-radius: var(--radius-sm);
@@ -614,9 +703,7 @@ onUnmounted(() => {
 .hist-summary {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px 14px;
-  flex-wrap: wrap;
+  gap: 6px 12px;
   padding: 6px 14px;
   background: var(--color-surface-0);
   border-bottom: 1px solid var(--color-border-0);
@@ -625,12 +712,27 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
-.hist-summary-stats {
+.hist-summary-primary,
+.hist-summary-ohlc {
   display: flex;
   align-items: center;
   gap: 12px;
-  flex-wrap: wrap;
   min-width: 0;
+}
+
+.hist-summary-primary {
+  flex-shrink: 0;
+}
+
+.hist-summary-ohlc {
+  flex: 1;
+  overflow-x: auto;
+  scrollbar-width: none;
+  white-space: nowrap;
+}
+
+.hist-summary-ohlc::-webkit-scrollbar {
+  display: none;
 }
 
 .hist-summary-tools {
@@ -652,6 +754,7 @@ onUnmounted(() => {
   font-family: var(--font-mono);
   font-weight: var(--font-weight-medium);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .hist-compare-badge.up {
@@ -668,6 +771,8 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: baseline;
   gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .sum-label {
@@ -698,11 +803,64 @@ onUnmounted(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 8px 10px 10px;
+  padding: 10px 12px 12px;
 }
 
-.hist-sheet-handle-hit {
-  display: none;
+.hist-chart-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-0);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.hist-chart-head {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 2px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--color-border-0);
+  background: var(--color-surface-2);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.hist-head-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hist-head-subtitle {
+  font-size: 11px;
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.hist-head-hint {
+  font-size: 10.5px;
+  color: var(--color-text-tertiary);
+  opacity: 0.8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hist-canvas-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .hist-state {
@@ -748,7 +906,7 @@ onUnmounted(() => {
   padding: 4px 12px;
   border: 1px solid var(--color-border-1);
   border-radius: var(--radius-sm);
-  background: var(--color-surface-2);
+  background: var(--color-surface-1);
   color: var(--color-text-primary);
   font-size: 12px;
   cursor: pointer;
@@ -756,6 +914,10 @@ onUnmounted(() => {
 
 .hist-retry-btn:hover {
   background: var(--color-surface-3);
+}
+
+.hist-mobile-nav {
+  display: none;
 }
 
 @media (max-width: 640px) {
@@ -779,13 +941,13 @@ onUnmounted(() => {
   .hist-dialog {
     width: 100%;
     max-width: 100%;
-    height: 86dvh;
-    max-height: 86dvh;
+    height: 88dvh;
+    max-height: 88dvh;
     border-radius: 16px 16px 0 0;
     border-left: none;
     border-right: none;
     border-bottom: none;
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
     touch-action: pan-y;
     transition: transform 170ms ease-out;
   }
@@ -794,7 +956,7 @@ onUnmounted(() => {
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 8px 0 2px;
+    padding: 8px 0 4px;
     touch-action: none;
     flex-shrink: 0;
   }
@@ -807,27 +969,152 @@ onUnmounted(() => {
   }
 
   .hist-header {
-    padding: 10px 12px;
+    padding: 2px 10px 6px;
+    border-bottom: none;
+    gap: 6px;
   }
 
-  .hist-nav-btn {
-    height: 28px;
-    padding: 0 8px;
+  .hist-name {
+    font-size: 15px;
+    font-weight: var(--font-weight-bold);
   }
 
-  .hist-close {
-    width: 30px;
-    height: 30px;
-  }
-
-  .hist-summary {
-    gap: 10px;
-    padding: 6px 12px;
+  .hist-code {
     font-size: 11px;
   }
 
+  .hist-date-pill {
+    font-size: 10.5px;
+    padding: 1px 6px;
+  }
+
+  .hist-source-desktop,
+  .hist-nav,
+  .hist-head-hint {
+    display: none;
+  }
+
+  .hist-source-mobile {
+    display: inline-flex;
+    padding: 1px 6px;
+    font-size: 10px;
+  }
+
+  .hist-close {
+    width: 28px;
+    height: 28px;
+  }
+
+  .hist-summary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'primary tools'
+      'ohlc ohlc';
+    align-items: center;
+    gap: 4px 8px;
+    padding: 0 10px 6px;
+    background: transparent;
+    border-bottom: none;
+  }
+
+  .hist-summary-primary {
+    grid-area: primary;
+    gap: 7px;
+    overflow: hidden;
+  }
+
+  .hist-summary-tools {
+    grid-area: tools;
+    margin-left: 0;
+  }
+
+  .hist-summary-ohlc {
+    grid-area: ohlc;
+    gap: 10px;
+    font-size: 11px;
+    padding-top: 2px;
+  }
+
+  .sum-close-label,
+  .sum-change-label {
+    display: none;
+  }
+
+  .sum-close .sum-val {
+    font-size: 19px;
+    font-weight: var(--font-weight-bold);
+    line-height: 1.15;
+  }
+
+  .sum-change .sum-val {
+    font-size: 11.5px;
+    font-weight: var(--font-weight-semibold);
+  }
+
   .hist-body {
-    padding: 6px 6px 8px;
+    padding: 0 10px 6px;
+  }
+
+  .hist-chart-head {
+    padding: 5px 8px;
+  }
+
+  .hist-mobile-nav {
+    flex-shrink: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    padding: 2px 10px 0;
+  }
+
+  .hist-mobile-nav-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 32px;
+    padding: 0 8px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-border-0);
+    background: var(--color-surface-2);
+    color: var(--color-text-primary);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: var(--font-weight-medium);
+    min-width: 0;
+    cursor: pointer;
+  }
+
+  .hist-mobile-nav-btn.is-prev {
+    justify-content: flex-start;
+  }
+
+  .hist-mobile-nav-btn.is-next {
+    justify-content: flex-end;
+  }
+
+  .hist-mobile-nav-btn:active:not(:disabled) {
+    background: var(--color-surface-3);
+  }
+
+  .hist-mobile-nav-btn:disabled {
+    opacity: 0.36;
+    cursor: not-allowed;
+  }
+
+  .hist-mobile-nav-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .hist-mobile-nav-pos {
+    font-size: 11px;
+    font-family: var(--font-mono);
+    color: var(--color-text-tertiary);
+    white-space: nowrap;
+    padding: 0 4px;
   }
 }
 </style>

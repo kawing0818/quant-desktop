@@ -301,7 +301,7 @@ const indexEntries = computed<TickerEntry[]>(() =>
 const sortAvailability = computed(() => ({
   ma: settings.tickerNearbyMaMode !== 'off',
   volume: settings.tickerShowTurnoverDelta,
-  position: signalMode.value !== 'off',
+  position: settings.tickerSignalMode !== 'off',
 }));
 
 const sortMode = computed(() =>
@@ -345,7 +345,7 @@ const stockEntries = computed<TickerEntry[]>(() => {
   const deltaApi = turnoverDeltaApi.value;
   const maApi = nearbyMaApi.value;
   const sorted = sortTickerItems(baseStockEntries.value, mode, (e) => {
-    const pos = signalMode.value !== 'off' ? strategyStore.getPosition(e.code, e.market) : undefined;
+    const pos = settings.tickerSignalMode !== 'off' ? strategyStore.getPosition(e.code, e.market) : undefined;
     return {
       changePct: e.changePct,
       price: e.price,

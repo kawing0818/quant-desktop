@@ -15,8 +15,7 @@ import { useMinuteKUnavailable } from '@/composables/minutePeriod';
 import ChartSwitcher from './ChartSwitcher.vue';
 import SubIndicatorSwitcher from './SubIndicatorSwitcher.vue';
 import MainOverlaySwitcher from './MainOverlaySwitcher.vue';
-import MarketOverlayToggle from './MarketOverlayToggle.vue';
-import MinuteSettingToggle from './MinuteSettingToggle.vue';
+import ChartLayersMenu from './ChartLayersMenu.vue';
 import MinuteRefChips from './MinuteRefChips.vue';
 import MinuteChart, { type MinuteRefState } from './MinuteChart.vue';
 import KLineChart from './KLineChart.vue';
@@ -54,6 +53,12 @@ const props = withDefaults(
     intradayBenchmarks?: BenchmarkIntradayOverlay[];
     hideToolbar?: boolean;
     paneSubtitle?: string;
+    /** 浮窗紧凑单行卡头：将分时标题与参考标签合为单行，把省下的高度让给分时主图 */
+    denseHeader?: boolean;
+    /** 框体标题栏展示策略：'minute' 仅分时显示（默认），'always' 左右 K 线与分时均显示以保持等高齐平 */
+    framedHeader?: 'minute' | 'always';
+    /** 非分时框体标题栏右侧轻提示文案（如「拖拽平移 · 滚轮缩放 · 双击查分时」） */
+    framedHint?: string;
   }>(),
   {
     name: '',
@@ -84,6 +89,9 @@ const props = withDefaults(
     intradayBenchmarks: () => [],
     hideToolbar: false,
     paneSubtitle: undefined,
+    denseHeader: false,
+    framedHeader: 'minute',
+    framedHint: undefined,
   },
 );
 
@@ -101,6 +109,7 @@ const effectivePeriod = computed(() => props.fixedPeriod ?? props.period);
 const isMinute = computed(() => effectivePeriod.value === 'minute');
 const isDaily = computed(() => effectivePeriod.value === 'daily');
 
+const layersMenuRef = ref<InstanceType<typeof ChartLayersMenu> | null>(null);
 const minuteChartRef = ref<InstanceType<typeof MinuteChart> | null>(null);
 const klineChartRef = ref<InstanceType<typeof KLineChart> | null>(null);
 const minuteRefState = ref<MinuteRefState>({ nearbyMaItems: [], costDisplay: null });
@@ -123,6 +132,7 @@ if (props.allowMinuteFallback) {
 watch(
   () => [props.code, props.market] as const,
   () => {
+    layersMenuRef.value?.close();
     minuteRefState.value = { nearbyMaItems: [], costDisplay: null };
     hoveredDailyBar.value = null;
   },
@@ -139,7 +149,9 @@ const marketOverlayLabel = computed(() => {
   return props.intradayBenchmarks[0]?.label ?? '';
 });
 
-const showFramedHeader = computed(() => props.hideToolbar && props.framed && isMinute.value);
+const showFramedHeader = computed(
+  () => props.hideToolbar && props.framed && (isMinute.value || props.framedHeader === 'always'),
+);
 
 const hoveredShortDate = computed(() => hoveredDailyBar.value?.date?.slice(5) ?? '');
 
@@ -180,69 +192,73 @@ defineExpose({ selectDailyBar, scrollToDate, scrollToLatest, zoomBy });
           @update:model-value="emit('update:period', $event)"
         />
 
-        <template v-if="isMinute">
-          <MinuteSettingToggle kind="nearby-ma" :compact="compact" />
-          <MinuteSettingToggle kind="compare-avg5" :compact="compact" />
-          <MarketOverlayToggle :visible="canOverlayMarket" />
+        <template v-if="!isMinute">
+          <MainOverlaySwitcher
+            :model-value="mainOverlay"
+            :compact="compact"
+            @update:model-value="emit('update:mainOverlay', $event)"
+          />
+          <SubIndicatorSwitcher
+            :model-value="subIndicator"
+            :compact="compact"
+            @update:model-value="emit('update:subIndicator', $event)"
+          />
         </template>
-        <MainOverlaySwitcher
-          v-else
-          :model-value="mainOverlay"
-          :compact="compact"
-          @update:model-value="emit('update:mainOverlay', $event)"
-        />
       </div>
 
-      <MinuteRefChips
-        v-if="isMinute"
-        compact
-        :hide-in-range-cost="hideInRangeCost"
-        :nearby-ma-items="minuteRefState.nearbyMaItems"
-        :cost-display="minuteRefState.costDisplay"
-        @hover-ma="minuteChartRef?.setHoveredNearbyMa($event)"
-        @hover-cost="minuteChartRef?.setHoveredPositionCost($event)"
-      />
-      <div v-else class="dcp-toolbar-group">
-        <button
-          v-if="showResetLatest"
-          type="button"
-          class="dcp-toggle-btn"
-          :class="{ active: resetLatestActive }"
-          title="平滑复位 K 线视图到最新交易日"
-          @click="emit('resetLatest')"
-        >
-          回到最新
-        </button>
+      <div class="dcp-toolbar-group dcp-toolbar-right">
+        <MinuteRefChips
+          v-if="isMinute"
+          compact
+          :hide-in-range-cost="hideInRangeCost"
+          :nearby-ma-items="minuteRefState.nearbyMaItems"
+          :cost-display="minuteRefState.costDisplay"
+          :market-label="marketOverlayLabel"
+          @hover-ma="minuteChartRef?.setHoveredNearbyMa($event)"
+          @hover-cost="minuteChartRef?.setHoveredPositionCost($event)"
+        />
+        <template v-else>
+          <button
+            v-if="showResetLatest"
+            type="button"
+            class="dcp-toggle-btn"
+            :class="{ active: resetLatestActive }"
+            title="平滑复位 K 线视图到最新交易日"
+            @click="emit('resetLatest')"
+          >
+            回到最新
+          </button>
 
-        <button
-          v-if="isDaily && signalButton !== 'none'"
-          type="button"
-          class="dcp-toggle-btn"
-          :class="{ active: showSignals }"
-          :aria-pressed="showSignals"
-          :title="signalToggleTitle"
-          @click="emit('update:showSignals', !showSignals)"
-        >
-          {{ signalButton === 'compact' ? '买卖点' : '历史买卖点' }}
-        </button>
+          <button
+            v-if="isDaily && signalButton !== 'none'"
+            type="button"
+            class="dcp-toggle-btn"
+            :class="{ active: showSignals }"
+            :aria-pressed="showSignals"
+            :title="signalToggleTitle"
+            @click="emit('update:showSignals', !showSignals)"
+          >
+            {{ signalButton === 'compact' ? '买卖点' : '历史买卖点' }}
+          </button>
 
-        <button
-          v-if="isDaily && showHistoryBtn"
-          type="button"
-          class="dcp-hist-btn tabular-nums"
-          title="查看该交易日历史分时图（也可双击K线）"
-          @click="selectDailyBar(hoveredDailyBar?.date)"
-        >
-          <History :size="12" aria-hidden="true" />
-          <span>{{ hoveredShortDate ? `查 ${hoveredShortDate} 分时` : '查分时' }}</span>
-        </button>
+          <button
+            v-if="isDaily && showHistoryBtn"
+            type="button"
+            class="dcp-hist-btn tabular-nums"
+            title="查看该交易日历史分时图（也可双击K线）"
+            @click="selectDailyBar(hoveredDailyBar?.date)"
+          >
+            <History :size="12" aria-hidden="true" />
+            <span>{{ hoveredShortDate ? `查 ${hoveredShortDate} 分时` : '查分时' }}</span>
+          </button>
 
-        <span v-if="isDaily && showDailyHint" class="dcp-hint">双击K线看分时</span>
+          <span v-if="isDaily && showDailyHint" class="dcp-hint">双击K线看分时</span>
+        </template>
 
-        <SubIndicatorSwitcher
-          :model-value="subIndicator"
+        <ChartLayersMenu
+          ref="layersMenuRef"
+          :can-overlay-market="canOverlayMarket"
           :compact="compact"
-          @update:model-value="emit('update:subIndicator', $event)"
         />
       </div>
     </div>
@@ -268,13 +284,18 @@ defineExpose({ selectDailyBar, scrollToDate, scrollToLatest, zoomBy });
       :data-chart-pan="swipeSafe ? '' : undefined"
       :title="chartTitle"
     >
-      <div v-if="showFramedHeader" class="dcp-framed-head">
+      <div v-if="showFramedHeader" class="dcp-framed-head" :class="{ dense: denseHeader }">
         <div class="dcp-head-top">
-          <span class="dcp-subtitle">{{ paneSubtitle || '当日分时 · 均价线' }}</span>
-          <span class="dcp-head-hint">{{ swipeSafe ? '点按/滑动十字查价' : '移动光标同步联动板块' }}</span>
+          <span
+            class="dcp-subtitle"
+            :title="denseHeader && isMinute && !swipeSafe ? '移动光标同步联动板块' : undefined"
+          >{{ paneSubtitle || (isMinute ? '当日分时 · 均价线' : '日K走势') }}</span>
+          <span v-if="!denseHeader && isMinute" class="dcp-head-hint">{{ swipeSafe ? '点按/滑动十字查价' : '移动光标同步联动板块' }}</span>
         </div>
         <MinuteRefChips
+          v-if="isMinute"
           compact
+          :single-line="denseHeader"
           :hide-in-range-cost="false"
           :nearby-ma-items="minuteRefState.nearbyMaItems"
           :cost-display="minuteRefState.costDisplay"
@@ -282,6 +303,11 @@ defineExpose({ selectDailyBar, scrollToDate, scrollToLatest, zoomBy });
           @hover-ma="minuteChartRef?.setHoveredNearbyMa($event)"
           @hover-cost="minuteChartRef?.setHoveredPositionCost($event)"
         />
+        <span
+          v-else-if="framedHint"
+          class="dcp-head-hint dcp-head-hint-right"
+          :title="framedHint"
+        >{{ framedHint }}</span>
       </div>
       <div class="dcp-canvas-wrap">
         <MinuteChart
@@ -369,6 +395,10 @@ defineExpose({ selectDailyBar, scrollToDate, scrollToLatest, zoomBy });
   flex-wrap: nowrap;
   flex-shrink: 0;
   min-width: 0;
+}
+
+.dcp-toolbar-right {
+  margin-left: auto;
 }
 
 .dcp-pane-pill {
@@ -486,6 +516,36 @@ defineExpose({ selectDailyBar, scrollToDate, scrollToLatest, zoomBy });
   background: var(--color-surface-2);
   flex-shrink: 0;
   overflow: hidden;
+}
+
+.dcp-framed-head.dense {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 8px;
+}
+
+.dcp-framed-head.dense .dcp-head-top {
+  flex-shrink: 0;
+}
+
+.dcp-framed-head.dense :deep(.minute-ref-chips) {
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.dcp-framed-head.dense :deep(.minute-ref-chips::-webkit-scrollbar) {
+  display: none;
+}
+
+.dcp-head-hint-right {
+  margin-left: auto;
+  min-width: 0;
+  text-align: right;
 }
 
 .dcp-head-top {

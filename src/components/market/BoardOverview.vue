@@ -119,7 +119,18 @@ defineExpose({ tab, showRank });
 </script>
 
 <template>
-  <section v-if="!unsupported || !stock" class="boards" :class="{ stock, expanded, popover, mobile, 'full-height': fullHeight }">
+  <section
+    v-if="!unsupported || !stock"
+    class="boards"
+    :class="{
+      stock,
+      expanded,
+      popover,
+      mobile,
+      'full-height': fullHeight,
+      'is-empty': tab === 'trend' && !curves.length,
+    }"
+  >
     <div v-if="!hideTabs" class="toolbar" :class="{ 'mobile-stock-head': mobile && stock && fullHeight, 'mobile-market-head': mobile && trendOnly && !stock }">
       <template v-if="mobile && stock && fullHeight">
         <div class="m-stock-board-top">
@@ -292,7 +303,13 @@ defineExpose({ tab, showRank });
   flex: none;
   gap: 6px;
 }
-.boards.stock.expanded:not(.full-height) { height: auto; min-height: 200px; max-height: 252px; }
+.boards.stock.expanded:not(.full-height):not(.is-empty) { height: auto; min-height: 200px; max-height: 252px; }
+.boards.stock.expanded.is-empty:not(.full-height):not(.mobile) { height: auto; min-height: 0; }
+.boards.stock.expanded.is-empty:not(.full-height):not(.mobile) .content p {
+  margin: 2px 0 4px;
+  font-size: 11.5px;
+  color: var(--color-text-tertiary);
+}
 .mobile { max-height: none; }
 .boards.mobile.stock.expanded:not(.full-height) { height: 220px; min-height: 0; max-height: none; }
 .boards.stock.full-height,
@@ -320,12 +337,12 @@ defineExpose({ tab, showRank });
   gap: 8px;
 }
 .m-stock-board-title {
-  font-size: 11.5px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--color-text-secondary);
 }
 .m-stock-board-hint {
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--color-text-tertiary);
 }
 .m-stock-board-chips {
@@ -334,14 +351,14 @@ defineExpose({ tab, showRank });
   align-items: center;
   gap: 8px;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 13px;
 }
 .toolbar.mobile-market-head {
-  min-height: 22px;
+  min-height: 26px;
   margin-bottom: 6px;
 }
 .mobile-trend-hours {
-  font-size: 11px;
+  font-size: 12.5px;
   font-family: var(--font-mono);
   color: var(--color-text-tertiary);
 }
@@ -366,7 +383,7 @@ button:not(.qd-seg-btn) { border: 0; border-radius: 5px; padding: 3px 6px; color
 button:not(.qd-seg-btn):hover, .selected, button:not(.qd-seg-btn)[aria-pressed="true"] { color: var(--color-accent); background: var(--color-surface-2); }
 button:disabled { cursor: progress; }
 .tab { font-weight: 600; }
-.mobile-trend-title { color: var(--color-text-primary); font-size: 13px; font-weight: 700; white-space: nowrap; }
+.mobile-trend-title { color: var(--color-text-primary); font-size: 15.5px; font-weight: 700; white-space: nowrap; }
 .stock-head-btn { padding: 2px 4px; color: var(--color-text-primary); }
 .stock-head-btn.selected { background: transparent; color: var(--color-text-primary); }
 .stock-head-btn:hover { color: var(--color-accent); background: var(--color-surface-2); }

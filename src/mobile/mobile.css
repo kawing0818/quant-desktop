@@ -1,5 +1,48 @@
 /* Mobile PWA base overrides on top of src/assets/styles/variables.css */
 
+:root {
+  /*
+   * Use crisp system sans numerals instead of thin Menlo fallback on iOS/Android.
+   * Paired with `.tabular-nums` (`font-variant-numeric: tabular-nums`), digits stay
+   * aligned while looking noticeably bolder and sharper at arm's length.
+   */
+  --font-mono: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+    "Helvetica Neue", "Segoe UI", sans-serif;
+
+  /* Solid high-contrast change-% pills (readable at distance; respects cn/us swap) */
+  --m-pct-up-bg: #dc3b46;
+  --m-pct-down-bg: #0e8a5d;
+  --m-pct-flat-bg: var(--color-surface-3);
+
+  /*
+   * Tightened safe-area padding: iOS Home Indicator occupies 8–13px from the bottom
+   * edge while `env(safe-area-inset-bottom)` reports 34px. Subtracting excess inset
+   * avoids a tall empty white chin under the bottom nav and sheets while keeping
+   * controls cleanly clear of the Home Indicator.
+   */
+  --m-safe-top: max(6px, calc(env(safe-area-inset-top, 0px) - 4px));
+  --m-safe-bottom: max(8px, calc(env(safe-area-inset-bottom, 0px) - 14px));
+  --m-safe-sheet-bottom: max(14px, calc(env(safe-area-inset-bottom, 0px) - 8px));
+}
+
+[data-theme="light"] {
+  --color-text-secondary: #475569;
+  --color-text-tertiary: #64748b;
+  --m-pct-up-bg: #dc2c3b;
+  --m-pct-down-bg: #08875b;
+  --m-pct-flat-bg: #e2e8f0;
+}
+
+[data-color-scheme="us"] {
+  --m-pct-up-bg: #0e8a5d;
+  --m-pct-down-bg: #dc3b46;
+}
+
+[data-theme="light"][data-color-scheme="us"] {
+  --m-pct-up-bg: #08875b;
+  --m-pct-down-bg: #dc2c3b;
+}
+
 html,
 html body {
   width: 100%;
@@ -28,14 +71,15 @@ html body {
  * + `viewport-fit=cover`) cold-start bug: `100%`, `100dvh`, and `position: fixed; inset: 0`
  * are sized to WebKit's shortened layout viewport (screen height minus top status bar),
  * leaving a ~55px blank strip below the bottom nav bar.
- * Explicitly forcing `height: 100vh` in standalone/fullscreen mode fills the true
- * physical screen down to the bottom edge.
+ * Explicitly forcing `height: 100vh` / `100lvh` in standalone/fullscreen mode fills
+ * the true physical screen down to the bottom edge.
  */
 @media (display-mode: standalone), (display-mode: fullscreen) {
   html,
   html body,
   #app {
     height: 100vh;
+    height: 100lvh;
     min-height: 100vh;
   }
 }
@@ -44,6 +88,7 @@ html.is-standalone,
 html.is-standalone body,
 html.is-standalone #app {
   height: 100vh;
+  height: 100lvh;
   min-height: 100vh;
 }
 
@@ -62,6 +107,17 @@ input {
 
 .flat {
   color: var(--color-text-secondary);
+}
+
+/* Mobile-only enlargement of shared UI primitives */
+.qd-seg-btn {
+  font-size: 13px;
+  padding: 5px 11px;
+}
+
+.qd-swipe-pill {
+  font-size: 13.5px;
+  padding: 7px 13px;
 }
 
 /* Subtle slim scrollbar on desktop/Windows preview & mobile webviews */

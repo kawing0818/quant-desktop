@@ -124,6 +124,24 @@ const positionTarget = ref<PositionDialogTarget | null>(null);
 /** 默认左右分栏（Master-Detail），支持一键切换全宽表格视图 */
 const masterDetail = ref(true);
 
+const WATCHLIST_COLLAPSED_KEY = 'qd_desktop_watchlist_collapsed';
+function loadWatchlistCollapsed(): boolean {
+  try {
+    return localStorage.getItem(WATCHLIST_COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+const listCollapsed = ref<boolean>(loadWatchlistCollapsed());
+function toggleListCollapsed() {
+  listCollapsed.value = !listCollapsed.value;
+  try {
+    localStorage.setItem(WATCHLIST_COLLAPSED_KEY, listCollapsed.value ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+}
+
 const indexDetailCoord = inject<{
   clearIndexDetail: () => void;
   registerClearStockFn?: (fn: () => void) => void;
@@ -141,6 +159,9 @@ function openPositionByCode(code: string, marketStr: string, name: string) {
 }
 
 const selectedRow = ref<WatchItem | null>(null);
+const effectiveListCollapsed = computed(
+  () => masterDetail.value && listCollapsed.value && selectedRow.value !== null,
+);
 const isWatchView = ref(false);
 const isVirtualView = computed(() => isWatchView.value);
 
@@ -1468,9 +1489,17 @@ defineExpose({
 </script>
 
 <template>
-  <div ref="rootEl" class="watchlist-shell" :class="{ 'is-full-table': !masterDetail }">
+  <div
+    ref="rootEl"
+    class="watchlist-shell"
+    :class="{ 'is-full-table': !masterDetail, 'list-collapsed': effectiveListCollapsed }"
+  >
     <!-- ── LEFT PANEL (Master-Detail) / FULL TABLE WRAP ── -->
-    <section class="watch-left" :aria-label="masterDetail ? '自选列表' : '全表自选视图'">
+    <section
+      v-show="!effectiveListCollapsed"
+      class="watch-left"
+      :aria-label="masterDetail ? '自选列表' : '全表自选视图'"
+    >
       <!-- Header / Group Tabs Strip -->
       <div class="wl-top">
         <div class="wl-group-strip">
@@ -1997,6 +2026,9 @@ defineExpose({
         :item="selectedRow"
         :items="visualDisplayedItems"
         embedded
+        show-list-toggle
+        :list-collapsed="effectiveListCollapsed"
+        @toggle-list="toggleListCollapsed"
         @select="selectedRow = $event"
         @open-strategy="emit('open-strategy')"
         @close="selectedRow = null"
@@ -2053,7 +2085,7 @@ defineExpose({
 /* ── Left Panel ── */
 .watch-left {
   container-type: inline-size;
-  width: 328px;
+  width: 276px;
   flex-shrink: 0;
   min-height: 0;
   background: var(--color-surface-1);
@@ -2346,10 +2378,10 @@ defineExpose({
 /* ── Subtle Column Header Strip (Grid-Aligned with .stream-row-main) ── */
 .wl-stream-head {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 114px;
+  grid-template-columns: minmax(0, 1fr) 110px;
   align-items: center;
-  gap: 6px;
-  padding: 5px 15px 5px 19px;
+  gap: 5px;
+  padding: 5px 13px 5px 16px;
   font-family: var(--font-mono);
   font-size: 10px;
   color: var(--color-text-tertiary);
@@ -2359,7 +2391,7 @@ defineExpose({
   transition: padding-left 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .wl-stream-head.with-sparkline {
-  grid-template-columns: minmax(0, 1fr) 40px 114px;
+  grid-template-columns: minmax(0, 1fr) 40px 110px;
 }
 .wl-stream-head.batch-mode {
   padding-left: 38px;
@@ -2452,13 +2484,13 @@ defineExpose({
   flex: 1;
   min-width: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 114px;
+  grid-template-columns: minmax(0, 1fr) 110px;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .stream-row.with-sparkline .stream-row-main {
-  grid-template-columns: minmax(0, 1fr) 40px 114px;
+  grid-template-columns: minmax(0, 1fr) 40px 110px;
 }
 
 .stream-spark {
@@ -2619,14 +2651,14 @@ defineExpose({
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
   flex-shrink: 0;
   font-family: var(--font-mono);
 }
 
 .stream-price {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: var(--font-weight-bold);
   line-height: 1.3;
   color: var(--color-text-primary);
@@ -2635,11 +2667,11 @@ defineExpose({
 }
 
 .stream-pct-pill {
-  min-width: 56px;
-  height: 24px;
+  min-width: 54px;
+  height: 23px;
   padding: 0 5px;
   border-radius: 6px;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: var(--font-weight-semibold);
 }
 
@@ -2909,25 +2941,28 @@ defineExpose({
 @container (max-width: 268px) {
   .wl-tool-btn.icon-only, .wl-tool-btn svg:first-child { display: none; }
   .sort-btn { max-width: 66px; }
+  .portfolio-banner { margin: 6px 8px 4px; padding: 8px 9px; gap: 6px; }
+  .pf-stat b { font-size: 13px; }
 }
 
 /* ── Responsive Left Panel Widths (toolbar compaction handled by @container above) ── */
 @media (max-width: 1360px) {
-  .watch-left { width: 292px; }
+  .watch-left { width: 252px; }
   .wl-stream-head,
-  .stream-row-main { grid-template-columns: minmax(0, 1fr) 104px; gap: 5px; }
+  .stream-row-main { grid-template-columns: minmax(0, 1fr) 104px; gap: 4px; }
   .wl-stream-head.with-sparkline,
   .stream-row.with-sparkline .stream-row-main { grid-template-columns: minmax(0, 1fr) 40px 104px; gap: 4px; }
   .stream-price { font-size: 12px; }
-  .stream-pct-pill { min-width: 52px; height: 22px; font-size: 10.5px; }
+  .stream-pct-pill { min-width: 50px; height: 22px; font-size: 10.5px; padding: 0 4px; }
+  .stream-row-r { gap: 4px; }
   .stream-meta { font-size: 9.5px; gap: 4px; }
 }
 
 @media (max-width: 1180px) {
-  .watch-left { width: 248px; }
+  .watch-left { width: 232px; }
   .wl-stream-head { padding: 4px 10px 4px 14px; font-size: 9.5px; }
   .wl-stream-head.with-sparkline,
-  .stream-row.with-sparkline .stream-row-main { grid-template-columns: minmax(0, 1fr) 98px; }
+  .stream-row.with-sparkline .stream-row-main { grid-template-columns: minmax(0, 1fr) 96px; }
   .wl-stream-head .col-h-spark,
   .stream-row .stream-spark { display: none; }
   .stream-row { min-height: 46px; padding: 6px 8px 6px 12px; }
@@ -2940,6 +2975,6 @@ defineExpose({
 }
 
 @media (max-width: 960px) {
-  .watch-left { width: 226px; }
+  .watch-left { width: 216px; }
 }
 </style>
