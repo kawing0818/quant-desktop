@@ -116,6 +116,7 @@ const message = useMessage();
 
 const rootEl = ref<HTMLElement | null>(null);
 const streamEl = ref<HTMLElement | null>(null);
+const fullTableWrapEl = ref<HTMLElement | null>(null);
 const showAddDialog = ref(false);
 const showImportDialog = ref(false);
 const showPositionDialog = ref(false);
@@ -251,6 +252,7 @@ const portfolioStats = computed(() => {
     lossCount,
     alertCount,
     avgPnl,
+    isWeighted: totalCost > 0,
   };
 });
 
@@ -753,7 +755,7 @@ function onWatchlistKeydown(e: KeyboardEvent) {
   }
 }
 
-// ── 分栏视口懒加载迷你分时线（防长分组并发请求风暴） ──
+// ── 分栏 & 全表视口懒加载迷你分时线（防长分组并发请求风暴） ──
 const observedStreamKeys = ref<Set<string>>(new Set());
 let streamSparkObserver: IntersectionObserver | null = null;
 
@@ -761,14 +763,16 @@ function rebuildStreamSparkObserver() {
   streamSparkObserver?.disconnect();
   streamSparkObserver = null;
 
-  const root = streamEl.value;
-  if (!showStreamSparkline.value || !root || typeof IntersectionObserver === 'undefined') {
+  const isFullTable = !masterDetail.value;
+  const sparkEnabled = isFullTable || showStreamSparkline.value;
+  const root = isFullTable ? fullTableWrapEl.value : streamEl.value;
+  if (!sparkEnabled || !root || typeof IntersectionObserver === 'undefined') {
     observedStreamKeys.value = new Set(visualDisplayedItems.value.map((i) => `${i.market}:${i.code}`));
     return;
   }
 
   const nextVisible = new Set<string>();
-  const initialCount = Math.min(visualDisplayedItems.value.length, 16);
+  const initialCount = Math.min(visualDisplayedItems.value.length, isFullTable ? 24 : 16);
   for (let i = 0; i < initialCount; i++) {
     const it = visualDisplayedItems.value[i];
     nextVisible.add(`${it.market}:${it.code}`);
@@ -794,10 +798,11 @@ function rebuildStreamSparkObserver() {
       }
       if (changed) observedStreamKeys.value = updated;
     },
-    { root, rootMargin: '60px 0px', threshold: 0 },
+    { root, rootMargin: '80px 0px', threshold: 0 },
   );
 
-  root.querySelectorAll<HTMLElement>('.stream-row[data-stream-key]').forEach((el) => {
+  const selector = isFullTable ? 'tr[data-stream-key]' : '.stream-row[data-stream-key]';
+  root.querySelectorAll<HTMLElement>(selector).forEach((el) => {
     streamSparkObserver?.observe(el);
   });
 }
@@ -1007,13 +1012,23 @@ function toggleAllVisibleSelection() {
   else selectAllVisible();
 }
 
-const fullTableRows = computed(() =>
-  visualDisplayedItems.value.map((row) => {
+const fullTableRows = computed(() => {
+  const list = visualDisplayedItems.value;
+  let maxTurnover = 0;
+  let maxTurnoverRate = 15;
+  for (const row of list) {
+    const q = quoteStore.getQuote(row.code, row.market);
+    if (q?.turnover != null && q.turnover > maxTurnover) maxTurnover = q.turnover;
+    if (q?.turnover_rate != null && q.turnover_rate > maxTurnoverRate) maxTurnoverRate = q.turnover_rate;
+  }
+
+  return list.map((row) => {
     const q = quoteStore.getQuote(row.code, row.market);
     const prec = q ? getQuotePrecision(row.code, q.price) : 2;
     const priceText = q ? formatPrice(q.price, '--', prec) : '--';
     const pctText = q ? `${q.change_pct >= 0 ? '+' : ''}${q.change_pct.toFixed(2)}%` : '--';
     const pctTone = !q || Math.abs(q.change_pct) < 1e-6 ? 'flat' : q.change_pct > 0 ? 'up' : 'down';
+    const isExtremePct = Boolean(q && Math.abs(q.change_pct) >= 9.5);
 
     const v14Badge = v14ItemBadge(row);
     const hasFocusSig = Boolean(v14Badge);
@@ -1029,14 +1044,50 @@ const fullTableRows = computed(() =>
     const entry = streamEntryOf(row);
     const delta = entry ? turnoverDeltaApi.getDelta(entry) : null;
     const volRatio = entry ? turnoverDeltaApi.getVolumeRatio(entry) : null;
+    const deltaStrong = Boolean(delta?.turnoverDelta != null && Math.abs(delta.turnoverDelta) >= 1e8);
+
+    const volRatioTone =
+      volRatio == null || !Number.isFinite(volRatio)
+        ? 'muted'
+        : volRatio >= 2.0
+          ? 'hot'
+          : volRatio >= 1.5
+            ? 'warm'
+            : volRatio < 0.8
+              ? 'cool'
+              : '';
+
+    const turnoverVal = q?.turnover ?? null;
+    const turnoverBarPct =
+      turnoverVal != null && turnoverVal > 0 && maxTurnover > 0
+        ? Math.round(Math.max(6, Math.min(100, Math.pow(turnoverVal / maxTurnover, 0.55) * 100)))
+        : 0;
+    const turnoverHot = turnoverVal != null && turnoverVal >= 1e9;
+
+    const rateVal = q?.turnover_rate ?? null;
+    const turnoverRateBarPct =
+      rateVal != null && rateVal > 0
+        ? Math.round(Math.max(5, Math.min(100, Math.pow(rateVal / maxTurnoverRate, 0.65) * 100)))
+        : 0;
+    const turnoverRateTone =
+      rateVal == null
+        ? 'muted'
+        : rateVal >= 15
+          ? 'hot'
+          : rateVal >= 8
+            ? 'warm'
+            : '';
 
     return {
       row,
+      streamKey: `${row.market}:${row.code}`,
+      entry,
       codeText: formatCode(row.code),
       category: cnCategory(row.code),
       priceText,
       pctText,
       pctTone,
+      isExtremePct,
       hasFocusSig,
       sigTone,
       sigText,
@@ -1049,11 +1100,21 @@ const fullTableRows = computed(() =>
       posCostText: pos ? pos.cost_price.toFixed(posPrec) : '',
       deltaText: delta?.text ?? '--',
       deltaTone: delta?.tone || 'flat',
+      deltaStrong,
       volRatioText: volRatio != null && Number.isFinite(volRatio) ? `${volRatio.toFixed(2)}x` : '--',
-      turnoverText: q?.turnover != null ? formatAmount(q.turnover, '0') : '--',
-      turnoverRateText: q?.turnover_rate != null ? `${q.turnover_rate.toFixed(2)}%` : '--',
+      volRatioTone,
+      turnoverText: turnoverVal != null ? formatAmount(turnoverVal, '0') : '--',
+      turnoverBarPct,
+      turnoverHot,
+      turnoverRateText: rateVal != null ? `${rateVal.toFixed(2)}%` : '--',
+      turnoverRateBarPct,
+      turnoverRateTone,
     };
-  }),
+  });
+});
+
+const showFullTableSignalCol = computed(
+  () => isWatchView.value || fullTableRows.value.some((r) => r.hasFocusSig),
 );
 
 // ── 右键菜单 ──
@@ -1668,8 +1729,22 @@ defineExpose({
         <div class="pf-stat">
           <span>持仓标的</span>
           <b>{{ portfolioStats.total }} 只</b>
+          <small v-if="!masterDetail" class="pf-sub">
+            <span class="up">盈 {{ portfolioStats.gainCount }}</span>
+            <span class="pf-dot">·</span>
+            <span class="down">亏 {{ portfolioStats.lossCount }}</span>
+          </small>
         </div>
-        <div class="pf-stat">
+        <div
+          class="pf-stat"
+          :class="
+            portfolioStats.avgPnl == null
+              ? ''
+              : portfolioStats.avgPnl >= 0
+                ? 'is-up'
+                : 'is-down'
+          "
+        >
           <span>综合浮盈亏</span>
           <b
             :class="
@@ -1682,12 +1757,18 @@ defineExpose({
           >
             {{ formatSignedPct(portfolioStats.avgPnl, 2) }}
           </b>
+          <small v-if="!masterDetail" class="pf-sub">
+            {{ portfolioStats.isWeighted ? '按持仓市值加权' : '持仓等权均值' }}
+          </small>
         </div>
-        <div class="pf-stat">
+        <div class="pf-stat" :class="{ 'is-warn': portfolioStats.alertCount > 0 }">
           <span>风控预警</span>
           <b :class="portfolioStats.alertCount > 0 ? 'warn' : 'muted'">
             {{ portfolioStats.alertCount }} 只
           </b>
+          <small v-if="!masterDetail" class="pf-sub">
+            {{ portfolioStats.alertCount > 0 ? '存在 V14 排雷/触发信号' : '当前持仓风控正常' }}
+          </small>
         </div>
       </div>
 
@@ -1892,8 +1973,8 @@ defineExpose({
         </div>
       </template>
 
-      <!-- ── FULL-TABLE MODE: Prototype-Aligned Pro Quote Table ── -->
-      <div v-else class="full-table-wrap">
+      <!-- ── FULL-TABLE MODE: Pro Quote Table ── -->
+      <div v-else ref="fullTableWrapEl" class="full-table-wrap">
         <table class="q-table tabular-nums" aria-label="自选全表数据">
           <thead>
             <tr>
@@ -1913,13 +1994,19 @@ defineExpose({
               </th>
               <th class="col-left">代码</th>
               <th class="col-left">名称</th>
+              <th class="col-spark">分时</th>
               <th class="sortable" :class="{ sorted: activeSort?.key === 'price' }" @click="toggleFullTableSort('price')">
                 最新价
               </th>
               <th class="sortable" :class="{ sorted: activeSort?.key === 'change_pct' }" @click="toggleFullTableSort('change_pct')">
                 涨跌幅 <span class="sort-ind">{{ fullTableSortArrow('change_pct') }}</span>
               </th>
-              <th class="sortable col-sig" :class="{ sorted: activeSort?.key === 'signal' }" @click="toggleFullTableSort('signal', false)">
+              <th
+                v-if="showFullTableSignalCol"
+                class="sortable col-sig"
+                :class="{ sorted: activeSort?.key === 'signal' }"
+                @click="toggleFullTableSort('signal', false)"
+              >
                 V14 标记
               </th>
               <th class="sortable" :class="{ sorted: activeSort?.key === 'position' }" @click="toggleFullTableSort('position', false)">
@@ -1943,6 +2030,7 @@ defineExpose({
             <tr
               v-for="item in fullTableRows"
               :key="item.row.id"
+              :data-stream-key="item.streamKey"
               :draggable="rowDraggable"
               :class="{
                 selected: !batchMode && selectedRow?.id === item.row.id,
@@ -1977,9 +2065,32 @@ defineExpose({
                   <span class="name-text">{{ item.row.name }}</span>
                 </div>
               </td>
+              <td class="col-spark">
+                <div class="table-spark-wrap" aria-hidden="true">
+                  <TickerSparkline
+                    v-if="isStreamSparkActive(item.streamKey)"
+                    :code="item.row.code"
+                    :market="item.row.market"
+                    :chart-style="settings.tickerChartStyle"
+                    :prev-close="item.entry?.prevClose"
+                    :price="item.entry?.price ?? null"
+                    :quote-time="item.entry?.quoteTime"
+                    :width="64"
+                    :height="24"
+                  />
+                  <span v-else class="table-spark-placeholder" />
+                </div>
+              </td>
               <td class="num-bold" :class="item.pctTone">{{ item.priceText }}</td>
-              <td class="num-bold" :class="item.pctTone">{{ item.pctText }}</td>
-              <td class="col-sig" :title="item.sigTitleText">
+              <td>
+                <span
+                  class="qd-pct-pill qd-tbl-pct"
+                  :class="[item.pctTone, { 'is-extreme': item.isExtremePct }]"
+                >
+                  {{ item.pctText }}
+                </span>
+              </td>
+              <td v-if="showFullTableSignalCol" class="col-sig" :title="item.sigTitleText">
                 <span v-if="item.hasFocusSig" class="sig-pill" :class="`sig-${item.sigTone}`">{{ item.sigText }}</span>
                 <span v-else class="sig-muted">{{ item.sigText }}</span>
               </td>
@@ -2009,10 +2120,37 @@ defineExpose({
                   + 记持仓
                 </button>
               </td>
-              <td class="num-semi" :class="item.deltaTone">{{ item.deltaText }}</td>
-              <td class="num-sec">{{ item.volRatioText }}</td>
-              <td class="num-sec">{{ item.turnoverText }}</td>
-              <td class="num-sec">{{ item.turnoverRateText }}</td>
+              <td
+                :class="[item.deltaTone, item.deltaStrong ? 'num-bold' : 'num-semi']"
+              >
+                {{ item.deltaText }}
+              </td>
+              <td class="num-sec">
+                <span class="vol-ratio-tag" :class="item.volRatioTone">{{ item.volRatioText }}</span>
+              </td>
+              <td class="num-sec">
+                <span class="cell-meter" :class="{ 'is-hot': item.turnoverHot }">
+                  <span
+                    v-if="item.turnoverBarPct > 0"
+                    class="cell-meter-bar tone-accent"
+                    :style="{ width: `${item.turnoverBarPct}%` }"
+                    aria-hidden="true"
+                  />
+                  <span class="cell-meter-val">{{ item.turnoverText }}</span>
+                </span>
+              </td>
+              <td class="num-sec">
+                <span class="cell-meter" :class="`rate-${item.turnoverRateTone}`">
+                  <span
+                    v-if="item.turnoverRateBarPct > 0"
+                    class="cell-meter-bar"
+                    :class="item.turnoverRateTone === 'hot' ? 'tone-warn' : 'tone-accent'"
+                    :style="{ width: `${item.turnoverRateBarPct}%` }"
+                    aria-hidden="true"
+                  />
+                  <span class="cell-meter-val">{{ item.turnoverRateText }}</span>
+                </span>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -2375,6 +2513,72 @@ defineExpose({
 .pf-stat b.warn { color: var(--color-warning); }
 .pf-stat b.muted { color: var(--color-text-tertiary); }
 
+.pf-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+}
+.pf-dot { opacity: 0.5; }
+
+/* Full-Table Mode: promote Portfolio Banner into compact KPI cards */
+.watchlist-shell.is-full-table .portfolio-banner {
+  margin: 12px 16px 6px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  grid-template-columns: repeat(3, minmax(0, 260px));
+  gap: 10px;
+}
+
+.watchlist-shell.is-full-table .pf-stat {
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-0);
+  gap: 3px;
+}
+
+.watchlist-shell.is-full-table .pf-stat.is-up {
+  border-color: color-mix(in srgb, var(--color-up) 26%, var(--color-border-0));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--color-up) 7%, var(--color-surface-2)),
+    var(--color-surface-2)
+  );
+}
+
+.watchlist-shell.is-full-table .pf-stat.is-down {
+  border-color: color-mix(in srgb, var(--color-down) 26%, var(--color-border-0));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--color-down) 7%, var(--color-surface-2)),
+    var(--color-surface-2)
+  );
+}
+
+.watchlist-shell.is-full-table .pf-stat.is-warn {
+  border-color: color-mix(in srgb, var(--color-warning) 30%, var(--color-border-0));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--color-warning) 8%, var(--color-surface-2)),
+    var(--color-surface-2)
+  );
+}
+
+.watchlist-shell.is-full-table .pf-stat > span {
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+
+.watchlist-shell.is-full-table .pf-stat > b {
+  font-size: 18px;
+  line-height: 1.25;
+}
+
 /* ── Subtle Column Header Strip (Grid-Aligned with .stream-row-main) ── */
 .wl-stream-head {
   display: grid;
@@ -2709,12 +2913,12 @@ defineExpose({
 .empty-hint { margin: 0; font-size: var(--text-xs); color: var(--color-text-tertiary); }
 .error-text { margin: 0; font-size: var(--text-sm); color: var(--color-warning); max-width: 260px; }
 
-/* ── Full Table Mode (Prototype .q-table) ── */
+/* ── Full Table Mode (Pro Quote Table) ── */
 .full-table-wrap {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 0 16px 16px;
+  padding: 6px 16px 16px;
 }
 
 .q-table {
@@ -2722,20 +2926,22 @@ defineExpose({
   border-collapse: collapse;
   font-family: var(--font-mono);
   font-size: 12.5px;
+  color: var(--color-text-primary);
 }
 
 .q-table th {
   position: sticky;
   top: 0;
   z-index: 2;
-  background: var(--color-surface-1);
+  background: var(--color-surface-2);
+  border-top: 1px solid var(--color-border-0);
   border-bottom: 1px solid var(--color-border-1);
-  padding: 9px 10px;
+  padding: 8px 10px;
   text-align: right;
   font-family: var(--font-sans);
   font-size: 11.5px;
-  font-weight: var(--font-weight-medium);
-  color: var(--color-text-tertiary);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-secondary);
   white-space: nowrap;
   user-select: none;
 }
@@ -2750,6 +2956,13 @@ defineExpose({
   width: 34px;
   text-align: center;
   padding-inline: 6px;
+}
+
+.q-table th.col-spark,
+.q-table td.col-spark {
+  width: 82px;
+  text-align: center;
+  padding-inline: 8px;
 }
 
 .q-table th.col-sig,
@@ -2777,16 +2990,20 @@ defineExpose({
 }
 
 .q-table td {
-  padding: 9px 10px;
+  padding: 8px 10px;
   border-bottom: 1px solid var(--color-border-0);
   text-align: right;
   white-space: nowrap;
-  color: var(--color-text-primary);
+  vertical-align: middle;
 }
 
 .q-table tbody tr {
   cursor: pointer;
   transition: background var(--transition-fast);
+}
+
+.q-table tbody tr:nth-child(even) {
+  background: color-mix(in srgb, var(--color-surface-2) 52%, transparent);
 }
 
 .q-table tbody tr:hover {
@@ -2802,7 +3019,7 @@ defineExpose({
 .q-table tbody tr.row-drop-before td { box-shadow: inset 0 2px 0 var(--color-accent); }
 .q-table tbody tr.row-drop-after td { box-shadow: inset 0 -2px 0 var(--color-accent); }
 
-.code-cell {
+.q-table td.code-cell {
   color: var(--color-text-tertiary);
   font-size: 12px;
 }
@@ -2825,10 +3042,100 @@ defineExpose({
   white-space: nowrap;
 }
 
+.table-spark-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+}
+
+.table-spark-placeholder {
+  display: block;
+  width: 64px;
+  height: 24px;
+}
+
 .num-bold { font-weight: var(--font-weight-semibold); }
 .num-semi { font-weight: var(--font-weight-medium); }
-.num-sec { color: var(--color-text-secondary); }
-.flat { color: var(--color-text-secondary); }
+.q-table td.num-sec { color: var(--color-text-secondary); }
+.q-table td.flat { color: var(--color-text-secondary); }
+.q-table td.up { color: var(--color-up); }
+.q-table td.down { color: var(--color-down); }
+.q-table td.muted { color: var(--color-text-tertiary); }
+
+.vol-ratio-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-weight: var(--font-weight-medium);
+}
+.vol-ratio-tag.hot {
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+  font-weight: var(--font-weight-bold);
+}
+.vol-ratio-tag.warm {
+  color: var(--color-warning);
+  font-weight: var(--font-weight-semibold);
+}
+.vol-ratio-tag.cool,
+.vol-ratio-tag.muted {
+  color: var(--color-text-tertiary);
+}
+
+.cell-meter {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 72px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  overflow: hidden;
+  vertical-align: middle;
+}
+.cell-meter-bar {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 0;
+}
+.cell-meter-bar.tone-accent {
+  background: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--color-accent) 16%, transparent),
+    color-mix(in srgb, var(--color-accent) 3%, transparent)
+  );
+}
+.cell-meter-bar.tone-warn {
+  background: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--color-warning) 24%, transparent),
+    color-mix(in srgb, var(--color-warning) 5%, transparent)
+  );
+}
+.cell-meter-val {
+  position: relative;
+  z-index: 1;
+}
+.cell-meter.is-hot .cell-meter-val,
+.cell-meter.rate-warm .cell-meter-val {
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-semibold);
+}
+.cell-meter.rate-hot .cell-meter-val {
+  color: var(--color-warning);
+  font-weight: var(--font-weight-bold);
+}
+.cell-meter.rate-muted .cell-meter-val {
+  color: var(--color-text-tertiary);
+}
 
 .batch-check {
   display: inline-flex;
@@ -2873,12 +3180,18 @@ defineExpose({
   color: var(--color-text-tertiary);
   font-size: 11.5px;
   font-family: var(--font-sans);
+  opacity: 0.38;
   cursor: pointer;
-  transition: background var(--transition-fast), color var(--transition-fast);
+  transition: opacity var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
+}
+.q-table tbody tr:hover .pos-set-link,
+.pos-set-link:focus-visible {
+  opacity: 0.92;
 }
 .pos-set-link:hover {
+  opacity: 1;
   background: var(--color-bg-elevated);
-  color: var(--color-text-primary);
+  color: var(--color-accent);
 }
 .pos-cell-split {
   display: inline-flex;

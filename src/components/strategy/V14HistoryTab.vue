@@ -461,12 +461,19 @@ const liveSeriesKey = computed(
             </thead>
             <tbody>
               <tr v-for="pt in [...history.live_track].reverse().slice(0, 30)" :key="pt.date">
-                <td class="left">{{ pt.date }}</td>
-                <td>{{ pt.thermo_score }} 分</td>
-                <td>{{ pt.target_equity_pct }}%</td>
-                <td class="bold">{{ (pt.nav_by_series[liveSeriesKey] ?? 1).toFixed(4) }}</td>
-                <td>{{ pt.hs300_nav.toFixed(4) }}</td>
-                <td>{{ pt.zz1000_nav.toFixed(4) }}</td>
+                <td class="left muted">{{ pt.date }}</td>
+                <td :class="pt.thermo_score >= 65 ? 'up' : pt.thermo_score <= 35 ? 'down' : 'warn'">
+                  {{ pt.thermo_score }} 分
+                </td>
+                <td class="num-sec">{{ pt.target_equity_pct }}%</td>
+                <td
+                  class="bold"
+                  :class="pctToneClass(((pt.nav_by_series[liveSeriesKey] ?? 1) - 1) * 100)"
+                >
+                  {{ (pt.nav_by_series[liveSeriesKey] ?? 1).toFixed(4) }}
+                </td>
+                <td class="num-sec">{{ pt.hs300_nav.toFixed(4) }}</td>
+                <td class="num-sec">{{ pt.zz1000_nav.toFixed(4) }}</td>
               </tr>
             </tbody>
           </table>
@@ -548,7 +555,7 @@ const liveSeriesKey = computed(
                 :key="`${t.date}-${t.tranche}-${t.code}-${t.action}-${i}`"
                 @click="emit('open-stock', { code: t.code, market: 'CN', name: t.name })"
               >
-                <td class="left">{{ t.date }}</td>
+                <td class="left muted">{{ t.date }}</td>
                 <td><span class="tranche-pill">{{ t.tranche }}仓</span></td>
                 <td>
                   <span class="act-pill" :class="t.action === 'BUY' ? 'buy' : 'sell'">
@@ -562,11 +569,20 @@ const liveSeriesKey = computed(
                     <ArrowUpRight :size="11" class="jump-ico" aria-hidden="true" />
                   </span>
                 </td>
-                <td>{{ t.price.toFixed(2) }}</td>
-                <td :class="t.ret_pct != null ? pctToneClass(t.ret_pct) : 'muted'">
-                  {{ t.ret_pct != null ? formatSignedPct(t.ret_pct, 1) : '--' }}
+                <td class="num-sec">{{ t.price.toFixed(2) }}</td>
+                <td>
+                  <span
+                    v-if="t.ret_pct != null"
+                    class="qd-pct-pill qd-tbl-pct"
+                    :class="[pctToneClass(t.ret_pct), { 'is-extreme': Math.abs(t.ret_pct) >= 15 }]"
+                  >
+                    {{ formatSignedPct(t.ret_pct, 1) }}
+                  </span>
+                  <span v-else class="muted">--</span>
                 </td>
-                <td>{{ t.thermo_score }}分</td>
+                <td :class="t.thermo_score >= 65 ? 'up' : t.thermo_score <= 35 ? 'down' : 'num-sec'">
+                  {{ t.thermo_score }}分
+                </td>
                 <td class="left reason-cell">{{ t.reason }}</td>
               </tr>
             </tbody>
@@ -806,18 +822,20 @@ const liveSeriesKey = computed(
   border-collapse: collapse;
   font-size: 12px;
   font-family: var(--font-mono);
+  color: var(--color-text-primary);
 }
 .mini-table th {
   position: sticky;
   top: 0;
   z-index: 2;
-  background: var(--color-surface-1);
+  background: var(--color-surface-2);
   padding: 8px;
   text-align: right;
   font-family: var(--font-sans);
   font-size: 11px;
-  font-weight: 500;
-  color: var(--color-text-tertiary);
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  border-top: 1px solid var(--color-border-0);
   border-bottom: 1px solid var(--color-border-1);
   white-space: nowrap;
 }
@@ -826,13 +844,21 @@ const liveSeriesKey = computed(
   text-align: right;
   border-bottom: 1px solid var(--color-border-0);
   white-space: nowrap;
-  color: var(--color-text-primary);
+  vertical-align: middle;
 }
 .mini-table th.left,
 .mini-table td.left { text-align: left; }
 .mini-table tbody tr { cursor: pointer; transition: background var(--transition-fast); }
+.mini-table tbody tr:nth-child(even) {
+  background: color-mix(in srgb, var(--color-surface-2) 52%, transparent);
+}
 .mini-table tbody tr:hover { background: var(--color-bg-elevated); }
-.mini-table tbody tr.active { background: var(--color-accent-dim); }
+.mini-table tbody tr.active {
+  background: var(--color-accent-dim);
+}
+.mini-table tbody tr.active td:first-child {
+  box-shadow: inset 2px 0 0 var(--color-accent);
+}
 
 .tier-name-cell {
   font-family: var(--font-sans);
@@ -917,7 +943,9 @@ const liveSeriesKey = computed(
 }
 .code-sub { font-family: var(--font-mono); font-size: 11px; color: var(--color-text-tertiary); font-weight: 400; }
 .jump-ico { color: var(--color-text-tertiary); opacity: 0.65; }
-.reason-cell { font-family: var(--font-sans); color: var(--color-text-secondary); max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+.mini-table td.reason-cell { font-family: var(--font-sans); color: var(--color-text-secondary); max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+.mini-table td.num-sec { color: var(--color-text-secondary); }
+.mini-table td.warn { color: var(--color-warning); font-weight: 600; }
 
 .up { color: var(--color-up); }
 .down { color: var(--color-down); }

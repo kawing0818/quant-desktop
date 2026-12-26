@@ -184,7 +184,16 @@ function handleConfirmReset() {
         <strong class="kpi-v">{{ formatYuan(totalMarketValue) }}</strong>
         <span class="kpi-sub">初始本金 {{ formatYuan(totalCapital) }}</span>
       </div>
-      <div class="kpi-card">
+      <div
+        class="kpi-card"
+        :class="
+          totalReturnPct > 0
+            ? 'is-up'
+            : totalReturnPct < 0
+              ? 'is-down'
+              : ''
+        "
+      >
         <span class="kpi-k">累计总盈亏</span>
         <strong class="kpi-v" :class="pctToneClass(totalReturnPct)">
           {{ formatSignedPct(totalReturnPct, 2) }}
@@ -399,12 +408,15 @@ function handleConfirmReset() {
                   <ArrowUpRight :size="11" class="jump-ico" aria-hidden="true" />
                 </span>
               </td>
-              <td>{{ r.shares.toLocaleString('zh-CN') }}</td>
-              <td>{{ r.costPrice.toFixed(3) }}</td>
-              <td>{{ r.refPrice.toFixed(3) }}</td>
+              <td class="num-sec">{{ r.shares.toLocaleString('zh-CN') }}</td>
+              <td class="num-sec">{{ r.costPrice.toFixed(3) }}</td>
+              <td class="bold" :class="pctToneClass(r.pnlPct)">{{ r.refPrice.toFixed(3) }}</td>
               <td class="bold">{{ formatYuan(r.marketValue) }}</td>
               <td>
-                <span class="pnl-pill qd-pct-pill" :class="pctToneClass(r.pnlPct)">
+                <span
+                  class="pnl-pill qd-pct-pill qd-tbl-pct"
+                  :class="[pctToneClass(r.pnlPct), { 'is-extreme': Math.abs(r.pnlPct) >= 9.5 }]"
+                >
                   {{ formatSignedPct(r.pnlPct, 2) }}
                 </span>
               </td>
@@ -445,7 +457,7 @@ function handleConfirmReset() {
               :key="entry.id"
               @click="emit('open-stock', { code: entry.code, market: 'CN', name: entry.name })"
             >
-              <td class="left">{{ entry.date }}</td>
+              <td class="left muted">{{ entry.date }}</td>
               <td>
                 <span class="side-pill" :class="entry.action === 'buy' ? 'buy' : 'sell'">
                   {{ entry.action === 'buy' ? '买入' : '卖出' }}
@@ -458,9 +470,9 @@ function handleConfirmReset() {
                   <span class="code-sub">{{ entry.code }}</span>
                 </span>
               </td>
-              <td>{{ entry.shares.toLocaleString('zh-CN') }}</td>
-              <td>{{ entry.price.toFixed(3) }}</td>
-              <td>{{ formatYuan(entry.amount) }}</td>
+              <td class="num-sec">{{ entry.shares.toLocaleString('zh-CN') }}</td>
+              <td class="num-sec">{{ entry.price.toFixed(3) }}</td>
+              <td class="bold">{{ formatYuan(entry.amount) }}</td>
               <td class="muted">{{ formatYuan(entry.fee) }}</td>
               <td class="left note-cell">{{ entry.note }}</td>
             </tr>
@@ -502,6 +514,22 @@ function handleConfirmReset() {
   display: flex;
   flex-direction: column;
   gap: 5px;
+}
+.kpi-card.is-up {
+  border-color: color-mix(in srgb, var(--color-up) 26%, var(--color-border-0));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--color-up) 6%, var(--color-surface-1)),
+    var(--color-surface-1)
+  );
+}
+.kpi-card.is-down {
+  border-color: color-mix(in srgb, var(--color-down) 26%, var(--color-border-0));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--color-down) 6%, var(--color-surface-1)),
+    var(--color-surface-1)
+  );
 }
 .kpi-k { font-size: 11.5px; color: var(--color-text-tertiary); }
 .kpi-v { font-family: var(--font-mono); font-size: 21px; font-weight: 700; color: var(--color-text-primary); line-height: 1.2; }
@@ -634,18 +662,20 @@ function handleConfirmReset() {
   border-collapse: collapse;
   font-size: 12px;
   font-family: var(--font-mono);
+  color: var(--color-text-primary);
 }
 .data-table th {
   position: sticky;
   top: 0;
   z-index: 2;
-  background: var(--color-surface-1);
+  background: var(--color-surface-2);
   padding: 8px;
   text-align: right;
   font-family: var(--font-sans);
   font-size: 11px;
-  font-weight: 500;
-  color: var(--color-text-tertiary);
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  border-top: 1px solid var(--color-border-0);
   border-bottom: 1px solid var(--color-border-1);
   white-space: nowrap;
 }
@@ -654,11 +684,14 @@ function handleConfirmReset() {
   text-align: right;
   border-bottom: 1px solid var(--color-border-0);
   white-space: nowrap;
-  color: var(--color-text-primary);
+  vertical-align: middle;
 }
 .data-table th.left,
 .data-table td.left { text-align: left; }
 .data-table tbody tr { cursor: pointer; transition: background var(--transition-fast); }
+.data-table tbody tr:nth-child(even) {
+  background: color-mix(in srgb, var(--color-surface-2) 52%, transparent);
+}
 .data-table tbody tr:hover { background: var(--color-bg-elevated); }
 
 .grp-tag {
@@ -678,7 +711,8 @@ function handleConfirmReset() {
 }
 .code-sub { font-family: var(--font-mono); font-size: 11px; color: var(--color-text-tertiary); font-weight: 400; }
 .jump-ico { color: var(--color-text-tertiary); opacity: 0.65; }
-.note-cell { font-family: var(--font-sans); color: var(--color-text-secondary); }
+.data-table td.note-cell { font-family: var(--font-sans); color: var(--color-text-secondary); }
+.data-table td.num-sec { color: var(--color-text-secondary); }
 
 .pnl-pill {
   padding: 2px 7px;

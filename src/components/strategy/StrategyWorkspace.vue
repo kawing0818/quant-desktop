@@ -775,7 +775,9 @@ function engineBadgeLabel(engine: string, trancheId?: string | null): string {
                       :class="{ 'is-held': heldCodeSet.has(c.code) }"
                       @click="inspectedStock = c"
                     >
-                      <td class="rank-cell">{{ c.rank }}</td>
+                      <td class="rank-cell">
+                        <span class="rank-badge" :class="{ 'is-top': c.rank <= 3 }">{{ c.rank }}</span>
+                      </td>
                       <td class="left">
                         <span class="st-wrap">
                           <strong class="st-name">{{ c.name }}</strong>
@@ -785,10 +787,19 @@ function engineBadgeLabel(engine: string, trancheId?: string | null): string {
                       </td>
                       <td class="left ind-cell">{{ c.industry || '--' }}</td>
                       <td class="bold">{{ c.price.toFixed(2) }}</td>
-                      <td>{{ c.fmc_yi.toFixed(0) }}亿</td>
-                      <td>{{ c.pb != null ? c.pb.toFixed(1) : '--' }}</td>
-                      <td>{{ c.div_yield != null ? `${c.div_yield.toFixed(1)}%` : '--' }}</td>
-                      <td :class="pctToneClass(c.r5_pct)">{{ formatSignedPct(c.r5_pct, 1) }}</td>
+                      <td class="num-sec">{{ c.fmc_yi.toFixed(0) }}亿</td>
+                      <td class="num-sec">{{ c.pb != null ? c.pb.toFixed(1) : '--' }}</td>
+                      <td :class="c.div_yield != null && c.div_yield >= 3 ? 'div-hi' : 'num-sec'">
+                        {{ c.div_yield != null ? `${c.div_yield.toFixed(1)}%` : '--' }}
+                      </td>
+                      <td>
+                        <span
+                          class="qd-pct-pill qd-tbl-pct"
+                          :class="[pctToneClass(c.r5_pct), { 'is-extreme': Math.abs(c.r5_pct) >= 9.5 }]"
+                        >
+                          {{ formatSignedPct(c.r5_pct, 1) }}
+                        </span>
+                      </td>
                       <td class="left tags-cell">
                         <span v-for="tg in c.tags.slice(0, 3)" :key="tg" class="mini-tag">{{ tg }}</span>
                       </td>
@@ -1785,18 +1796,20 @@ function engineBadgeLabel(engine: string, trancheId?: string | null): string {
   border-collapse: collapse;
   font-size: 12px;
   font-family: var(--font-mono);
+  color: var(--color-text-primary);
 }
 .pool-table th {
   position: sticky;
   top: 0;
   z-index: 2;
-  background: var(--color-surface-1);
+  background: var(--color-surface-2);
   padding: 8px;
   text-align: right;
   font-family: var(--font-sans);
   font-size: 11px;
-  font-weight: 500;
-  color: var(--color-text-tertiary);
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  border-top: 1px solid var(--color-border-0);
   border-bottom: 1px solid var(--color-border-1);
   white-space: nowrap;
 }
@@ -1805,25 +1818,43 @@ function engineBadgeLabel(engine: string, trancheId?: string | null): string {
   text-align: right;
   border-bottom: 1px solid var(--color-border-0);
   white-space: nowrap;
-  color: var(--color-text-primary);
+  vertical-align: middle;
 }
 .pool-table th.left,
 .pool-table td.left { text-align: left; }
 .pool-table th.col-rk,
-.pool-table td.rank-cell { text-align: center; width: 38px; }
+.pool-table td.rank-cell { text-align: center; width: 42px; }
 .pool-table th.col-act,
-.pool-table td.col-act { text-align: center; width: 64px; }
+.pool-table td.col-act { text-align: center; width: 68px; }
 
 .pool-table tbody tr {
   cursor: pointer;
   transition: background var(--transition-fast);
 }
+.pool-table tbody tr:nth-child(even) {
+  background: color-mix(in srgb, var(--color-surface-2) 52%, transparent);
+}
 .pool-table tbody tr:hover { background: var(--color-bg-elevated); }
 .pool-table tbody tr.is-held {
-  background: color-mix(in srgb, var(--color-accent) 6%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 7%, transparent);
 }
 
-.rank-cell { color: var(--color-text-tertiary); font-weight: 600; }
+.pool-table td.rank-cell { color: var(--color-text-tertiary); font-weight: 600; }
+.rank-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-size: 11px;
+}
+.rank-badge.is-top {
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  font-weight: 700;
+}
 .st-wrap {
   display: inline-flex;
   align-items: center;
@@ -1839,7 +1870,9 @@ function engineBadgeLabel(engine: string, trancheId?: string | null): string {
   font-size: 10px;
   font-weight: 700;
 }
-.ind-cell { font-family: var(--font-sans); color: var(--color-text-secondary); }
+.pool-table td.ind-cell { font-family: var(--font-sans); color: var(--color-text-secondary); }
+.pool-table td.num-sec { color: var(--color-text-secondary); }
+.pool-table td.div-hi { color: var(--color-warning); font-weight: 600; }
 .tags-cell { font-family: var(--font-sans); }
 .mini-tag {
   display: inline-block;
@@ -1855,11 +1888,15 @@ function engineBadgeLabel(engine: string, trancheId?: string | null): string {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  padding: 2px 7px;
+  border-radius: 5px;
   font-family: var(--font-sans);
   font-size: 11px;
   color: var(--color-text-tertiary);
+  transition: background var(--transition-fast), color var(--transition-fast);
 }
 .pool-table tbody tr:hover .diag-hint {
+  background: var(--color-accent-dim);
   color: var(--color-accent);
 }
 

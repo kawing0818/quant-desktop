@@ -54,7 +54,7 @@ const CACHE_TTL_MS = 30_000;
  * 「某只股票接口挂了」时的重试下限：挂了不写缓存，但记一次尝试时间。
  */
 const REQUEST_MIN_INTERVAL_MS = 10_000;
-const CACHE_MAX = 32;
+const CACHE_MAX = 96;
 
 interface CacheEntry {
   bars: KCLineData[];

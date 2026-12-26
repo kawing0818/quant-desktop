@@ -400,6 +400,30 @@ describe('repository invariants', () => {
       expect(offenders).toEqual([]);
     });
 
+    it('keeps table td rules free of color overrides that swallow .up/.down/.muted cell classes', () => {
+      const srcDir = path.join(REPO_ROOT, 'src');
+      const vueFiles = walkFiles(srcDir, (f) => f.endsWith('.vue'));
+      const offenders: string[] = [];
+
+      for (const file of vueFiles) {
+        const raw = fs.readFileSync(file, 'utf8');
+        const styleMatch = /<style\b[^>]*>([\s\S]*?)<\/style>/i.exec(raw);
+        if (!styleMatch) continue;
+        const css = stripCssComments(styleMatch[1]);
+        for (const ruleMatch of css.matchAll(/([^{}@]+)\{([^{}]+)\}/g)) {
+          const selectors = ruleMatch[1].split(',').map((s) => s.trim());
+          const body = ruleMatch[2];
+          if (!/(?:^|;|\s)color\s*:/.test(body)) continue;
+          const bareTableTd = selectors.find((sel) => /\.[a-z0-9_-]+\s+td$/i.test(sel));
+          if (bareTableTd) {
+            offenders.push(`${path.relative(REPO_ROOT, file)}: ${bareTableTd}`);
+          }
+        }
+      }
+
+      expect(offenders).toEqual([]);
+    });
+
     it('keeps sparkline rendering routed through a single source', () => {
       const previewCode = stripJsComments(
         extractScriptContent(readRepoFile('src/components/settings/SparklinePreview.vue')),
