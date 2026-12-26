@@ -13,16 +13,12 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use quant_core::domain::{AuthTokensResp, AuthUserInfo, ErrorBody, RefreshTokensResp};
 use crate::db::UserRow;
 use crate::state::AppState;
 
 const ACCESS_TOKEN_TTL_SECS: i64 = 2 * 3600; // 2 hours
 const REFRESH_TOKEN_TTL_DAYS: i64 = 30; // 30 days
-
-#[derive(Debug, Serialize)]
-pub struct ErrorBody {
-    pub error: String,
-}
 
 pub fn json_error(status: StatusCode, msg: impl Into<String>) -> Response {
     (status, Json(ErrorBody { error: msg.into() })).into_response()
@@ -83,25 +79,6 @@ pub struct CredentialsReq {
 
 #[derive(Debug, Deserialize)]
 pub struct RefreshTokenReq {
-    pub refresh_token: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct UserInfo {
-    pub id: i64,
-    pub username: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct AuthTokensResp {
-    pub access_token: String,
-    pub refresh_token: String,
-    pub user: UserInfo,
-}
-
-#[derive(Debug, Serialize)]
-pub struct RefreshResp {
-    pub access_token: String,
     pub refresh_token: String,
 }
 
@@ -225,7 +202,7 @@ pub async fn register(
         Json(AuthTokensResp {
             access_token,
             refresh_token,
-            user: UserInfo {
+            user: AuthUserInfo {
                 id: user.id,
                 username: user.username,
             },
@@ -260,7 +237,7 @@ pub async fn login(State(state): State<AppState>, Json(req): Json<CredentialsReq
         Json(AuthTokensResp {
             access_token,
             refresh_token,
-            user: UserInfo {
+            user: AuthUserInfo {
                 id: user.id,
                 username: user.username,
             },
@@ -312,7 +289,7 @@ pub async fn refresh(State(state): State<AppState>, Json(req): Json<RefreshToken
 
     (
         StatusCode::OK,
-        Json(RefreshResp {
+        Json(RefreshTokensResp {
             access_token,
             refresh_token,
         }),

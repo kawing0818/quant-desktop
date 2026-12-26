@@ -6,20 +6,19 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::Timelike;
-use chrono::Utc;
+use chrono::{Timelike, Utc};
 use quant_core::datasource::board_strength::LiveIndustryQuote;
 use quant_core::datasource::market_clock::{
     beijing_now, beijing_now_iso, beijing_today_dash, MarketSession,
 };
 use quant_core::domain::{sym_key, KLineData, MinuteData, Quote, SyncPayload};
 use quant_core::strategy::{
-    analyze_intraday_patterns, compute_index_intraday_status, day_key,
-    evaluate_stock_profile_with_context, evaluate_symbol_signal_from_base, is_cn_etf,
-    is_eligible_a_share, is_strategy_eligible, sector_is_strong, supports_position,
-    BenchmarkRegimeStore, IntradayContext, IntradayPatternSnapshot, LiveSignal, MarketRegime,
-    PreparedLiveHistory, SignalDebouncer, StockEvalContext, StockPosition, StockStrategyProfile,
-    StrategyOverviewResponse, BENCHMARK_INDICES, MIN_BARS_FOR_BACKTEST, STRATEGY_ENGINE_VERSION,
+    analyze_intraday_patterns, evaluate_symbol_signal_from_base, fetch_daily_kline_clean,
+    fetch_intraday_patterns_batch, is_cn_etf, is_eligible_a_share, is_strategy_eligible,
+    prioritize_intraday_targets, supports_position, IntradayPatternSnapshot, LiveSignal,
+    MarketRegime, PreparedLiveHistory, SharedStrategyCore, SignalDebouncer, StockPosition,
+    StockStrategyProfile, StrategyOverviewResponse, BENCHMARK_INDICES, DAILY_FETCH_COUNT,
+    MAX_INTRADAY_TARGETS, MIN_BARS_FOR_BACKTEST, STRATEGY_ENGINE_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -29,18 +28,13 @@ use crate::db::ServerDb;
 use crate::market_api::{default_market, fetch_quotes_cached, SymbolQuery};
 use crate::state::AppState;
 
-const DAILY_BARS_FETCH_COUNT: u32 = 750;
 const MAX_CONCURRENT_FETCHES: usize = 4;
-const INTRADAY_REFRESH_CONCURRENCY: usize = 3;
-const MAX_INTRADAY_TARGETS: usize = 12;
 const LIVE_INDUSTRY_TTL_TRADING: Duration = Duration::from_secs(30);
 const LIVE_INDUSTRY_TTL_CLOSED: Duration = Duration::from_secs(120);
 const INTRADAY_TTL_TRADING: Duration = Duration::from_secs(30);
 const INTRADAY_TTL_CLOSED: Duration = Duration::from_secs(120);
 
-/// Check whether a cached strategy profile is still fresh for `today` (`YYYY-MM-DD`):
-/// updated today, built from at least `MIN_BARS_FOR_BACKTEST` bars, and matching the
-/// current `STRATEGY_ENGINE_VERSION`.
+/// Check whether a cached strategy profile is still fresh for `today` (`YYYY-MM-DD`).
 pub(crate) fn is_profile_fresh(profile: &StockStrategyProfile, today: &str) -> bool {
     profile.updated_at.starts_with(today)
         && profile.bar_count >= MIN_BARS_FOR_BACKTEST
@@ -54,53 +48,16 @@ fn normalize_symbol(code: &str, market: &str) -> (String, String) {
     (code, market)
 }
 
-struct UserSignalTracker {
-    debouncer: SignalDebouncer,
-}
-
-impl UserSignalTracker {
-    fn new() -> Self {
-        Self {
-            debouncer: SignalDebouncer::new(3, 45),
-        }
-    }
-}
-
-#[derive(Default)]
-struct SharedEngineInner {
-    /// `"CN:sh600519"` -> `(bars, updated_day_bj)`
-    daily_bars: HashMap<String, (Arc<Vec<KLineData>>, String)>,
-    /// `"CN:sh600519"` -> `(bk_code, industry_name)` (GP-A only)
-    industry_map: HashMap<String, (String, String)>,
-    /// `"BK0475"` -> `(bars, updated_day_bj)` (persisted under `market = "IND"`)
-    industry_bars: HashMap<String, (Arc<Vec<KLineData>>, String)>,
-    /// `"CN:sh600519"` -> precomputed O(1) live indicator tail state
-    live_histories: HashMap<String, Arc<PreparedLiveHistory>>,
-    /// `"CN:sh600519"` -> `(profile, updated_day_bj)`
-    profiles: HashMap<String, (Arc<StockStrategyProfile>, String)>,
-    /// Shared benchmark index regimes (daily map + latest state)
-    benchmarks: BenchmarkRegimeStore,
-    index_status: Option<((f64, bool), Instant)>,
-    /// `"sh000001"` -> `updated_day_bj`
-    benchmark_updated_day: HashMap<String, String>,
-    /// `"CN:sh600519"` -> `(quote, fetched_at)`
-    live_industry_quotes: HashMap<String, (LiveIndustryQuote, Instant)>,
-    /// `"CN:sh600519"` -> `(snapshot, fetched_at)` for 1-min intraday microstructure radar
-    intraday_snapshots: HashMap<String, (IntradayPatternSnapshot, Instant)>,
-}
-
 /// Server-side shared A-share & ETF strategy backtest & real-time signal service.
 ///
-/// Daily K-lines, industry daily K-lines, precomputed `PreparedLiveHistory` states, and
-/// 2.5-year `StockStrategyProfile`s (stored under `Balanced`) are symbol-scoped and shared
-/// behind a `RwLock` so concurrent readers evaluate in parallel. Per-user strategy preference,
-/// positions, strength hysteresis tags, and anti-flicker debouncers remain user-scoped.
+/// Symbol-scoped klines, profiles, and precomputed `PreparedLiveHistory` live in
+/// `RwLock<SharedStrategyCore>` for concurrent readers; anti-flicker debouncers are user-scoped.
 pub struct ServerStrategyEngine {
     db: Arc<ServerDb>,
-    shared: RwLock<SharedEngineInner>,
+    shared: RwLock<SharedStrategyCore>,
     in_flight: Mutex<HashSet<String>>,
     intraday_in_flight: Mutex<HashSet<String>>,
-    trackers: RwLock<HashMap<i64, Arc<Mutex<UserSignalTracker>>>>,
+    trackers: RwLock<HashMap<i64, Arc<Mutex<SignalDebouncer>>>>,
     fetch_sem: Arc<Semaphore>,
 }
 
@@ -108,7 +65,7 @@ impl ServerStrategyEngine {
     pub fn new(db: Arc<ServerDb>) -> Self {
         let engine = Self {
             db,
-            shared: RwLock::new(SharedEngineInner::default()),
+            shared: RwLock::new(SharedStrategyCore::default()),
             in_flight: Mutex::new(HashSet::new()),
             intraday_in_flight: Mutex::new(HashSet::new()),
             trackers: RwLock::new(HashMap::new()),
@@ -118,7 +75,7 @@ impl ServerStrategyEngine {
         engine
     }
 
-    fn tracker_for_user(&self, user_id: i64) -> Arc<Mutex<UserSignalTracker>> {
+    fn debouncer_for_user(&self, user_id: i64) -> Arc<Mutex<SignalDebouncer>> {
         if let Some(t) = self
             .trackers
             .read()
@@ -131,7 +88,7 @@ impl ServerStrategyEngine {
         Arc::clone(
             guard
                 .entry(user_id)
-                .or_insert_with(|| Arc::new(Mutex::new(UserSignalTracker::new()))),
+                .or_insert_with(|| Arc::new(Mutex::new(SignalDebouncer::new(3, 45)))),
         )
     }
 
@@ -139,42 +96,20 @@ impl ServerStrategyEngine {
         let today = beijing_today_dash();
         let klines = self.db.get_all_strategy_daily_klines().unwrap_or_default();
         let profiles = self.db.get_all_strategy_profiles().unwrap_or_default();
+        self.shared
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .restore_klines_and_profiles(klines, profiles, None, &today);
+    }
 
-        let mut st = self.shared.write().unwrap_or_else(|e| e.into_inner());
-        let mut deferred_eligible: Vec<(String, String, Arc<Vec<KLineData>>)> = Vec::new();
-
-        // Pass 1: benchmarks & industry boards (`market = "IND"`)
-        for (code, market, bars, updated_day) in klines {
-            let key = sym_key(&market, &code);
-            let bars_arc = Arc::new(bars);
-            if market == "IND" {
-                st.industry_bars.insert(code, (bars_arc, updated_day));
-            } else if BENCHMARK_INDICES.iter().any(|(c, _)| *c == code.as_str()) {
-                st.benchmarks.update(&code, &bars_arc);
-                st.benchmark_updated_day
-                    .insert(code, updated_day.clone());
-                st.daily_bars.insert(key, (bars_arc, updated_day));
-            } else {
-                if is_strategy_eligible(&code, &market) && !bars_arc.is_empty() {
-                    deferred_eligible.push((code, market, Arc::clone(&bars_arc)));
-                }
-                st.daily_bars.insert(key, (bars_arc, updated_day));
-            }
-        }
-
-        // Pass 2: build PreparedLiveHistory
-        for (code, market, bars_arc) in deferred_eligible {
-            let key = sym_key(&market, &code);
-            let lh = Arc::new(PreparedLiveHistory::from_historical(&bars_arc, &today));
-            st.live_histories.insert(key, lh);
-        }
-
-        for (profile, updated_day) in profiles {
-            if is_strategy_eligible(&profile.code, &profile.market) {
-                let key = sym_key(&profile.market, &profile.code);
-                st.profiles.insert(key, (Arc::new(profile), updated_day));
-            }
-        }
+    fn is_symbol_fresh(st: &SharedStrategyCore, key: &str, today: &str) -> bool {
+        st.profiles
+            .get(key)
+            .is_some_and(|(p, day)| day == today && is_profile_fresh(p, today))
+            && st
+                .daily_bars
+                .get(key)
+                .is_some_and(|(b, day)| day == today && b.len() >= MIN_BARS_FOR_BACKTEST)
     }
 
     /// Non-blocking warm-up called from `/api/ticker/feed` so 2s polling never stalls.
@@ -186,41 +121,28 @@ impl ServerStrategyEngine {
         let today = beijing_today_dash();
         let stale: Vec<(String, String, String, String)> = {
             let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-            let mut missing = Vec::new();
-            for (code, market, name) in entries {
-                if !is_strategy_eligible(&code, &market) {
-                    continue;
-                }
-                let key = sym_key(&market, &code);
-                let fresh = st
-                    .profiles
-                    .get(&key)
-                    .map(|(p, day)| day == &today && is_profile_fresh(p, &today))
-                    .unwrap_or(false)
-                    && st
-                        .daily_bars
-                        .get(&key)
-                        .map(|(b, day)| day == &today && b.len() >= MIN_BARS_FOR_BACKTEST)
-                        .unwrap_or(false);
-                if !fresh {
-                    missing.push((key, code, market, name));
-                }
-            }
-            missing
+            entries
+                .into_iter()
+                .filter(|(c, m, _)| is_strategy_eligible(c, m))
+                .filter_map(|(code, market, name)| {
+                    let key = sym_key(&market, &code);
+                    (!Self::is_symbol_fresh(&st, &key, &today)).then_some((key, code, market, name))
+                })
+                .collect()
         };
         if stale.is_empty() {
             return;
         }
 
-        let mut to_run: Vec<(String, String, String)> = Vec::new();
-        {
+        let to_run: Vec<(String, String, String)> = {
             let mut inflight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-            for (key, code, market, name) in stale {
-                if inflight.insert(key) {
-                    to_run.push((code, market, name));
-                }
-            }
-        }
+            stale
+                .into_iter()
+                .filter_map(|(key, code, market, name)| {
+                    inflight.insert(key).then_some((code, market, name))
+                })
+                .collect()
+        };
         if to_run.is_empty() {
             return;
         }
@@ -237,8 +159,10 @@ impl ServerStrategyEngine {
                 handles.push(tokio::spawn(async move {
                     let key = sym_key(&market, &code);
                     let _ = eng.analyze_single(&app, &code, &market, &name, false).await;
-                    let mut inflight = eng.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-                    inflight.remove(&key);
+                    eng.in_flight
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&key);
                 }));
             }
             for h in handles {
@@ -247,7 +171,6 @@ impl ServerStrategyEngine {
         });
     }
 
-    /// Analyze a batch of symbols with bounded concurrency, awaiting completion.
     pub async fn ensure_analyzed(
         self: &Arc<Self>,
         state: &AppState,
@@ -257,33 +180,15 @@ impl ServerStrategyEngine {
         self.ensure_benchmarks(state, force).await;
 
         let today = beijing_today_dash();
-        let mut pending: Vec<(String, String, String)> = Vec::new();
-        {
+        let pending: Vec<(String, String, String)> = {
             let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-            for (code, market, name) in entries {
-                if !is_strategy_eligible(code, market) {
-                    continue;
-                }
-                let key = sym_key(market, code);
-                if !force {
-                    let fresh = st
-                        .profiles
-                        .get(&key)
-                        .map(|(p, day)| day == &today && is_profile_fresh(p, &today))
-                        .unwrap_or(false)
-                        && st
-                            .daily_bars
-                            .get(&key)
-                            .map(|(b, day)| day == &today && b.len() >= MIN_BARS_FOR_BACKTEST)
-                            .unwrap_or(false);
-                    if fresh {
-                        continue;
-                    }
-                }
-                pending.push((code.clone(), market.clone(), name.clone()));
-            }
-        }
-
+            entries
+                .iter()
+                .filter(|(c, m, _)| is_strategy_eligible(c, m))
+                .filter(|(c, m, _)| force || !Self::is_symbol_fresh(&st, &sym_key(m, c), &today))
+                .cloned()
+                .collect()
+        };
         if pending.is_empty() {
             return;
         }
@@ -313,30 +218,20 @@ impl ServerStrategyEngine {
                 .filter(|&code| {
                     force
                         || !st.benchmarks.has_index(code)
-                        || st
-                            .benchmark_updated_day
-                            .get(code)
-                            .map(|day| day != &today)
-                            .unwrap_or(true)
+                        || st.benchmark_updated_day.get(code).map(String::as_str) != Some(&today)
                 })
                 .collect()
         };
 
-        if missing.is_empty() {
-            return;
-        }
-
         for code in missing {
             let _permit = self.fetch_sem.acquire().await;
-            let bars = fetch_daily_kline_with_fallback(state, code, "CN").await;
+            let bars = fetch_daily_kline_clean(&state.ds_manager, code, "CN").await;
             if bars.len() >= 25 {
                 let _ = self.db.upsert_strategy_daily_kline(code, "CN", &bars, &today);
-                let bars_arc = Arc::new(bars);
-                let mut st = self.shared.write().unwrap_or_else(|e| e.into_inner());
-                st.benchmarks.update(code, &bars_arc);
-                st.benchmark_updated_day.insert(code.to_string(), today.clone());
-                st.daily_bars
-                    .insert(sym_key("CN", code), (bars_arc, today.clone()));
+                self.shared
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert_benchmark(code, bars, today.clone());
             }
         }
     }
@@ -356,17 +251,19 @@ impl ServerStrategyEngine {
             return;
         }
 
-        let known = {
-            let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-            st.industry_map.clone()
-        };
+        let known = self
+            .shared
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .industry_map
+            .clone();
         let (resolved, _) = state
             .board_client
             .resolve_primary_industries(&gp_a_pairs, &known)
             .await;
 
         let today = beijing_today_dash();
-        let mut unique_bks: HashSet<String> = HashSet::new();
+        let mut unique_bks = HashSet::new();
         {
             let mut st = self.shared.write().unwrap_or_else(|e| e.into_inner());
             for (k, pair) in resolved {
@@ -384,8 +281,7 @@ impl ServerStrategyEngine {
                         || st
                             .industry_bars
                             .get(bk)
-                            .map(|(b, day)| day != &today || b.len() < MIN_BARS_FOR_BACKTEST)
-                            .unwrap_or(true)
+                            .is_none_or(|(b, day)| day != &today || b.len() < MIN_BARS_FOR_BACKTEST)
                 })
                 .collect()
         };
@@ -393,25 +289,24 @@ impl ServerStrategyEngine {
         if !missing_bks.is_empty() {
             let fetched = state
                 .board_client
-                .fetch_industry_daily_history(&missing_bks, DAILY_BARS_FETCH_COUNT as usize)
+                .fetch_industry_daily_history(&missing_bks, DAILY_FETCH_COUNT as usize)
                 .await;
-            let mut updates: Vec<(String, Arc<Vec<KLineData>>)> = Vec::with_capacity(fetched.len());
+            let mut updates = Vec::with_capacity(fetched.len());
             for (bk, bars) in fetched {
                 if !bars.is_empty() {
                     let _ = self.db.upsert_strategy_daily_kline(&bk, "IND", &bars, &today);
-                    updates.push((bk, Arc::new(bars)));
+                    updates.push((bk, bars));
                 }
             }
             if !updates.is_empty() {
                 let mut st = self.shared.write().unwrap_or_else(|e| e.into_inner());
-                for (bk, bars_arc) in updates {
-                    st.industry_bars.insert(bk, (bars_arc, today.clone()));
+                for (bk, bars) in updates {
+                    st.insert_industry_bars(bk, bars, today.clone());
                 }
             }
         }
     }
 
-    /// Cached lightweight live primary-industry quote fetcher (30s trading / 120s closed).
     pub async fn get_fresh_live_industry_quotes(
         &self,
         state: &AppState,
@@ -423,8 +318,8 @@ impl ServerStrategyEngine {
             LIVE_INDUSTRY_TTL_CLOSED
         };
 
-        let mut out: HashMap<String, LiveIndustryQuote> = HashMap::with_capacity(items.len());
-        let mut stale: Vec<(String, String)> = Vec::new();
+        let mut out = HashMap::with_capacity(items.len());
+        let mut stale = Vec::new();
         let known_industries: HashMap<String, (String, String)>;
         {
             let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
@@ -455,20 +350,14 @@ impl ServerStrategyEngine {
             .await;
 
         if !fetched.is_empty() || !newly_discovered.is_empty() {
-            let now = Instant::now();
-            let mut st = self.shared.write().unwrap_or_else(|e| e.into_inner());
-            for (code, market, bk, name) in newly_discovered {
-                st.industry_map.insert(sym_key(&market, &code), (bk, name));
-            }
-            for (k, q) in fetched {
-                st.industry_map
-                    .entry(k.clone())
-                    .or_insert_with(|| (q.industry_code.clone(), q.industry_name.clone()));
+            for (k, q) in &fetched {
                 out.insert(k.clone(), q.clone());
-                st.live_industry_quotes.insert(k, (q, now));
             }
+            self.shared
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .merge_live_industry_quotes(newly_discovered, fetched, Instant::now());
         }
-
         out
     }
 
@@ -502,19 +391,15 @@ impl ServerStrategyEngine {
         }
 
         let _permit = self.fetch_sem.acquire().await;
-        let fetched = fetch_daily_kline_with_fallback(state, code, market).await;
+        let fetched = fetch_daily_kline_clean(&state.ds_manager, code, market).await;
         let bars: Arc<Vec<KLineData>> = if fetched.len() >= 30 {
-            let _ = self
-                .db
-                .upsert_strategy_daily_kline(code, market, &fetched, &today);
-            let bars_arc = Arc::new(fetched);
-            let mut st = self.shared.write().unwrap_or_else(|e| e.into_inner());
-            st.daily_bars
-                .insert(key.clone(), (Arc::clone(&bars_arc), today.clone()));
-            bars_arc
+            let _ = self.db.upsert_strategy_daily_kline(code, market, &fetched, &today);
+            Arc::new(fetched)
         } else {
-            let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-            st.daily_bars
+            self.shared
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .daily_bars
                 .get(&key)
                 .map(|(b, _)| Arc::clone(b))
                 .unwrap_or_else(|| Arc::new(fetched))
@@ -524,53 +409,34 @@ impl ServerStrategyEngine {
             return None;
         }
 
-        let is_etf = is_cn_etf(code, market);
-        let (bench_map, industry_name) = {
+        let profile = {
             let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-            let regimes = st
-                .benchmarks
-                .composite_regimes()
-                .cloned()
-                .unwrap_or_default();
-            let i_name = if is_etf {
-                None
-            } else {
-                st.industry_map.get(&key).map(|(_, nm)| nm.clone())
-            };
-            (regimes, i_name)
+            st.evaluate_profile_for_bars(code, market, name, &bars, beijing_now_iso())
         };
-
-        let ctx = StockEvalContext {
-            bench_regimes: &bench_map,
-            industry_name,
-        };
-        let profile = evaluate_stock_profile_with_context(
-            code,
-            market,
-            name,
-            &bars,
-            &ctx,
-            beijing_now_iso(),
-        );
-        let lh = Arc::new(PreparedLiveHistory::from_historical(&bars, &today));
         let _ = self.db.upsert_strategy_profile(&profile, &today);
-        let profile_arc = Arc::new(profile.clone());
-        let mut st = self.shared.write().unwrap_or_else(|e| e.into_inner());
-        st.live_histories.insert(key.clone(), lh);
-        st.profiles.insert(key, (profile_arc, today));
-        Some(profile)
+        let result = profile.clone();
+        self.shared
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert_daily_and_profile(key, bars, profile, &today);
+        Some(result)
     }
 
     pub fn get_cached_profile(&self, code: &str, market: &str) -> Option<StockStrategyProfile> {
-        let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-        st.profiles
+        self.shared
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .profiles
             .get(&sym_key(market, code))
             .map(|(p, _)| (**p).clone())
     }
 
     pub fn get_benchmark_regimes(&self) -> HashMap<String, MarketRegime> {
-        let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-        st.benchmarks.all_latest()
+        self.shared
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .benchmarks
+            .all_latest()
     }
 
     pub fn get_cached_intraday(&self, key: &str) -> Option<IntradayPatternSnapshot> {
@@ -579,47 +445,30 @@ impl ServerStrategyEngine {
         } else {
             INTRADAY_TTL_CLOSED
         };
-        let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-        st.intraday_snapshots
+        self.shared
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .intraday_snapshots
             .get(key)
             .filter(|(_, ts)| ts.elapsed() < ttl)
             .map(|(s, _)| s.clone())
     }
 
-    /// Lightweight background 1-min intraday microstructure refresh (30s TTL, concurrency 3)
-    /// for held positions and active focus stocks so Mobile Ticker Bar receives real
-    /// intraday radar signals automatically.
     pub fn refresh_intraday_background(
         self: &Arc<Self>,
         state: &AppState,
-        targets: Vec<(String, String, Option<f64>)>,
+        targets: Vec<(String, String)>,
     ) {
         if !MarketSession::current().is_trading() {
             return;
         }
-        let ttl = INTRADAY_TTL_TRADING;
         let today = beijing_today_dash();
-        let mut stale: Vec<(String, String, String, Option<f64>)> = Vec::new();
-        {
+        let (index_pc, stale): (Option<f64>, Vec<(String, String, String)>) = {
             let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-            if !st.index_status.is_some_and(|(_, at)| at.elapsed() < ttl) {
-                let key = sym_key("CN", "sh000852");
-                if let Some(pc) = st
-                    .daily_bars
-                    .get(&key)
-                    .and_then(|(bars, _)| {
-                        bars.iter()
-                            .rev()
-                            .find(|b| day_key(&b.date) < today.as_str())
-                    })
-                    .map(|b| b.close)
-                {
-                    stale.push((key, "sh000852".into(), "CN".into(), Some(pc)));
-                }
-            }
-            let max_count = stale.len() + MAX_INTRADAY_TARGETS;
-            for (code, market, _) in targets {
-                if stale.len() >= max_count {
+            let idx_pc = st.sh000852_prev_close_if_stale(&today);
+            let mut list = Vec::new();
+            for (code, market) in targets {
+                if list.len() >= MAX_INTRADAY_TARGETS {
                     break;
                 }
                 if !is_strategy_eligible(&code, &market) {
@@ -629,111 +478,73 @@ impl ServerStrategyEngine {
                 if st
                     .intraday_snapshots
                     .get(&key)
-                    .is_some_and(|(_, ts)| ts.elapsed() < ttl)
+                    .is_some_and(|(_, ts)| ts.elapsed() < INTRADAY_TTL_TRADING)
                 {
                     continue;
                 }
-                let Some((bars, _)) = st.daily_bars.get(&key) else {
-                    continue;
-                };
-                if bars.is_empty() {
-                    continue;
+                if st.daily_bars.get(&key).is_some_and(|(b, _)| !b.is_empty()) {
+                    list.push((key, code, market));
                 }
-                stale.push((key, code, market, None));
             }
-        }
-        if stale.is_empty() {
-            return;
-        }
-        let mut to_run = Vec::new();
-        {
+            (idx_pc, list)
+        };
+
+        let (run_idx, run_targets, tracked_keys) = {
             let mut inflight = self.intraday_in_flight.lock().unwrap_or_else(|e| e.into_inner());
-            for item in stale {
-                if inflight.insert(item.0.clone()) {
-                    to_run.push(item);
+            let mut keys = Vec::new();
+            let run_idx = index_pc.filter(|_| {
+                let k = sym_key("CN", "sh000852");
+                if inflight.insert(k.clone()) {
+                    keys.push(k);
+                    true
+                } else {
+                    false
+                }
+            });
+            let mut run_targets = Vec::new();
+            for (key, code, market) in stale {
+                if inflight.insert(key.clone()) {
+                    keys.push(key);
+                    run_targets.push((code, market));
                 }
             }
-        }
-        if to_run.is_empty() {
+            (run_idx, run_targets, keys)
+        };
+        if run_idx.is_none() && run_targets.is_empty() {
             return;
         }
+
         let engine = Arc::clone(self);
         let ds = Arc::clone(&state.ds_manager);
-        let sem = Arc::new(Semaphore::new(INTRADAY_REFRESH_CONCURRENCY));
         tokio::spawn(async move {
-            let mut handles = Vec::with_capacity(to_run.len());
-            for (key, code, market, index_prev_close) in to_run {
-                let eng = Arc::clone(&engine);
-                let ds = Arc::clone(&ds);
-                let sem = Arc::clone(&sem);
-                let today_c = today.clone();
-                handles.push(tokio::spawn(async move {
-                    let _permit = sem.acquire().await;
-                    let bars = ds
-                        .fetch_minute_with_fallback(&code, &market, |_, _, _| {})
-                        .await;
-                    if code == "sh000852" {
-                        if let Some(status) = compute_index_intraday_status(
-                            &bars,
-                            &today_c,
-                            index_prev_close.unwrap_or(0.0),
-                        ) {
-                            eng.shared
-                                .write()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .index_status = Some((status, Instant::now()));
-                        }
-                    } else if !bars.is_empty() {
-                        let snap = analyze_intraday_patterns(&bars, &today_c);
-                        let mut st = eng.shared.write().unwrap_or_else(|e| e.into_inner());
-                        st.intraday_snapshots.insert(key.clone(), (snap, Instant::now()));
-                    }
-                    let mut inflight = eng.intraday_in_flight.lock().unwrap_or_else(|e| e.into_inner());
-                    inflight.remove(&key);
-                }));
-            }
-            for h in handles {
-                let _ = h.await;
+            let (idx_st, snaps) =
+                fetch_intraday_patterns_batch(&ds, &today, run_idx, run_targets).await;
+            engine
+                .shared
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .update_intraday_results(idx_st, snaps, Instant::now());
+            let mut inflight = engine
+                .intraday_in_flight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for k in tracked_keys {
+                inflight.remove(&k);
             }
         });
     }
 
-    /// Resolve precomputed nearby-MA prior sums for a batch of ticker items under one read lock.
     pub fn get_nearby_ma_prior_sums(
         &self,
         symbols: &[(usize, &str, &str, Option<f64>)],
         today_bj: &str,
     ) -> Vec<(usize, Option<[Option<f64>; 6]>)> {
-        let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-        let mut out = Vec::with_capacity(symbols.len());
-        let mut key_buf = [0u8; 32];
-        for &(idx, code, market, prev_close) in symbols {
-            let k_len = market.len() + 1 + code.len();
-            let sums = if k_len <= key_buf.len() {
-                key_buf[..market.len()].copy_from_slice(market.as_bytes());
-                key_buf[market.len()] = b':';
-                key_buf[market.len() + 1..k_len].copy_from_slice(code.as_bytes());
-                std::str::from_utf8(&key_buf[..k_len])
-                    .ok()
-                    .and_then(|k| st.live_histories.get(k))
-                    .filter(|lh| lh.is_for_today(today_bj))
-                    .map(|lh| lh.nearby_ma_prior_sums(prev_close))
-            } else {
-                let key = sym_key(market, code);
-                st.live_histories
-                    .get(&key)
-                    .filter(|lh| lh.is_for_today(today_bj))
-                    .map(|lh| lh.nearby_ma_prior_sums(prev_close))
-            };
-            out.push((idx, sums));
-        }
-        out
+        self.shared
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .nearby_ma_prior_sums(symbols, today_bj)
     }
 
-    /// Evaluate real-time signals for a user's eligible A-shares & ETFs strictly in memory.
-    ///
-    /// Symbols with a manual position are evaluated even if the strategy profile is not yet warm,
-    /// ensuring stop-loss / take-profit alerts are never dropped during initial warm-up.
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_live_signals_for_user(
         &self,
@@ -754,36 +565,32 @@ impl ServerStrategyEngine {
         let hhmm = now_bj.hour() * 100 + now_bj.minute();
         let now_ts = Utc::now().timestamp();
 
-        // Refresh only missing/stale PreparedLiveHistory entries (e.g. midnight rollover)
         let stale_keys: Vec<(String, Arc<Vec<KLineData>>)> = {
             let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-            let mut missing = Vec::new();
-            for (code, market, _) in entries {
-                if !is_strategy_eligible(code, market) {
-                    continue;
-                }
-                let key = sym_key(market, code);
-                if !quote_map.contains_key(&key) {
-                    continue;
-                }
-                if !st.profiles.contains_key(&key) && !positions_map.contains_key(&key) {
-                    continue;
-                }
-                let needs_build = st
-                    .live_histories
-                    .get(&key)
-                    .map(|lh| !lh.is_for_today(&today))
-                    .unwrap_or(true);
-                if needs_build {
-                    if let Some((bars, _)) = st.daily_bars.get(&key) {
-                        missing.push((key, Arc::clone(bars)));
+            entries
+                .iter()
+                .filter(|(c, m, _)| is_strategy_eligible(c, m))
+                .filter_map(|(code, market, _)| {
+                    let key = sym_key(market, code);
+                    if !quote_map.contains_key(&key)
+                        || (!st.profiles.contains_key(&key) && !positions_map.contains_key(&key))
+                    {
+                        return None;
                     }
-                }
-            }
-            missing
+                    let needs = st
+                        .live_histories
+                        .get(&key)
+                        .is_none_or(|lh| !lh.is_for_today(&today));
+                    needs.then(|| {
+                        st.daily_bars
+                            .get(&key)
+                            .map(|(bars, _)| (key, Arc::clone(bars)))
+                    })?
+                })
+                .collect()
         };
         if !stale_keys.is_empty() {
-            let rebuilt: Vec<(String, Arc<PreparedLiveHistory>)> = stale_keys
+            let rebuilt: Vec<_> = stale_keys
                 .into_iter()
                 .map(|(k, bars)| (k, Arc::new(PreparedLiveHistory::from_historical(&bars, &today))))
                 .collect();
@@ -793,11 +600,9 @@ impl ServerStrategyEngine {
             }
         }
 
-        // Lock ordering: fetch tracker Arc first (releases trackers map lock), then
-        // hold shared.read() + per-user tracker lock for parallel evaluation.
-        let tracker_arc = self.tracker_for_user(user_id);
+        let debouncer_arc = self.debouncer_for_user(user_id);
         let st = self.shared.read().unwrap_or_else(|e| e.into_inner());
-        let mut tracker = tracker_arc.lock().unwrap_or_else(|e| e.into_inner());
+        let mut debouncer = debouncer_arc.lock().unwrap_or_else(|e| e.into_inner());
 
         let mut out = HashMap::with_capacity(entries.len());
         for (code, market, name) in entries {
@@ -809,61 +614,37 @@ impl ServerStrategyEngine {
                 continue;
             };
             let cached_profile = st.profiles.get(&key).map(|(p, _)| p.as_ref());
-            let has_pos = positions_map.contains_key(&key);
-            if cached_profile.is_none() && !has_pos {
+            if cached_profile.is_none() && !positions_map.contains_key(&key) {
                 continue;
             }
             let Some(lh) = st.live_histories.get(&key) else {
                 continue;
             };
 
-            let is_etf = is_cn_etf(code, market);
-            let bench_regime = st.benchmarks.latest_for(code);
-            let industry_live_pct = if is_etf {
+            let industry_live_pct = if is_cn_etf(code, market) {
                 None
             } else {
                 live_industry_quotes.get(&key).and_then(|q| q.industry_d1)
             };
-
             let display_name = if quote.name.is_empty() {
                 name.as_str()
             } else {
                 quote.name.as_str()
             };
-            let pos = positions_map.get(&key);
-            // collect_intraday_snapshots has already checked TTL and today's bars.
-            let intraday = intraday_map.get(&key).cloned();
-            let vwap = intraday.as_ref().and_then(|s| s.vwap);
-            let index = st
-                .index_status
-                .filter(|(_, at)| at.elapsed() < Duration::from_secs(30))
-                .map(|(status, _)| status);
-            let sector_bars = st
-                .industry_map
-                .get(&key)
-                .and_then(|(bk, _)| st.industry_bars.get(bk))
-                .map(|(bars, _)| bars.as_slice());
-            let ctx = IntradayContext {
-                is_trading: is_session_open,
-                beijing_hhmm: Some(hhmm),
-                composite_regime: st.benchmarks.latest_composite(),
-                index_intraday_pct: index.map(|v| v.0),
-                index_above_vwap: index.map(|v| v.1),
-                sector_strong: if is_etf {
-                    None
-                } else {
-                    sector_is_strong(sector_bars, industry_live_pct)
-                },
-                today_date: today.clone(),
-                benchmark_regime: bench_regime,
-                market_up,
-                market_down,
-                volume_ratio: volume_ratios.get(&key).copied(),
-                vwap,
-                intraday,
-            };
+            let ctx = st.build_intraday_context(
+                code,
+                market,
+                &key,
+                &today,
+                hhmm,
+                is_session_open,
+                (market_up, market_down),
+                volume_ratios.get(&key).copied(),
+                intraday_map.get(&key).cloned(),
+                industry_live_pct,
+            );
             let stable = evaluate_symbol_signal_from_base(
-                &mut tracker.debouncer,
+                &mut debouncer,
                 &key,
                 code,
                 market,
@@ -871,7 +652,7 @@ impl ServerStrategyEngine {
                 lh,
                 quote,
                 cached_profile,
-                pos,
+                positions_map.get(&key),
                 &ctx,
                 now_ts,
                 immediate,
@@ -882,31 +663,7 @@ impl ServerStrategyEngine {
     }
 }
 
-async fn fetch_daily_kline_with_fallback(
-    state: &AppState,
-    code: &str,
-    market: &str,
-) -> Vec<KLineData> {
-    let mut bars = state
-        .ds_manager
-        .fetch_kline_with_fallback(
-            code,
-            market,
-            "daily",
-            None,
-            Some(DAILY_BARS_FETCH_COUNT),
-            MIN_BARS_FOR_BACKTEST,
-            |_, _, _| {},
-        )
-        .await;
-    if !matches!(MarketSession::current(), MarketSession::Closed) {
-        let today = beijing_today_dash();
-        bars.retain(|b| day_key(&b.date) < today.as_str());
-    }
-    bars
-}
-
-// ── Shared Sync Snapshot & VWAP Helpers ──
+// ── Shared Sync Snapshot & Intraday Helpers ──
 
 pub(crate) fn load_user_sync_payload(state: &AppState, user_id: i64) -> SyncPayload {
     state
@@ -922,7 +679,6 @@ pub(crate) fn load_user_sync_payload(state: &AppState, user_id: i64) -> SyncPayl
 pub(crate) fn collect_intraday_snapshots(
     state: &AppState,
     symbols: impl IntoIterator<Item = (String, String)>,
-    _volume_ratios: &HashMap<String, f64>,
     today: &str,
 ) -> HashMap<String, IntradayPatternSnapshot> {
     let mut map = HashMap::new();
@@ -1044,16 +800,15 @@ async fn build_user_strategy_bundle(
     single_target: Option<(String, String)>,
 ) -> MobileStrategyBundle {
     let payload = load_user_sync_payload(state, user_id);
-    let watch_items = &payload.watchlist.items;
     let positions = payload.positions.unwrap_or_default();
     let positions_map: HashMap<String, StockPosition> = positions
         .iter()
         .map(|p| (sym_key(&p.market, &p.code), p.clone()))
         .collect();
 
-    let mut eligible_entries: Vec<(String, String, String)> = Vec::new();
+    let mut eligible_entries = Vec::new();
     let mut skipped_non_a_count = 0usize;
-    for it in watch_items {
+    for it in &payload.watchlist.items {
         if is_strategy_eligible(&it.code, &it.market) {
             eligible_entries.push((it.code.clone(), it.market.clone(), it.name.clone()));
         } else {
@@ -1083,7 +838,7 @@ async fn build_user_strategy_bundle(
     let quote_map = fetch_quotes_for_entries(state, &eligible_entries, session).await;
     let (up, down) = read_cached_breadth(state, session);
 
-    let mut profiles: Vec<StockStrategyProfile> = Vec::new();
+    let mut profiles = Vec::new();
     for (code, market, name) in &eligible_entries {
         if let Some(mut p) = state.strategy_engine.get_cached_profile(code, market) {
             if let Some(q) = quote_map.get(&sym_key(market, code)) {
@@ -1103,8 +858,7 @@ async fn build_user_strategy_bundle(
         .map(|(code, market, _)| (code.clone(), market.clone()))
         .collect();
     let ratios = strategy_volume_ratios(state, &eligible_pairs).await;
-    let intraday_map =
-        collect_intraday_snapshots(state, eligible_pairs.iter().cloned(), &ratios, &today);
+    let intraday_map = collect_intraday_snapshots(state, eligible_pairs.iter().cloned(), &today);
     let live_industry_quotes = if !eligible_pairs.is_empty() {
         state
             .strategy_engine
@@ -1189,15 +943,18 @@ pub async fn strategy_detail(
         )
             .into_response();
     }
-    let watch_name = q.name.filter(|s| !s.trim().is_empty()).or_else(|| {
-        payload
-            .watchlist
-            .items
-            .into_iter()
-            .find(|w| w.code == code && w.market == market)
-            .map(|w| w.name)
-    });
-    let display_name = watch_name.unwrap_or_else(|| code.clone());
+    let display_name = q
+        .name
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            payload
+                .watchlist
+                .items
+                .into_iter()
+                .find(|w| w.code == code && w.market == market)
+                .map(|w| w.name)
+        })
+        .unwrap_or_else(|| code.clone());
 
     state.strategy_engine.ensure_benchmarks(&state, false).await;
     let profile = state
@@ -1253,12 +1010,12 @@ pub async fn upsert_position(
         Err(msg) => return json_error(StatusCode::BAD_REQUEST, msg),
     };
 
-    {
-        let st = state.strategy_engine.shared.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(history) = st.live_histories.get(&sym_key(&market, &code)) {
-            position.freeze_entry_low(history);
-        }
-    }
+    state
+        .strategy_engine
+        .shared
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .freeze_entry_low(&mut position);
 
     let version = match state
         .db
@@ -1271,15 +1028,8 @@ pub async fn upsert_position(
         }
     };
 
-    let signal = recompute_single_signal(
-        &state,
-        user.user_id,
-        &code,
-        &market,
-        &code,
-        Some(&position),
-    )
-    .await;
+    let signal =
+        recompute_single_signal(&state, user.user_id, &code, &market, &code, Some(&position)).await;
 
     (
         StatusCode::OK,
@@ -1342,7 +1092,7 @@ async fn recompute_single_signal(
     let today = beijing_today_dash();
     let pair = vec![(code.to_string(), market.to_string())];
     let ratios = strategy_volume_ratios(state, &pair).await;
-    let intraday_map = collect_intraday_snapshots(state, pair.clone(), &ratios, &today);
+    let intraday_map = collect_intraday_snapshots(state, pair.clone(), &today);
     let live_industry_quotes = state
         .strategy_engine
         .get_fresh_live_industry_quotes(state, &pair)
@@ -1385,36 +1135,16 @@ pub(crate) async fn strategy_volume_ratios(
 }
 
 pub(crate) fn refresh_signal_minutes(state: &AppState, signals: &HashMap<String, LiveSignal>) {
-    use quant_core::strategy::AttentionTier;
-    let mut targets: Vec<_> = signals
-        .values()
-        .filter(|s| {
-            s.has_position
-                || matches!(
-                    s.attention_tier,
-                    AttentionTier::BuyTriggered | AttentionTier::BuyApproaching
-                )
-        })
-        .collect();
-    targets.sort_by_key(|s| {
-        (
-            !s.has_position,
-            s.attention_tier != AttentionTier::BuyTriggered,
-        )
-    });
-    state.strategy_engine.refresh_intraday_background(
-        state,
-        targets
-            .into_iter()
-            .map(|s| (s.code.clone(), s.market.clone(), s.volume_ratio))
-            .collect(),
-    );
+    let targets = prioritize_intraday_targets(signals.values(), MAX_INTRADAY_TARGETS);
+    state
+        .strategy_engine
+        .refresh_intraday_background(state, targets);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use quant_core::strategy::ConfidenceLevel;
+    use quant_core::strategy::{ConfidenceLevel, SignalKind};
 
     fn make_profile(updated_at: &str, bar_count: usize, engine_version: u32) -> StockStrategyProfile {
         StockStrategyProfile {
@@ -1442,7 +1172,11 @@ mod tests {
     #[test]
     fn is_profile_fresh_rejects_stale_engine_version_date_and_bar_count() {
         let today = "2026-12-19";
-        let fresh = make_profile("2026-12-19T10:30:00", MIN_BARS_FOR_BACKTEST, STRATEGY_ENGINE_VERSION);
+        let fresh = make_profile(
+            "2026-12-19T10:30:00",
+            MIN_BARS_FOR_BACKTEST,
+            STRATEGY_ENGINE_VERSION,
+        );
         assert!(is_profile_fresh(&fresh, today));
 
         let old_ver = make_profile(
@@ -1450,9 +1184,16 @@ mod tests {
             MIN_BARS_FOR_BACKTEST,
             STRATEGY_ENGINE_VERSION - 1,
         );
-        assert!(!is_profile_fresh(&old_ver, today), "old engine_version updated today must be stale");
+        assert!(
+            !is_profile_fresh(&old_ver, today),
+            "old engine_version updated today must be stale"
+        );
 
-        let yesterday = make_profile("2026-12-18T15:00:00", MIN_BARS_FOR_BACKTEST, STRATEGY_ENGINE_VERSION);
+        let yesterday = make_profile(
+            "2026-12-18T15:00:00",
+            MIN_BARS_FOR_BACKTEST,
+            STRATEGY_ENGINE_VERSION,
+        );
         assert!(!is_profile_fresh(&yesterday, today));
 
         let too_short = make_profile(
@@ -1461,5 +1202,45 @@ mod tests {
             STRATEGY_ENGINE_VERSION,
         );
         assert!(!is_profile_fresh(&too_short, today));
+    }
+
+    #[test]
+    fn server_engine_isolates_debouncers_per_user() {
+        let db = Arc::new(ServerDb::open_in_memory().unwrap());
+        let engine = ServerStrategyEngine::new(db);
+        let d1 = engine.debouncer_for_user(1);
+        let d2 = engine.debouncer_for_user(2);
+        assert!(!Arc::ptr_eq(&d1, &d2));
+
+        let mk = |kind: SignalKind, ts: i64| LiveSignal {
+            attention_tier: Default::default(),
+            radar_status: Default::default(),
+            setup: None,
+            key_level_price: None,
+            key_level_label: None,
+            invalidation_price: None,
+            invalidation_pct: None,
+            resonance_tag: None,
+            backtest_trade_count: 0,
+            code: "sh600519".into(),
+            market: "CN".into(),
+            name: "贵州茅台".into(),
+            kind,
+            win_rate: 60.0,
+            score: 50,
+            current_price: 1500.0,
+            stop_loss_price: None,
+            volume_ratio: None,
+            market_regime: MarketRegime::Bullish,
+            has_position: false,
+            reason: String::new(),
+            badge_text: String::new(),
+            n_stop_price: None,
+            updated_at: ts,
+        };
+        assert_eq!(d1.lock().unwrap().update("CN:sh600519", mk(SignalKind::Neutral, 1)).kind, SignalKind::Neutral);
+        assert_eq!(d1.lock().unwrap().update("CN:sh600519", mk(SignalKind::Buy, 2)).kind, SignalKind::Neutral);
+        // User 2 first observation is unaffected by user 1's debouncer state
+        assert_eq!(d2.lock().unwrap().update("CN:sh600519", mk(SignalKind::Buy, 2)).kind, SignalKind::Buy);
     }
 }

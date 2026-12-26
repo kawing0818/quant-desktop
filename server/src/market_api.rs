@@ -13,14 +13,16 @@ use quant_core::datasource::hist_minute::{
     is_trade_date_closed, should_archive_hist_minute, should_prefer_refetched_hist_minute,
 };
 use quant_core::datasource::market::clamp_top_n;
-use quant_core::datasource::market_clock::{beijing_now, beijing_today_dash, MarketSession};
+use quant_core::datasource::market_clock::{
+    beijing_now, beijing_today_dash, next_wall_clock_delay, MarketSession,
+};
 use quant_core::datasource::{cn_category, DEFAULT_INDEX_CODES, INDEX_POOL_NAMES};
 use quant_core::domain::{
     sym_key, BenchmarkIntradayCurve, HistoricalMinuteData, IndexQuote, KLineData, MarketOverview,
     MarketSummary, MinuteData, Quote, SyncPayload, VolumeCompareData,
 };
 use quant_core::strategy::{
-    is_strategy_eligible, trim_stale_last_close, LiveSignal, MarketRegime, StockPosition,
+    is_strategy_eligible, LiveSignal, MarketRegime, PreparedLiveHistory, StockPosition,
     NEARBY_MA_PERIODS,
 };
 use serde::{Deserialize, Serialize};
@@ -449,88 +451,8 @@ fn compute_nearby_ma(
     {
         return None;
     }
-
-    // Zero-allocation fast path when `daily_bars` is already strictly ascending,
-    // unique, strictly `< today_bj`, and all closes are finite positive values.
-    let mut is_clean = true;
-    let mut prev_day: Option<&str> = None;
-    for bar in daily_bars {
-        if bar.date.len() < 10 || !bar.close.is_finite() || bar.close <= 0.0 {
-            is_clean = false;
-            break;
-        }
-        let day = &bar.date[..10];
-        if day >= today_bj {
-            is_clean = false;
-            break;
-        }
-        if let Some(pd) = prev_day {
-            if pd >= day {
-                is_clean = false;
-                break;
-            }
-        }
-        prev_day = Some(day);
-    }
-
-    let sums: [Option<f64>; 6] = if is_clean {
-        let mut effective_len = daily_bars.len();
-        if let Some(pc) = prev_close {
-            if effective_len >= 2 && pc.is_finite() && pc > 0.0 {
-                let last_close = daily_bars[effective_len - 1].close;
-                let second_last = daily_bars[effective_len - 2].close;
-                let err_last = (last_close - pc).abs();
-                let err_second = (second_last - pc).abs();
-                if err_second <= pc * 0.001 && err_last > err_second {
-                    effective_len -= 1;
-                }
-            }
-        }
-        let mut s = [None; 6];
-        for (idx, &period) in NEARBY_MA_PERIODS.iter().enumerate() {
-            let need = (period as usize).saturating_sub(1);
-            if effective_len >= need {
-                s[idx] = Some(
-                    daily_bars[effective_len - need..effective_len]
-                        .iter()
-                        .map(|b| b.close)
-                        .sum(),
-                );
-            }
-        }
-        s
-    } else {
-        let mut by_day: HashMap<String, f64> = HashMap::new();
-        for bar in daily_bars {
-            if bar.date.len() < 10 {
-                continue;
-            }
-            let day = &bar.date[..10];
-            if day >= today_bj {
-                continue;
-            }
-            if bar.close.is_finite() && bar.close > 0.0 {
-                by_day.insert(day.to_string(), bar.close);
-            }
-        }
-        let mut entries: Vec<(String, f64)> = by_day.into_iter().collect();
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut prior: Vec<f64> = entries.into_iter().map(|(_, c)| c).collect();
-
-        if let Some(pc) = prev_close {
-            trim_stale_last_close(&mut prior, |c| *c, pc);
-        }
-
-        let mut s = [None; 6];
-        for (idx, &period) in NEARBY_MA_PERIODS.iter().enumerate() {
-            let need = (period as usize).saturating_sub(1);
-            if prior.len() >= need {
-                s[idx] = Some(prior[prior.len() - need..].iter().sum());
-            }
-        }
-        s
-    };
-
+    let sums = PreparedLiveHistory::from_historical(daily_bars, today_bj)
+        .nearby_ma_prior_sums(prev_close);
     compute_nearby_ma_from_sums(sums, current_price, mode, threshold_pct)
 }
 
@@ -609,28 +531,19 @@ async fn fetch_intraday_cached(
         return cached;
     }
 
-    let fetch_bars = state
+    let data = state
         .ds_manager
-        .fetch_minute_with_fallback(code, market, |_, _, _| {});
-
-    let fetch_leading = async {
-        if !want_leading {
-            return None;
-        }
-        state
-            .leading_client
-            .fetch_leading(code, market)
-            .await
-            .ok()
-            .flatten()
-    };
-
-    let (mut data, leading_curve) = tokio::join!(fetch_bars, fetch_leading);
+        .fetch_intraday_with_leading(
+            code,
+            market,
+            &state.leading_client,
+            want_leading,
+            |_, _, _| {},
+            |_| {},
+        )
+        .await;
     if data.is_empty() {
         return Arc::new(data);
-    }
-    if let Some(curve) = leading_curve {
-        quant_core::datasource::leading::attach_leading_prices(&mut data, &curve);
     }
     let arc = Arc::new(data);
     state
@@ -934,7 +847,6 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
             .iter()
             .filter(|it| it.kind == "stock")
             .map(|it| (it.code.clone(), it.market.clone())),
-        &volume_ratios,
         &today_bj,
     );
 
@@ -1118,72 +1030,43 @@ pub async fn market_hist_minute(
 
     // 1. Fetch target day. Archive is only consulted for closed sessions; incomplete
     // closed-day rows self-heal from upstream instead of being served forever.
-    let mut target = if date_closed {
-        match state
-            .db
-            .get_archived_hist_minute(&archive_symbol, &q.code, &q.market, date)
-        {
-            Ok(Some(mut archived)) => {
-                if archived.prev_close.is_none() {
-                    archived.prev_close = q.prev_close.filter(|v| v.is_finite() && *v > 0.0);
-                }
-                if is_hist_minute_complete(&archived.bars) {
-                    archived
-                } else {
-                    tracing::info!(
-                        "archived hist-minute incomplete for {} {} ({} bars), attempting repair",
-                        archive_symbol,
-                        date,
-                        archived.bars.len()
-                    );
-                    match fetch_historical_minute(
-                        &q.code,
-                        &q.market,
-                        date,
-                        q.prev_close.or(archived.prev_close),
-                        paid,
-                    )
-                    .await
-                    {
-                        Ok(Some(fresh))
-                            if should_prefer_refetched_hist_minute(&archived, &fresh) =>
-                        {
-                            if should_archive_hist_minute(&fresh, now) {
-                                if let Err(e) =
-                                    state.db.store_archived_hist_minute(&archive_symbol, &fresh)
-                                {
-                                    tracing::warn!(
-                                        "failed to store repaired hist-minute archive for {} {}: {}",
-                                        archive_symbol,
-                                        date,
-                                        e
-                                    );
-                                }
-                            }
-                            fresh
-                        }
-                        _ => archived,
-                    }
-                }
+    let archived = date_closed
+        .then(|| {
+            state
+                .db
+                .get_archived_hist_minute(&archive_symbol, &q.code, &q.market, date)
+                .ok()
+                .flatten()
+        })
+        .flatten()
+        .map(|mut a| {
+            if a.prev_close.is_none() {
+                a.prev_close = q.prev_close.filter(|v| v.is_finite() && *v > 0.0);
             }
-            _ => match fetch_historical_minute(&q.code, &q.market, date, q.prev_close, paid).await {
-                Ok(Some(data)) => {
-                    if should_archive_hist_minute(&data, now) {
-                        if let Err(e) = state.db.store_archived_hist_minute(&archive_symbol, &data) {
-                            tracing::warn!(
-                                "failed to store hist-minute archive for {} {}: {}",
-                                archive_symbol,
-                                date,
-                                e
-                            );
-                        }
-                    }
-                    data
+            a
+        });
+
+    let mut target = match archived {
+        Some(a) if is_hist_minute_complete(&a.bars) => a,
+        archived => {
+            if let Some(ref a) = archived {
+                tracing::info!(
+                    "archived hist-minute incomplete for {} {} ({} bars), attempting repair",
+                    archive_symbol,
+                    date,
+                    a.bars.len()
+                );
+            }
+            let pc_hint = q.prev_close.or_else(|| archived.as_ref().and_then(|a| a.prev_close));
+            let fetched = fetch_historical_minute(&q.code, &q.market, date, pc_hint, paid).await;
+            let chosen = match (archived, fetched) {
+                (Some(a), Ok(Some(fresh))) if should_prefer_refetched_hist_minute(&a, &fresh) => {
+                    Some((fresh, true))
                 }
-                Ok(None) => {
-                    return (StatusCode::OK, Json(None::<HistoricalMinuteData>)).into_response()
-                }
-                Err(e) => {
+                (Some(a), _) => Some((a, false)),
+                (None, Ok(Some(fresh))) => Some((fresh, true)),
+                (None, Ok(None)) => None,
+                (None, Err(e)) => {
                     tracing::warn!(
                         "hist-minute fetch failed for {}:{} {}: {}",
                         q.market,
@@ -1191,24 +1074,23 @@ pub async fn market_hist_minute(
                         date,
                         e
                     );
-                    return (StatusCode::OK, Json(None::<HistoricalMinuteData>)).into_response();
+                    None
                 }
-            },
-        }
-    } else {
-        match fetch_historical_minute(&q.code, &q.market, date, q.prev_close, paid).await {
-            Ok(Some(data)) => data,
-            Ok(None) => return (StatusCode::OK, Json(None::<HistoricalMinuteData>)).into_response(),
-            Err(e) => {
-                tracing::warn!(
-                    "hist-minute fetch failed for {}:{} {}: {}",
-                    q.market,
-                    q.code,
-                    date,
-                    e
-                );
+            };
+            let Some((data, should_store)) = chosen else {
                 return (StatusCode::OK, Json(None::<HistoricalMinuteData>)).into_response();
+            };
+            if should_store && should_archive_hist_minute(&data, now) {
+                if let Err(e) = state.db.store_archived_hist_minute(&archive_symbol, &data) {
+                    tracing::warn!(
+                        "failed to store hist-minute archive for {} {}: {}",
+                        archive_symbol,
+                        date,
+                        e
+                    );
+                }
             }
+            data
         }
     };
 
@@ -1345,8 +1227,7 @@ pub fn spawn_board_tracker(state: AppState) {
                     }
                 }
             }
-            let ms = Utc::now().timestamp_millis().rem_euclid(30_000);
-            tokio::time::sleep(Duration::from_millis((30_000 - ms) as u64)).await;
+            tokio::time::sleep(next_wall_clock_delay(30_000)).await;
         }
     });
 }

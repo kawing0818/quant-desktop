@@ -299,7 +299,44 @@ pub struct WatchlistSnapshot {
     pub default_group_id: i64,
 }
 
-// ── Cross-Device Cloud Sync Payload ──
+// ── Cross-Device Cloud Sync & Auth Wire DTOs ──
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ErrorBody {
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthUserInfo {
+    pub id: i64,
+    pub username: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthTokensResp {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub user: AuthUserInfo,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RefreshTokensResp {
+    pub access_token: String,
+    pub refresh_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SnapshotPutOkResp {
+    pub version: i64,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SnapshotConflictResp {
+    pub version: i64,
+    pub updated_at: String,
+    pub payload: serde_json::Value,
+}
 
 fn default_schema_version() -> u32 {
     1

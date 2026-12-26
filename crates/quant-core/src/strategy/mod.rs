@@ -5,6 +5,7 @@ pub mod regime;
 pub mod templates;
 pub mod backtest;
 pub mod realtime;
+pub mod runtime;
 
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,11 @@ pub use realtime::{
     evaluate_live_signal, evaluate_symbol_signal_from_base, trim_stale_last_close,
     IntradayContext, LiveSignal, PreparedLiveHistory, SignalDebouncer, SignalKind, StockPosition,
     NEARBY_MA_PERIODS,
+};
+pub use runtime::{
+    fetch_daily_kline_clean, fetch_intraday_patterns_batch, prioritize_intraday_targets,
+    strip_today_incomplete_if_trading, SharedStrategyCore, DAILY_FETCH_COUNT, INDEX_STATUS_TTL,
+    INTRADAY_FETCH_CONCURRENCY, MAX_INTRADAY_TARGETS,
 };
 pub use regime::{
     adjust_regime_intraday, compute_benchmark_regimes_with_latest,

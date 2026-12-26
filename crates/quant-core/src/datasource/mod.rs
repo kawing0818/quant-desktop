@@ -488,6 +488,38 @@ impl DataSourceManager {
         Vec::new()
     }
 
+    /// Fetch intraday minute bars and (when `include_leading` & CN index) attach index leading
+    /// prices concurrently.
+    pub async fn fetch_intraday_with_leading(
+        &self,
+        code: &str,
+        market: &str,
+        leading_client: &leading::IndexLeadingClient,
+        include_leading: bool,
+        on_bar_error: impl FnMut(&str, bool, &AppError),
+        mut on_leading_error: impl FnMut(&AppError),
+    ) -> Vec<MinuteData> {
+        let want_leading = include_leading && leading::is_cn_index(code, market);
+        let fetch_bars = self.fetch_minute_with_fallback(code, market, on_bar_error);
+        let fetch_leading = async {
+            if !want_leading {
+                return None;
+            }
+            match leading_client.fetch_leading(code, market).await {
+                Ok(curve) => curve,
+                Err(e) => {
+                    on_leading_error(&e);
+                    None
+                }
+            }
+        };
+        let (mut data, leading_curve) = tokio::join!(fetch_bars, fetch_leading);
+        if let Some(curve) = leading_curve {
+            leading::attach_leading_prices(&mut data, &curve);
+        }
+        data
+    }
+
     /// List all registered data sources (id, display_name), in registration order
     pub fn list_sources(&self) -> Vec<(&str, &str)> {
         self.sources

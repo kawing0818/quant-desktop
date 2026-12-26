@@ -6,7 +6,7 @@ use crate::datasource::board_trends::{BoardTrends, Pool, Snapshot};
 use crate::db::{keys, Database};
 use crate::datasource::leading::IndexLeadingClient;
 use crate::datasource::market::MarketOverviewClient;
-use crate::datasource::market_clock::MarketSession;
+use crate::datasource::market_clock::{next_wall_clock_delay, MarketSession};
 use crate::domain::{BenchmarkIntradayCurve, MarketOverview, MarketSummary};
 
 /// 轻量汇总缓存有效期：主窗口拉完完整概览后，行情条在这段时间内复用结果，
@@ -166,8 +166,7 @@ pub fn spawn_board_tracker(app: AppHandle) {
                 }
             }
             // 每轮重新对齐墙钟，避免请求耗时累积导致错过 09:45。
-            let ms = chrono::Utc::now().timestamp_millis().rem_euclid(30_000);
-            tokio::time::sleep(Duration::from_millis((30_000 - ms) as u64)).await;
+            tokio::time::sleep(next_wall_clock_delay(30_000)).await;
         }
     });
 }

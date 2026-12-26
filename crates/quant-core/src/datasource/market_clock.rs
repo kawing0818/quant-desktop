@@ -23,6 +23,12 @@ pub fn beijing_now_iso() -> String {
     beijing_now().format("%Y-%m-%dT%H:%M:%S").to_string()
 }
 
+/// Delay until the next UTC wall-clock boundary aligned to `interval_ms` (e.g., 30_000 ms).
+pub fn next_wall_clock_delay(interval_ms: i64) -> std::time::Duration {
+    let rem = Utc::now().timestamp_millis().rem_euclid(interval_ms);
+    std::time::Duration::from_millis((interval_ms - rem) as u64)
+}
+
 /// Extract 8 ASCII digits (`YYYYMMDD`) from `"YYYY-MM-DD"` or `"YYYYMMDD"`.
 pub(super) fn normalize_yyyymmdd(raw: &str) -> Option<String> {
     let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();

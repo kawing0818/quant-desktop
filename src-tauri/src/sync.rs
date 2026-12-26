@@ -6,7 +6,10 @@ use rusqlite::params;
 use serde::Deserialize;
 
 use crate::db::{keys, Database, DEFAULT_GROUP_NAME};
-pub use quant_core::domain::{SyncPayload, SyncWatchGroup, SyncWatchItem, SyncWatchlist};
+pub use quant_core::domain::{
+    AuthTokensResp, AuthUserInfo, ErrorBody, RefreshTokensResp, SnapshotConflictResp,
+    SnapshotPutOkResp, SyncPayload, SyncWatchGroup, SyncWatchItem, SyncWatchlist,
+};
 use quant_core::strategy::StockPosition;
 
 /// Explicit whitelist of cross-device settings eligible for cloud sync.
@@ -362,11 +365,6 @@ fn device_name() -> String {
     format!("QuantDesktop ({} - {})", host, os)
 }
 
-#[derive(Debug, Deserialize)]
-struct ErrorBody {
-    error: String,
-}
-
 async fn parse_error_response(resp: reqwest::Response) -> String {
     let status = resp.status();
     if let Ok(text) = resp.text().await {
@@ -383,50 +381,16 @@ async fn parse_error_response(resp: reqwest::Response) -> String {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct AuthUserInfo {
-    #[allow(dead_code)]
-    pub id: i64,
-    pub username: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct AuthTokensResp {
-    pub access_token: String,
-    pub refresh_token: String,
-    pub user: AuthUserInfo,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct RefreshTokensResp {
-    pub access_token: String,
-    pub refresh_token: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub struct RemoteSnapshot {
     pub version: i64,
     pub updated_at: Option<String>,
     pub payload: Option<SyncPayload>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct PushOkResp {
-    pub version: i64,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct PushConflictResp {
-    pub version: i64,
-    pub updated_at: String,
-    #[allow(dead_code)]
-    pub payload: serde_json::Value,
-}
-
 #[derive(Debug, Clone)]
 pub enum PushOutcome {
-    Ok(PushOkResp),
-    Conflict(PushConflictResp),
+    Ok(SnapshotPutOkResp),
+    Conflict(SnapshotConflictResp),
 }
 
 async fn auth_post(
@@ -636,7 +600,7 @@ pub async fn push_remote_snapshot(
 
     if resp.status() == reqwest::StatusCode::CONFLICT {
         let conflict = resp
-            .json::<PushConflictResp>()
+            .json::<SnapshotConflictResp>()
             .await
             .map_err(|e| format!("解析同步冲突响应失败: {}", e))?;
         return Ok(PushOutcome::Conflict(conflict));
@@ -647,7 +611,7 @@ pub async fn push_remote_snapshot(
     }
 
     let ok = resp
-        .json::<PushOkResp>()
+        .json::<SnapshotPutOkResp>()
         .await
         .map_err(|e| format!("解析上传响应失败: {}", e))?;
     Ok(PushOutcome::Ok(ok))

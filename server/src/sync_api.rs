@@ -4,6 +4,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 
+use quant_core::domain::{SnapshotConflictResp, SnapshotPutOkResp};
 use crate::auth::{json_error, AuthUser};
 use crate::db::SyncUpdateError;
 use crate::state::AppState;
@@ -18,19 +19,6 @@ pub struct SnapshotGetResp {
 #[derive(Debug, Deserialize)]
 pub struct SnapshotPutReq {
     pub base_version: i64,
-    pub payload: serde_json::Value,
-}
-
-#[derive(Debug, Serialize)]
-pub struct SnapshotPutOkResp {
-    pub version: i64,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct SnapshotConflictResp {
-    pub version: i64,
-    pub updated_at: String,
     pub payload: serde_json::Value,
 }
 
