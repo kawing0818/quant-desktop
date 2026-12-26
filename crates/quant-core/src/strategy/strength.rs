@@ -1657,13 +1657,19 @@ mod tests {
         let expected = full.point(last);
 
         let full_ind = super::super::indicators::IndicatorSeries::compute(&stock);
+        let ma20_last = Some(stock[last - 19..=last].iter().map(|b| b.close).sum::<f64>() / 20.0);
+        let atr_pct_last = full_ind.atr14[last].map(|a| (a / stock[last].close) * 100.0);
+        let vr5_last = Some(
+            stock[last].volume as f64
+                / (stock[last - 5..last].iter().map(|b| b.volume as f64).sum::<f64>() / 5.0),
+        );
         let tail = StrengthLiveTail::from_prior(prior_s, Some(prior_b), Some(prior_i), false);
         let (actual, ctx) = tail.eval_live(
             "sh600519",
             &quote,
-            full_ind.ma20[last],
-            full_ind.atr_pct[last],
-            full_ind.vol_ratio5(&stock, last),
+            ma20_last,
+            atr_pct_last,
+            vr5_last,
             None,
             Some(m1),
             None,

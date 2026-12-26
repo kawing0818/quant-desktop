@@ -11,7 +11,6 @@ chrono = { version = "0.4", features = ["serde"] }
 flate2 = "1"
 hex = "0.4"
 jsonwebtoken = "9"
-log = "0.4"
 quant-core = { path = "../crates/quant-core" }
 rand = "0.8"
 rusqlite = { version = "0.41", features = ["bundled"] }

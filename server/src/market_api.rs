@@ -19,7 +19,7 @@ use quant_core::datasource::market_clock::{
 use quant_core::datasource::{cn_category, DEFAULT_INDEX_CODES, INDEX_POOL_NAMES};
 use quant_core::domain::{
     sym_key, BenchmarkIntradayCurve, HistoricalMinuteData, IndexQuote, KLineData, MarketOverview,
-    MarketSummary, MinuteData, Quote, StockStrengthRadar, SyncPayload, VolumeCompareData,
+    MarketSummary, MinuteData, Quote, SyncPayload, VolumeCompareData,
 };
 use quant_core::strategy::{
     is_strategy_eligible, trim_stale_last_close, LiveSignal, MarketRegime, StockPosition,
@@ -64,8 +64,6 @@ pub struct MobileTickerItem {
     pub nearby_ma: Option<MobileNearbyMa>,
     pub signal: Option<LiveSignal>,
     pub position: Option<StockPosition>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub radar: Option<StockStrengthRadar>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -779,7 +777,6 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
                 nearby_ma: None,
                 signal: None,
                 position: None,
-                radar: None,
             });
         }
     }
@@ -804,7 +801,6 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
             nearby_ma: None,
             signal: None,
             position: None,
-            radar: None,
         });
     }
 

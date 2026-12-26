@@ -116,9 +116,6 @@ pub mod keys {
     /// 一次位移,每次重启都把行情条往上推同样的距离。
     pub const TICKER_HEIGHT: &str = "ticker_height";
 
-    /// 行情条当前选中的自选分组 id（设备本地运行时状态，不进 DEFAULT_SETTINGS 与云同步）。
-    pub const TICKER_ACTIVE_GROUP_ID: &str = "ticker_active_group_id";
-
     /// 一次性迁移的完成标记。内部键,不对用户暴露,因而不在 `DEFAULT_SETTINGS` 里:
     /// 它必须"不存在"才能触发迁移,给它写默认值会让迁移永不执行。
     pub const GROUPS_MIGRATED: &str = "groups_migrated";
@@ -541,12 +538,6 @@ impl Database {
         }
         tx.commit()?;
         Ok(())
-    }
-
-    /// Insert default settings values (default data source is Tencent)
-    pub fn init_defaults(&self) -> SqliteResult<()> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        Self::init_defaults_conn(&conn)
     }
 
     // ── Watchlist pool ──
@@ -1126,11 +1117,6 @@ impl Database {
             })
         })?;
         rows.collect()
-    }
-
-    pub fn get_watch_groups(&self) -> SqliteResult<Vec<WatchGroup>> {
-        let conn = self.read_conn.lock().unwrap_or_else(|e| e.into_inner());
-        Self::get_watch_groups_conn(&conn)
     }
 
     fn validate_group_name(name: &str) -> SqliteResult<&str> {
@@ -2785,8 +2771,8 @@ mod tests {
         // 2. Settings write -> immediate read on read_conn
         db.set_setting(keys::THEME, "dark").unwrap();
         assert_eq!(db.get_setting(keys::THEME).unwrap().as_deref(), Some("dark"));
-        // init_defaults must not overwrite existing user values
-        db.init_defaults().unwrap();
+        // init_defaults_conn must not overwrite existing user values
+        db.with_connection(|c| Database::init_defaults_conn(c)).unwrap();
         assert_eq!(db.get_setting(keys::THEME).unwrap().as_deref(), Some("dark"));
 
         // 3. Watchlist write -> atomic snapshot on read_conn

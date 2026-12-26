@@ -1,4 +1,3 @@
-use crate::datasource::market_clock::MarketSession;
 use crate::domain::UpdateInfo;
 use crate::PortableMode;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -258,10 +257,4 @@ pub async fn install_update(
     }
 
     result
-}
-
-/// Check if currently in an active A-share trading session (9:30-11:30 or 13:00-15:00)
-#[tauri::command]
-pub fn is_trading_session() -> bool {
-    MarketSession::current().is_trading()
 }

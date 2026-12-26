@@ -33,7 +33,6 @@ import {
 import {
   applyFrozenOrder,
   effectiveTickerSortMode,
-  parseTickerSortMode,
   sortTickerItems,
   TICKER_SORT_LABELS,
   type TickerSortMode,
@@ -769,9 +768,6 @@ function startEventListeners() {
   registerListener<boolean>('ticker-detail-visibility', (payload) => {
     detailVisible.value = payload;
     if (!payload) detailRequested = false;
-  });
-  registerListener<string>('ticker-sort-selected', (payload) => {
-    void settings.setTickerSortMode(parseTickerSortMode(payload));
   });
   registerListener('strategy-profiles-updated', () => {
     if (showOverview.value) {

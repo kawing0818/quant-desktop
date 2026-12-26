@@ -3445,12 +3445,10 @@ dependencies = [
 name = "quant-desktop"
 version = "2.0.0"
 dependencies = [
- "async-trait",
  "calamine",
  "chrono",
  "dbus",
  "dirs 7.0.0",
- "encoding_rs",
  "log",
  "quant-core",
  "raw-window-handle",
@@ -3467,7 +3465,6 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-opener",
  "tauri-plugin-updater",
- "thiserror 2.0.21",
  "tokio",
  "windows",
 ]
@@ -3483,7 +3480,6 @@ dependencies = [
  "hex",
  "http-body-util",
  "jsonwebtoken",
- "log",
  "quant-core",
  "rand 0.8.8",
  "rusqlite",

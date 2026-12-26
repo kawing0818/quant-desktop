@@ -20,7 +20,7 @@ use simplelog::{CombinedLogger, WriteLogger, TermLogger, TerminalMode, ColorChoi
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Emitter, Manager,
+    Manager,
 };
 use db::{keys, Database};
 use datasource::DataSourceManager;
@@ -827,16 +827,6 @@ fn handle_ticker_context_menu_event(app: &tauri::AppHandle, menu_id: &str) {
     }
 }
 
-/// 处理行情条排序菜单（`ticker_sort_*`）的点击，把模式交回行情条窗口落库。
-fn handle_ticker_sort_menu_event(app: &tauri::AppHandle, menu_id: &str) {
-    let Some(mode) = crate::commands::window::ticker_sort_mode_from_menu_id(menu_id) else {
-        return;
-    };
-    if let Err(e) = app.emit_to("ticker", "ticker-sort-selected", mode) {
-        log::warn!("Failed to emit ticker-sort-selected: {}", e);
-    }
-}
-
 /// 恢复主窗口上次保存的位置、大小与最大化状态（仅在首次真正显示时调用一次）。
 fn restore_main_window_geometry(
     app: &tauri::AppHandle,
@@ -1274,9 +1264,7 @@ pub fn run() {
 
             // 行情条原生右键弹出菜单事件处理（window.popup_menu 走 app 级菜单事件总线）
             app.on_menu_event(|app, event| {
-                let menu_id = event.id().as_ref();
-                handle_ticker_context_menu_event(app, menu_id);
-                handle_ticker_sort_menu_event(app, menu_id);
+                handle_ticker_context_menu_event(app, event.id().as_ref());
             });
 
             // 启动顺序：托盘 → 主窗口 show → 代理探测 → 调度器 → 行情条 → 老板键。
@@ -1653,14 +1641,11 @@ pub fn run() {
             commands::window::cancel_hide_ticker_detail,
             commands::window::hide_ticker_detail_now,
             commands::window::get_ticker_detail_target,
-            commands::window::open_strategy_in_main,
             commands::window::open_stock_detail_in_main,
             commands::window::open_position_in_main,
             commands::window::show_ticker_context_menu,
-            commands::window::show_ticker_sort_menu,
             commands::updater::check_update,
             commands::updater::install_update,
-            commands::updater::is_trading_session,
             commands::log::log_event,
             commands::sync::sync_get_status,
             commands::sync::sync_login,

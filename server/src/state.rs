@@ -55,16 +55,6 @@ impl MarketCache {
         }
         guard.insert(key, (Instant::now(), ttl, val));
     }
-
-    #[allow(dead_code)]
-    pub fn get<T: Clone + Send + Sync + 'static>(&self, key: &str) -> Option<T> {
-        self.get_arc::<T>(key).map(|a| (*a).clone())
-    }
-
-    #[allow(dead_code)]
-    pub fn set<T: Clone + Send + Sync + 'static>(&self, key: String, ttl: Duration, val: &T) {
-        self.set_arc(key, ttl, Arc::new(val.clone()));
-    }
 }
 
 #[derive(Clone)]

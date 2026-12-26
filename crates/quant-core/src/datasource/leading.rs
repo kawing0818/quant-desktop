@@ -166,41 +166,31 @@ fn dedup_sort_for_date(mut points: Vec<(String, f64)>, date: &str) -> Vec<(Strin
 }
 
 fn finalize_curve(
-    mut points: Vec<(String, f64)>,
+    points: Vec<(String, f64)>,
     weighted_points: Vec<(String, f64)>,
     closes: &[f64],
     pre_close: Option<f64>,
 ) -> Option<LeadingCurve> {
-    if points.is_empty() {
-        return None;
-    }
-    if is_flat_dummy(&points, closes, pre_close) {
+    if points.is_empty() || is_flat_dummy(&points, closes, pre_close) {
         return None;
     }
 
-    // Keep last occurrence per timestamp and sort chronologically.
-    let mut by_time: HashMap<String, f64> = HashMap::with_capacity(points.len());
-    for (t, v) in points.drain(..) {
-        by_time.insert(t, v);
-    }
-    let mut sorted: Vec<(String, f64)> = by_time.into_iter().collect();
-    sorted.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let date = sorted.last()?.0.get(..10)?.to_string();
-    // Keep only points belonging to the latest trading date.
-    sorted.retain(|(t, _)| t.starts_with(&date));
+    let date = points
+        .iter()
+        .map(|(t, _)| t.as_str())
+        .max()?
+        .get(..10)?
+        .to_string();
+    let sorted = dedup_sort_for_date(points, &date);
     if sorted.is_empty() {
         return None;
     }
 
-    let sorted_weighted = dedup_sort_for_date(weighted_points, &date);
-    let clean_pre_close = pre_close.filter(|v| v.is_finite() && *v > 0.0);
-
     Some(LeadingCurve {
-        date,
-        pre_close: clean_pre_close,
+        date: date.clone(),
+        pre_close: pre_close.filter(|v| v.is_finite() && *v > 0.0),
         points: sorted,
-        weighted_points: sorted_weighted,
+        weighted_points: dedup_sort_for_date(weighted_points, &date),
     })
 }
 
@@ -241,29 +231,15 @@ fn parse_eastmoney_trends(body: &serde_json::Value) -> Option<LeadingCurve> {
     let mut closes = Vec::with_capacity(trends.len());
 
     for item in trends {
-        let Some(row) = item.as_str() else {
+        let Some((time, close, leading)) = eastmoney_trend_row(item) else {
             continue;
         };
-        let parts: Vec<&str> = row.split(',').collect();
-        if parts.len() < 8 {
-            continue;
-        }
-        let time_raw = parts[0].trim();
-        if time_raw.len() < 16 {
-            continue;
-        }
-        let time = time_raw[..16].to_string();
-        if let Ok(c) = parts[2].trim().parse::<f64>() {
+        if let Some(c) = close {
             closes.push(c);
-            if c.is_finite() && c > 0.0 {
-                weighted_points.push((time.clone(), c));
-            }
+            weighted_points.push((time.clone(), c));
         }
-        let Ok(leading) = parts[7].trim().parse::<f64>() else {
-            continue;
-        };
-        if leading.is_finite() && leading > 0.0 {
-            points.push((time, leading));
+        if let Some(l) = leading {
+            points.push((time, l));
         }
     }
 

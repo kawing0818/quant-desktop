@@ -415,14 +415,6 @@ impl DataSourceManager {
             .map(|s| s.as_ref())
     }
 
-    /// Get a reference to a specific data source by name
-    pub fn get_source(&self, name: &str) -> Option<&dyn DataSource> {
-        self.sources
-            .iter()
-            .find(|s| s.name() == name)
-            .map(|s| s.as_ref())
-    }
-
     /// Return all registered sources with the active source first, followed by remaining sources
     /// in registration order.
     pub fn sources_ordered(&self) -> Vec<(&str, &dyn DataSource)> {
@@ -494,14 +486,6 @@ impl DataSourceManager {
             }
         }
         Vec::new()
-    }
-
-    /// Iterate over all registered data sources (name, source), in registration order
-    pub fn all_sources(&self) -> Vec<(String, &dyn DataSource)> {
-        self.sources
-            .iter()
-            .map(|source| (source.name().to_string(), source.as_ref()))
-            .collect()
     }
 
     /// List all registered data sources (id, display_name), in registration order

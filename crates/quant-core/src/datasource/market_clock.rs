@@ -1,4 +1,4 @@
-use chrono::{DateTime, Datelike, FixedOffset, NaiveTime, TimeZone, Timelike, Utc, Weekday};
+use chrono::{DateTime, Datelike, FixedOffset, NaiveTime, Timelike, Utc, Weekday};
 use crate::domain::RadarPhase;
 
 const CST_OFFSET_SECS: i32 = 8 * 3600;
@@ -48,13 +48,6 @@ pub(super) fn parse_yyyymmdd(raw: &str) -> Option<(u32, String)> {
         return None;
     }
     Some((digits.parse().ok()?, format_yyyymmdd_dash(&digits)))
-}
-
-/// Convert a UTC `DateTime` to Beijing time (UTC+8).
-#[allow(dead_code)]
-pub fn to_beijing(dt: DateTime<Utc>) -> DateTime<FixedOffset> {
-    let cst = FixedOffset::east_opt(CST_OFFSET_SECS).expect("UTC+8 is a valid offset");
-    cst.from_utc_datetime(&dt.naive_utc())
 }
 
 /// A-share market trading session
