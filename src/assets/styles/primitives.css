@@ -1,0 +1,159 @@
+/* ================================================================
+   QuantDesktop Shared UI Primitives (Desktop + Ticker + Mobile)
+   Centralizes repeated layout/visual primitives to eliminate scoped
+   CSS copy-paste while keeping component-specific tweaks clean.
+   ================================================================ */
+
+/* ── Horizontal Scroll Strip with Edge Fade Mask ── */
+.qd-scroll-x {
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.qd-scroll-x::-webkit-scrollbar {
+  display: none;
+}
+.qd-scroll-x.fade-left {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 var(--qd-fade, 16px), #000 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 var(--qd-fade, 16px), #000 100%);
+}
+.qd-scroll-x.fade-right {
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - var(--qd-fade, 16px)), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - var(--qd-fade, 16px)), transparent 100%);
+}
+.qd-scroll-x.fade-left.fade-right {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 var(--qd-fade, 16px),
+    #000 calc(100% - var(--qd-fade, 16px)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 var(--qd-fade, 16px),
+    #000 calc(100% - var(--qd-fade, 16px)),
+    transparent 100%
+  );
+}
+
+/* ── Segmented Control Track & Button ── */
+.qd-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-0);
+  flex-shrink: 0;
+}
+.qd-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-text-tertiary);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: var(--font-weight-medium);
+  line-height: 1.25;
+  padding: 3px 9px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
+}
+.qd-seg-btn:hover {
+  color: var(--color-text-primary);
+}
+.qd-seg-btn.active,
+.qd-seg-btn[aria-pressed='true'] {
+  background: var(--color-surface-1);
+  color: var(--color-accent);
+  font-weight: var(--font-weight-semibold);
+  box-shadow: var(--shadow-sm);
+}
+
+/* ── Floating Horizontal Swipe Hint Pill ── */
+.qd-swipe-pill {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 6;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 72%;
+  padding: 6px 11px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-1);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: var(--shadow-md);
+}
+.qd-swipe-pill.side-left { left: 10px; }
+.qd-swipe-pill.side-right { right: 10px; }
+.qd-swipe-pill.is-ready {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: #ffffff;
+}
+.qd-swipe-pill.is-edge {
+  color: var(--color-text-tertiary);
+}
+
+/* ── Market Breadth Ratio Bar ── */
+.qd-breadth-bar {
+  display: flex;
+  height: 6px;
+  border-radius: var(--radius-full);
+  overflow: hidden;
+  gap: 2px;
+  background: var(--color-surface-2);
+}
+.qd-breadth-bar .bar-up { background: var(--color-up); }
+.qd-breadth-bar .bar-flat { background: var(--color-text-tertiary); }
+.qd-breadth-bar .bar-down { background: var(--color-down); }
+
+/* ── Daily MA Palette (MA5 / 10 / 20 / 30 / 60 / 120) ── */
+.ma-c-0 { --ma-color: var(--color-ma-5); color: var(--ma-color); }
+.ma-c-1 { --ma-color: var(--color-ma-10); color: var(--ma-color); }
+.ma-c-2 { --ma-color: var(--color-ma-20); color: var(--ma-color); }
+.ma-c-3 { --ma-color: var(--color-ma-30); color: var(--ma-color); }
+.ma-c-4 { --ma-color: var(--color-ma-60); color: var(--ma-color); }
+.ma-c-5 { --ma-color: var(--color-ma-120); color: var(--ma-color); }
+
+/* ── Signal Tone Colors ── */
+.sig-buy { background: var(--color-up-bg); color: var(--color-up); }
+.sig-risk { background: var(--color-down-bg); color: var(--color-down); }
+.sig-alt { background: var(--color-warning-bg); color: var(--color-warning); }
+.sig-near { background: var(--color-accent-dim); color: var(--color-accent); }
+
+/* ── Soft Change-Pct Pill Tones ── */
+.qd-pct-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  line-height: 1;
+  white-space: nowrap;
+}
+.qd-pct-pill.up { color: var(--color-up); background: var(--color-up-bg); }
+.qd-pct-pill.down { color: var(--color-down); background: var(--color-down-bg); }
+.qd-pct-pill.flat { color: var(--color-text-secondary); background: var(--color-surface-2); }
+
+/* ── Regime Semantic Tones ── */
+.qd-regime-tone.bull { background: var(--color-up-bg); color: var(--color-up); }
+.qd-regime-tone.bear { background: var(--color-down-bg); color: var(--color-down); }
+.qd-regime-tone.neutral { background: var(--color-warning-bg); color: var(--color-warning); }

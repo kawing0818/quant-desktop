@@ -596,7 +596,7 @@ onUnmounted(() => {
 
           <div
             v-if="daySwipeHint"
-            class="hist-swipe-pill"
+            class="qd-swipe-pill"
             :class="[`side-${daySwipeHint.side}`, { 'is-ready': daySwipeHint.ready }]"
             aria-live="polite"
           >
@@ -901,32 +901,6 @@ onUnmounted(() => {
 
 .hist-sheet-handle-hit {
   display: none;
-}
-
-.hist-swipe-pill {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 6;
-  pointer-events: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 6px 11px;
-  border-radius: var(--radius-full);
-  background: var(--color-surface-2);
-  border: 1px solid var(--color-border-1);
-  color: var(--color-text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-  box-shadow: var(--shadow-md);
-}
-.hist-swipe-pill.side-left { left: 10px; }
-.hist-swipe-pill.side-right { right: 10px; }
-.hist-swipe-pill.is-ready {
-  background: var(--color-accent);
-  border-color: var(--color-accent);
-  color: #ffffff;
 }
 
 .hist-state {

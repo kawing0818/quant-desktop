@@ -6,6 +6,7 @@ import { createPinia } from 'pinia';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import TickerBar from './components/ticker/TickerBar.vue';
 import './assets/styles/variables.css';
+import './assets/styles/primitives.css';
 import './assets/styles/dark.css';
 
 // Disable default browser context menu

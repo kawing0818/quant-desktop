@@ -161,7 +161,7 @@ function idxTone(pct: number): 'up' | 'down' | 'flat' {
           </span>
         </div>
         <div
-          class="breadth-track"
+          class="breadth-track qd-breadth-bar"
           role="img"
           :aria-label="
             metrics.breadthAvailable
@@ -180,7 +180,7 @@ function idxTone(pct: number): 'up' | 'down' | 'flat' {
         <div class="kpi-top">
           <span>策略环境温度计</span>
           <div class="kpi-top-right">
-            <span class="regime-badge" :class="compositeRegime.thermometer.tone">
+            <span class="regime-badge qd-regime-tone" :class="compositeRegime.thermometer.tone">
               {{ compositeRegime.composite.label }}
             </span>
             <button
@@ -246,13 +246,13 @@ function idxTone(pct: number): 'up' | 'down' | 'flat' {
         <header class="panel-head">
           <h3>行业与概念板块排行</h3>
           <div class="panel-controls">
-            <div class="seg" role="tablist" aria-label="板块榜单方向">
+            <div class="qd-seg" role="tablist" aria-label="板块榜单方向">
               <button
                 v-for="opt in directionOptions"
                 :key="opt.key"
                 type="button"
                 role="tab"
-                class="seg-btn"
+                class="qd-seg-btn"
                 :class="{ active: market.direction === opt.key }"
                 :aria-selected="market.direction === opt.key"
                 @click="market.setDirection(opt.key)"
@@ -261,13 +261,13 @@ function idxTone(pct: number): 'up' | 'down' | 'flat' {
               </button>
             </div>
 
-            <div class="seg" role="radiogroup" aria-label="板块榜单条数">
+            <div class="qd-seg" role="radiogroup" aria-label="板块榜单条数">
               <button
                 v-for="n in SECTOR_TOP_N_PRESETS"
                 :key="n"
                 type="button"
                 role="radio"
-                class="seg-btn tabular-nums"
+                class="qd-seg-btn tabular-nums"
                 :class="{ active: settings.sectorTopN === n }"
                 :aria-checked="settings.sectorTopN === n"
                 @click="settings.setSectorTopN(n)"
@@ -398,17 +398,9 @@ function idxTone(pct: number): 'up' | 'down' | 'flat' {
 }
 
 .breadth-track {
-  display: flex;
   height: 7px;
-  border-radius: 99px;
-  overflow: hidden;
-  gap: 2px;
   background: var(--color-surface-3);
 }
-
-.bar-up { background: var(--color-up); }
-.bar-flat { background: var(--color-text-tertiary); }
-.bar-down { background: var(--color-down); }
 
 .regime-badge {
   display: inline-flex;
@@ -421,17 +413,6 @@ function idxTone(pct: number): 'up' | 'down' | 'flat' {
   font-weight: var(--font-weight-semibold);
   white-space: nowrap;
 }
-
-.regime-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-.regime-badge.bull { background: var(--color-up-bg); color: var(--color-up); }
-.regime-badge.bear { background: var(--color-down-bg); color: var(--color-down); }
-.regime-badge.neutral { background: var(--color-warning-bg); color: var(--color-warning); }
 
 .kpi-icon-btn {
   display: inline-flex;
@@ -589,42 +570,6 @@ function idxTone(pct: number): 'up' | 'down' | 'flat' {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
-}
-
-.seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 7px;
-  background: var(--color-surface-2);
-  border: 1px solid var(--color-border-0);
-}
-
-.seg-btn {
-  padding: 3px 9px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--color-text-tertiary);
-  font-family: var(--font-sans);
-  font-size: 11.5px;
-  font-weight: var(--font-weight-medium);
-  line-height: 1.35;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
-}
-
-.seg-btn:hover {
-  color: var(--color-text-secondary);
-}
-
-.seg-btn.active {
-  background: var(--color-surface-1);
-  color: var(--color-accent);
-  font-weight: var(--font-weight-semibold);
-  box-shadow: var(--shadow-sm);
 }
 
 .sectors-scroll {

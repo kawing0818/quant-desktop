@@ -145,13 +145,6 @@ function costChipTitle(): string {
   border-color: var(--color-border-1);
 }
 
-.nearby-ma-chip.ma-c-0 { --ma-color: var(--color-ma-5); }
-.nearby-ma-chip.ma-c-1 { --ma-color: var(--color-ma-10); }
-.nearby-ma-chip.ma-c-2 { --ma-color: var(--color-ma-20); }
-.nearby-ma-chip.ma-c-3 { --ma-color: var(--color-ma-30); }
-.nearby-ma-chip.ma-c-4 { --ma-color: var(--color-ma-60); }
-.nearby-ma-chip.ma-c-5 { --ma-color: var(--color-ma-120); }
-
 .cost-chip {
   --ma-color: var(--color-cost-line);
   background: transparent;

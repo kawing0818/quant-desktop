@@ -354,9 +354,10 @@ onBeforeUnmount(() => {
         <header>
           <strong>{{ stock?.name ?? '自选' }}</strong>
           <span class="muted">交易记录</span>
-          <div class="filters">
+          <div class="filters qd-seg">
             <button
               v-for="(label, n) in labels"
+              class="qd-seg-btn"
               @click="filterIndex = n"
               :aria-pressed="n === filterIndex"
               :key="n"
@@ -422,12 +423,12 @@ onBeforeUnmount(() => {
           <button class="flag" :class="{ on: signals }" @click="signals = !signals" :aria-pressed="signals">
             买卖点
           </button>
-          <div class="jump">
-            <button :class="{ chosen: !latest }" title="回到选中交易的买卖区间（Home）" @click="locate">
+          <div class="jump qd-seg">
+            <button class="qd-seg-btn" :class="{ active: !latest }" title="回到选中交易的买卖区间（Home）" @click="locate">
               <LocateFixed :size="14" />
               定位交易
             </button>
-            <button :class="{ chosen: latest }" title="回到最新日 K（End）" @click="jump">
+            <button class="qd-seg-btn" :class="{ active: latest }" title="回到最新日 K（End）" @click="jump">
               <ChevronsRight :size="15" />
               回到最新
             </button>
@@ -798,29 +799,10 @@ footer {
 }
 .filters {
   margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  background: var(--color-surface-2);
-  border: 1px solid var(--color-border-0);
-  border-radius: 7px;
-  padding: 2px;
 }
-.filters button {
+.filters .qd-seg-btn {
   padding: 2px 7px;
   font-size: 11px;
-  color: var(--color-text-tertiary);
-  border-radius: 5px;
-  transition: background var(--transition-fast), color var(--transition-fast);
-}
-.filters button:hover {
-  color: var(--color-text-secondary);
-}
-.filters button[aria-pressed='true'] {
-  color: var(--color-accent);
-  background: var(--color-surface-1);
-  box-shadow: var(--shadow-sm);
-  font-weight: 600;
 }
 .empty {
   padding: 30px;
@@ -872,31 +854,13 @@ footer {
   color: var(--blue);
 }
 .jump {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
   margin-left: auto;
-  flex: none;
-  background: var(--color-surface-2);
-  border: 1px solid var(--color-border-0);
-  padding: 2px;
-  border-radius: 7px;
 }
-.jump button {
-  color: var(--color-text-tertiary);
-  font-size: 11.5px;
+.jump .qd-seg-btn {
   padding: 2px 8px;
   line-height: 1.45;
-  border-radius: 5px;
-  transition: background var(--transition-fast), color var(--transition-fast);
 }
-.jump button.chosen {
-  color: var(--color-accent);
-  box-shadow: var(--shadow-sm);
-  background: var(--color-surface-1);
-  font-weight: 600;
-}
-.jump button:hover {
+.jump .qd-seg-btn:hover {
   color: var(--color-accent);
 }
 

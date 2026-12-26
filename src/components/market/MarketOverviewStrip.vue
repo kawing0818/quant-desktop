@@ -96,7 +96,7 @@ const turnoverLineTitle = computed(() => {
       </span>
     </div>
 
-    <div v-if="metrics.breadthAvailable" class="ov-breadth-bar" aria-hidden="true">
+    <div v-if="metrics.breadthAvailable" class="ov-breadth-bar qd-breadth-bar" aria-hidden="true">
       <span class="bar-up" :style="{ width: metrics.upPct }" />
       <span class="bar-flat" :style="{ width: metrics.flatPct }" />
       <span class="bar-down" :style="{ width: metrics.downPct }" />
@@ -153,18 +153,12 @@ const turnoverLineTitle = computed(() => {
 }
 .ov-breadth { font-family: var(--font-mono); }
 .ov-breadth-bar {
-  display: flex;
   height: 3px;
   margin-top: 2px;
-  border-radius: 99px;
-  overflow: hidden;
-  background: var(--color-surface-2);
   gap: 1px;
 }
 .overview-strip.is-transparent .ov-breadth-bar { background: rgba(128, 128, 128, 0.2); }
-.bar-up { background: var(--color-up); transition: width var(--transition-normal); }
-.bar-flat { background: var(--color-text-tertiary); transition: width var(--transition-normal); }
-.bar-down { background: var(--color-down); transition: width var(--transition-normal); }
+.ov-breadth-bar > span { transition: width var(--transition-normal); }
 .ov-breadth-counts { display: inline-flex; align-items: baseline; gap: 5px; }
 .ov-thermo-inline {
   --th-color: var(--color-text-tertiary);

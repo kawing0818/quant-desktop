@@ -220,10 +220,10 @@ defineExpose({ tab, showRank });
                     aria-label="搜索板块"
                   />
                 </div>
-                <div class="pin-filter-seg" role="tablist" aria-label="板块类型筛选">
-                  <button type="button" class="pin-seg-btn" :class="{ active: pinFilter === 'all' }" @click="pinFilter = 'all'">全部</button>
-                  <button type="button" class="pin-seg-btn" :class="{ active: pinFilter === 'industry' }" @click="pinFilter = 'industry'">行业</button>
-                  <button type="button" class="pin-seg-btn" :class="{ active: pinFilter === 'concept' }" @click="pinFilter = 'concept'">概念</button>
+                <div class="pin-filter-seg qd-seg" role="tablist" aria-label="板块类型筛选">
+                  <button type="button" class="pin-seg-btn qd-seg-btn" :class="{ active: pinFilter === 'all' }" @click="pinFilter = 'all'">全部</button>
+                  <button type="button" class="pin-seg-btn qd-seg-btn" :class="{ active: pinFilter === 'industry' }" @click="pinFilter = 'industry'">行业</button>
+                  <button type="button" class="pin-seg-btn qd-seg-btn" :class="{ active: pinFilter === 'concept' }" @click="pinFilter = 'concept'">概念</button>
                 </div>
               </div>
 
@@ -522,31 +522,12 @@ input { accent-color: var(--color-accent); }
   font-family: var(--font-sans);
 }
 .pin-filter-seg {
-  display: inline-flex;
-  align-items: center;
   gap: 1px;
-  padding: 2px;
-  border-radius: 7px;
-  background: var(--color-surface-2);
-  border: 1px solid var(--color-border-0);
-  flex-shrink: 0;
 }
 .pin-seg-btn {
   height: 22px;
   padding: 0 6px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--color-text-tertiary);
   font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-}
-.pin-seg-btn.active {
-  background: var(--color-surface-1);
-  color: var(--color-accent);
-  font-weight: 600;
-  box-shadow: var(--shadow-sm);
 }
 .pin-grid-wrap {
   max-height: 224px;

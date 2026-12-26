@@ -382,11 +382,11 @@ useEscapeKey(() => {
           @clear="handleQuickClearPosition"
         />
 
-        <div class="layout-seg" role="radiogroup" aria-label="图表布局切换">
+        <div class="qd-seg" role="radiogroup" aria-label="图表布局切换">
           <button
             type="button"
             role="radio"
-            class="layout-seg-btn"
+            class="qd-seg-btn layout-seg-btn"
             :class="{ active: !isDual }"
             :aria-checked="!isDual"
             title="单图模式"
@@ -397,7 +397,7 @@ useEscapeKey(() => {
           <button
             type="button"
             role="radio"
-            class="layout-seg-btn"
+            class="qd-seg-btn layout-seg-btn"
             :class="{ active: isDual }"
             :aria-checked="isDual"
             title="双图并排：左K线 + 右分时"
@@ -766,40 +766,11 @@ useEscapeKey(() => {
   white-space: nowrap;
 }
 
-.layout-seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 7px;
-  background: var(--color-surface-2);
-  border: 1px solid var(--color-border-0);
-}
-
 .layout-seg-btn {
   height: 20px;
   padding: 0 8px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--color-text-tertiary);
-  font-family: var(--font-sans);
   font-size: 11px;
-  font-weight: var(--font-weight-medium);
   line-height: 1;
-  cursor: pointer;
-  transition: background var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
-}
-
-.layout-seg-btn:hover {
-  color: var(--color-text-primary);
-}
-
-.layout-seg-btn.active {
-  background: var(--color-surface-1);
-  color: var(--color-accent);
-  font-weight: var(--font-weight-semibold);
-  box-shadow: var(--shadow-sm);
 }
 
 .dh-action-btn {
@@ -837,7 +808,8 @@ useEscapeKey(() => {
   background: var(--color-surface-2);
 }
 
-.detail-close {
+.detail-close,
+.drawer-close {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -850,8 +822,9 @@ useEscapeKey(() => {
   color: var(--color-text-tertiary);
   cursor: pointer;
 }
-
-.detail-close:hover {
+.drawer-close { width: 22px; height: 22px; }
+.detail-close:hover,
+.drawer-close:hover {
   background: var(--color-surface-2);
   color: var(--color-text-primary);
 }
@@ -1108,44 +1081,19 @@ useEscapeKey(() => {
 }
 
 @container chart-shell (max-width: 880px) {
-  .tb-hint {
-    display: none;
-  }
+  .tb-hint { display: none; }
 }
 
 @container chart-shell (max-width: 580px) {
-  .tb-left {
-    gap: 4px;
-  }
-  .layers-trigger-btn {
-    padding: 0 7px;
-    font-size: 11px;
-  }
+  .tb-left { gap: 4px; }
+  .layers-trigger-btn { padding: 0 7px; font-size: 11px; }
 }
 
 @container stock-detail (max-width: 820px) {
-  .side-toggle-label {
-    display: none;
-  }
-  .dh-code {
-    display: none;
-  }
-  .dh-name {
-    font-size: 16px;
-    max-width: 120px;
-  }
-  .dh-price {
-    font-size: 17px;
-  }
-  .dh-chg {
-    font-size: 11.5px;
-  }
-}
-
-@media (max-width: 1280px) {
-  .tb-hint {
-    display: none;
-  }
+  .side-toggle-label, .dh-code { display: none; }
+  .dh-name { font-size: 16px; max-width: 120px; }
+  .dh-price { font-size: 17px; }
+  .dh-chg { font-size: 11.5px; }
 }
 
 /* ── Side Panel & Narrow Overlay Drawer ── */
@@ -1192,71 +1140,17 @@ useEscapeKey(() => {
   flex-shrink: 0;
 }
 
-.drawer-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text-tertiary);
-  cursor: pointer;
-}
-
-.drawer-close:hover {
-  background: var(--color-surface-2);
-  color: var(--color-text-primary);
-}
-
 @media (max-width: 1360px) {
-  .detail-workspace-grid:not(.hide-side) {
-    grid-template-columns: minmax(0, 1fr) 220px;
-  }
-  .dh-name {
-    font-size: 16px;
-  }
-  .dh-price {
-    font-size: 18px;
-  }
-}
-
-@media (max-width: 1180px) {
-  .side-toggle-label {
-    display: none;
-  }
-  .dh-code {
-    display: none;
-  }
-  .dh-name {
-    font-size: 16px;
-  }
-  .dh-price {
-    font-size: 17px;
-  }
-  .dh-chg {
-    font-size: 11.5px;
-  }
+  .detail-workspace-grid:not(.hide-side) { grid-template-columns: minmax(0, 1fr) 220px; }
+  .dh-name { font-size: 16px; }
+  .dh-price { font-size: 18px; }
 }
 
 @media (max-height: 800px) {
-  .stock-detail {
-    gap: 6px;
-    padding: 8px 12px;
-  }
-  .detail-header {
-    min-height: 26px;
-  }
-  .dh-name {
-    font-size: 16px;
-  }
-  .dh-price {
-    font-size: 18px;
-  }
-  .chart-workspace {
-    gap: 6px;
-  }
+  .stock-detail { gap: 6px; padding: 8px 12px; }
+  .detail-header { min-height: 26px; }
+  .dh-name { font-size: 16px; }
+  .dh-price { font-size: 18px; }
+  .chart-workspace { gap: 6px; }
 }
 </style>

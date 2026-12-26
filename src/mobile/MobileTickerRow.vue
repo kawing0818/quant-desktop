@@ -372,7 +372,7 @@ watch(
     <!-- Right Column: Primary-Ink Bold Price + Fixed-Width Soft-Tinted % Pill -->
     <div class="row-right tabular-nums">
       <span class="stock-price">{{ priceText }}</span>
-      <span class="stock-pct-pill" :class="pctClass">{{ pctText }}</span>
+      <span class="stock-pct-pill qd-pct-pill" :class="pctClass">{{ pctText }}</span>
     </div>
   </div>
 </template>
@@ -470,19 +470,11 @@ watch(
 
 .meta-ma {
   flex: 0 0 auto;
-  color: var(--ma-color, var(--color-text-secondary));
 }
 
 .meta-ma.is-touch {
   font-weight: 600;
 }
-
-.meta-ma.ma-c-0 { --ma-color: var(--color-ma-5); }
-.meta-ma.ma-c-1 { --ma-color: var(--color-ma-10); }
-.meta-ma.ma-c-2 { --ma-color: var(--color-ma-20); }
-.meta-ma.ma-c-3 { --ma-color: var(--color-ma-30); }
-.meta-ma.ma-c-4 { --ma-color: var(--color-ma-60); }
-.meta-ma.ma-c-5 { --ma-color: var(--color-ma-120); }
 
 .meta-delta {
   flex: 0 1 auto;
@@ -523,27 +515,8 @@ watch(
   height: 26px;
   padding: 0 6px;
   border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   font-size: 12.5px;
   font-weight: 700;
-  white-space: nowrap;
-}
-
-.stock-pct-pill.up {
-  color: var(--color-up);
-  background: var(--color-up-bg);
-}
-
-.stock-pct-pill.down {
-  color: var(--color-down);
-  background: var(--color-down-bg);
-}
-
-.stock-pct-pill.flat {
-  color: var(--color-text-secondary);
-  background: var(--color-surface-2);
 }
 
 .up { color: var(--color-up); }

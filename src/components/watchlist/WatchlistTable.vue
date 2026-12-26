@@ -1656,7 +1656,7 @@ defineExpose({
 
             <div class="stream-row-r tabular-nums">
               <span class="stream-price" :class="{ muted: !item.q }">{{ item.priceText }}</span>
-              <span class="stream-pct-pill" :class="item.pctTone">{{ item.pctText }}</span>
+              <span class="stream-pct-pill qd-pct-pill" :class="item.pctTone">{{ item.pctText }}</span>
             </div>
           </div>
         </div>
@@ -2246,10 +2246,7 @@ defineExpose({
   background: var(--color-bg-elevated);
 }
 
-.stream-row.selected {
-  background: var(--color-accent-dim);
-}
-
+.stream-row.selected,
 .stream-row.batch-selected {
   background: var(--color-accent-dim);
 }
@@ -2323,10 +2320,6 @@ defineExpose({
   line-height: 16px;
   white-space: nowrap;
 }
-.stream-sig-pill.sig-buy { background: var(--color-up-bg); color: var(--color-up); }
-.stream-sig-pill.sig-risk { background: var(--color-down-bg); color: var(--color-down); }
-.stream-sig-pill.sig-alt { background: var(--color-warning-bg); color: var(--color-warning); }
-.stream-sig-pill.sig-near { background: var(--color-accent-dim); color: var(--color-accent); }
 
 .stream-meta {
   display: flex;
@@ -2343,28 +2336,16 @@ defineExpose({
   font-weight: var(--font-weight-semibold);
   flex-shrink: 0;
 }
-.stream-pos.up { color: var(--color-up); }
-.stream-pos.down { color: var(--color-down); }
-.stream-pos.flat { color: var(--color-text-secondary); }
 
 .stream-ma {
   flex-shrink: 0;
 }
-.stream-ma.ma-c-0 { color: var(--color-ma-5); }
-.stream-ma.ma-c-1 { color: var(--color-ma-10); }
-.stream-ma.ma-c-2 { color: var(--color-ma-20); }
-.stream-ma.ma-c-3 { color: var(--color-ma-30); }
-.stream-ma.ma-c-4 { color: var(--color-ma-60); }
-.stream-ma.ma-c-5 { color: var(--color-ma-120); }
 .stream-ma.is-touch { font-weight: var(--font-weight-semibold); }
 
 .stream-delta {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.stream-delta.up { color: var(--color-up); }
-.stream-delta.down { color: var(--color-down); }
-.stream-delta.flat { color: var(--color-text-secondary); }
 
 .stream-row-r {
   display: flex;
@@ -2387,24 +2368,8 @@ defineExpose({
   height: 24px;
   padding: 0 6px;
   border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   font-size: 11.5px;
   font-weight: var(--font-weight-semibold);
-  line-height: 1;
-}
-.stream-pct-pill.up {
-  color: var(--color-up);
-  background: var(--color-up-bg);
-}
-.stream-pct-pill.down {
-  color: var(--color-down);
-  background: var(--color-down-bg);
-}
-.stream-pct-pill.flat {
-  color: var(--color-text-secondary);
-  background: var(--color-surface-2);
 }
 
 .up { color: var(--color-up); }
@@ -2596,10 +2561,6 @@ defineExpose({
   font-weight: var(--font-weight-semibold);
   line-height: 1.35;
 }
-.sig-pill.sig-buy { background: var(--color-up-bg); color: var(--color-up); }
-.sig-pill.sig-alt { background: var(--color-warning-bg); color: var(--color-warning); }
-.sig-pill.sig-risk { background: var(--color-down-bg); color: var(--color-down); }
-.sig-pill.sig-near { background: var(--color-accent-dim); color: var(--color-accent); }
 
 .pos-set-link {
   padding: 2px 7px;
@@ -2666,132 +2627,39 @@ defineExpose({
 
 /* Container query on .watch-left guarantees + 自选 NEVER clips at any panel width */
 @container (max-width: 316px) {
-  .wl-top {
-    padding: 8px 9px 6px;
-    gap: 6px;
-  }
-  .wl-action-bar {
-    gap: 2px;
-  }
-  .wl-btns {
-    gap: 2px;
-  }
-  .wl-tool-btn {
-    padding: 0 5px;
-    font-size: 11px;
-    gap: 2px;
-  }
-  .wl-tool-btn .tool-ico {
-    display: none;
-  }
-  .sort-btn {
-    max-width: 78px;
-  }
-  .wl-add-btn {
-    padding: 0 6px;
-    font-size: 11px;
-    gap: 2px;
-  }
+  .wl-top { padding: 8px 9px 6px; gap: 6px; }
+  .wl-action-bar, .wl-btns { gap: 2px; }
+  .wl-tool-btn { padding: 0 5px; font-size: 11px; gap: 2px; }
+  .wl-tool-btn .tool-ico { display: none; }
+  .sort-btn { max-width: 78px; }
+  .wl-add-btn { padding: 0 6px; font-size: 11px; gap: 2px; }
 }
 
 @container (max-width: 268px) {
-  .wl-tool-btn.icon-only {
-    display: none;
-  }
-  .sort-btn {
-    max-width: 66px;
-  }
+  .wl-tool-btn.icon-only, .wl-tool-btn svg:first-child { display: none; }
+  .sort-btn { max-width: 66px; }
 }
 
-/* ── Responsive Left Panel Widths ── */
+/* ── Responsive Left Panel Widths (toolbar compaction handled by @container above) ── */
 @media (max-width: 1360px) {
-  .watch-left {
-    width: 292px;
-  }
-  .stream-price {
-    font-size: 12px;
-  }
-  .stream-pct-pill {
-    min-width: 52px;
-    height: 22px;
-    font-size: 10.5px;
-  }
-  .stream-meta {
-    font-size: 9.5px;
-    gap: 4px;
-  }
+  .watch-left { width: 292px; }
+  .stream-price { font-size: 12px; }
+  .stream-pct-pill { min-width: 52px; height: 22px; font-size: 10.5px; }
+  .stream-meta { font-size: 9.5px; gap: 4px; }
 }
 
 @media (max-width: 1180px) {
-  .watch-left {
-    width: 248px;
-  }
-  .wl-top {
-    padding: 8px 8px 6px;
-    gap: 6px;
-  }
-  .wl-stream-head {
-    padding: 4px 10px 4px 14px;
-    font-size: 9.5px;
-  }
-  .stream-row {
-    min-height: 46px;
-    padding: 6px 8px 6px 12px;
-    gap: 5px;
-  }
-  .stream-name {
-    font-size: 12px;
-  }
-  .stream-meta {
-    font-size: 9.5px;
-    gap: 4px;
-  }
-  .stream-meta .stream-ma {
-    display: none;
-  }
-  .stream-row-r {
-    gap: 4px;
-  }
-  .stream-price {
-    font-size: 11.5px;
-  }
-  .stream-pct-pill {
-    min-width: 50px;
-    height: 21px;
-    font-size: 10px;
-    padding: 0 4px;
-  }
-  .wl-action-bar {
-    gap: 2px;
-  }
-  .wl-btns {
-    gap: 2px;
-  }
-  .wl-tool-btn {
-    padding: 0 4px;
-    font-size: 11px;
-    gap: 2px;
-  }
-  .wl-tool-btn svg:first-child,
-  .wl-tool-btn.icon-only {
-    display: none;
-  }
-  .sort-btn {
-    max-width: 68px;
-  }
-  .wl-add-btn {
-    padding: 0 6px;
-    font-size: 11px;
-    gap: 2px;
-  }
+  .watch-left { width: 248px; }
+  .wl-stream-head { padding: 4px 10px 4px 14px; font-size: 9.5px; }
+  .stream-row { min-height: 46px; padding: 6px 8px 6px 12px; gap: 5px; }
+  .stream-name { font-size: 12px; }
+  .stream-meta .stream-ma { display: none; }
+  .stream-row-r { gap: 4px; }
+  .stream-price { font-size: 11.5px; }
+  .stream-pct-pill { min-width: 50px; height: 21px; font-size: 10px; padding: 0 4px; }
 }
 
 @media (max-width: 960px) {
-  .watch-left {
-    width: 226px;
-  }
-  .stream-ma {
-    display: none;
-  }
+  .watch-left { width: 226px; }
 }
 </style>

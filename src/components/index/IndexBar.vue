@@ -113,7 +113,7 @@ defineExpose({
     <div
       v-if="displayIndices.length > 0"
       ref="chipsEl"
-      class="index-chips"
+      class="index-chips qd-scroll-x"
       :class="{ 'fade-right': canScrollRight }"
       role="list"
       aria-label="主要指数"
@@ -171,19 +171,8 @@ defineExpose({
   flex-wrap: nowrap;
   gap: 2px;
   width: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
+  --qd-fade: 28px;
   -webkit-app-region: no-drag;
-}
-
-.index-chips::-webkit-scrollbar {
-  display: none;
-}
-
-.index-chips.fade-right {
-  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 28px), transparent 100%);
-  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 28px), transparent 100%);
 }
 
 .idx-chip {

@@ -1600,7 +1600,7 @@ onBeforeUnmount(() => {
           </span>
           <span
             v-if="marketRegime"
-            class="regime-pill"
+            class="regime-pill qd-regime-tone"
             :class="regimePill.tone"
             :title="regimePill.guidance"
           >
@@ -1640,7 +1640,7 @@ onBeforeUnmount(() => {
       <section v-show="activeTab === 'watch'" class="tab-panel" aria-label="盯盘">
         <div class="fixed-top-area">
           <!-- 1. 1-Row Horizontal Index Chips -->
-          <div v-if="indexItems.length > 0" class="index-chips-bar" aria-label="主要指数">
+          <div v-if="indexItems.length > 0" class="index-chips-bar qd-scroll-x" aria-label="主要指数">
             <button
               v-for="idx in indexItems"
               :key="idx.key"
@@ -1676,11 +1676,11 @@ onBeforeUnmount(() => {
               <span class="up">{{ pulseMetrics.up }}</span>
               <span
                 v-if="pulseMetrics.up + pulseMetrics.down > 0"
-                class="pulse-mini-breadth"
+                class="pulse-mini-breadth qd-breadth-bar"
                 aria-hidden="true"
               >
-                <span class="pulse-bar-up" :style="{ flex: Math.max(0, pulseMetrics.up) }" />
-                <span class="pulse-bar-down" :style="{ flex: Math.max(0, pulseMetrics.down) }" />
+                <span class="bar-up" :style="{ flex: Math.max(0, pulseMetrics.up) }" />
+                <span class="bar-down" :style="{ flex: Math.max(0, pulseMetrics.down) }" />
               </span>
               <span v-else class="pulse-sep">/</span>
               <span class="down">{{ pulseMetrics.down }}</span>
@@ -1820,7 +1820,7 @@ onBeforeUnmount(() => {
           <div v-if="watchGroups.length > 0" class="group-bar-wrap">
             <div
               ref="groupTabsEl"
-              class="group-tabs-bar"
+              class="group-tabs-bar qd-scroll-x"
               :class="{ 'fade-left': canScrollTabsLeft, 'fade-right': canScrollTabsRight }"
               role="tablist"
               aria-label="自选分组"
@@ -1854,7 +1854,7 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- 2. 1-Tap Horizontal Sort Chip Strip -->
-          <div class="sort-chips-bar" role="radiogroup" aria-label="排序方式">
+          <div class="sort-chips-bar qd-scroll-x" role="radiogroup" aria-label="排序方式">
             <button
               v-for="mode in TICKER_SORT_MODES"
               :key="mode"
@@ -1929,7 +1929,7 @@ onBeforeUnmount(() => {
 
           <div
             v-if="groupSwipeHint"
-            class="group-swipe-pill"
+            class="qd-swipe-pill"
             :class="[
               `side-${groupSwipeHint.side}`,
               { 'is-ready': groupSwipeHint.ready, 'is-edge': groupSwipeHint.edge },
@@ -2042,11 +2042,11 @@ onBeforeUnmount(() => {
           <!-- Inline Sync / Local Mode Switch -->
           <div class="pref-source-row">
             <span class="pref-source-label">盯盘显示配置来源</span>
-            <div class="pref-seg-control" role="radiogroup" aria-label="偏好来源">
+            <div class="qd-seg" role="radiogroup" aria-label="偏好来源">
               <button
                 type="button"
                 role="radio"
-                class="pref-seg-btn"
+                class="qd-seg-btn pref-seg-btn"
                 :class="{ active: watchPrefMode === 'sync' }"
                 :aria-checked="watchPrefMode === 'sync'"
                 @click="setWatchPrefMode('sync')"
@@ -2056,7 +2056,7 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 role="radio"
-                class="pref-seg-btn"
+                class="qd-seg-btn pref-seg-btn"
                 :class="{ active: watchPrefMode === 'local' }"
                 :aria-checked="watchPrefMode === 'local'"
                 @click="setWatchPrefMode('local')"
@@ -2141,11 +2141,11 @@ onBeforeUnmount(() => {
                 <span class="pref-label">界面主题</span>
                 <span class="pref-desc">暗色 / 亮色快速切换</span>
               </div>
-              <div class="pref-seg-control" role="radiogroup" aria-label="界面主题">
+              <div class="qd-seg" role="radiogroup" aria-label="界面主题">
                 <button
                   type="button"
                   role="radio"
-                  class="pref-seg-btn"
+                  class="qd-seg-btn pref-seg-btn"
                   :class="{ active: resolvedTheme === 'dark' }"
                   :aria-checked="resolvedTheme === 'dark'"
                   @click="setThemeOverride('dark')"
@@ -2155,7 +2155,7 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   role="radio"
-                  class="pref-seg-btn"
+                  class="qd-seg-btn pref-seg-btn"
                   :class="{ active: resolvedTheme === 'light' }"
                   :aria-checked="resolvedTheme === 'light'"
                   @click="setThemeOverride('light')"
@@ -2216,7 +2216,7 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="watchGroups.length > 0" class="add-group-row">
               <span class="add-group-label">添加到分组:</span>
-              <div class="add-group-pills">
+              <div class="add-group-pills qd-scroll-x">
                 <button
                   v-for="g in watchGroups"
                   :key="g.name"
@@ -2490,8 +2490,10 @@ onBeforeUnmount(() => {
   gap: 12px;
 }
 
-.error-banner {
-  padding: 8px 10px;
+.error-banner,
+.add-error-bar,
+.qs-error {
+  padding: 7px 10px;
   border-radius: var(--radius-md);
   background: var(--color-error-bg);
   border: 1px solid var(--color-error-border);
@@ -2633,21 +2635,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.regime-pill.bull {
-  background: var(--color-up-bg);
-  color: var(--color-up);
-}
-
-.regime-pill.bear {
-  background: var(--color-down-bg);
-  color: var(--color-down);
-}
-
-.regime-pill.neutral {
-  background: var(--color-warning-bg);
-  color: var(--color-warning);
-}
-
 .header-actions {
   display: flex;
   align-items: center;
@@ -2743,14 +2730,6 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
   padding: 7px 12px 5px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-  -webkit-overflow-scrolling: touch;
-}
-
-.index-chips-bar::-webkit-scrollbar {
-  display: none;
 }
 
 .index-chip {
@@ -2836,23 +2815,11 @@ onBeforeUnmount(() => {
 }
 
 .pulse-mini-breadth {
-  display: inline-flex;
   width: 44px;
   height: 4px;
-  border-radius: 99px;
-  overflow: hidden;
   gap: 1px;
   margin: 0 3px;
-  background: var(--color-surface-2);
   flex-shrink: 0;
-}
-
-.pulse-bar-up {
-  background: var(--color-up);
-}
-
-.pulse-bar-down {
-  background: var(--color-down);
 }
 
 .pulse-chevron {
@@ -2952,23 +2919,37 @@ onBeforeUnmount(() => {
   background: transparent;
 }
 
-.filter-pill {
+.filter-pill,
+.group-tab,
+.add-group-pill {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   height: 26px;
-  padding: 0 9px;
+  padding: 0 10px;
   border: none;
   border-radius: 7px;
   background: transparent;
   color: var(--color-text-secondary);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
 }
 
-.filter-pill.active {
+.filter-pill {
+  padding: 0 9px;
+  font-size: 12px;
+}
+
+.group-tab {
+  height: 27px;
+}
+
+.filter-pill.active,
+.group-tab.active,
+.add-group-pill.active {
   background: var(--color-accent-dim);
   color: var(--color-accent);
   font-weight: 600;
@@ -3068,41 +3049,6 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 5px;
   padding: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-  -webkit-overflow-scrolling: touch;
-}
-
-.group-tabs-bar::-webkit-scrollbar {
-  display: none;
-}
-
-.group-tabs-bar.fade-left {
-  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 16px, #000 100%);
-  mask-image: linear-gradient(to right, transparent 0, #000 16px, #000 100%);
-}
-
-.group-tabs-bar.fade-right {
-  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 16px), transparent 100%);
-  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 16px), transparent 100%);
-}
-
-.group-tabs-bar.fade-left.fade-right {
-  -webkit-mask-image: linear-gradient(
-    to right,
-    transparent 0,
-    #000 16px,
-    #000 calc(100% - 16px),
-    transparent 100%
-  );
-  mask-image: linear-gradient(
-    to right,
-    transparent 0,
-    #000 16px,
-    #000 calc(100% - 16px),
-    transparent 100%
-  );
 }
 
 .group-bar-right {
@@ -3110,42 +3056,11 @@ onBeforeUnmount(() => {
   padding: 0;
 }
 
-.group-tab {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 27px;
-  padding: 0 10px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-size: 12.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.group-tab.active {
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
-  font-weight: 600;
-}
-
 .sort-chips-bar {
   display: flex;
   align-items: center;
   gap: 5px;
   padding: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-  -webkit-overflow-scrolling: touch;
-}
-
-.sort-chips-bar::-webkit-scrollbar {
-  display: none;
 }
 
 .sort-chip {
@@ -3233,36 +3148,6 @@ onBeforeUnmount(() => {
 
 .watchlist-card .ticker-list :deep(.ticker-row:last-child) {
   border-bottom: none;
-}
-
-.group-swipe-pill {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 6;
-  pointer-events: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 6px 11px;
-  border-radius: var(--radius-full);
-  background: var(--color-surface-2);
-  border: 1px solid var(--color-border-1);
-  color: var(--color-text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-  box-shadow: var(--shadow-md);
-}
-
-.group-swipe-pill.side-left { left: 10px; }
-.group-swipe-pill.side-right { right: 10px; }
-.group-swipe-pill.is-ready {
-  background: var(--color-accent);
-  border-color: var(--color-accent);
-  color: #ffffff;
-}
-.group-swipe-pill.is-edge {
-  color: var(--color-text-tertiary);
 }
 
 /* ── Empty State & Footer ── */
@@ -3389,35 +3274,9 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.pref-seg-control {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 7px;
-  background: var(--color-surface-2);
-  border: 1px solid var(--color-border-0);
-  flex-shrink: 0;
-}
-
 .pref-seg-btn {
   height: 24px;
   padding: 0 9px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--color-text-tertiary);
-  font-size: 11.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.pref-seg-btn.active {
-  background: var(--color-surface-1);
-  color: var(--color-accent);
-  font-weight: 600;
-  box-shadow: var(--shadow-sm);
 }
 
 .pref-list {
@@ -3592,32 +3451,6 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.add-group-pills::-webkit-scrollbar {
-  display: none;
-}
-
-.add-group-pill {
-  height: 26px;
-  padding: 0 10px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-size: 12.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background var(--transition-fast), color var(--transition-fast);
-}
-
-.add-group-pill.active {
-  background: var(--color-accent-dim);
-  color: var(--color-accent);
-  font-weight: 600;
 }
 
 .add-feedback-bar {
@@ -3627,14 +3460,6 @@ onBeforeUnmount(() => {
   color: var(--color-accent);
   font-size: 12px;
   font-weight: 500;
-}
-
-.add-error-bar {
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: var(--color-error-bg);
-  color: var(--color-error);
-  font-size: 12px;
 }
 
 .search-results-scroll {
@@ -3849,15 +3674,6 @@ onBeforeUnmount(() => {
   margin-left: auto;
   font-size: 11.5px;
   color: var(--color-cost-line);
-}
-
-.qs-error {
-  padding: 7px 10px;
-  border-radius: var(--radius-md);
-  background: var(--color-error-bg);
-  border: 1px solid var(--color-error-border);
-  color: var(--color-error);
-  font-size: 12px;
 }
 
 .quick-sheet-actions {

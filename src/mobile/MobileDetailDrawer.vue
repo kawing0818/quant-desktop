@@ -680,13 +680,13 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
         </div>
 
         <div class="drawer-tab-row">
-          <div class="drawer-tab-seg" role="tablist" aria-label="图表周期">
+          <div class="qd-seg drawer-tab-seg" role="tablist" aria-label="图表周期">
             <button
               v-for="t in drawerTabs"
               :key="t.key"
               type="button"
               role="tab"
-              class="drawer-tab-btn"
+              class="qd-seg-btn drawer-tab-btn"
               :class="{ active: activeTab === t.key }"
               :aria-selected="activeTab === t.key"
               @click="selectDrawerTab(t.key)"
@@ -766,7 +766,7 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
             <template #chart-overlay>
               <div
                 v-if="swipeHint"
-                class="swipe-hint-pill"
+                class="qd-swipe-pill"
                 :class="[`side-${swipeHint.side}`, { 'is-ready': swipeHint.ready, 'is-edge': swipeHint.edge }]"
                 aria-live="polite"
               >
@@ -931,33 +931,10 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
   gap: 6px;
 }
 .drawer-tab-seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 7px;
-  background: var(--color-surface-2);
-  border: 1px solid var(--color-border-0);
   min-width: 0;
 }
 .drawer-tab-btn {
-  border: none;
-  background: transparent;
-  color: var(--color-text-tertiary);
-  font-size: 11.5px;
-  font-weight: 500;
   padding: 3px 8px;
-  border-radius: 5px;
-  line-height: 1.25;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color var(--transition-fast), color var(--transition-fast);
-}
-.drawer-tab-btn.active {
-  background: var(--color-surface-1);
-  color: var(--color-accent);
-  box-shadow: var(--shadow-sm);
-  font-weight: 600;
 }
 .drawer-tab-tools {
   display: inline-flex;
@@ -1003,33 +980,6 @@ const bestStrategyTrades = computed(() => selectBestStrategyTrades(strategyProfi
   display: flex;
   flex-direction: column;
 }
-.swipe-hint-pill {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 6;
-  pointer-events: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 72%;
-  padding: 6px 11px;
-  border-radius: var(--radius-full);
-  background: var(--color-surface-2);
-  border: 1px solid var(--color-border-1);
-  color: var(--color-text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  box-shadow: var(--shadow-md);
-  opacity: 0.92;
-}
-.swipe-hint-pill.side-left { left: 10px; }
-.swipe-hint-pill.side-right { right: 10px; }
-.swipe-hint-pill.is-ready { background: var(--color-accent); border-color: var(--color-accent); color: #ffffff; opacity: 1; }
-.swipe-hint-pill.is-edge { color: var(--color-text-tertiary); }
 .drawer-nav-bar { flex-shrink: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; padding-top: 2px; }
 .drawer-nav-btn {
   display: inline-flex;

@@ -232,7 +232,7 @@ const rankSwipeHint = computed<{ label: string; ready: boolean; side: 'left' | '
 
       <div
         v-if="metrics.breadthAvailable"
-        class="breadth-bar"
+        class="qd-breadth-bar"
         role="img"
         :aria-label="`上涨${metrics.up}家，平盘${metrics.flat}家，下跌${metrics.down}家`"
       >
@@ -265,11 +265,11 @@ const rankSwipeHint = computed<{ label: string; ready: boolean; side: 'left' | '
           <h3 class="rank-card-title">热点板块排行</h3>
           <span class="rank-swipe-hint-text">左右滑切榜</span>
         </div>
-        <div class="rank-seg" role="tablist" aria-label="板块涨跌榜切换">
+        <div class="qd-seg" role="tablist" aria-label="板块涨跌榜切换">
           <button
             type="button"
             role="tab"
-            class="rank-seg-btn"
+            class="qd-seg-btn"
             :class="{ active: direction === 'up' }"
             :aria-selected="direction === 'up'"
             @click="setDirection('up')"
@@ -279,7 +279,7 @@ const rankSwipeHint = computed<{ label: string; ready: boolean; side: 'left' | '
           <button
             type="button"
             role="tab"
-            class="rank-seg-btn"
+            class="qd-seg-btn"
             :class="{ active: direction === 'down' }"
             :aria-selected="direction === 'down'"
             @click="setDirection('down')"
@@ -303,7 +303,7 @@ const rankSwipeHint = computed<{ label: string; ready: boolean; side: 'left' | '
 
       <div
         v-if="rankSwipeHint"
-        class="rank-swipe-pill"
+        class="qd-swipe-pill"
         :class="[`side-${rankSwipeHint.side}`, { 'is-ready': rankSwipeHint.ready }]"
         aria-live="polite"
       >
@@ -392,19 +392,6 @@ const rankSwipeHint = computed<{ label: string; ready: boolean; side: 'left' | '
   font-weight: 600;
 }
 
-.breadth-bar {
-  display: flex;
-  height: 6px;
-  border-radius: var(--radius-full);
-  overflow: hidden;
-  gap: 2px;
-  background: var(--color-surface-2);
-}
-
-.bar-up { background: var(--color-up); }
-.bar-flat { background: var(--color-text-tertiary); }
-.bar-down { background: var(--color-down); }
-
 .market-card {
   flex-shrink: 0;
   border-radius: 13px;
@@ -456,67 +443,8 @@ const rankSwipeHint = computed<{ label: string; ready: boolean; side: 'left' | '
   user-select: none;
 }
 
-.rank-seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 7px;
-  background: var(--color-surface-2);
-  border: 1px solid var(--color-border-0);
-  flex-shrink: 0;
-}
-
-.rank-seg-btn {
-  border: none;
-  background: transparent;
-  color: var(--color-text-tertiary);
-  font-size: 11.5px;
-  font-weight: 500;
-  padding: 3px 9px;
-  border-radius: 5px;
-  line-height: 1.25;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color var(--transition-fast), color var(--transition-fast);
-}
-
-.rank-seg-btn.active {
-  background: var(--color-surface-1);
-  color: var(--color-accent);
-  box-shadow: var(--shadow-sm);
-  font-weight: 600;
-}
-
 .rank-swipe-inner {
   will-change: transform;
-}
-
-.rank-swipe-pill {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 6;
-  pointer-events: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 6px 11px;
-  border-radius: var(--radius-full);
-  background: var(--color-surface-2);
-  border: 1px solid var(--color-border-1);
-  color: var(--color-text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-  box-shadow: var(--shadow-md);
-}
-
-.rank-swipe-pill.side-left { left: 10px; }
-.rank-swipe-pill.side-right { right: 10px; }
-.rank-swipe-pill.is-ready {
-  background: var(--color-accent);
-  border-color: var(--color-accent);
-  color: #ffffff;
 }
 
 .up { color: var(--color-up); }

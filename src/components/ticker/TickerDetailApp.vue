@@ -571,11 +571,11 @@ onUnmounted(() => {
               <span>{{ pinned ? '已钉住' : '钉住' }}</span>
             </button>
 
-            <div class="layout-toggle" role="radiogroup" aria-label="浮窗布局切换">
+            <div class="qd-seg" role="radiogroup" aria-label="浮窗布局切换">
               <button
                 type="button"
                 role="radio"
-                class="layout-btn"
+                class="layout-btn qd-seg-btn"
                 :class="{ active: !isDualMode }"
                 :aria-checked="!isDualMode"
                 title="单图模式"
@@ -586,7 +586,7 @@ onUnmounted(() => {
               <button
                 type="button"
                 role="radio"
-                class="layout-btn"
+                class="layout-btn qd-seg-btn"
                 :class="{ active: isDualMode }"
                 :aria-checked="isDualMode"
                 title="双图并排：左K线 + 右分时"
@@ -785,37 +785,10 @@ onUnmounted(() => {
 .up { color: var(--color-up); }
 .down { color: var(--color-down); }
 
-.layout-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--color-border-0);
-  border-radius: 7px;
-  background: var(--color-surface-2);
-}
-
 .layout-btn {
   padding: 2px 8px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--color-text-tertiary);
   font-size: 11px;
-  font-weight: var(--font-weight-medium);
-  font-family: var(--font-sans);
   line-height: 1.4;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
-}
-
-.layout-btn:hover { color: var(--color-text-secondary); }
-.layout-btn.active {
-  background: var(--color-surface-1);
-  color: var(--color-accent);
-  font-weight: var(--font-weight-semibold);
-  box-shadow: var(--shadow-sm);
 }
 
 .popover-action-btn {

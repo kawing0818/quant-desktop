@@ -1106,7 +1106,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
           </button>
           <div
             ref="groupTabsEl"
-            class="ticker-group-tabs"
+            class="ticker-group-tabs qd-scroll-x"
             :class="{ 'fade-left': canScrollTabsLeft, 'fade-right': canScrollTabsRight }"
             @scroll.passive="updateGroupTabsFade"
             @wheel="onGroupTabsWheel"
@@ -1333,37 +1333,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   display: flex;
   align-items: center;
   gap: 2px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-  overscroll-behavior-x: contain;
-}
-.ticker-group-tabs::-webkit-scrollbar {
-  display: none;
-}
-.ticker-group-tabs.fade-left {
-  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 12px, #000 100%);
-  mask-image: linear-gradient(to right, transparent 0, #000 12px, #000 100%);
-}
-.ticker-group-tabs.fade-right {
-  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 12px), transparent 100%);
-  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 12px), transparent 100%);
-}
-.ticker-group-tabs.fade-left.fade-right {
-  -webkit-mask-image: linear-gradient(
-    to right,
-    transparent 0,
-    #000 12px,
-    #000 calc(100% - 12px),
-    transparent 100%
-  );
-  mask-image: linear-gradient(
-    to right,
-    transparent 0,
-    #000 12px,
-    #000 calc(100% - 12px),
-    transparent 100%
-  );
+  --qd-fade: 12px;
 }
 .ticker-sort-anchor {
   position: relative;

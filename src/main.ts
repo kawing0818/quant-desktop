@@ -4,6 +4,7 @@ import { createApp } from 'vue';
 import { createPinia } from 'pinia';
 import App from './App.vue';
 import './assets/styles/variables.css';
+import './assets/styles/primitives.css';
 import './assets/styles/dark.css';
 import './assets/styles/settings.css';
 import './assets/styles/buttons.css';

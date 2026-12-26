@@ -140,7 +140,7 @@ const isNarrow = computed(() => props.widthMode === 'narrow');
       <div class="tk-right">
         <span v-if="hasPrice" class="tk-price tabular-nums">{{ priceText }}</span>
         <span v-else class="tk-na tabular-nums">--</span>
-        <span class="tk-pct-pill tabular-nums" :class="hasChangePct ? tone : 'flat'">
+        <span class="tk-pct-pill qd-pct-pill tabular-nums" :class="hasChangePct ? tone : 'flat'">
           {{ hasChangePct ? changePctText : '--' }}
         </span>
       </div>
@@ -185,7 +185,7 @@ const isNarrow = computed(() => props.widthMode === 'narrow');
       <div class="tk-right">
         <span v-if="hasPrice" class="tk-price tabular-nums">{{ priceText }}</span>
         <span v-else class="tk-na tabular-nums">--</span>
-        <span class="tk-pct-pill tabular-nums" :class="hasChangePct ? tone : 'flat'">
+        <span class="tk-pct-pill qd-pct-pill tabular-nums" :class="hasChangePct ? tone : 'flat'">
           {{ hasChangePct ? changePctText : '--' }}
         </span>
       </div>
@@ -205,7 +205,7 @@ const isNarrow = computed(() => props.widthMode === 'narrow');
         <div class="tk-right">
           <span v-if="hasPrice" class="tk-price tabular-nums">{{ priceText }}</span>
           <span v-else class="tk-na tabular-nums">--</span>
-          <span class="tk-pct-pill tabular-nums" :class="hasChangePct ? tone : 'flat'">
+          <span class="tk-pct-pill qd-pct-pill tabular-nums" :class="hasChangePct ? tone : 'flat'">
             {{ hasChangePct ? changePctText : '--' }}
           </span>
         </div>
@@ -254,7 +254,7 @@ const isNarrow = computed(() => props.widthMode === 'narrow');
       <div class="tk-right">
         <span v-if="hasPrice" class="tk-price tabular-nums">{{ priceText }}</span>
         <span v-else class="tk-na tabular-nums">--</span>
-        <span class="tk-pct-pill tabular-nums" :class="hasChangePct ? tone : 'flat'">
+        <span class="tk-pct-pill qd-pct-pill tabular-nums" :class="hasChangePct ? tone : 'flat'">
           {{ hasChangePct ? changePctText : '--' }}
         </span>
       </div>
@@ -421,12 +421,6 @@ const isNarrow = computed(() => props.widthMode === 'narrow');
 .tk-ma.is-touch {
   font-weight: 600;
 }
-.ma-c-0 { color: var(--color-ma-5); }
-.ma-c-1 { color: var(--color-ma-10); }
-.ma-c-2 { color: var(--color-ma-20); }
-.ma-c-3 { color: var(--color-ma-30); }
-.ma-c-4 { color: var(--color-ma-60); }
-.ma-c-5 { color: var(--color-ma-120); }
 
 .tk-delta {
   flex: none;
@@ -480,13 +474,8 @@ const isNarrow = computed(() => props.widthMode === 'narrow');
   padding: 0 4px;
   box-sizing: border-box;
   border-radius: 5px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   font-size: 11px;
   font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
 }
 .is-index .tk-pct-pill {
   height: 20px;
@@ -501,18 +490,6 @@ const isNarrow = computed(() => props.widthMode === 'narrow');
 .mode-narrow.is-index .tk-pct-pill {
   height: 19px;
   font-size: 10px;
-}
-.tk-pct-pill.up {
-  color: var(--color-up);
-  background: var(--color-up-bg);
-}
-.tk-pct-pill.down {
-  color: var(--color-down);
-  background: var(--color-down-bg);
-}
-.tk-pct-pill.flat {
-  color: var(--color-text-secondary);
-  background: var(--color-surface-2);
 }
 
 /* ── 紧凑模式两行布局 ── */

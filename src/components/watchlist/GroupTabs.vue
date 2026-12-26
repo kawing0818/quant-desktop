@@ -490,7 +490,7 @@ watch(
       <div class="group-tabs-scroller">
         <div
           ref="tabsViewport"
-          class="group-tabs-viewport"
+          class="group-tabs-viewport qd-scroll-x"
           :class="{ 'fade-left': canScrollLeft, 'fade-right': canScrollRight }"
           @scroll.passive="updateScrollHints"
           @wheel="handleTabsWheel"
@@ -641,40 +641,7 @@ watch(
   min-width: 0;
 }
 .group-tabs-viewport {
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-  /* 横向滚到尽头时不要让滚动链传导给外层 */
-  overscroll-behavior-x: contain;
-}
-.group-tabs-viewport::-webkit-scrollbar {
-  display: none;
-}
-
-/* 可滚动一侧做渐隐。mask 不依赖背景色，深浅主题、透明行情条上都能用 */
-.group-tabs-viewport.fade-left {
-  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 24px, #000 100%);
-  mask-image: linear-gradient(to right, transparent 0, #000 24px, #000 100%);
-}
-.group-tabs-viewport.fade-right {
-  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 24px), transparent 100%);
-  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 24px), transparent 100%);
-}
-.group-tabs-viewport.fade-left.fade-right {
-  -webkit-mask-image: linear-gradient(
-    to right,
-    transparent 0,
-    #000 24px,
-    #000 calc(100% - 24px),
-    transparent 100%
-  );
-  mask-image: linear-gradient(
-    to right,
-    transparent 0,
-    #000 24px,
-    #000 calc(100% - 24px),
-    transparent 100%
-  );
+  --qd-fade: 24px;
 }
 
 /* 悬在滚动区两端的圆形箭头：鼠标用户的可点击提示，键盘同样可达 */

@@ -1,5 +1,6 @@
 import { createApp } from 'vue';
 import '@/assets/styles/variables.css';
+import '@/assets/styles/primitives.css';
 import './mobile.css';
 import { applyServerFromQuery, mobileApi } from './api';
 import MobileApp from './MobileApp.vue';
