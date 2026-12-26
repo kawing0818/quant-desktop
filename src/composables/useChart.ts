@@ -24,7 +24,7 @@ import {
   resolvePriceLevelTagX,
 } from '@/utils/costLine';
 import { minuteKSpan } from './minutePeriod';
-import { useChartCore } from './useChartCore';
+import { convertCandlePixelX, useChartCore } from './useChartCore';
 
 export type { DailyBarItem, DailyBarSelection, LiveKlineQuote };
 
@@ -67,6 +67,26 @@ interface PriceLevelExt {
   axisPriceText?: string;
 }
 
+const NO_DEFAULT_FIGURES = {
+  needDefaultPointFigure: false,
+  needDefaultXAxisFigure: false,
+  needDefaultYAxisFigure: false,
+} as const;
+
+interface ChartExtApi {
+  getDataList?: () => KCLineData[];
+  getVisibleRange?: () => { from: number; to: number; realFrom?: number; realTo?: number };
+  getBarSpace?: () => { bar?: number } | number;
+  getSize?: (paneId?: string, pos?: string) => { width: number } | null;
+  getDom?: (paneId?: string, pos?: string) => HTMLElement | null;
+  scrollToDataIndex?: (index: number, animationDuration?: number) => void;
+  scrollToTimestamp?: (timestamp: number, animationDuration?: number) => void;
+  scrollToRealTime?: (animationDuration?: number) => void;
+  resetData?: () => void;
+  removeOverlay?: (filter?: { groupId?: string }) => boolean;
+  createOverlay?: (value: unknown) => unknown;
+}
+
 let strategyOverlaysRegistered = false;
 
 // 十字线行情占一行，均线图例在窄图上换行，顶部还需留出卖点标记的位置。
@@ -82,9 +102,7 @@ function ensureStrategyOverlaysRegistered() {
   registerOverlay<{ fill: string }>({
     name: 'quantTradeSpan',
     totalStep: 3,
-    needDefaultPointFigure: false,
-    needDefaultXAxisFigure: false,
-    needDefaultYAxisFigure: false,
+    ...NO_DEFAULT_FIGURES,
     createPointFigures: ({ coordinates, bounding, overlay, chart }) => {
       const barSpace = chart.getBarSpace();
       const [entry, exit] = coordinates;
@@ -101,9 +119,7 @@ function ensureStrategyOverlaysRegistered() {
   registerOverlay<CrosshairFocusExt>({
     name: 'quantCrosshairFocus',
     totalStep: 2,
-    needDefaultPointFigure: false,
-    needDefaultXAxisFigure: false,
-    needDefaultYAxisFigure: false,
+    ...NO_DEFAULT_FIGURES,
     createPointFigures: ({ coordinates, bounding, overlay, chart }) => {
       const pt = coordinates[0];
       const ext = overlay.extendData;
@@ -135,9 +151,7 @@ function ensureStrategyOverlaysRegistered() {
   registerOverlay<SignalMarkerExt>({
     name: 'quantSignalMarker',
     totalStep: 2,
-    needDefaultPointFigure: false,
-    needDefaultXAxisFigure: false,
-    needDefaultYAxisFigure: false,
+    ...NO_DEFAULT_FIGURES,
     createPointFigures: ({ coordinates, bounding, overlay }) => {
       const pt = coordinates[0];
       const ext = overlay.extendData;
@@ -226,9 +240,7 @@ function ensureStrategyOverlaysRegistered() {
   registerOverlay<PriceLevelExt>({
     name: 'quantPriceLevel',
     totalStep: 2,
-    needDefaultPointFigure: false,
-    needDefaultXAxisFigure: false,
-    needDefaultYAxisFigure: false,
+    ...NO_DEFAULT_FIGURES,
     createYAxisFigures: ({ coordinates, bounding, overlay }) => {
       const pt = coordinates[0];
       const ext = overlay.extendData;
@@ -370,7 +382,10 @@ export function useChart(options: {
   onSelectDailyBar?: (sel: DailyBarSelection) => void;
 }) {
   const settings = useSettingsStore();
-  const { chart, loading, error, currentPeriod, themeColors, volIndicatorConfig, periodToKlinecharts, syncPrecision: syncPrecisionCore, initChartCore, disposeChart: disposeChartCore, reapplyStyles } = useChartCore(options);
+  const { chart, loading, error, currentPeriod, themeColors, volIndicatorConfig, periodToKlinecharts, syncPrecision: syncPrecisionCore, observeResize: observeCoreResize, initChartCore, disposeChart: disposeChartCore, reapplyStyles } = useChartCore(options);
+  const chartExt = (): ChartExtApi | null => chart.value as unknown as ChartExtApi | null;
+  const overlayTagBg = () =>
+    settings.theme === 'dark' ? 'rgba(22, 27, 34, 0.88)' : 'rgba(255, 255, 255, 0.92)';
 
   let abortController: AbortController | null = null;
   let refreshTimer: ReturnType<typeof setInterval> | null = null;
@@ -426,18 +441,6 @@ export function useChart(options: {
   let lastTapX = 0;
   let lastTapY = 0;
 
-  function buildHistoryDays(list: KCLineData[]): DailyBarItem[] {
-    return list.map((b, i) => ({
-      date: formatBeijingDate(b.timestamp),
-      prevClose: i > 0 ? list[i - 1].close : undefined,
-      open: b.open,
-      high: b.high,
-      low: b.low,
-      close: b.close,
-      volume: b.volume ?? 0,
-    }));
-  }
-
   function toDailyBarItem(list: KCLineData[], idx: number): DailyBarItem | null {
     if (idx < 0 || idx >= list.length) return null;
     const b = list[idx];
@@ -452,47 +455,21 @@ export function useChart(options: {
     };
   }
 
-  /**
-   * 通过 klinecharts 的 `convertFromPixel` 将蜡烛窗格横坐标 `x` 映射为 K 线索引/时间戳。
-   * klinecharts v10 的 `onCrosshairChange` 回调只传原始 `{ x, y, paneId }`，并不含
-   * `dataIndex` / `kLineData` / `timestamp`，必须借此换算才能定位到具体日期。
-   */
-  function resolvePointFromPixelX(x: number): { dataIndex: number | null; timestamp: number | null } {
-    if (!chart.value || !Number.isFinite(x)) {
-      return { dataIndex: null, timestamp: null };
-    }
-    const raw = (chart.value as unknown as {
-      convertFromPixel?: (
-        coord: { x: number; y?: number },
-        filter?: { paneId?: string },
-      ) => { dataIndex?: number; timestamp?: number } | Array<{ dataIndex?: number; timestamp?: number }>;
-    }).convertFromPixel?.({ x }, { paneId: 'candle_pane' });
-    const pt = Array.isArray(raw) ? raw[0] : raw;
-    if (!pt || typeof pt !== 'object') {
-      return { dataIndex: null, timestamp: null };
-    }
-    const dataIndex = typeof pt.dataIndex === 'number' && Number.isFinite(pt.dataIndex)
-      ? pt.dataIndex
-      : null;
-    const timestamp = typeof pt.timestamp === 'number' && Number.isFinite(pt.timestamp)
-      ? pt.timestamp
-      : null;
-    return { dataIndex, timestamp };
+  function buildHistoryDays(list: KCLineData[]): DailyBarItem[] {
+    return list.map((_, i) => toDailyBarItem(list, i)!);
   }
 
   function resolveIndexFromClientX(clientX: number): number {
     const list = allData.value;
     if (list.length === 0 || !chart.value) return -1;
-    const candleDom = (chart.value as unknown as {
-      getDom?: (paneId?: string, position?: string) => HTMLElement | null;
-    }).getDom?.('candle_pane', 'main') ?? options.chartRef.value;
+    const candleDom = chartExt()?.getDom?.('candle_pane', 'main') ?? options.chartRef.value;
     if (!candleDom) return -1;
     const rect = candleDom.getBoundingClientRect();
     if (rect.width <= 0 || clientX < rect.left || clientX > rect.right) {
       return -1;
     }
     const localX = clientX - rect.left;
-    const pt = resolvePointFromPixelX(localX);
+    const pt = convertCandlePixelX(chart.value, localX);
     if (pt.timestamp !== null) {
       const byTs = list.findIndex((b) => b.timestamp === pt.timestamp);
       if (byTs >= 0) return byTs;
@@ -519,11 +496,8 @@ export function useChart(options: {
   }
 
   function syncCrosshairFocusOverlay(idx: number) {
-    if (!chart.value) return;
-    const ch = chart.value as unknown as {
-      removeOverlay?: (filter?: { groupId?: string }) => boolean;
-      createOverlay?: (value: unknown) => unknown;
-    };
+    const ch = chartExt();
+    if (!ch) return;
     const bar = idx >= 0 && idx < allData.value.length ? allData.value[idx] : null;
     const ts = bar?.timestamp ?? null;
     if (ts === lastFocusTimestamp) return;
@@ -558,15 +532,21 @@ export function useChart(options: {
   }
 
   function readCurrentBarSpace(): number {
-    if (!chart.value) return 0;
-    const raw = (chart.value as unknown as {
-      getBarSpace?: () => { bar?: number } | number;
-    }).getBarSpace?.();
+    const raw = chartExt()?.getBarSpace?.();
     if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw;
     if (raw && typeof raw === 'object' && typeof raw.bar === 'number' && Number.isFinite(raw.bar) && raw.bar > 0) {
       return raw.bar;
     }
     return 0;
+  }
+
+  function isZoomedFromDefault(): boolean {
+    const curSpace = readCurrentBarSpace();
+    return (
+      defaultBarSpace > 0 &&
+      curSpace > 0 &&
+      Math.abs(curSpace - defaultBarSpace) / defaultBarSpace > 0.03
+    );
   }
 
   function updateVisibleViewState() {
@@ -575,10 +555,7 @@ export function useChart(options: {
       userInteractedView = false;
       return;
     }
-    const ch = chart.value as unknown as {
-      getVisibleRange?: () => { from: number; to: number; realFrom?: number; realTo?: number };
-    };
-    const range = ch.getVisibleRange?.();
+    const range = chartExt()?.getVisibleRange?.();
     if (!range || !Number.isFinite(range.from) || !Number.isFinite(range.to) || range.to <= range.from) {
       return;
     }
@@ -589,12 +566,7 @@ export function useChart(options: {
       return;
     }
     const pannedLeft = range.to < allData.value.length - 2;
-    const curSpace = readCurrentBarSpace();
-    const zoomed =
-      defaultBarSpace > 0 &&
-      curSpace > 0 &&
-      Math.abs(curSpace - defaultBarSpace) / defaultBarSpace > 0.03;
-    const modified = pannedLeft || zoomed;
+    const modified = pannedLeft || isZoomedFromDefault();
     viewModified.value = modified;
     if (!modified) {
       userInteractedView = false;
@@ -633,10 +605,7 @@ export function useChart(options: {
       chart.value.setBarSpace(defaultBarSpace);
     }
     scrollToLatest();
-    const ch = chart.value as unknown as {
-      getVisibleRange?: () => { from: number; to: number };
-    };
-    const range = ch.getVisibleRange?.();
+    const range = chartExt()?.getVisibleRange?.();
     if (range && Number.isFinite(range.to - range.from) && range.to > range.from) {
       visibleBarCount.value = Math.max(1, Math.round(range.to - range.from));
     } else {
@@ -671,7 +640,7 @@ export function useChart(options: {
       hoveredBarIndex = null;
       hoveredTimestamp = ch.kLineData?.timestamp ?? ch.timestamp ?? null;
     } else if (typeof ch.x === 'number') {
-      const pt = resolvePointFromPixelX(ch.x);
+      const pt = convertCandlePixelX(chart.value, ch.x);
       hoveredBarIndex = pt.dataIndex !== null && pt.dataIndex >= 0 ? pt.dataIndex : null;
       hoveredTimestamp = pt.timestamp;
     } else {
@@ -747,8 +716,8 @@ export function useChart(options: {
     }
 
     if (prependedAny && chart.value && epoch === dataEpoch && currentPeriod.value === 'daily') {
-      const ch = chart.value as unknown as { resetData?: () => void };
-      if (typeof ch.resetData === 'function') {
+      const ch = chartExt();
+      if (typeof ch?.resetData === 'function') {
         ch.resetData();
       } else {
         chart.value.setDataLoader(dataLoader);
@@ -801,14 +770,8 @@ export function useChart(options: {
     await ensureDateLoaded(date);
     if (request !== focusRequest || epoch !== dataEpoch || !chart.value || currentPeriod.value !== 'daily') return false;
 
-    const ch = chart.value as unknown as {
-      getDataList?: () => KCLineData[];
-      getVisibleRange?: () => { from: number; to: number };
-      getBarSpace?: () => { bar: number };
-      getSize?: (paneId?: string, pos?: string) => { width: number } | null;
-      scrollToDataIndex?: (index: number, animationDuration?: number) => void;
-      scrollToTimestamp?: (timestamp: number, animationDuration?: number) => void;
-    };
+    const ch = chartExt();
+    if (!ch) return false;
     const fromChart = ch.getDataList?.();
     const list =
       fromChart &&
@@ -834,7 +797,7 @@ export function useChart(options: {
     if (range && Number.isFinite(range.to - range.from) && range.to > range.from) {
       visibleBars = range.to - range.from;
     } else {
-      const barSpace = ch.getBarSpace?.()?.bar ?? 0;
+      const barSpace = readCurrentBarSpace();
       const paneWidth = ch.getSize?.('candle_pane', 'main')?.width ?? 0;
       if (barSpace > 0 && paneWidth > 0) {
         visibleBars = paneWidth / barSpace;
@@ -870,24 +833,16 @@ export function useChart(options: {
   function scrollToLatest() {
     focusRequest++;
     showLatestMa = true;
-    if (!chart.value) return;
+    const ch = chartExt();
+    if (!ch) return;
     suppressViewTrackUntil = Date.now() + 340;
-    const ch = chart.value as unknown as {
-      scrollToRealTime?: (animationDuration?: number) => void;
-      scrollToDataIndex?: (index: number, animationDuration?: number) => void;
-    };
     const duration = options.review ? 0 : 240;
     if (typeof ch.scrollToRealTime === 'function') {
       ch.scrollToRealTime(duration);
     } else if (allData.value.length > 0) {
       ch.scrollToDataIndex?.(allData.value.length - 1, duration);
     }
-    const curSpace = readCurrentBarSpace();
-    const stillZoomed =
-      defaultBarSpace > 0 &&
-      curSpace > 0 &&
-      Math.abs(curSpace - defaultBarSpace) / defaultBarSpace > 0.03;
-    if (!stillZoomed) {
+    if (!isZoomedFromDefault()) {
       userInteractedView = false;
       viewModified.value = false;
     }
@@ -1114,11 +1069,8 @@ export function useChart(options: {
    * - 滚出可视纵轴区间时自动贴顶/贴底展示 `↑`/`↓` 提示。
    */
   function syncPositionCostOverlay(force = false) {
-    if (!chart.value) return;
-    const ch = chart.value as unknown as {
-      removeOverlay?: (filter?: { groupId?: string }) => boolean;
-      createOverlay?: (value: unknown) => unknown;
-    };
+    const ch = chartExt();
+    if (!ch || !chart.value) return;
 
     const posCost = unref(options.positionCost);
     const list = allData.value;
@@ -1146,7 +1098,6 @@ export function useChart(options: {
     const anchorBar = list[Math.max(0, list.length - 30)];
     const label = formatCostLevelLabel(posCost, latestPrice, precision);
     const color = costLineColor(settings.theme);
-    const tagBg = settings.theme === 'dark' ? 'rgba(22, 27, 34, 0.88)' : 'rgba(255, 255, 255, 0.92)';
     const sig = `${currentPeriod.value}|${anchorBar.timestamp}|${label}|${color}`;
 
     if (!force && sig === lastCostOverlaySig) return;
@@ -1166,7 +1117,7 @@ export function useChart(options: {
           xOffset: 6,
           emphasized: true,
           pinOutOfRange: true,
-          tagBg,
+          tagBg: overlayTagBg(),
           axisPriceText: posCost.toFixed(precision),
         } satisfies PriceLevelExt,
       },
@@ -1178,11 +1129,8 @@ export function useChart(options: {
    * （持仓成本线由 `syncPositionCostOverlay` 独立维护，不受此开关与周期限制。）
    */
   function syncStrategyOverlays() {
-    if (!chart.value) return;
-    const ch = chart.value as unknown as {
-      removeOverlay?: (filter?: { groupId?: string }) => boolean;
-      createOverlay?: (value: unknown) => unknown;
-    };
+    const ch = chartExt();
+    if (!ch || !chart.value) return;
     ch.removeOverlay?.({ groupId: STRATEGY_OVERLAY_GROUP });
 
     if (currentPeriod.value !== 'daily') return;
@@ -1266,7 +1214,7 @@ export function useChart(options: {
       placedPrices.push(posCost);
     }
 
-    const tagBg = settings.theme === 'dark' ? 'rgba(22, 27, 34, 0.88)' : 'rgba(255, 255, 255, 0.92)';
+    const tagBg = overlayTagBg();
     const addLevel = (price: number | null | undefined, label: string, color: string) => {
       if (price == null || !Number.isFinite(price) || price <= 0) return;
       const xOffset = resolvePriceLevelTagX(price, placedPrices, { closeRatio: 0.09, stepPx: 122 });
@@ -1457,17 +1405,8 @@ export function useChart(options: {
     });
   }
 
-  /** 图区高度随详情面板/窗口变化时同步副图比例（不监听会一直停留在初始像素值） */
-  let paneResizeObserver: ResizeObserver | null = null;
-
   function observePaneResize() {
-    const el = options.chartRef.value;
-    if (!el || typeof ResizeObserver === 'undefined' || paneResizeObserver) return;
-    paneResizeObserver = new ResizeObserver(() => {
-      // 等 klinecharts 自己的 ResizeObserver 先按新高度排完，下一帧再改副图
-      requestAnimationFrame(applySubPaneHeight);
-    });
-    paneResizeObserver.observe(el);
+    observeCoreResize(applySubPaneHeight, { once: true });
   }
 
   function syncSubIndicator(name: SubIndicatorType) {
@@ -1612,9 +1551,7 @@ export function useChart(options: {
             suppressViewTrackUntil = Date.now() + 340;
             userInteractedView = false;
             viewModified.value = false;
-            const paneW = (chart.value as unknown as {
-              getSize?: (paneId?: string, pos?: string) => { width: number } | null;
-            }).getSize?.('candle_pane', 'main')?.width ?? (options.chartRef.value?.clientWidth ? options.chartRef.value.clientWidth - 60 : 0);
+            const paneW = chartExt()?.getSize?.('candle_pane', 'main')?.width ?? (options.chartRef.value?.clientWidth ? options.chartRef.value.clientWidth - 60 : 0);
             if (paneW > 120) {
               const targetCount = Math.min(allData.value.length, 56);
               const space = Math.max(4, Math.min(18, paneW / Math.max(24, targetCount)));
@@ -1696,8 +1633,6 @@ export function useChart(options: {
     pendingLoadPromise = null;
     pendingForwardPromise = null;
     pendingForwardEpoch = -1;
-    paneResizeObserver?.disconnect();
-    paneResizeObserver = null;
     if (abortController) {
       abortController.abort();
       abortController = null;

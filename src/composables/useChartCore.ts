@@ -1,6 +1,7 @@
 import { ref, watch, onUnmounted, type Ref, type MaybeRef, unref } from 'vue';
 import { init, dispose } from 'klinecharts';
 import type {
+  AxisRange,
   CandleBarColorCallback,
   CandleTooltipLegendsCustomCallback,
   Chart,
@@ -75,6 +76,55 @@ function makeCandleBarStyle(palette: CandlePalette): CandleBarColorCallback {
 
 function makeOhlcColorCallback(palette: CandlePalette): CompareColorCallback {
   return (data) => resolveCandleColor(data, palette);
+}
+
+/** 构造 klinecharts Y 轴所需的全等 9 字段 AxisRange 对象。 */
+export function makeAxisRange(from: number, to: number): AxisRange {
+  const range = to - from;
+  return {
+    from, to, range,
+    realFrom: from, realTo: to, realRange: range,
+    displayFrom: from, displayTo: to, displayRange: range,
+  };
+}
+
+/** 创建或覆写指定窗格内的指标实例（已存在则 override，否则 create）。 */
+export function upsertIndicator(
+  c: Chart,
+  config: { name: string; paneId: string; [key: string]: unknown },
+  isStack: boolean,
+): boolean {
+  const exists = c.getIndicators({ paneId: config.paneId, name: config.name }).length > 0;
+  if (exists) {
+    c.overrideIndicator(config as any);
+  } else {
+    c.createIndicator(config as any, isStack);
+  }
+  return !exists;
+}
+
+/** 将主图（candle_pane）横坐标像素映射到 K 线索引与时间戳。 */
+export function convertCandlePixelX(
+  c: Chart | null,
+  x: number,
+): { dataIndex: number | null; timestamp: number | null } {
+  if (!c || !Number.isFinite(x)) {
+    return { dataIndex: null, timestamp: null };
+  }
+  const raw = (c as unknown as {
+    convertFromPixel?: (
+      coord: { x: number; y?: number },
+      filter?: { paneId?: string },
+    ) => { dataIndex?: number; timestamp?: number } | Array<{ dataIndex?: number; timestamp?: number }>;
+  }).convertFromPixel?.({ x }, { paneId: 'candle_pane' });
+  const pt = Array.isArray(raw) ? raw[0] : raw;
+  if (!pt || typeof pt !== 'object') {
+    return { dataIndex: null, timestamp: null };
+  }
+  return {
+    dataIndex: typeof pt.dataIndex === 'number' && Number.isFinite(pt.dataIndex) ? pt.dataIndex : null,
+    timestamp: typeof pt.timestamp === 'number' && Number.isFinite(pt.timestamp) ? pt.timestamp : null,
+  };
 }
 
 /**
@@ -492,7 +542,22 @@ export function useChartCore(options: {
     return isNew;
   }
 
+  let resizeObserver: ResizeObserver | null = null;
+
+  function observeResize(onResize: () => void, opts?: { once?: boolean }) {
+    const el = options.chartRef.value;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    if (opts?.once && resizeObserver) return;
+    resizeObserver?.disconnect();
+    resizeObserver = new ResizeObserver(() => {
+      requestAnimationFrame(onResize);
+    });
+    resizeObserver.observe(el);
+  }
+
   function disposeChart() {
+    resizeObserver?.disconnect();
+    resizeObserver = null;
     if (chart.value) {
       dispose(chart.value);
       chart.value = null;
@@ -521,6 +586,7 @@ export function useChartCore(options: {
     reapplyStyles,
     periodToKlinecharts,
     syncPrecision,
+    observeResize,
     initChartCore,
     disposeChart,
   };

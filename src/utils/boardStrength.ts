@@ -26,19 +26,6 @@ function localMinuteKey(timestampMs: number): string {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
-/** 格式化带符号百分比（0 -> `0.00%`，空值 -> `--`）。 */
-export function formatSignedPct(v: number | null | undefined, digits = 2): string {
-  if (!isFiniteNum(v)) return '--';
-  const rounded = Number(v.toFixed(digits));
-  if (Object.is(rounded, -0) || rounded === 0) {
-    return `${(0).toFixed(digits)}%`;
-  }
-  const sign = rounded > 0 ? '+' : '';
-  return `${sign}${rounded.toFixed(digits)}%`;
-}
-
-export const formatSignedExcess = formatSignedPct;
-
 /**
  * 按独立振幅比例将大盘当日分时涨跌幅曲线对齐到个股分时 `bars`。
  */

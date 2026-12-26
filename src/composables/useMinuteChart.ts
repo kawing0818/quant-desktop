@@ -14,10 +14,7 @@ import type {
   YAxisOverride,
 } from 'klinecharts';
 import type { BenchmarkIntradayOverlay, KLineData, MinuteData, VolumeCompareData } from '@/types';
-import {
-  alignIndependentMarketCurve,
-  formatSignedExcess,
-} from '@/utils/boardStrength';
+import { alignIndependentMarketCurve } from '@/utils/boardStrength';
 import { useSettingsStore } from '@/stores/settings';
 import { hexToRgba } from '@/utils/color';
 import { formatCapitalDelta, formatPriceWithCommas, formatVolumeCompact, getQuotePrecision } from '@/utils/format';
@@ -75,7 +72,12 @@ import {
   invalidateDailyKlineCache,
   readFreshDailyKlineCache,
 } from '@/utils/dailyKlineCache';
-import { useChartCore } from './useChartCore';
+import {
+  convertCandlePixelX,
+  makeAxisRange,
+  upsertIndicator,
+  useChartCore,
+} from './useChartCore';
 
 const CANDLE_PANE = 'candle_pane';
 /** 均价线指标名 — 注册一次，所有分时图共用 */
@@ -157,8 +159,29 @@ interface MinuteBenchOverlayExtendData {
   prevClose: number;
   stockHalfSpan: number;
   isDark: boolean;
-  tagBg: string;
-  crosshairIndex: number | null;
+}
+
+const EMPTY_TOOLTIP_SOURCE = () => ({
+  name: '',
+  calcParamsText: '',
+  features: [],
+  legends: [],
+});
+
+const CUSTOM_DRAW_BASE = {
+  shortName: '',
+  figures: [],
+  calc: () => [],
+  createTooltipDataSource: EMPTY_TOOLTIP_SOURCE,
+};
+
+function benchOverlaysKey(overlays: readonly BenchmarkIntradayOverlay[]): string {
+  return overlays
+    .map((ov) => {
+      const last = ov.curve.points[ov.curve.points.length - 1];
+      return `${ov.id}:${ov.label}:${ov.kind}:${ov.curve.date}:${ov.curve.points.length}:${last?.[0] ?? ''}:${last?.[1] ?? ''}`;
+    })
+    .join('|');
 }
 
 function drawRoundedRect(
@@ -277,7 +300,6 @@ interface HourlyVolExtendData {
   neutralColor: string;
   dividerColor: string;
   badgeBg: string;
-  badgeBorder: string;
 }
 
 interface CompareThemePalette {
@@ -400,16 +422,8 @@ registerIndicator({
  */
 registerIndicator<Record<string, never>, unknown, NearbyMaExtendData>({
   name: NEARBY_MA_INDICATOR,
-  shortName: '',
   series: 'price',
-  figures: [],
-  calc: () => [],
-  createTooltipDataSource: () => ({
-    name: '',
-    calcParamsText: '',
-    features: [],
-    legends: [],
-  }),
+  ...CUSTOM_DRAW_BASE,
   draw: (params: IndicatorDrawParams<Record<string, never>, unknown, NearbyMaExtendData>) => {
     const { ctx, chart, bounding, xAxis, yAxis, indicator } = params;
     const data = indicator.extendData;
@@ -573,16 +587,8 @@ registerIndicator<Record<string, never>, unknown, NearbyMaExtendData>({
  */
 registerIndicator<Record<string, never>, unknown, PositionCostExtendData>({
   name: POSITION_COST_INDICATOR,
-  shortName: '',
   series: 'price',
-  figures: [],
-  calc: () => [],
-  createTooltipDataSource: () => ({
-    name: '',
-    calcParamsText: '',
-    features: [],
-    legends: [],
-  }),
+  ...CUSTOM_DRAW_BASE,
   draw: (params: IndicatorDrawParams<Record<string, never>, unknown, PositionCostExtendData>) => {
     const { ctx, chart, bounding, xAxis, yAxis, indicator } = params;
     const data = indicator.extendData;
@@ -690,16 +696,8 @@ registerIndicator<Record<string, never>, unknown, PositionCostExtendData>({
  */
 registerIndicator<Record<string, never>, unknown, MinuteBenchOverlayExtendData>({
   name: BENCH_OVERLAY_INDICATOR,
-  shortName: '',
   series: 'price',
-  figures: [],
-  calc: () => [],
-  createTooltipDataSource: () => ({
-    name: '',
-    calcParamsText: '',
-    features: [],
-    legends: [],
-  }),
+  ...CUSTOM_DRAW_BASE,
   draw: (params: IndicatorDrawParams<Record<string, never>, unknown, MinuteBenchOverlayExtendData>) => {
     const { ctx, chart, bounding, xAxis, yAxis, indicator } = params;
     const data = indicator.extendData;
@@ -723,9 +721,8 @@ registerIndicator<Record<string, never>, unknown, MinuteBenchOverlayExtendData>(
     if (!(effectiveHalfSpan > 0) || !Number.isFinite(effectiveHalfSpan)) return true;
 
     const marketColor = data.isDark ? '#fb923c' : '#ea580c';
-    const legendItems: Array<{ color: string; text: string }> = [];
 
-    // 1. 裁剪后绘制独立比例叠加折线
+    // 裁剪后绘制独立比例叠加折线
     ctx.save();
     ctx.beginPath();
     ctx.rect(bounding.left, topLimit, bounding.width, bottomLimit - topLimit);
@@ -747,7 +744,6 @@ registerIndicator<Record<string, never>, unknown, MinuteBenchOverlayExtendData>(
       ctx.beginPath();
 
       let started = false;
-      let lastValidIdx = -1;
       for (let i = 0; i < aligned.length; i++) {
         const pt = aligned[i];
         if (!pt || !Number.isFinite(pt.mappedPrice)) {
@@ -766,23 +762,10 @@ registerIndicator<Record<string, never>, unknown, MinuteBenchOverlayExtendData>(
         } else {
           ctx.lineTo(x, y);
         }
-        lastValidIdx = i;
       }
       ctx.stroke();
-
-      // 仅绘制独立比例大盘对比曲线（图例已上提至分时图头部信息条，不再在主图曲线上方叠加遮挡胶囊）
-      if (lastValidIdx >= 0) {
-        const pt = aligned[lastValidIdx];
-        if (pt) {
-          legendItems.push({
-            color: marketColor,
-            text: `${ov.label} ${formatSignedExcess(pt.pct)}`,
-          });
-        }
-      }
     }
     ctx.restore();
-    void legendItems;
 
     return true;
   },
@@ -892,12 +875,7 @@ registerIndicator<CompareRatioResult, unknown, CompareThemePalette>({
         ratio: typeof bar.vcRatio === 'number' && Number.isFinite(bar.vcRatio) ? bar.vcRatio : undefined,
       };
     }),
-  createTooltipDataSource: () => ({
-    name: '',
-    calcParamsText: '',
-    features: [],
-    legends: [],
-  }),
+  createTooltipDataSource: EMPTY_TOOLTIP_SOURCE,
   draw: (params: IndicatorDrawParams<CompareRatioResult, unknown, CompareThemePalette>) => {
     const { ctx, bounding, yAxis, indicator } = params;
     // klinecharts 每个 pane 拥有独立的本地画布坐标系 (0..width, 0..height)；
@@ -929,16 +907,8 @@ registerIndicator<CompareRatioResult, unknown, CompareThemePalette>({
  */
 registerIndicator<Record<string, never>, unknown, HourlyVolExtendData>({
   name: HOURLY_VOL_INDICATOR,
-  shortName: '',
   series: 'volume',
-  figures: [],
-  calc: () => [],
-  createTooltipDataSource: () => ({
-    name: '',
-    calcParamsText: '',
-    features: [],
-    legends: [],
-  }),
+  ...CUSTOM_DRAW_BASE,
   draw: (params: IndicatorDrawParams<Record<string, never>, unknown, HourlyVolExtendData>) => {
     const { ctx, chart, bounding, indicator } = params;
     const data = indicator.extendData;
@@ -1077,7 +1047,7 @@ export function useMinuteChart(options: {
   overlayBenchmarks?: MaybeRef<BenchmarkIntradayOverlay[] | undefined>;
 }) {
   const settings = useSettingsStore();
-  const { chart, loading, error, periodToKlinecharts, syncPrecision, themeColors, volIndicatorConfig, initChartCore, disposeChart: coreDispose } = useChartCore({
+  const { chart, loading, error, periodToKlinecharts, syncPrecision, themeColors, volIndicatorConfig, observeResize: observeCoreResize, initChartCore, disposeChart: coreDispose } = useChartCore({
     ...options,
     getPrevClose: () => prevCloseValue(),
   });
@@ -1106,13 +1076,7 @@ export function useMinuteChart(options: {
 
   const dataLoader: DataLoader = {
     getBars: async (params) => {
-      if (params.type === 'init') {
-        params.callback(klineData.value, { forward: false, backward: false });
-      } else if (params.type === 'forward') {
-        params.callback([], { forward: false, backward: false });
-      } else {
-        params.callback([], { forward: false, backward: false });
-      }
+      params.callback(params.type === 'init' ? klineData.value : [], { forward: false, backward: false });
     },
     subscribeBar: ({ callback }) => {
       barSubscriber = callback;
@@ -1207,15 +1171,12 @@ export function useMinuteChart(options: {
     const { compareHeight } = minuteSubPaneHeights(totalHeight);
     const { cumMax, ratioMax } = calcCompareAxisBounds(compareMaxCumVol, compareMaxRatio);
 
-    if (c.getIndicators({ paneId: COMPARE_PANE_ID, name: COMPARE_CUM_INDICATOR }).length === 0) {
-      c.createIndicator(compareCumIndicatorConfig() as any, false);
+    if (upsertIndicator(c, compareCumIndicatorConfig(), false)) {
       c.setPaneOptions({
         id: COMPARE_PANE_ID,
         order: 2,
         height: compareHeight,
       });
-    } else {
-      c.overrideIndicator(compareCumIndicatorConfig() as any);
     }
 
     // 右轴：今/昨累计成交量（股 → 紧凑手/万/亿）；与原型保持一致，右轴不画与曲线重叠的刻度字
@@ -1226,17 +1187,7 @@ export function useMinuteChart(options: {
       position: 'right',
       inside: true,
       gap: { top: 0.36, bottom: 0.04 },
-      createRange: (): AxisRange => ({
-        from: 0,
-        to: cumMax,
-        range: cumMax,
-        realFrom: 0,
-        realTo: cumMax,
-        realRange: cumMax,
-        displayFrom: 0,
-        displayTo: cumMax,
-        displayRange: cumMax,
-      }),
+      createRange: () => makeAxisRange(0, cumMax),
       createTicks: () => [],
       displayValueToText: (value: number) => formatVolumeCompact(value),
     } as YAxisOverride & { displayValueToText: (value: number) => string });
@@ -1251,17 +1202,7 @@ export function useMinuteChart(options: {
       position: 'left',
       inside: true,
       gap: { top: 0.36, bottom: 0.04 },
-      createRange: (): AxisRange => ({
-        from: 0,
-        to: ratioMax,
-        range: ratioMax,
-        realFrom: 0,
-        realTo: ratioMax,
-        realRange: ratioMax,
-        displayFrom: 0,
-        displayTo: ratioMax,
-        displayRange: ratioMax,
-      }),
+      createRange: () => makeAxisRange(0, ratioMax),
       createTicks: (params: AxisCreateTicksParams) =>
         filterSubPaneTicks(params.defaultTicks, params.bounding.height, {
           topSafePx: 20,
@@ -1276,18 +1217,13 @@ export function useMinuteChart(options: {
       c.overrideYAxis(ratioAxis);
     }
 
-    if (c.getIndicators({ paneId: COMPARE_PANE_ID, name: COMPARE_RATIO_INDICATOR }).length === 0) {
-      c.createIndicator(compareRatioIndicatorConfig() as any, true);
-    } else {
-      c.overrideIndicator(compareRatioIndicatorConfig() as any);
-    }
+    upsertIndicator(c, compareRatioIndicatorConfig(), true);
 
     applySubPaneHeights(true);
   }
 
   // ---- 横轴：固定一个交易日 ----
 
-  let resizeObserver: ResizeObserver | null = null;
   /** 图里装的是哪个交易日的数据（由 sessionKeyOf 得出），用来判断刷新该重挂还是追加 */
   let renderedSession: string | null = null;
 
@@ -1336,16 +1272,10 @@ export function useMinuteChart(options: {
   }
 
   function observeResize() {
-    const el = options.chartRef.value;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    resizeObserver?.disconnect();
-    resizeObserver = new ResizeObserver(() => {
-      requestAnimationFrame(() => {
-        applySubPaneHeights();
-        applySessionAxis();
-      });
+    observeCoreResize(() => {
+      applySubPaneHeights();
+      applySessionAxis();
     });
-    resizeObserver.observe(el);
   }
 
   // ---- 纵轴：价格 + 涨跌幅双刻度 & 上下最近日线均线 ----
@@ -1375,7 +1305,6 @@ export function useMinuteChart(options: {
   let costTagFaded = false;
   let emphasizedCost = false;
   let lastRenderedCostSig = '';
-  let benchCrosshairIndex: number | null = null;
   let minuteCrosshairIndex: number | null = null;
   let lastRenderedBenchSig = '';
   let crosshairSubscribed = false;
@@ -1412,10 +1341,6 @@ export function useMinuteChart(options: {
     costTagAnchor.value = null;
     costTagFaded = false;
     emphasizedCost = false;
-  }
-
-  function formatAxisPrice(value: number, precision: number): string {
-    return formatPriceWithCommas(value, precision);
   }
 
   /**
@@ -1526,19 +1451,7 @@ export function useMinuteChart(options: {
       avoidTagRects: miniTagRects,
     };
 
-    if (existing.length === 0) {
-      c.createIndicator({
-        name: POSITION_COST_INDICATOR,
-        paneId: CANDLE_PANE,
-        extendData,
-      } as any, true);
-    } else {
-      c.overrideIndicator({
-        name: POSITION_COST_INDICATOR,
-        paneId: CANDLE_PANE,
-        extendData,
-      } as any);
-    }
+    upsertIndicator(c, { name: POSITION_COST_INDICATOR, paneId: CANDLE_PANE, extendData }, true);
 
     if (forceAxisRefresh) {
       applyPriceScale(true);
@@ -1553,11 +1466,7 @@ export function useMinuteChart(options: {
 
   function benchOverlaySignature(overlays: BenchmarkIntradayOverlay[], stockHalfSpan: number): string {
     if (overlays.length === 0) return '';
-    const parts = overlays.map((ov) => {
-      const last = ov.curve.points[ov.curve.points.length - 1];
-      return `${ov.id}:${ov.label}:${ov.kind}:${ov.curve.date}:${ov.curve.points.length}:${last?.[0] ?? ''}:${last?.[1] ?? ''}`;
-    });
-    return `${parts.join('|')}|${prevCloseValue().toFixed(4)}|${stockHalfSpan.toFixed(6)}|${settings.theme}|${settings.colorScheme}|${benchCrosshairIndex ?? -1}`;
+    return `${benchOverlaysKey(overlays)}|${prevCloseValue().toFixed(4)}|${stockHalfSpan.toFixed(6)}|${settings.theme}|${settings.colorScheme}`;
   }
 
   function syncBenchOverlayIndicator(forceRefresh = false) {
@@ -1582,29 +1491,14 @@ export function useMinuteChart(options: {
     }
     lastRenderedBenchSig = sig;
 
-    const isDark = settings.theme === 'dark';
     const extendData: MinuteBenchOverlayExtendData = {
       overlays,
       prevClose: prev,
       stockHalfSpan,
-      isDark,
-      tagBg: isDark ? 'rgba(22, 27, 34, 0.82)' : 'rgba(255, 255, 255, 0.90)',
-      crosshairIndex: benchCrosshairIndex,
+      isDark: settings.theme === 'dark',
     };
 
-    if (existing.length === 0) {
-      c.createIndicator({
-        name: BENCH_OVERLAY_INDICATOR,
-        paneId: CANDLE_PANE,
-        extendData,
-      } as any, true);
-    } else {
-      c.overrideIndicator({
-        name: BENCH_OVERLAY_INDICATOR,
-        paneId: CANDLE_PANE,
-        extendData,
-      } as any);
-    }
+    upsertIndicator(c, { name: BENCH_OVERLAY_INDICATOR, paneId: CANDLE_PANE, extendData }, true);
   }
 
   function updateNearbyMaDisplay() {
@@ -1672,34 +1566,15 @@ export function useMinuteChart(options: {
       link?.clear('minute');
     }
     if (cr && cr.paneId === CANDLE_PANE && typeof cr.x === 'number' && chart.value) {
-      const raw = (chart.value as unknown as {
-        convertFromPixel?: (
-          coord: { x: number; y?: number },
-          filter?: { paneId?: string },
-        ) => { dataIndex?: number } | Array<{ dataIndex?: number }>;
-      }).convertFromPixel?.({ x: cr.x }, { paneId: CANDLE_PANE });
-      const pt = Array.isArray(raw) ? raw[0] : raw;
-      const nextIdx =
-        pt && typeof pt.dataIndex === 'number' && Number.isFinite(pt.dataIndex) && pt.dataIndex >= 0
-          ? pt.dataIndex
-          : null;
+      const pt = convertCandlePixelX(chart.value, cr.x);
+      const nextIdx = pt.dataIndex !== null && pt.dataIndex >= 0 ? pt.dataIndex : null;
       if (nextIdx !== minuteCrosshairIndex) {
         minuteCrosshairIndex = nextIdx;
         syncAvgPriceOverlay();
       }
-      if (activeBenchOverlays().length > 0 && nextIdx !== benchCrosshairIndex) {
-        benchCrosshairIndex = nextIdx;
-        syncBenchOverlayIndicator();
-      }
-    } else {
-      if (minuteCrosshairIndex !== null) {
-        minuteCrosshairIndex = null;
-        syncAvgPriceOverlay();
-      }
-      if (benchCrosshairIndex !== null && activeBenchOverlays().length > 0) {
-        benchCrosshairIndex = null;
-        syncBenchOverlayIndicator();
-      }
+    } else if (minuteCrosshairIndex !== null) {
+      minuteCrosshairIndex = null;
+      syncAvgPriceOverlay();
     }
 
     const hasMa = settings.minuteShowNearbyMa && (currentNearbyMAs.upper || currentNearbyMAs.lower);
@@ -1726,12 +1601,6 @@ export function useMinuteChart(options: {
     if (minuteCrosshairIndex !== null) {
       minuteCrosshairIndex = null;
       syncAvgPriceOverlay();
-    }
-    if (benchCrosshairIndex !== null) {
-      benchCrosshairIndex = null;
-      if (activeBenchOverlays().length > 0) {
-        syncBenchOverlayIndicator();
-      }
     }
   }
 
@@ -1845,19 +1714,7 @@ export function useMinuteChart(options: {
       tagRects: miniTagRects,
     };
 
-    if (existing.length === 0) {
-      c.createIndicator({
-        name: NEARBY_MA_INDICATOR,
-        paneId: CANDLE_PANE,
-        extendData,
-      } as any, true);
-    } else {
-      c.overrideIndicator({
-        name: NEARBY_MA_INDICATOR,
-        paneId: CANDLE_PANE,
-        extendData,
-      } as any);
-    }
+    upsertIndicator(c, { name: NEARBY_MA_INDICATOR, paneId: CANDLE_PANE, extendData }, true);
 
     if (forceAxisRefresh) {
       applyPriceScale(true);
@@ -1945,7 +1802,7 @@ export function useMinuteChart(options: {
 
     const minutePriceTicks = (params: AxisCreateTicksParams): AxisTick[] => {
       const precision = resolvePricePrecision();
-      return buildAnchoredTicks(params, (v) => formatAxisPrice(v, precision));
+      return buildAnchoredTicks(params, (v) => formatPriceWithCommas(v, precision));
     };
 
     const minutePercentTicks = (params: AxisCreateTicksParams): AxisTick[] =>
@@ -1958,11 +1815,7 @@ export function useMinuteChart(options: {
         const base = prevCloseValue();
         if (base <= 0) return params.defaultRange;
         const { from, to } = resolveMinutePriceRange(base);
-        return {
-          from, to, range: to - from,
-          realFrom: from, realTo: to, realRange: to - from,
-          displayFrom: from, displayTo: to, displayRange: to - from,
-        };
+        return makeAxisRange(from, to);
       },
       createTicks: minutePriceTicks,
     });
@@ -1996,10 +1849,6 @@ export function useMinuteChart(options: {
 
   let installedLineColor = '';
 
-  function minuteLineColor(colors: ReturnType<typeof themeColors>): string {
-    return colors.lineColor;
-  }
-
   function avgPriceExtendData() {
     const colors = themeColors();
     const isDark = settings.theme === 'dark';
@@ -2027,7 +1876,7 @@ export function useMinuteChart(options: {
   function applyMinuteLineStyle(force = false) {
     const c = chart.value;
     if (!c) return;
-    const color = minuteLineColor(themeColors());
+    const color = themeColors().lineColor;
     if (!force && color === installedLineColor) return;
     installedLineColor = color;
     c.setStyles({
@@ -2116,22 +1965,9 @@ export function useMinuteChart(options: {
       neutralColor: colors.noChange,
       dividerColor: isDark ? 'rgba(201, 209, 217, 0.22)' : 'rgba(31, 35, 40, 0.18)',
       badgeBg: isDark ? 'rgba(22, 27, 34, 0.84)' : 'rgba(255, 255, 255, 0.88)',
-      badgeBorder: isDark ? 'rgba(139, 148, 158, 0.28)' : 'rgba(31, 35, 40, 0.14)',
     };
 
-    if (existing.length === 0) {
-      c.createIndicator({
-        name: HOURLY_VOL_INDICATOR,
-        paneId: VOLUME_PANE_ID,
-        extendData,
-      } as any, true);
-    } else {
-      c.overrideIndicator({
-        name: HOURLY_VOL_INDICATOR,
-        paneId: VOLUME_PANE_ID,
-        extendData,
-      } as any);
-    }
+    upsertIndicator(c, { name: HOURLY_VOL_INDICATOR, paneId: VOLUME_PANE_ID, extendData }, true);
   }
 
   function syncMinuteIndicators() {
@@ -2232,15 +2068,7 @@ export function useMinuteChart(options: {
 
   if (options.overlayBenchmarks !== undefined) {
     watch(
-      () => {
-        const list = activeBenchOverlays();
-        return list
-          .map((ov) => {
-            const last = ov.curve.points[ov.curve.points.length - 1];
-            return `${ov.id}:${ov.label}:${ov.kind}:${ov.curve.date}:${ov.curve.points.length}:${last?.[0] ?? ''}:${last?.[1] ?? ''}`;
-          })
-          .join('|');
-      },
+      () => benchOverlaysKey(activeBenchOverlays()),
       () => {
         syncBenchOverlayIndicator(true);
       },
@@ -2376,7 +2204,6 @@ export function useMinuteChart(options: {
     lastRenderedCostSig = '';
     lastRenderedHourlySig = '';
     lastRenderedBenchSig = '';
-    benchCrosshairIndex = null;
   }
 
   function renderSessionBars(code: string, forceNearbyMaSync: boolean) {
@@ -2538,12 +2365,9 @@ export function useMinuteChart(options: {
     lastRenderedCostSig = '';
     lastRenderedHourlySig = '';
     lastRenderedBenchSig = '';
-    benchCrosshairIndex = null;
     detachNearbyMaHoverListeners();
     nearbyMaDisplay.value = { upper: null, lower: null };
     costDisplay.value = null;
-    resizeObserver?.disconnect();
-    resizeObserver = null;
     if (abortController) {
       abortController.abort();
       abortController = null;

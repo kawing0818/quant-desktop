@@ -1,21 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { BenchmarkIntradayCurve } from '@/types';
-import {
-  alignIndependentMarketCurve,
-  formatSignedExcess,
-  formatSignedPct,
-} from './boardStrength';
+import { alignIndependentMarketCurve } from './boardStrength';
 
 describe('boardStrength retained helpers', () => {
-  it('formats signed percentages consistently', () => {
-    expect(formatSignedPct(1.524)).toBe('+1.52%');
-    expect(formatSignedPct(-0.831)).toBe('-0.83%');
-    expect(formatSignedPct(-0.0001)).toBe('0.00%');
-    expect(formatSignedPct(0)).toBe('0.00%');
-    expect(formatSignedPct(null)).toBe('--');
-    expect(formatSignedExcess(2.3, 1)).toBe('+2.3%');
-  });
-
   it('aligns intraday market curve with independent amplitude scaling centered at prevClose', () => {
     const prevDay = new Date(2026, 11, 21, 15, 0).getTime();
     const b0 = new Date(2026, 11, 22, 9, 30).getTime();
