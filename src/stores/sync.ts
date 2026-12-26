@@ -152,19 +152,17 @@ export const useSyncStore = defineStore('sync', () => {
     }
   }
 
-  async function login(url: string, user: string, password: string): Promise<SyncResult | null> {
+  async function runSyncAction<T>(
+    fn: () => Promise<T>,
+    opts?: { cancelAuto?: boolean; clearMessage?: boolean; requireLoggedIn?: boolean },
+  ): Promise<T | null> {
+    if (opts?.requireLoggedIn && (!loggedIn.value || syncing.value)) return null;
+    if (opts?.cancelAuto) cancelAutoPush();
     syncing.value = true;
     error.value = null;
-    lastMessage.value = null;
+    if (opts?.clearMessage) lastMessage.value = null;
     try {
-      const result = await invoke<SyncResult>('sync_login', {
-        serverUrl: url,
-        username: user,
-        password,
-      });
-      await fetchStatus();
-      await applyResult(result);
-      return result;
+      return await fn();
     } catch (e) {
       error.value = String(e);
       return null;
@@ -173,110 +171,51 @@ export const useSyncStore = defineStore('sync', () => {
     }
   }
 
-  async function register(url: string, user: string, password: string): Promise<SyncResult | null> {
-    syncing.value = true;
-    error.value = null;
-    lastMessage.value = null;
-    try {
-      const result = await invoke<SyncResult>('sync_register', {
-        serverUrl: url,
-        username: user,
-        password,
-      });
+  function authAction(cmd: 'sync_login' | 'sync_register', serverUrlArg: string, user: string, password: string) {
+    return runSyncAction(async () => {
+      const result = await invoke<SyncResult>(cmd, { serverUrl: serverUrlArg, username: user, password });
       await fetchStatus();
       await applyResult(result);
       return result;
-    } catch (e) {
-      error.value = String(e);
-      return null;
-    } finally {
-      syncing.value = false;
-    }
+    }, { clearMessage: true });
   }
+
+  const login = (url: string, user: string, password: string) => authAction('sync_login', url, user, password);
+  const register = (url: string, user: string, password: string) => authAction('sync_register', url, user, password);
 
   async function logout() {
-    cancelAutoPush();
-    syncing.value = true;
-    error.value = null;
-    lastMessage.value = null;
-    try {
+    await runSyncAction(async () => {
       await invoke('sync_logout');
       loggedIn.value = false;
       username.value = '';
       version.value = 0;
       lastSyncAt.value = null;
       conflict.value = null;
-    } catch (e) {
-      error.value = String(e);
-    } finally {
-      syncing.value = false;
-    }
+    }, { cancelAuto: true, clearMessage: true });
   }
 
   async function setAutoSync(enabled: boolean) {
     try {
       await invoke('sync_set_auto', { enabled });
       autoSync.value = enabled;
-      if (!enabled) {
-        cancelAutoPush();
-      }
+      if (!enabled) cancelAutoPush();
     } catch (e) {
       error.value = String(e);
     }
   }
 
-  async function syncNow(options?: { preferPush?: boolean }): Promise<SyncResult | null> {
-    if (!loggedIn.value || syncing.value) return null;
-    cancelAutoPush();
-    syncing.value = true;
-    error.value = null;
-    try {
-      const result = await invoke<SyncResult>('sync_now', {
-        preferPush: options?.preferPush ?? false,
-      });
+  function syncCmd(cmd: string, args?: Record<string, unknown>) {
+    return runSyncAction(async () => {
+      const result = await invoke<SyncResult>(cmd, args);
       await applyResult(result);
       return result;
-    } catch (e) {
-      error.value = String(e);
-      return null;
-    } finally {
-      syncing.value = false;
-    }
+    }, { requireLoggedIn: true, cancelAuto: true });
   }
 
-  async function pullOverwrite(): Promise<SyncResult | null> {
-    if (!loggedIn.value || syncing.value) return null;
-    cancelAutoPush();
-    syncing.value = true;
-    error.value = null;
-    try {
-      const result = await invoke<SyncResult>('sync_pull_overwrite');
-      await applyResult(result);
-      return result;
-    } catch (e) {
-      error.value = String(e);
-      return null;
-    } finally {
-      syncing.value = false;
-    }
-  }
-
-  async function pushOverwrite(): Promise<SyncResult | null> {
-    if (!loggedIn.value || syncing.value) return null;
-    cancelAutoPush();
-    syncing.value = true;
-    error.value = null;
-    try {
-      const result = await invoke<SyncResult>('sync_push_overwrite');
-      await applyResult(result);
-      return result;
-    } catch (e) {
-      error.value = String(e);
-      return null;
-    } finally {
-      syncing.value = false;
-    }
-  }
+  const syncNow = (options?: { preferPush?: boolean }) =>
+    syncCmd('sync_now', { preferPush: options?.preferPush ?? false });
+  const pullOverwrite = () => syncCmd('sync_pull_overwrite');
+  const pushOverwrite = () => syncCmd('sync_push_overwrite');
 
   /**
    * 3-second debounced auto-push triggered after local watchlist or syncable

@@ -16,12 +16,12 @@ import {
 import KLineChart from './KLineChart.vue';
 import BacktestMinute from './BacktestMinute.vue';
 import MainOverlaySwitcher from './MainOverlaySwitcher.vue';
+import MarketOverlayToggle from './MarketOverlayToggle.vue';
 import SubIndicatorSwitcher from './SubIndicatorSwitcher.vue';
 import MinuteSettingToggle from './MinuteSettingToggle.vue';
 import { useWatchlistStore } from '@/stores/watchlist';
 import { useStrategyStore } from '@/stores/strategy';
 import { useQuoteStore } from '@/stores/quote';
-import { useSettingsStore } from '@/stores/settings';
 import { formatCode, getQuotePrecision, cnCategory } from '@/utils/format';
 import { formatBacktestPanelData, formatSignedPct, isStrategyEligible } from '@/utils/strategyFormat';
 import type { DailyBarSelection, DailyBarItem, MainOverlayType, SubIndicatorType } from '@/types';
@@ -31,7 +31,6 @@ const emit = defineEmits<{ close: [] }>();
 const watchlist = useWatchlistStore();
 const strategy = useStrategyStore();
 const quotes = useQuoteStore();
-const settings = useSettingsStore();
 const search = ref<HTMLInputElement>();
 const root = ref<HTMLElement>();
 const pair = ref<HTMLElement>();
@@ -96,18 +95,6 @@ const stock = computed(
 const canOverlayMarket = computed(() =>
   Boolean(stock.value && isStrategyEligible(stock.value.code, stock.value.market)),
 );
-const marketModeShortLabel = computed(() =>
-  settings.chartCompareMarketMode === 'weighted' ? '加权' : '领先',
-);
-
-function toggleOverlayMarket() {
-  void settings.setChartOverlayMarket(!settings.chartOverlayMarket);
-}
-
-function toggleOverlayMarketMode() {
-  const next = settings.chartCompareMarketMode === 'leading' ? 'weighted' : 'leading';
-  void settings.setChartCompareMarketMode(next);
-}
 const rows = computed(() => {
   const key = sort.value;
   const q = query.value.toLowerCase().trim();
@@ -513,26 +500,7 @@ onBeforeUnmount(() => {
         <span>分时</span>
         <MinuteSettingToggle kind="nearby-ma" compact />
         <MinuteSettingToggle kind="compare-avg5" compact />
-        <button
-          v-if="canOverlayMarket"
-          type="button"
-          class="overlayBtn"
-          :class="{ active: settings.chartOverlayMarket }"
-          :aria-pressed="settings.chartOverlayMarket"
-          title="按独立振幅比例叠加当日大盘走势"
-          @click="toggleOverlayMarket"
-        >
-          大盘线
-        </button>
-        <button
-          v-if="canOverlayMarket && settings.chartOverlayMarket"
-          type="button"
-          class="overlayBtn active"
-          title="点击切换上证领先 / 上证加权"
-          @click="toggleOverlayMarketMode"
-        >
-          {{ marketModeShortLabel }}
-        </button>
+        <MarketOverlayToggle :visible="canOverlayMarket" />
       </div>
     </footer>
   </main>
@@ -962,17 +930,6 @@ footer {
 .controls {
   margin-left: auto;
   gap: 7px;
-}
-.overlayBtn {
-  padding: 2px 7px;
-  border: 1px solid var(--rule);
-  border-radius: 4px;
-  color: var(--mut);
-}
-.overlayBtn.active {
-  border-color: rgba(251, 146, 60, 0.45);
-  color: #fb923c;
-  background: rgba(251, 146, 60, 0.12);
 }
 @media (max-width: 1280px) {
   .summary {

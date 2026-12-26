@@ -13,6 +13,7 @@ import { useTickerWindowHeight } from '@/composables/useTickerWindowHeight';
 import { useTickerOverview } from '@/composables/useTickerOverview';
 import { useTickerTurnoverDelta } from '@/composables/useTickerTurnoverDelta';
 import { useTickerNearbyMa } from '@/composables/useTickerNearbyMa';
+import { useScrollEdgeFade } from '@/composables/useScrollEdgeFade';
 import { formatPrice, getQuotePrecision } from '@/utils/format';
 import type { WatchItem } from '@/types';
 import {
@@ -169,9 +170,12 @@ watch(
 const SIGNALS_GROUP_ID = TICKER_SIGNALS_GROUP_ID;
 const activeGroupId = ref(0);
 const groupTabsEl = ref<HTMLElement | null>(null);
-const canScrollTabsLeft = ref(false);
-const canScrollTabsRight = ref(false);
-let groupTabsObserver: ResizeObserver | null = null;
+const {
+  canScrollLeft: canScrollTabsLeft,
+  canScrollRight: canScrollTabsRight,
+  update: updateGroupTabsFade,
+  scrollActiveIntoView: scrollActiveGroupTabIntoView,
+} = useScrollEdgeFade(groupTabsEl, { activeSelector: '.ticker-group-tab.active', pad: 14 });
 const positionsReady = ref(false);
 const isWatchView = computed(() => activeGroupId.value === SIGNALS_GROUP_ID);
 function groupIds(): number[] {
@@ -195,27 +199,6 @@ const watchItems = computed(() => buildTickerWatchSections(
   (code, market) => strategyStore.getSignal(code, market),
 ));
 
-function updateGroupTabsFade() {
-  const el = groupTabsEl.value;
-  if (!el) {
-    canScrollTabsLeft.value = false;
-    canScrollTabsRight.value = false;
-    return;
-  }
-  canScrollTabsLeft.value = el.scrollLeft > 1;
-  canScrollTabsRight.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
-}
-
-watch(groupTabsEl, (el) => {
-  groupTabsObserver?.disconnect();
-  groupTabsObserver = null;
-  if (el && typeof ResizeObserver !== 'undefined') {
-    groupTabsObserver = new ResizeObserver(() => updateGroupTabsFade());
-    groupTabsObserver.observe(el);
-  }
-  void nextTick(updateGroupTabsFade);
-});
-
 watch(
   [
     () => watchlist.groups.map((g) => g.id).join(','),
@@ -236,24 +219,6 @@ watch(
   },
   { immediate: true },
 );
-
-function scrollActiveGroupTabIntoView() {
-  const container = groupTabsEl.value;
-  if (!container) return;
-  const active = container.querySelector<HTMLElement>(
-    '.ticker-group-tab.active',
-  );
-  if (!active) return;
-  const pad = 14;
-  const cRect = container.getBoundingClientRect();
-  const tRect = active.getBoundingClientRect();
-  if (tRect.left < cRect.left + pad) {
-    container.scrollLeft += tRect.left - cRect.left - pad;
-  } else if (tRect.right > cRect.right - pad) {
-    container.scrollLeft += tRect.right - cRect.right + pad;
-  }
-  updateGroupTabsFade();
-}
 
 function selectGroup(groupId: number) {
   clearHoverTimer();
@@ -826,8 +791,6 @@ onUnmounted(() => {
   clearHoverTimer();
   stopMouseTracking?.();
   clearOpenError();
-  groupTabsObserver?.disconnect();
-  groupTabsObserver = null;
   visibilityObserver?.disconnect();
   visibilityObserver = null;
   cleanupListeners();

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, defineComponent, h, nextTick, ref, inject, onMounted, onUnmounted, watch } from 'vue';
+import { computed, defineAsyncComponent, defineComponent, h, nextTick, ref, inject, onMounted, watch } from 'vue';
 import { useQuoteStore } from '@/stores/quote';
 import { useSettingsStore } from '@/stores/settings';
 import type { IndexQuote } from '@/types';
@@ -7,6 +7,7 @@ import { formatPrice } from '@/utils/format';
 import DetailLoading from '@/components/detail/DetailLoading.vue';
 import { prefetchWhenIdle } from '@/utils/prefetch';
 import { CLEAR_INDEX_DETAIL_KEY } from '@/utils/keys';
+import { useScrollEdgeFade } from '@/composables/useScrollEdgeFade';
 
 /**
  * 指数详情同样懒加载：它复用 KLineChart，会把 klinecharts 带进首屏。
@@ -35,18 +36,6 @@ onMounted(() => {
     selectedIndex.value = null;
   });
   prefetchWhenIdle(loadIndexDetail);
-  void nextTick(() => {
-    updateOverflow();
-    if (typeof ResizeObserver !== 'undefined' && chipsEl.value) {
-      chipsRo = new ResizeObserver(() => updateOverflow());
-      chipsRo.observe(chipsEl.value);
-    }
-  });
-});
-
-onUnmounted(() => {
-  chipsRo?.disconnect();
-  chipsRo = null;
 });
 
 const COMPACT_INDEX_NAMES: Record<string, string> = {
@@ -75,18 +64,11 @@ const displayIndices = computed<IndexQuote[]>(() => {
 });
 
 const chipsEl = ref<HTMLElement | null>(null);
-const canScrollRight = ref(false);
-let chipsRo: ResizeObserver | null = null;
+const { canScrollRight, update: updateOverflow } = useScrollEdgeFade(chipsEl, { tolerance: 2 });
 
 watch(displayIndices, () => {
   void nextTick(updateOverflow);
 });
-
-function updateOverflow() {
-  const el = chipsEl.value;
-  if (!el) return;
-  canScrollRight.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
-}
 
 const selectedIndex = ref<IndexQuote | null>(null);
 

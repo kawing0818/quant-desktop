@@ -12,12 +12,12 @@ import type {
   SubIndicatorType,
   VolumeCompareData,
 } from '@/types';
-import { useSettingsStore } from '@/stores/settings';
 import type { LiveKlineQuote } from '@/composables/useChart';
 import { useMinuteKUnavailable } from '@/composables/minutePeriod';
 import ChartSwitcher from './ChartSwitcher.vue';
 import SubIndicatorSwitcher from './SubIndicatorSwitcher.vue';
 import MainOverlaySwitcher from './MainOverlaySwitcher.vue';
+import MarketOverlayToggle from './MarketOverlayToggle.vue';
 import MinuteSettingToggle from './MinuteSettingToggle.vue';
 import MinuteRefChips from './MinuteRefChips.vue';
 import MinuteChart, { type MinuteRefState } from './MinuteChart.vue';
@@ -103,23 +103,9 @@ const emit = defineEmits<{
   resetLatest: [];
 }>();
 
-const settings = useSettingsStore();
 const effectivePeriod = computed(() => props.fixedPeriod ?? props.period);
 const isMinute = computed(() => effectivePeriod.value === 'minute');
 const isDaily = computed(() => effectivePeriod.value === 'daily');
-
-const marketModeShortLabel = computed(() =>
-  settings.chartCompareMarketMode === 'weighted' ? '加权' : '领先',
-);
-
-function toggleOverlayMarket() {
-  void settings.setChartOverlayMarket(!settings.chartOverlayMarket);
-}
-
-function toggleOverlayMarketMode() {
-  const next = settings.chartCompareMarketMode === 'leading' ? 'weighted' : 'leading';
-  void settings.setChartCompareMarketMode(next);
-}
 
 const minuteChartRef = ref<InstanceType<typeof MinuteChart> | null>(null);
 const klineChartRef = ref<InstanceType<typeof KLineChart> | null>(null);
@@ -203,27 +189,7 @@ defineExpose({ selectDailyBar, scrollToDate, scrollToLatest, zoomBy });
         <template v-if="isMinute">
           <MinuteSettingToggle kind="nearby-ma" :compact="compact" />
           <MinuteSettingToggle kind="compare-avg5" :compact="compact" />
-          <div v-if="canOverlayMarket" class="dcp-overlay-pair">
-            <button
-              type="button"
-              class="dcp-toggle-btn dcp-bench-market"
-              :class="{ active: settings.chartOverlayMarket }"
-              :aria-pressed="settings.chartOverlayMarket"
-              title="按独立振幅比例叠加当日大盘走势（0% 中轴对齐），用于观察盘中节奏与抗跌承接"
-              @click="toggleOverlayMarket"
-            >
-              大盘线
-            </button>
-            <button
-              v-if="settings.chartOverlayMarket"
-              type="button"
-              class="dcp-mode-pill"
-              title="点击切换上证领先（黄线）/ 上证加权（白线）"
-              @click="toggleOverlayMarketMode"
-            >
-              {{ marketModeShortLabel }}
-            </button>
-          </div>
+          <MarketOverlayToggle :visible="canOverlayMarket" />
         </template>
         <MainOverlaySwitcher
           v-else
@@ -451,45 +417,6 @@ defineExpose({ selectDailyBar, scrollToDate, scrollToLatest, zoomBy });
   background: var(--color-accent-dim);
   color: var(--color-accent);
   font-weight: var(--font-weight-medium);
-}
-
-.dcp-overlay-pair {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-}
-
-.dcp-bench-market.active {
-  border-color: #fb923c;
-  color: #fb923c;
-  background: rgba(251, 146, 60, 0.14);
-}
-
-.dcp-mode-pill {
-  height: 22px;
-  padding: 0 5px;
-  border: 1px solid rgba(251, 146, 60, 0.45);
-  border-radius: var(--radius-sm);
-  background: rgba(251, 146, 60, 0.1);
-  color: #fb923c;
-  font-size: 10px;
-  font-family: var(--font-sans);
-  font-weight: var(--font-weight-medium);
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.dcp-mode-pill:hover {
-  border-color: #fb923c;
-  background: rgba(251, 146, 60, 0.2);
-}
-
-:global([data-theme="light"]) .dcp-bench-market.active,
-:global([data-theme="light"]) .dcp-mode-pill {
-  border-color: #ea580c;
-  color: #ea580c;
-  background: rgba(234, 88, 12, 0.1);
 }
 
 .dcp-hist-btn {

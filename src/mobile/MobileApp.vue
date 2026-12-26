@@ -41,11 +41,9 @@ import {
 import { syncMobileChartSettings } from './mobileSettingsStore';
 import { createVisibilityPoller, type VisibilityPoller } from './polling';
 import { clearSparklineCache } from './sparklineCache';
-import {
-  createHorizontalSwipeTracker,
-  resolveNavigableItems,
-  type SwipeDirection,
-} from './detailSwipe';
+import { resolveNavigableItems } from './detailSwipe';
+import { useHorizontalSwipe } from '@/composables/useHorizontalSwipe';
+import { useScrollEdgeFade } from '@/composables/useScrollEdgeFade';
 import {
   normalizeSavedMobileGroupName,
   resolveMobileActiveGroupName,
@@ -325,32 +323,73 @@ function persistWatchPrefs() {
   }
 }
 
+function snapshotWatchPrefs(): MobileWatchPrefOverrides {
+  return {
+    showSparkline: watchPrefOverrides.value.showSparkline ?? effectiveShowSparkline.value,
+    showTurnoverDelta: watchPrefOverrides.value.showTurnoverDelta ?? effectiveShowTurnoverDelta.value,
+    nearbyMaMode: watchPrefOverrides.value.nearbyMaMode ?? effectiveNearbyMaMode.value,
+    showPositionSignal:
+      watchPrefOverrides.value.showPositionSignal ?? effectiveShowPositionSignal.value,
+  };
+}
+
 function setWatchPrefMode(mode: WatchPrefMode) {
   if (mode === 'local' && watchPrefMode.value !== 'local') {
-    watchPrefOverrides.value = {
-      showSparkline: watchPrefOverrides.value.showSparkline ?? effectiveShowSparkline.value,
-      showTurnoverDelta: watchPrefOverrides.value.showTurnoverDelta ?? effectiveShowTurnoverDelta.value,
-      nearbyMaMode: watchPrefOverrides.value.nearbyMaMode ?? effectiveNearbyMaMode.value,
-      showPositionSignal:
-        watchPrefOverrides.value.showPositionSignal ?? effectiveShowPositionSignal.value,
-    };
+    watchPrefOverrides.value = snapshotWatchPrefs();
   }
   watchPrefMode.value = mode;
   persistWatchPrefs();
 }
 
 function updateWatchPref(patch: Partial<MobileWatchPrefOverrides>) {
-  watchPrefOverrides.value = {
-    showSparkline: watchPrefOverrides.value.showSparkline ?? effectiveShowSparkline.value,
-    showTurnoverDelta: watchPrefOverrides.value.showTurnoverDelta ?? effectiveShowTurnoverDelta.value,
-    nearbyMaMode: watchPrefOverrides.value.nearbyMaMode ?? effectiveNearbyMaMode.value,
-    showPositionSignal:
-      watchPrefOverrides.value.showPositionSignal ?? effectiveShowPositionSignal.value,
-    ...patch,
-  };
+  watchPrefOverrides.value = { ...snapshotWatchPrefs(), ...patch };
   watchPrefMode.value = 'local';
   persistWatchPrefs();
 }
+
+const NAV_TABS: ReadonlyArray<{ id: MobileMainTab; label: string; icon: typeof Zap }> = [
+  { id: 'watch', label: '盯盘', icon: Zap },
+  { id: 'watchlist', label: '自选', icon: Star },
+  { id: 'market', label: '市场', icon: LayoutGrid },
+];
+
+const watchFilterTabs = computed<ReadonlyArray<{ id: WatchFilterMode; label: string; count: number }>>(() => [
+  { id: 'focus', label: '重点', count: watchFocusUnion.value.length },
+  { id: 'positions', label: '持仓', count: positionStocks.value.length },
+  { id: 'signals', label: '信号', count: focusStockItems.value.length },
+]);
+
+const watchPrefToggleRows = computed(() => [
+  {
+    key: 'sparkline',
+    label: '列表迷你分时走势',
+    desc: '在股票行内直接展示当日分时小曲线',
+    on: effectiveShowSparkline.value,
+    toggle: () => updateWatchPref({ showSparkline: !effectiveShowSparkline.value }),
+  },
+  {
+    key: 'turnover',
+    label: '较昨增缩量',
+    desc: '展示相对昨日同期的放量/缩量金额',
+    on: effectiveShowTurnoverDelta.value,
+    toggle: () => updateWatchPref({ showTurnoverDelta: !effectiveShowTurnoverDelta.value }),
+  },
+  {
+    key: 'ma',
+    label: '最近均线距离',
+    desc: '轻量标注距最近日线均线的支撑/压力距',
+    on: effectiveNearbyMaMode.value !== 'off',
+    toggle: () =>
+      updateWatchPref({ nearbyMaMode: effectiveNearbyMaMode.value === 'off' ? 'nearby' : 'off' }),
+  },
+  {
+    key: 'pos',
+    label: '持仓盈亏与策略微标',
+    desc: '展示持仓浮盈亏与突破/回踩/预警微标',
+    on: effectiveShowPositionSignal.value,
+    toggle: () => updateWatchPref({ showPositionSignal: !effectiveShowPositionSignal.value }),
+  },
+]);
 
 function setThemeOverride(next: ThemeOverrideMode) {
   themeOverride.value = next;
@@ -658,9 +697,12 @@ const watchDisplayedStocks = computed<MobileTickerItem[]>(() => {
 
 // ── Tab 2 (`自选`): Group Tabs, 1-Tap Sort Chips & Scoped List-Only Horizontal Swipe ──
 const groupTabsEl = ref<HTMLElement | null>(null);
-const canScrollTabsLeft = ref(false);
-const canScrollTabsRight = ref(false);
-let groupTabsObserver: ResizeObserver | null = null;
+const {
+  canScrollLeft: canScrollTabsLeft,
+  canScrollRight: canScrollTabsRight,
+  update: updateGroupTabsFade,
+  scrollActiveIntoView: scrollActiveGroupTabIntoView,
+} = useScrollEdgeFade(groupTabsEl, { activeSelector: '.group-tab.active', pad: 16 });
 
 function loadSavedGroupName(): string {
   try {
@@ -676,43 +718,6 @@ const orderedGroupNames = computed<string[]>(() => watchGroups.value.map((g) => 
 
 function groupLabelByName(name: string): string {
   return name;
-}
-
-function updateGroupTabsFade(): void {
-  const el = groupTabsEl.value;
-  if (!el) {
-    canScrollTabsLeft.value = false;
-    canScrollTabsRight.value = false;
-    return;
-  }
-  canScrollTabsLeft.value = el.scrollLeft > 1;
-  canScrollTabsRight.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
-}
-
-watch(groupTabsEl, (el) => {
-  groupTabsObserver?.disconnect();
-  groupTabsObserver = null;
-  if (el && typeof ResizeObserver !== 'undefined') {
-    groupTabsObserver = new ResizeObserver(() => updateGroupTabsFade());
-    groupTabsObserver.observe(el);
-  }
-  void nextTick(updateGroupTabsFade);
-});
-
-function scrollActiveGroupTabIntoView(): void {
-  const container = groupTabsEl.value;
-  if (!container) return;
-  const active = container.querySelector<HTMLElement>('.group-tab.active');
-  if (!active) return;
-  const pad = 16;
-  const cRect = container.getBoundingClientRect();
-  const tRect = active.getBoundingClientRect();
-  if (tRect.left < cRect.left + pad) {
-    container.scrollLeft += tRect.left - cRect.left - pad;
-  } else if (tRect.right > cRect.right - pad) {
-    container.scrollLeft += tRect.right - cRect.right + pad;
-  }
-  updateGroupTabsFade();
 }
 
 function persistActiveGroupName(name: string): void {
@@ -865,15 +870,6 @@ const displayedStocks = computed<MobileTickerItem[]>(() => {
 });
 
 // ── Scoped Group Swipe on `#mListScroll` ONLY (Pointer Events: Touch + Mouse) ──
-const groupSwipeTracker = createHorizontalSwipeTracker({ longPressMs: 380 });
-const groupSwipeOffsetX = ref(0);
-const groupSwipeDragging = ref(false);
-const groupSwipeDir = ref<SwipeDirection | null>(null);
-const groupSwipeReady = ref(false);
-let groupSwipePointerId: number | null = null;
-let groupSwipeSuppressClickUntil = 0;
-let groupSwipeListenersAttached = false;
-
 const activeGroupIndex = computed(() => orderedGroupNames.value.indexOf(activeGroupName.value));
 const prevGroupName = computed(() =>
   activeGroupIndex.value > 0 ? orderedGroupNames.value[activeGroupIndex.value - 1] : null,
@@ -884,112 +880,35 @@ const nextGroupName = computed(() =>
     : null,
 );
 
-function detachGroupSwipeListeners() {
-  if (!groupSwipeListenersAttached || typeof window === 'undefined') return;
-  window.removeEventListener('pointermove', onGroupWindowPointerMove);
-  window.removeEventListener('pointerup', onGroupWindowPointerEnd);
-  window.removeEventListener('pointercancel', onGroupWindowPointerCancel);
-  window.removeEventListener('touchmove', onGroupWindowTouchMove);
-  groupSwipeListenersAttached = false;
-}
-
-function resetGroupSwipe() {
-  detachGroupSwipeListeners();
-  groupSwipePointerId = null;
-  groupSwipeOffsetX.value = 0;
-  groupSwipeDragging.value = false;
-  groupSwipeDir.value = null;
-  groupSwipeReady.value = false;
-}
-
-function onWatchlistScrollPointerDown(e: PointerEvent) {
-  if (e.pointerType === 'touch') onTickerListTouchStart();
-  resetGroupSwipe();
-  if (e.pointerType === 'mouse' && e.button !== 0) {
-    groupSwipeTracker.cancel();
-    return;
-  }
-  if (orderedGroupNames.value.length <= 1) {
-    groupSwipeTracker.cancel();
-    return;
-  }
-  groupSwipePointerId = e.pointerId;
-  groupSwipeTracker.start(e.clientX, e.clientY, Date.now());
-  if (!groupSwipeListenersAttached && typeof window !== 'undefined') {
-    window.addEventListener('pointermove', onGroupWindowPointerMove);
-    window.addEventListener('pointerup', onGroupWindowPointerEnd);
-    window.addEventListener('pointercancel', onGroupWindowPointerCancel);
-    window.addEventListener('touchmove', onGroupWindowTouchMove, { passive: false });
-    groupSwipeListenersAttached = true;
-  }
-}
-
-function onGroupWindowTouchMove(e: TouchEvent) {
-  if (groupSwipeDragging.value && e.cancelable) {
-    e.preventDefault();
-  }
-}
-
-function onGroupWindowPointerMove(e: PointerEvent) {
-  if (groupSwipePointerId !== e.pointerId) return;
-  const res = groupSwipeTracker.move(e.clientX, e.clientY, Date.now(), {
+const {
+  offsetX: groupSwipeOffsetX,
+  dragging: groupSwipeDragging,
+  direction: groupSwipeDir,
+  ready: groupSwipeReady,
+  style: listSwipeStyle,
+  onPointerDown: onWatchlistScrollPointerDown,
+  onClickCapture: onWatchlistScrollClickCapture,
+  reset: resetGroupSwipe,
+} = useHorizontalSwipe({
+  longPressMs: 380,
+  scale: 0.42,
+  bounds: () => ({
     hasPrev: Boolean(prevGroupName.value),
     hasNext: Boolean(nextGroupName.value),
-  });
-  if (res.locked) {
-    clearTouchFreeze();
-    groupSwipeDragging.value = true;
-    groupSwipeOffsetX.value = res.offsetX;
-    groupSwipeDir.value = res.direction;
-    groupSwipeReady.value = res.ready;
-  }
-}
-
-function onGroupWindowPointerEnd(e: PointerEvent) {
-  if (groupSwipePointerId !== e.pointerId) return;
-  if (e.pointerType === 'touch') onTickerListTouchEnd();
-  const wasDragging = groupSwipeDragging.value;
-  const dir =
-    orderedGroupNames.value.length > 1
-      ? groupSwipeTracker.end(e.clientX, e.clientY, Date.now(), {
-          hasPrev: Boolean(prevGroupName.value),
-          hasNext: Boolean(nextGroupName.value),
-        })
-      : (groupSwipeTracker.cancel(), null);
-  resetGroupSwipe();
-  if (wasDragging) {
-    groupSwipeSuppressClickUntil = Date.now() + 180;
-  }
-  if (dir === 'prev' && prevGroupName.value) {
-    selectGroup(prevGroupName.value);
-  } else if (dir === 'next' && nextGroupName.value) {
-    selectGroup(nextGroupName.value);
-  }
-}
-
-function onGroupWindowPointerCancel(e: PointerEvent) {
-  if (groupSwipePointerId !== e.pointerId) return;
-  if (e.pointerType === 'touch') onTickerListTouchEnd();
-  groupSwipeTracker.cancel();
-  resetGroupSwipe();
-}
-
-function onWatchlistScrollClickCapture(e: MouseEvent) {
-  if (Date.now() < groupSwipeSuppressClickUntil) {
-    e.preventDefault();
-    e.stopPropagation();
-    groupSwipeSuppressClickUntil = 0;
-  }
-}
-
-const listSwipeStyle = computed(() =>
-  !groupSwipeDragging.value && groupSwipeOffsetX.value === 0
-    ? undefined
-    : {
-        transform: `translate3d(${Math.round(groupSwipeOffsetX.value * 0.42)}px, 0, 0)`,
-        transition: groupSwipeDragging.value ? 'none' : 'transform 160ms ease-out',
-      },
-);
+  }),
+  canStart: () => orderedGroupNames.value.length > 1,
+  onLock: clearTouchFreeze,
+  onPointerDownExtra: (e) => {
+    if (e.pointerType === 'touch') onTickerListTouchStart();
+  },
+  onPointerEndExtra: (e) => {
+    if (e.pointerType === 'touch') onTickerListTouchEnd();
+  },
+  onCommit: (dir) => {
+    if (dir === 'prev' && prevGroupName.value) selectGroup(prevGroupName.value);
+    else if (dir === 'next' && nextGroupName.value) selectGroup(nextGroupName.value);
+  },
+});
 
 const groupSwipeHint = computed<{ label: string; edge: boolean; ready: boolean; side: 'left' | 'right' } | null>(() => {
   if (!groupSwipeDragging.value || !groupSwipeDir.value || Math.abs(groupSwipeOffsetX.value) < 18) {
@@ -1487,8 +1406,6 @@ onBeforeUnmount(() => {
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
   if (feedbackTimer) clearTimeout(feedbackTimer);
   searchAbort?.abort();
-  groupTabsObserver?.disconnect();
-  groupTabsObserver = null;
   mediaQuery?.removeEventListener('change', handleSystemThemeChange);
   unsubscribeAuthLost?.();
 });
@@ -1709,34 +1626,16 @@ onBeforeUnmount(() => {
           <div class="watch-filter-row">
             <div class="filter-pills" role="tablist" aria-label="盯盘筛选">
               <button
+                v-for="tab in watchFilterTabs"
+                :key="tab.id"
                 type="button"
                 role="tab"
                 class="filter-pill"
-                :class="{ active: watchFilter === 'focus' }"
-                :aria-selected="watchFilter === 'focus'"
-                @click="watchFilter = 'focus'"
+                :class="{ active: watchFilter === tab.id }"
+                :aria-selected="watchFilter === tab.id"
+                @click="watchFilter = tab.id"
               >
-                重点 <span class="pill-cnt tabular-nums">{{ watchFocusUnion.length }}</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                class="filter-pill"
-                :class="{ active: watchFilter === 'positions' }"
-                :aria-selected="watchFilter === 'positions'"
-                @click="watchFilter = 'positions'"
-              >
-                持仓 <span class="pill-cnt tabular-nums">{{ positionStocks.length }}</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                class="filter-pill"
-                :class="{ active: watchFilter === 'signals' }"
-                :aria-selected="watchFilter === 'signals'"
-                @click="watchFilter = 'signals'"
-              >
-                信号 <span class="pill-cnt tabular-nums">{{ focusStockItems.length }}</span>
+                {{ tab.label }} <span class="pill-cnt tabular-nums">{{ tab.count }}</span>
               </button>
             </div>
 
@@ -1964,42 +1863,18 @@ onBeforeUnmount(() => {
       <!-- ── Fixed 3-Tab Bottom Navigation Bar ── -->
       <nav class="bottom-nav" aria-label="主导航">
         <button
+          v-for="tab in NAV_TABS"
+          :key="tab.id"
           type="button"
           class="bottom-nav-item"
-          :class="{ active: activeTab === 'watch' }"
-          :aria-current="activeTab === 'watch' ? 'page' : undefined"
-          @click="activeTab = 'watch'"
+          :class="{ active: activeTab === tab.id }"
+          :aria-current="activeTab === tab.id ? 'page' : undefined"
+          @click="activeTab = tab.id"
         >
           <span class="nav-icon-wrap">
-            <Zap :size="19" aria-hidden="true" />
+            <component :is="tab.icon" :size="19" aria-hidden="true" />
           </span>
-          <span class="nav-label">盯盘</span>
-        </button>
-
-        <button
-          type="button"
-          class="bottom-nav-item"
-          :class="{ active: activeTab === 'watchlist' }"
-          :aria-current="activeTab === 'watchlist' ? 'page' : undefined"
-          @click="activeTab = 'watchlist'"
-        >
-          <span class="nav-icon-wrap">
-            <Star :size="19" aria-hidden="true" />
-          </span>
-          <span class="nav-label">自选</span>
-        </button>
-
-        <button
-          type="button"
-          class="bottom-nav-item"
-          :class="{ active: activeTab === 'market' }"
-          :aria-current="activeTab === 'market' ? 'page' : undefined"
-          @click="activeTab = 'market'"
-        >
-          <span class="nav-icon-wrap">
-            <LayoutGrid :size="19" aria-hidden="true" />
-          </span>
-          <span class="nav-label">市场</span>
+          <span class="nav-label">{{ tab.label }}</span>
         </button>
       </nav>
 
@@ -2068,69 +1943,18 @@ onBeforeUnmount(() => {
 
           <!-- 4 Unified Watch Toggles + Inline Theme Switch -->
           <div class="pref-list">
-            <div class="pref-row">
+            <div v-for="row in watchPrefToggleRows" :key="row.key" class="pref-row">
               <div class="pref-info">
-                <span class="pref-label">列表迷你分时走势</span>
-                <span class="pref-desc">在股票行内直接展示当日分时小曲线</span>
+                <span class="pref-label">{{ row.label }}</span>
+                <span class="pref-desc">{{ row.desc }}</span>
               </div>
               <button
                 type="button"
                 role="switch"
                 class="m-switch"
-                :class="{ on: effectiveShowSparkline }"
-                :aria-checked="effectiveShowSparkline"
-                @click="updateWatchPref({ showSparkline: !effectiveShowSparkline })"
-              >
-                <span class="m-switch-thumb" />
-              </button>
-            </div>
-
-            <div class="pref-row">
-              <div class="pref-info">
-                <span class="pref-label">较昨增缩量</span>
-                <span class="pref-desc">展示相对昨日同期的放量/缩量金额</span>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                class="m-switch"
-                :class="{ on: effectiveShowTurnoverDelta }"
-                :aria-checked="effectiveShowTurnoverDelta"
-                @click="updateWatchPref({ showTurnoverDelta: !effectiveShowTurnoverDelta })"
-              >
-                <span class="m-switch-thumb" />
-              </button>
-            </div>
-
-            <div class="pref-row">
-              <div class="pref-info">
-                <span class="pref-label">最近均线距离</span>
-                <span class="pref-desc">轻量标注距最近日线均线的支撑/压力距</span>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                class="m-switch"
-                :class="{ on: effectiveNearbyMaMode !== 'off' }"
-                :aria-checked="effectiveNearbyMaMode !== 'off'"
-                @click="updateWatchPref({ nearbyMaMode: effectiveNearbyMaMode === 'off' ? 'nearby' : 'off' })"
-              >
-                <span class="m-switch-thumb" />
-              </button>
-            </div>
-
-            <div class="pref-row">
-              <div class="pref-info">
-                <span class="pref-label">持仓盈亏与策略微标</span>
-                <span class="pref-desc">展示持仓浮盈亏与突破/回踩/预警微标</span>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                class="m-switch"
-                :class="{ on: effectiveShowPositionSignal }"
-                :aria-checked="effectiveShowPositionSignal"
-                @click="updateWatchPref({ showPositionSignal: !effectiveShowPositionSignal })"
+                :class="{ on: row.on }"
+                :aria-checked="row.on"
+                @click="row.toggle()"
               >
                 <span class="m-switch-thumb" />
               </button>

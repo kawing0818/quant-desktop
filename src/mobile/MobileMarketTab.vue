@@ -6,7 +6,7 @@ import { formatMarketSummaryMetrics } from '@/utils/format';
 import BoardOverview from '@/components/market/BoardOverview.vue';
 import MarketOverviewSectors from '@/components/market/MarketOverviewSectors.vue';
 import { ApiError, mobileApi, mobileBoards } from './api';
-import { createHorizontalSwipeTracker, type SwipeDirection } from './detailSwipe';
+import { useHorizontalSwipe } from '@/composables/useHorizontalSwipe';
 import type { MobileOverview } from './types';
 
 const props = defineProps<{
@@ -86,117 +86,28 @@ const metrics = computed(() => formatMarketSummaryMetrics(summarySource.value));
 const hasDelta = computed(() => metrics.value.delta !== null && Boolean(metrics.value.deltaText));
 
 // ── Scoped horizontal swipe on Card 3 (#mMarketRankCard): 涨幅榜 ↔ 跌幅榜 (Pointer Events: Touch + Mouse) ──
-const rankSwipeTracker = createHorizontalSwipeTracker({ longPressMs: 500 });
-const swipeOffsetX = ref(0);
-const swipeDragging = ref(false);
-const swipeDir = ref<SwipeDirection | null>(null);
-const swipeReady = ref(false);
-let rankPointerId: number | null = null;
-let rankSuppressClickUntil = 0;
-let rankListenersAttached = false;
-
-function detachRankListeners() {
-  if (!rankListenersAttached || typeof window === 'undefined') return;
-  window.removeEventListener('pointermove', onRankPointerMove);
-  window.removeEventListener('pointerup', onRankPointerEnd);
-  window.removeEventListener('pointercancel', onRankPointerCancel);
-  window.removeEventListener('touchmove', onRankTouchMoveGuard);
-  rankListenersAttached = false;
-}
-
-function resetSwipe() {
-  detachRankListeners();
-  rankPointerId = null;
-  swipeOffsetX.value = 0;
-  swipeDragging.value = false;
-  swipeDir.value = null;
-  swipeReady.value = false;
-}
-
-function shouldIgnoreRankSwipe(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return true;
-  if (target.closest('button, input')) return true;
-  return false;
-}
-
-function swipeBounds() {
-  return {
+const {
+  offsetX: swipeOffsetX,
+  dragging: swipeDragging,
+  direction: swipeDir,
+  ready: swipeReady,
+  style: rankSwipeStyle,
+  onPointerDown: onRankPointerDown,
+  onClickCapture: onRankClickCapture,
+  reset: resetSwipe,
+} = useHorizontalSwipe({
+  longPressMs: 500,
+  scale: 0.35,
+  bounds: () => ({
     hasPrev: direction.value === 'down',
     hasNext: direction.value === 'up',
-  };
-}
-
-function onRankPointerDown(e: PointerEvent) {
-  resetSwipe();
-  if ((e.pointerType === 'mouse' && e.button !== 0) || shouldIgnoreRankSwipe(e.target)) {
-    rankSwipeTracker.cancel();
-    return;
-  }
-  rankPointerId = e.pointerId;
-  rankSwipeTracker.start(e.clientX, e.clientY, Date.now());
-  if (!rankListenersAttached && typeof window !== 'undefined') {
-    window.addEventListener('pointermove', onRankPointerMove);
-    window.addEventListener('pointerup', onRankPointerEnd);
-    window.addEventListener('pointercancel', onRankPointerCancel);
-    window.addEventListener('touchmove', onRankTouchMoveGuard, { passive: false });
-    rankListenersAttached = true;
-  }
-}
-
-function onRankTouchMoveGuard(e: TouchEvent) {
-  if (swipeDragging.value && e.cancelable) {
-    e.preventDefault();
-  }
-}
-
-function onRankPointerMove(e: PointerEvent) {
-  if (rankPointerId !== e.pointerId) return;
-  const res = rankSwipeTracker.move(e.clientX, e.clientY, Date.now(), swipeBounds());
-  if (res.locked) {
-    swipeDragging.value = true;
-    swipeOffsetX.value = res.offsetX;
-    swipeDir.value = res.direction;
-    swipeReady.value = res.ready;
-  }
-}
-
-function onRankPointerEnd(e: PointerEvent) {
-  if (rankPointerId !== e.pointerId) return;
-  const wasDragging = swipeDragging.value;
-  const dir = rankSwipeTracker.end(e.clientX, e.clientY, Date.now(), swipeBounds());
-  resetSwipe();
-  if (wasDragging) {
-    rankSuppressClickUntil = Date.now() + 180;
-  }
-  if (dir === 'next' && direction.value === 'up') {
-    setDirection('down');
-  } else if (dir === 'prev' && direction.value === 'down') {
-    setDirection('up');
-  }
-}
-
-function onRankPointerCancel(e: PointerEvent) {
-  if (rankPointerId !== e.pointerId) return;
-  rankSwipeTracker.cancel();
-  resetSwipe();
-}
-
-function onRankClickCapture(e: MouseEvent) {
-  if (Date.now() < rankSuppressClickUntil) {
-    e.preventDefault();
-    e.stopPropagation();
-    rankSuppressClickUntil = 0;
-  }
-}
-
-const rankSwipeStyle = computed(() =>
-  !swipeDragging.value && swipeOffsetX.value === 0
-    ? undefined
-    : {
-        transform: `translate3d(${Math.round(swipeOffsetX.value * 0.35)}px, 0, 0)`,
-        transition: swipeDragging.value ? 'none' : 'transform 160ms ease-out',
-      },
-);
+  }),
+  canStart: (e) => e.target instanceof Element && !e.target.closest('button, input'),
+  onCommit: (dir) => {
+    if (dir === 'next' && direction.value === 'up') setDirection('down');
+    else if (dir === 'prev' && direction.value === 'down') setDirection('up');
+  },
+});
 
 const rankSwipeHint = computed<{ label: string; ready: boolean; side: 'left' | 'right' } | null>(() => {
   if (!swipeDragging.value || !swipeDir.value || Math.abs(swipeOffsetX.value) < 18) return null;

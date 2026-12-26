@@ -10,6 +10,7 @@ import type {
   RadarSetup,
   RadarStatus,
   SignalKind,
+  StockPosition,
   StockStrategyProfile,
   StrategyTradeRecord,
 } from '@/types';
@@ -285,6 +286,25 @@ export function supportsPosition(
     return false;
   }
   return true;
+}
+
+/** 把后端 StockPosition 转为 savePosition / mobileApi.upsertPosition 载荷（用于撤销清仓等路径）。 */
+export function positionToUpsertPayload(
+  pos: StockPosition,
+  override?: { code?: string; market?: string },
+) {
+  return {
+    code: override?.code ?? pos.code,
+    market: override?.market ?? pos.market,
+    costPrice: pos.cost_price,
+    quantity: pos.quantity ?? null,
+    stopLossPct: pos.stop_loss_pct ?? null,
+    takeProfitPct: pos.take_profit_pct ?? null,
+    stopLossPrice: pos.stop_loss_price ?? null,
+    entryDate: pos.entry_date ?? null,
+    autoStopPrice: pos.auto_stop_price ?? null,
+    partialTpDone: pos.partial_tp_done ?? false,
+  };
 }
 
 /** 计算持仓实时浮盈亏百分比；任一价格无效时返回 null。 */

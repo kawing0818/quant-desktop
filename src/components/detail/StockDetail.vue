@@ -28,6 +28,7 @@ import {
   bestStrategyTrades,
   calcPositionPnlPct,
   isStrategyEligible,
+  positionToUpsertPayload,
   supportsPosition,
 } from '@/utils/strategyFormat';
 import MarketTag from '@/components/watchlist/MarketTag.vue';
@@ -290,18 +291,7 @@ async function handleQuickClearPosition() {
               undone = true;
               notice.destroy();
               try {
-                await strategyStore.savePosition({
-                  code: prev.code,
-                  market: prev.market,
-                  costPrice: prev.cost_price,
-                  quantity: prev.quantity,
-                  stopLossPct: prev.stop_loss_pct,
-                  takeProfitPct: prev.take_profit_pct,
-                  stopLossPrice: prev.stop_loss_price,
-                  entryDate: prev.entry_date,
-                  autoStopPrice: prev.auto_stop_price,
-                  partialTpDone: prev.partial_tp_done,
-                });
+                await strategyStore.savePosition(positionToUpsertPayload(prev));
               } catch (e) {
                 console.error('[StockDetail] undo clear position failed:', e);
               }

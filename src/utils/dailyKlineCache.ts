@@ -10,7 +10,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { KLineData } from '@/types';
 
 const DAILY_CACHE_TTL_MS = 30 * 60_000;
-const DAILY_CACHE_MAX = 64;
+const DAILY_CACHE_MAX = 256;
 
 const dailyBarsCache = new Map<string, { bars: KLineData[]; fetchedAt: number }>();
 const dailyBarsInflight = new Map<string, Promise<KLineData[]>>();
@@ -107,8 +107,9 @@ export function fetchDailyKlineCached(
   datasource: string,
   code: string,
   market: string,
+  count?: number,
 ): Promise<KLineData[]> {
   const cached = readFreshDailyKlineCache(datasource, market, code);
   if (cached) return Promise.resolve(cached);
-  return fetchDailyKlineFresh(datasource, code, market);
+  return fetchDailyKlineFresh(datasource, code, market, count);
 }

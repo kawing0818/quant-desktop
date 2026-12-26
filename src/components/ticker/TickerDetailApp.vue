@@ -22,6 +22,7 @@ import {
   bestStrategyTrades,
   calcPositionPnlPct,
   isStrategyEligible,
+  positionToUpsertPayload,
   supportsPosition,
 } from '@/utils/strategyFormat';
 import { useEscapeKey } from '@/composables/useEscapeKey';
@@ -265,20 +266,8 @@ async function undoClearPosition() {
   dismissClearedToast();
   ignoreLeaveUntil = Date.now() + 500;
   void invoke('cancel_hide_ticker_detail').catch(() => {});
-  const p = toast.prev;
   try {
-    await strategyStore.savePosition({
-      code: p.code,
-      market: p.market,
-      costPrice: p.cost_price,
-      quantity: p.quantity,
-      stopLossPct: p.stop_loss_pct,
-      takeProfitPct: p.take_profit_pct,
-      stopLossPrice: p.stop_loss_price,
-      entryDate: p.entry_date,
-      autoStopPrice: p.auto_stop_price,
-      partialTpDone: p.partial_tp_done,
-    });
+    await strategyStore.savePosition(positionToUpsertPayload(toast.prev));
   } catch (e) {
     console.warn('[TickerDetailApp] undoClearPosition failed:', e);
   }

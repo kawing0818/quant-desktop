@@ -2,7 +2,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue';
 import { formatSourceBadge, useHistoricalMinute } from '@/composables/useHistoricalMinute';
 import { useMarketRhythmOverlay } from '@/composables/useMarketRhythmOverlay';
-import { useSettingsStore } from '@/stores/settings';
+import { useHorizontalSwipe } from '@/composables/useHorizontalSwipe';
 import { ChevronLeft, ChevronRight, CircleAlert, Clock, X } from '@lucide/vue';
 import type {
   DailyBarItem,
@@ -18,7 +18,7 @@ import {
 } from '@/utils/format';
 import { formatVolumeCompareBadge } from '@/utils/volumeCompare';
 import { evaluateHistoricalIntradayReplay } from '@/utils/intradayReplay';
-import { createHorizontalSwipeTracker, type SwipeDirection } from '@/mobile/detailSwipe';
+import MarketOverlayToggle from './MarketOverlayToggle.vue';
 import MinuteChart from './MinuteChart.vue';
 import MinuteSettingToggle from './MinuteSettingToggle.vue';
 
@@ -84,7 +84,6 @@ const dateLabel = computed(() =>
   currentDay.value ? formatDateWithWeekday(currentDay.value.date) : '',
 );
 
-const settings = useSettingsStore();
 const { canOverlayMarket, intradayBenchmarks } = useMarketRhythmOverlay({
   code: computed(() => props.code),
   market: computed(() => props.market),
@@ -92,18 +91,6 @@ const { canOverlayMarket, intradayBenchmarks } = useMarketRhythmOverlay({
   isMinute: true,
   date: computed(() => (props.visible ? currentDay.value?.date : undefined)),
 });
-const marketModeShortLabel = computed(() =>
-  settings.chartCompareMarketMode === 'weighted' ? '加权' : '领先',
-);
-
-function toggleOverlayMarket() {
-  void settings.setChartOverlayMarket(!settings.chartOverlayMarket);
-}
-
-function toggleOverlayMarketMode() {
-  const next = settings.chartCompareMarketMode === 'leading' ? 'weighted' : 'leading';
-  void settings.setChartCompareMarketMode(next);
-}
 
 const precision = computed(() =>
   getQuotePrecision(props.code, currentDay.value?.close ?? 0),
@@ -206,170 +193,36 @@ function detachKeyListener() {
 
 // ── 移动端手势：顶部下拉关闭 + 左右滑切交易日（同时兼容触控与鼠标指针） ──
 const dialogRef = ref<HTMLElement | null>(null);
-const daySwipeTracker = createHorizontalSwipeTracker({ longPressMs: 320 });
-const gestureOffsetX = ref(0);
-const gestureOffsetY = ref(0);
-const gestureMode = ref<'none' | 'down' | 'x'>('none');
-const gestureDir = ref<SwipeDirection | null>(null);
-const gestureReady = ref(false);
-let gesturePointerId: number | null = null;
-let gestureStartX = 0;
-let gestureStartY = 0;
-let gestureStartTime = 0;
-let gestureNearTop = false;
-let gestureSuppressClickUntil = 0;
-let gestureListenersAttached = false;
-
-function detachGestureListeners() {
-  if (!gestureListenersAttached || typeof window === 'undefined') return;
-  window.removeEventListener('pointermove', onDialogPointerMove);
-  window.removeEventListener('pointerup', onDialogPointerEnd);
-  window.removeEventListener('pointercancel', onDialogPointerCancel);
-  window.removeEventListener('touchmove', onDialogTouchMove);
-  gestureListenersAttached = false;
-}
-
-function resetGesture() {
-  detachGestureListeners();
-  daySwipeTracker.cancel();
-  gesturePointerId = null;
-  gestureMode.value = 'none';
-  gestureOffsetX.value = 0;
-  gestureOffsetY.value = 0;
-  gestureDir.value = null;
-  gestureReady.value = false;
-  gestureNearTop = false;
-}
-
-function isMobileSheetViewport(): boolean {
-  return typeof window !== 'undefined' && window.innerWidth <= 640;
-}
-
-function onDialogPointerDown(e: PointerEvent) {
-  resetGesture();
-  if (!props.visible || !isMobileSheetViewport()) return;
-  if (e.pointerType === 'mouse' && e.button !== 0) return;
-  if (e.target instanceof Element && e.target.closest('input, select, textarea')) return;
-  const el = dialogRef.value;
-  if (!el) return;
-  const rect = el.getBoundingClientRect();
-  gesturePointerId = e.pointerId;
-  gestureStartX = e.clientX;
-  gestureStartY = e.clientY;
-  gestureStartTime = Date.now();
-  gestureNearTop =
-    (e.target instanceof Element && Boolean(e.target.closest('.hist-sheet-handle-hit'))) ||
-    e.clientY - rect.top <= 88;
-  daySwipeTracker.start(e.clientX, e.clientY, gestureStartTime);
-  if (!gestureListenersAttached && typeof window !== 'undefined') {
-    window.addEventListener('pointermove', onDialogPointerMove);
-    window.addEventListener('pointerup', onDialogPointerEnd);
-    window.addEventListener('pointercancel', onDialogPointerCancel);
-    window.addEventListener('touchmove', onDialogTouchMove, { passive: false });
-    gestureListenersAttached = true;
-  }
-}
-
-function onDialogTouchMove(e: TouchEvent) {
-  if (gestureMode.value !== 'none' && e.cancelable) {
-    e.preventDefault();
-  }
-}
-
-function onDialogPointerMove(e: PointerEvent) {
-  if (gesturePointerId !== e.pointerId) return;
-  const dx = e.clientX - gestureStartX;
-  const dy = e.clientY - gestureStartY;
-
-  if (gestureMode.value === 'none') {
-    if (gestureNearTop && dy > 10 && Math.abs(dy) > Math.abs(dx) * 1.15) {
-      gestureMode.value = 'down';
-      daySwipeTracker.cancel();
-      gestureOffsetY.value = Math.max(0, Math.min(280, dy));
-      return;
-    }
-    const res = daySwipeTracker.move(e.clientX, e.clientY, Date.now(), {
-      hasPrev: hasPrev.value,
-      hasNext: hasNext.value,
-    });
-    if (res.locked) {
-      gestureMode.value = 'x';
-      gestureOffsetX.value = res.offsetX;
-      gestureDir.value = res.direction;
-      gestureReady.value = res.ready;
-    }
-    return;
-  }
-
-  if (gestureMode.value === 'down') {
-    gestureOffsetY.value = Math.max(0, Math.min(280, dy));
-  } else if (gestureMode.value === 'x') {
-    const res = daySwipeTracker.move(e.clientX, e.clientY, Date.now(), {
-      hasPrev: hasPrev.value,
-      hasNext: hasNext.value,
-    });
-    if (res.locked) {
-      gestureOffsetX.value = res.offsetX;
-      gestureDir.value = res.direction;
-      gestureReady.value = res.ready;
-    }
-  }
-}
-
-function onDialogPointerEnd(e: PointerEvent) {
-  if (gesturePointerId !== e.pointerId) return;
-  const prevMode = gestureMode.value;
-  const dy = e.clientY - gestureStartY;
-  const elapsed = Math.max(1, Date.now() - gestureStartTime);
-  const dir =
-    prevMode === 'x'
-      ? daySwipeTracker.end(e.clientX, e.clientY, Date.now(), {
-          hasPrev: hasPrev.value,
-          hasNext: hasNext.value,
-        })
-      : null;
-  resetGesture();
-
-  if (prevMode !== 'none') {
-    gestureSuppressClickUntil = Date.now() + 180;
-  }
-  if (prevMode === 'down') {
-    if (dy > 52 || (dy > 30 && dy / elapsed >= 0.35)) {
-      emit('close');
-    }
-    return;
-  }
-  if (dir === 'prev') goPrev();
-  else if (dir === 'next') goNext();
-}
-
-function onDialogPointerCancel(e: PointerEvent) {
-  if (gesturePointerId !== e.pointerId) return;
-  resetGesture();
-}
-
-function onDialogClickCapture(e: MouseEvent) {
-  if (Date.now() < gestureSuppressClickUntil) {
-    e.preventDefault();
-    e.stopPropagation();
-    gestureSuppressClickUntil = 0;
-  }
-}
-
-const dialogGestureStyle = computed(() => {
-  if (gestureMode.value === 'down') {
-    return {
-      transform: `translate3d(0, ${Math.round(gestureOffsetY.value)}px, 0)`,
-      transition: 'none',
-    };
-  }
-  if (gestureMode.value === 'x') {
-    return {
-      transform: `translate3d(${Math.round(gestureOffsetX.value * 0.4)}px, 0, 0)`,
-      transition: 'none',
-    };
-  }
-  return undefined;
+const {
+  offsetX: gestureOffsetX,
+  mode: gestureMode,
+  direction: gestureDir,
+  ready: gestureReady,
+  style: dialogGestureStyle,
+  onPointerDown: onDialogPointerDown,
+  onClickCapture: onDialogClickCapture,
+  reset: resetGesture,
+} = useHorizontalSwipe({
+  longPressMs: 320,
+  scale: 0.4,
+  releaseTransition: 'none',
+  bounds: () => ({ hasPrev: hasPrev.value, hasNext: hasNext.value }),
+  canStart: (e) => {
+    if (!props.visible || typeof window === 'undefined' || window.innerWidth > 640) return false;
+    if (e.target instanceof Element && e.target.closest('input, select, textarea')) return false;
+    return Boolean(dialogRef.value);
+  },
+  onCommit: (dir) => (dir === 'prev' ? goPrev() : goNext()),
+  pullDown: {
+    isNearTop: (e) => {
+      const rect = dialogRef.value?.getBoundingClientRect();
+      return (
+        (e.target instanceof Element && Boolean(e.target.closest('.hist-sheet-handle-hit'))) ||
+        (rect ? e.clientY - rect.top <= 88 : false)
+      );
+    },
+    onDismiss: () => emit('close'),
+  },
 });
 
 const daySwipeHint = computed<{ label: string; ready: boolean; side: 'left' | 'right' } | null>(() => {
@@ -525,27 +378,7 @@ onUnmounted(() => {
             </span>
             <MinuteSettingToggle kind="nearby-ma" compact />
             <MinuteSettingToggle v-if="data?.volume_compare" kind="compare-avg5" compact />
-            <div v-if="canOverlayMarket" class="hist-overlay-pair">
-              <button
-                type="button"
-                class="hist-overlay-btn"
-                :class="{ active: settings.chartOverlayMarket }"
-                :aria-pressed="settings.chartOverlayMarket"
-                title="按独立振幅比例叠加当日大盘走势（0% 中轴对齐），用于观察盘中节奏与抗跌承接"
-                @click="toggleOverlayMarket"
-              >
-                大盘线
-              </button>
-              <button
-                v-if="settings.chartOverlayMarket"
-                type="button"
-                class="hist-overlay-mode"
-                title="点击切换上证领先（黄线）/ 上证加权（白线）"
-                @click="toggleOverlayMarketMode"
-              >
-                {{ marketModeShortLabel }}
-              </button>
-            </div>
+            <MarketOverlayToggle :visible="canOverlayMarket" variant="surface" />
           </div>
         </div>
 
@@ -806,37 +639,6 @@ onUnmounted(() => {
   gap: 6px;
   flex-shrink: 0;
   margin-left: auto;
-}
-
-.hist-overlay-pair {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.hist-overlay-btn,
-.hist-overlay-mode {
-  height: 22px;
-  padding: 0 7px;
-  border: 1px solid var(--color-border-0);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-2);
-  color: var(--color-text-secondary);
-  font-size: 11px;
-  font-family: var(--font-sans);
-  cursor: pointer;
-}
-
-.hist-overlay-btn.active,
-.hist-overlay-mode {
-  border-color: rgba(251, 146, 60, 0.45);
-  color: #fb923c;
-  background: rgba(251, 146, 60, 0.12);
-}
-
-.hist-overlay-mode {
-  padding: 0 5px;
-  font-size: 10px;
 }
 
 .hist-compare-badge {

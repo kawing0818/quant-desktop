@@ -23,6 +23,7 @@ import {
   calcPositionPnlPct,
   isStrategyEligible,
   pctToneClass,
+  positionToUpsertPayload,
   supportsPosition,
 } from '@/utils/strategyFormat';
 import { formatVolumeCompareBadge } from '@/utils/volumeCompare';
@@ -41,10 +42,10 @@ import { mobileApi } from './api';
 import MobileSheet from './MobileSheet.vue';
 import MobilePositionSheet, { type MobilePositionTarget } from './MobilePositionSheet.vue';
 import {
-  createHorizontalSwipeTracker,
   resolveSwipeNeighbors,
   type SwipeDirection,
 } from './detailSwipe';
+import { useHorizontalSwipe } from '@/composables/useHorizontalSwipe';
 import type { MobileStockStrategyDetail, MobileTickerItem } from './types';
 
 const props = defineProps<{
@@ -298,18 +299,9 @@ async function handleUndoClearPosition() {
   dismissUndoToast();
   try {
     const p = pending.prevPos;
-    const res = await mobileApi.upsertPosition({
-      code: pending.code,
-      market: pending.market,
-      costPrice: p.cost_price,
-      quantity: p.quantity ?? null,
-      stopLossPct: p.stop_loss_pct ?? null,
-      takeProfitPct: p.take_profit_pct ?? null,
-      stopLossPrice: p.stop_loss_price ?? null,
-      entryDate: p.entry_date ?? null,
-      autoStopPrice: p.auto_stop_price ?? null,
-      partialTpDone: p.partial_tp_done ?? false,
-    });
+    const res = await mobileApi.upsertPosition(
+      positionToUpsertPayload(p, { code: pending.code, market: pending.market }),
+    );
     const cacheKey = `${pending.market}:${pending.code}`;
     const restoredPos = res.position ?? p;
     if (props.item && props.item.code === pending.code && props.item.market === pending.market) {
@@ -335,34 +327,8 @@ async function handleUndoClearPosition() {
 // ── 左右滑动 / 按钮切换上一个、下一个标的 ──
 const neighbors = computed(() => resolveSwipeNeighbors(props.items ?? [], props.item?.key ?? null));
 
-const swipeTracker = createHorizontalSwipeTracker();
-const swipeOffsetX = ref(0);
-const swipeDragging = ref(false);
-const swipeDirection = ref<SwipeDirection | null>(null);
-const swipeReady = ref(false);
 const switchAnim = ref<'from-left' | 'from-right' | ''>('');
 let switchAnimTimer: ReturnType<typeof setTimeout> | null = null;
-let swipePointerId: number | null = null;
-let swipeSuppressClickUntil = 0;
-let swipeListenersAttached = false;
-
-function detachSwipeListeners() {
-  if (!swipeListenersAttached || typeof window === 'undefined') return;
-  window.removeEventListener('pointermove', onWindowPointerMove);
-  window.removeEventListener('pointerup', onWindowPointerEnd);
-  window.removeEventListener('pointercancel', onWindowPointerCancel);
-  window.removeEventListener('touchmove', onWindowTouchMove);
-  swipeListenersAttached = false;
-}
-
-function resetSwipeVisual() {
-  detachSwipeListeners();
-  swipePointerId = null;
-  swipeOffsetX.value = 0;
-  swipeDragging.value = false;
-  swipeDirection.value = null;
-  swipeReady.value = false;
-}
 
 function triggerSwitchAnim(dir: SwipeDirection) {
   if (switchAnimTimer !== null) clearTimeout(switchAnimTimer);
@@ -397,84 +363,28 @@ function shouldIgnoreSwipeTarget(target: EventTarget | null): boolean {
   return false;
 }
 
-function onPointerDown(e: PointerEvent) {
-  resetSwipeVisual();
-  if (e.pointerType === 'mouse' && e.button !== 0) {
-    swipeTracker.cancel();
-    return;
-  }
-  if (!props.item || historicalSelection.value !== null || neighbors.value.total <= 1 || shouldIgnoreSwipeTarget(e.target)) {
-    swipeTracker.cancel();
-    return;
-  }
-  swipePointerId = e.pointerId;
-  swipeTracker.start(e.clientX, e.clientY, Date.now());
-  if (!swipeListenersAttached && typeof window !== 'undefined') {
-    window.addEventListener('pointermove', onWindowPointerMove);
-    window.addEventListener('pointerup', onWindowPointerEnd);
-    window.addEventListener('pointercancel', onWindowPointerCancel);
-    window.addEventListener('touchmove', onWindowTouchMove, { passive: false });
-    swipeListenersAttached = true;
-  }
-}
-
-function onWindowTouchMove(e: TouchEvent) {
-  if (swipeDragging.value && e.cancelable) {
-    e.preventDefault();
-  }
-}
-
-function onWindowPointerMove(e: PointerEvent) {
-  if (swipePointerId !== e.pointerId) return;
-  const res = swipeTracker.move(e.clientX, e.clientY, Date.now(), {
+const {
+  offsetX: swipeOffsetX,
+  dragging: swipeDragging,
+  direction: swipeDirection,
+  ready: swipeReady,
+  style: swipeBodyStyle,
+  onPointerDown,
+  onClickCapture: onHostClickCapture,
+  reset: resetSwipeVisual,
+} = useHorizontalSwipe({
+  scale: 0.45,
+  bounds: () => ({
     hasPrev: Boolean(neighbors.value.prev),
     hasNext: Boolean(neighbors.value.next),
-  });
-  if (res.locked) {
-    swipeDragging.value = true;
-    swipeOffsetX.value = res.offsetX;
-    swipeDirection.value = res.direction;
-    swipeReady.value = res.ready;
-  }
-}
-
-function onWindowPointerEnd(e: PointerEvent) {
-  if (swipePointerId !== e.pointerId) return;
-  const wasDragging = swipeDragging.value;
-  const dir = swipeTracker.end(e.clientX, e.clientY, Date.now(), {
-    hasPrev: Boolean(neighbors.value.prev),
-    hasNext: Boolean(neighbors.value.next),
-  });
-  resetSwipeVisual();
-  if (wasDragging) {
-    swipeSuppressClickUntil = Date.now() + 180;
-  }
-  if (dir === 'prev') goPrev();
-  else if (dir === 'next') goNext();
-}
-
-function onWindowPointerCancel(e: PointerEvent) {
-  if (swipePointerId !== e.pointerId) return;
-  swipeTracker.cancel();
-  resetSwipeVisual();
-}
-
-function onHostClickCapture(e: MouseEvent) {
-  if (Date.now() < swipeSuppressClickUntil) {
-    e.preventDefault();
-    e.stopPropagation();
-    swipeSuppressClickUntil = 0;
-  }
-}
-
-const swipeBodyStyle = computed(() =>
-  !swipeDragging.value && swipeOffsetX.value === 0
-    ? undefined
-    : {
-        transform: `translate3d(${Math.round(swipeOffsetX.value * 0.45)}px, 0, 0)`,
-        transition: swipeDragging.value ? 'none' : 'transform 160ms ease-out',
-      },
-);
+  }),
+  canStart: (e) =>
+    Boolean(props.item) &&
+    historicalSelection.value === null &&
+    neighbors.value.total > 1 &&
+    !shouldIgnoreSwipeTarget(e.target),
+  onCommit: (dir) => (dir === 'prev' ? goPrev() : goNext()),
+});
 
 const swipeHint = computed<{ label: string; edge: boolean; ready: boolean; side: 'left' | 'right' } | null>(() => {
   if (!swipeDragging.value || !swipeDirection.value || Math.abs(swipeOffsetX.value) < 18) return null;
@@ -534,7 +444,6 @@ watch(
       onSymbolChange();
       hoveredDailyBar.value = null;
       strategyPositionOverride.value = undefined;
-      swipeTracker.cancel();
       resetSwipeVisual();
     }
     if (!next) {

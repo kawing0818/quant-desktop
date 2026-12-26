@@ -16,6 +16,7 @@ import {
 } from '@/utils/watchGroups';
 import { moveByStep } from '@/utils/dragSort';
 import { reorderByDrop, useDragReorder } from '@/composables/useDragReorder';
+import { useScrollEdgeFade } from '@/composables/useScrollEdgeFade';
 import { ChevronLeft, ChevronRight, Plus } from '@lucide/vue';
 import DeleteGroupDialog from './DeleteGroupDialog.vue';
 import type { WatchGroup, WatchItem } from '@/types';
@@ -346,17 +347,12 @@ async function confirmDelete() {
 // 鼠标用户根本不知道右边还有内容：纵向滚轮转成横向滚动 + 两侧渐隐 + 箭头按钮。
 
 const tabsViewport = ref<HTMLElement | null>(null);
-const canScrollLeft = ref(false);
-const canScrollRight = ref(false);
-let hintObserver: ResizeObserver | null = null;
-
-function updateScrollHints() {
-  const el = tabsViewport.value;
-  if (!el) return;
-  // 平滑滚动/缩放时 scrollLeft 可能是小数，留 1px 容差，箭头才不会在边缘抖动
-  canScrollLeft.value = el.scrollLeft > 1;
-  canScrollRight.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
-}
+const {
+  canScrollLeft,
+  canScrollRight,
+  update: updateScrollHints,
+  scrollActiveIntoView: scrollActiveTabRaw,
+} = useScrollEdgeFade(tabsViewport, { activeSelector: '.group-tab.active', pad: 28 });
 
 function prefersReducedMotion(): boolean {
   return typeof window.matchMedia === 'function'
@@ -407,23 +403,8 @@ function startWheelGlide(el: HTMLElement, delta: number) {
 
 /** 「新建分组」已固定在滚动区外，这里只负责把当前分组滚进视野，不碰其它布局 */
 function scrollActiveIntoView(behavior: ScrollBehavior = 'smooth') {
-  const viewport = tabsViewport.value;
-  if (!viewport) return;
-  const active = viewport.querySelector<HTMLElement>('.group-tab.active');
-  if (!active) return;
-
   stopWheelGlide();
-  const motion = prefersReducedMotion() ? 'auto' : behavior;
-  // 用 bounding rect 而不是 offsetLeft：活动标签的 offsetParent 不一定是滚动容器。
-  // pad 要盖过边缘渐隐（24px）和箭头按钮的叠压，否则当前标签的计数会被挡住
-  const pad = 28;
-  const view = viewport.getBoundingClientRect();
-  const tab = active.getBoundingClientRect();
-  if (tab.left < view.left + pad) {
-    viewport.scrollBy({ left: tab.left - view.left - pad, behavior: motion });
-  } else if (tab.right > view.right - pad) {
-    viewport.scrollBy({ left: tab.right - view.right + pad, behavior: motion });
-  }
+  scrollActiveTabRaw(prefersReducedMotion() ? 'auto' : behavior);
 }
 
 function scrollTabs(direction: -1 | 1) {
@@ -459,15 +440,9 @@ onMounted(async () => {
   await nextTick();
   updateScrollHints();
   scrollActiveIntoView('auto');
-  if (typeof ResizeObserver !== 'undefined' && tabsViewport.value) {
-    hintObserver = new ResizeObserver(() => updateScrollHints());
-    hintObserver.observe(tabsViewport.value);
-  }
 });
 
 onUnmounted(() => {
-  hintObserver?.disconnect();
-  hintObserver = null;
   stopWheelGlide();
 });
 
