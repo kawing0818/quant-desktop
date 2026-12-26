@@ -124,7 +124,6 @@ function costChipTitle(): string {
 }
 
 .nearby-ma-chip {
-  --ma-color: var(--color-text-secondary);
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -177,18 +176,18 @@ function costChipTitle(): string {
 .ma-dash {
   width: 10px;
   height: 0;
-  border-top: 1.5px dashed var(--ma-color);
+  border-top: 1.5px dashed var(--ma-color, var(--color-text-secondary));
   flex-shrink: 0;
 }
 
 .ma-dir {
-  color: var(--ma-color);
+  color: var(--ma-color, var(--color-text-secondary));
   font-weight: var(--font-weight-semibold);
   line-height: 1;
 }
 
 .ma-label {
-  color: var(--ma-color);
+  color: var(--ma-color, var(--color-text-secondary));
   font-weight: var(--font-weight-semibold);
 }
 

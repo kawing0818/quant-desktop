@@ -154,6 +154,7 @@
 .qd-pct-pill.flat { color: var(--color-text-secondary); background: var(--color-surface-2); }
 
 /* ── Regime Semantic Tones ── */
+.qd-regime-tone { background: var(--color-surface-2); color: var(--color-text-secondary); }
 .qd-regime-tone.bull { background: var(--color-up-bg); color: var(--color-up); }
 .qd-regime-tone.bear { background: var(--color-down-bg); color: var(--color-down); }
 .qd-regime-tone.neutral { background: var(--color-warning-bg); color: var(--color-warning); }

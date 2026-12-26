@@ -528,7 +528,7 @@ onBeforeUnmount(() => {
   outline: none;
   overflow: hidden;
 }
-button,
+button:not(.qd-seg-btn),
 input {
   font: inherit;
   color: inherit;
@@ -537,7 +537,7 @@ input {
   outline-offset: -2px;
   padding: 0;
 }
-button {
+button:not(.qd-seg-btn) {
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -825,6 +825,7 @@ footer {
   margin-left: auto;
 }
 .jump .qd-seg-btn {
+  gap: 4px;
   padding: 2px 8px;
   line-height: 1.45;
 }

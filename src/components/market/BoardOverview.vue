@@ -359,11 +359,11 @@ defineExpose({ tab, showRank });
 .stock .content > .board-plot:not(.stacked) { min-height: 168px; }
 .stock .content > .board-plot { flex: 1; min-height: 0; }
 .stock .content > p:has(+ .board-plot) { margin: 0 0 2px; font-size: 11px; }
-.toolbar, button, label, .search { display: flex; align-items: center; gap: 5px; }
+.toolbar, button:not(.qd-seg-btn), label, .search { display: flex; align-items: center; gap: 5px; }
 .toolbar { min-height: 26px; flex-wrap: nowrap; gap: 6px; min-width: 0; }
 .spacer { flex: 1; min-width: 4px; }
-button { border: 0; border-radius: 5px; padding: 3px 6px; color: inherit; background: none; cursor: pointer; font: inherit; white-space: nowrap; }
-button:hover, .selected, button[aria-pressed="true"] { color: var(--color-accent); background: var(--color-surface-2); }
+button:not(.qd-seg-btn) { border: 0; border-radius: 5px; padding: 3px 6px; color: inherit; background: none; cursor: pointer; font: inherit; white-space: nowrap; }
+button:not(.qd-seg-btn):hover, .selected, button:not(.qd-seg-btn)[aria-pressed="true"] { color: var(--color-accent); background: var(--color-surface-2); }
 button:disabled { cursor: progress; }
 .tab { font-weight: 600; }
 .mobile-trend-title { color: var(--color-text-primary); font-size: 13px; font-weight: 700; white-space: nowrap; }

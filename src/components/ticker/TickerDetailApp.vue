@@ -439,11 +439,11 @@ onUnmounted(() => {
           </div>
 
           <div class="popover-right overview-popover-right">
-            <div class="layout-toggle" role="tablist" aria-label="市场概览视图切换">
+            <div class="qd-seg" role="tablist" aria-label="市场概览视图切换">
               <button
                 type="button"
                 role="tab"
-                class="layout-btn"
+                class="layout-btn qd-seg-btn"
                 :class="{ active: overviewTab === 'trend' }"
                 :aria-selected="overviewTab === 'trend'"
                 @click="setOverviewTab('trend')"
@@ -453,7 +453,7 @@ onUnmounted(() => {
               <button
                 type="button"
                 role="tab"
-                class="layout-btn"
+                class="layout-btn qd-seg-btn"
                 :class="{ active: overviewTab === 'up' }"
                 :aria-selected="overviewTab === 'up'"
                 @click="setOverviewTab('up')"
@@ -463,7 +463,7 @@ onUnmounted(() => {
               <button
                 type="button"
                 role="tab"
-                class="layout-btn"
+                class="layout-btn qd-seg-btn"
                 :class="{ active: overviewTab === 'down' }"
                 :aria-selected="overviewTab === 'down'"
                 @click="setOverviewTab('down')"

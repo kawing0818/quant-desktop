@@ -416,7 +416,7 @@ const isNarrow = computed(() => props.widthMode === 'narrow');
 .tk-ma {
   flex: none;
   white-space: nowrap;
-  color: var(--color-text-secondary);
+  color: var(--ma-color, var(--color-text-secondary));
 }
 .tk-ma.is-touch {
   font-weight: 600;

@@ -2454,8 +2454,6 @@ onBeforeUnmount(() => {
   font-weight: 600;
   border-radius: var(--radius-full);
   padding: 2px 7px;
-  background: var(--color-surface-2);
-  color: var(--color-text-secondary);
   white-space: nowrap;
 }
 
