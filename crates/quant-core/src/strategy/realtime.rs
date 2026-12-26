@@ -1,17 +1,18 @@
-use super::backtest::{round2, round4, ActiveOpenTradeSnapshot, ConfidenceLevel};
-use super::indicators::{atr_tail_state, parse_iso_week, sma, true_range};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use super::backtest::{round2, round4};
+use super::indicators::{parse_iso_week, sma};
 use super::intraday::IntradayPatternSnapshot;
 use super::regime::{adjust_regime_intraday, day_key, MarketRegime};
-use super::strength::{StrengthContext, StrengthLiveTail, StrengthTag};
 use super::templates::{
-    weekly_up, AttentionTier, DeepPullbackState, FactorScore, RadarSetup, RadarStatus, SetupFacts,
-    StockStage, StrategyId,
+    weekly_up, AttentionTier, DeepPullbackState, RadarSetup, RadarStatus, SetupFacts,
 };
 use super::universe::is_cn_etf;
 use super::StockStrategyProfile;
-use crate::domain::{KLineData, Quote, RadarPhase};
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use crate::domain::{KLineData, Quote};
 
 /// Daily MA periods used for nearby-MA detection across desktop, server, and `PreparedLiveHistory`.
 pub const NEARBY_MA_PERIODS: [u32; 6] = [5, 10, 20, 30, 60, 120];
@@ -174,9 +175,10 @@ impl SignalKind {
     }
 }
 
-/// 盘中实时上下文（来自 `MarketSummary`、`VolumeCompare`、1分钟分时微观雷达与实时相对强弱行情）。
-#[derive(Debug, Clone)]
+/// 盘中实时上下文（来自 `MarketSummary`、`VolumeCompare`、1分钟分时微观雷达与行业共振）。
+#[derive(Debug, Clone, Default)]
 pub struct IntradayContext {
+    pub is_trading: bool,
     pub beijing_hhmm: Option<u32>,
     pub composite_regime: Option<MarketRegime>,
     pub index_intraday_pct: Option<f64>,
@@ -189,43 +191,6 @@ pub struct IntradayContext {
     pub volume_ratio: Option<f64>,
     pub vwap: Option<f64>,
     pub intraday: Option<IntradayPatternSnapshot>,
-    pub phase: RadarPhase,
-    pub allow_sector_lag: bool,
-    pub vol_progress: f64,
-    pub benchmark_live_pct: Option<f64>,
-    pub industry_name: Option<String>,
-    pub industry_live_pct: Option<f64>,
-    pub industry_d5: Option<f64>,
-    pub industry_d20: Option<f64>,
-    pub previous_strength_tag: Option<StrengthTag>,
-}
-
-impl Default for IntradayContext {
-    fn default() -> Self {
-        Self {
-            beijing_hhmm: None,
-            composite_regime: None,
-            index_intraday_pct: None,
-            index_above_vwap: None,
-            sector_strong: None,
-            today_date: String::new(),
-            benchmark_regime: None,
-            market_up: 0,
-            market_down: 0,
-            volume_ratio: None,
-            vwap: None,
-            intraday: None,
-            phase: RadarPhase::Closed,
-            allow_sector_lag: true,
-            vol_progress: 1.0,
-            benchmark_live_pct: None,
-            industry_name: None,
-            industry_live_pct: None,
-            industry_d5: None,
-            industry_d20: None,
-            previous_strength_tag: None,
-        }
-    }
 }
 
 /// 推送给主界面、行情条与悬停浮窗的实时信号快照。
@@ -248,59 +213,22 @@ pub struct LiveSignal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resonance_tag: Option<String>,
     #[serde(default)]
-    pub sample_low: bool,
-    #[serde(default)]
     pub backtest_trade_count: usize,
-    #[serde(default)]
-    pub backtest_win_rate: f64,
-    #[serde(default)]
-    pub backtest_profit_factor: f64,
-    #[serde(default)]
-    pub backtest_avg_return_pct: f64,
     pub code: String,
     pub market: String,
     pub name: String,
     pub kind: SignalKind,
-    pub strategy: StrategyId,
-    pub strategy_name: String,
-    pub confidence: ConfidenceLevel,
     pub win_rate: f64,
-    #[serde(default)]
-    pub shrunk_win_rate: f64,
-    pub oos_win_rate: f64,
-    #[serde(default)]
-    pub is_etf: bool,
     pub score: u8,
     pub current_price: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub reference_price: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_loss_price: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub target_price: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub volume_ratio: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub vwap_diff_pct: Option<f64>,
     pub market_regime: MarketRegime,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub position_pnl_pct: Option<f64>,
     pub has_position: bool,
     pub reason: String,
     pub badge_text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub strength_context: Option<StrengthContext>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub factors: Vec<FactorScore>,
-    // ── Stage & intraday microstructure fields ──
-    #[serde(default)]
-    pub stage: StockStage,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub intraday_tag: Option<String>,
-    #[serde(default)]
-    pub pullback_days: u16,
-    #[serde(default)]
-    pub pullback_depth_pct: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub n_stop_price: Option<f64>,
     pub updated_at: i64,
@@ -315,10 +243,7 @@ struct PositionDay {
 }
 
 // The suffix maximum makes a position lookup independent of holding duration.
-fn position_days(
-    bars: &[KLineData],
-    closes: &[f64],
-) -> std::sync::Arc<HashMap<String, PositionDay>> {
+fn position_days(bars: &[KLineData], closes: &[f64]) -> Arc<HashMap<String, PositionDay>> {
     let mut deep = DeepPullbackState::default();
     let mut history = HashMap::with_capacity(bars.len());
     let ma5 = sma(closes, 5);
@@ -344,42 +269,19 @@ fn position_days(
 #[derive(Debug, Clone)]
 struct LiveTailState {
     facts: SetupFacts,
-    position_days: std::sync::Arc<HashMap<String, PositionDay>>,
+    position_days: Arc<HashMap<String, PositionDay>>,
     prior_len: usize,
-    prev_bar_close: f64,
     nearby_ma_sums: [Option<f64>; 6],
-    atr_sum: Option<f64>,
-    peak25: f64,
-    peak_age: u16,
-    strength_tail: StrengthLiveTail,
 }
+
 impl LiveTailState {
-    fn from_prior(
-        prior: &[KLineData],
-        bench_bars: Option<&[KLineData]>,
-        industry_bars: Option<&[KLineData]>,
-        is_etf: bool,
-    ) -> Self {
+    fn from_prior(prior: &[KLineData]) -> Self {
         let m = prior.len();
         let closes: Vec<_> = prior.iter().map(|b| b.close).collect();
         let nearby_ma_sums = NEARBY_MA_PERIODS.map(|p| {
             m.checked_sub(p as usize - 1)
                 .map(|start| closes[start..].iter().sum())
         });
-        let (prev, partial) = atr_tail_state(prior, 14);
-        let (peak_age, peak25) =
-            prior
-                .iter()
-                .rev()
-                .take(25)
-                .enumerate()
-                .fold((0, 0.0), |(age, high), (i, b)| {
-                    if b.high > high {
-                        ((i + 1) as u16, b.high)
-                    } else {
-                        (age, high)
-                    }
-                });
         Self {
             facts: SetupFacts::new(
                 prior,
@@ -389,12 +291,7 @@ impl LiveTailState {
             .unwrap_or_default(),
             position_days: position_days(prior, &closes),
             prior_len: m,
-            prev_bar_close: closes.last().copied().unwrap_or_default(),
             nearby_ma_sums,
-            atr_sum: prev.map(|x| x * 13.0).or(partial),
-            peak25,
-            peak_age,
-            strength_tail: StrengthLiveTail::from_prior(prior, bench_bars, industry_bars, is_etf),
         }
     }
 }
@@ -404,22 +301,14 @@ impl LiveTailState {
 pub struct PreparedLiveHistory {
     for_today: String,
     today_bar: Option<KLineData>,
-
     last_close: f64,
     second_last_close: f64,
-    is_etf: bool,
     full: LiveTailState,
     trimmed: Option<LiveTailState>,
 }
 
 impl PreparedLiveHistory {
-    pub fn from_historical_with_context(
-        historical: &[KLineData],
-        bench_bars: Option<&[KLineData]>,
-        industry_bars: Option<&[KLineData]>,
-        is_etf: bool,
-        today_date: &str,
-    ) -> Self {
+    pub fn from_historical(historical: &[KLineData], today_date: &str) -> Self {
         let mut already_clean = true;
         let mut prev_day: Option<&str> = None;
         for b in historical {
@@ -455,10 +344,8 @@ impl PreparedLiveHistory {
         let m = prior.len();
         let last_close = if m >= 1 { prior[m - 1].close } else { 0.0 };
         let second_last_close = if m >= 2 { prior[m - 2].close } else { 0.0 };
-        let ind_bars = if is_etf { None } else { industry_bars };
-        let full = LiveTailState::from_prior(prior, bench_bars, ind_bars, is_etf);
-        let trimmed = (m >= 2)
-            .then(|| LiveTailState::from_prior(&prior[..m - 1], bench_bars, ind_bars, is_etf));
+        let full = LiveTailState::from_prior(prior);
+        let trimmed = (m >= 2).then(|| LiveTailState::from_prior(&prior[..m - 1]));
 
         Self {
             for_today: today_date.to_string(),
@@ -467,17 +354,11 @@ impl PreparedLiveHistory {
                 .rev()
                 .find(|b| day_key(&b.date) == today_date && b.volume > 0)
                 .cloned(),
-
             last_close,
             second_last_close,
-            is_etf,
             full,
             trimmed,
         }
-    }
-
-    pub fn from_historical(historical: &[KLineData], today_date: &str) -> Self {
-        Self::from_historical_with_context(historical, None, None, false, today_date)
     }
 
     #[inline]
@@ -511,189 +392,39 @@ impl PreparedLiveHistory {
     }
 }
 
-pub fn merge_live_daily_bars(
-    historical: &[KLineData],
-    quote: &Quote,
-    today_date: &str,
-) -> Vec<KLineData> {
-    let mut prior: Vec<KLineData> = historical
-        .iter()
-        .filter(|b| day_key(&b.date) < today_date && b.close.is_finite() && b.close > 0.0)
-        .cloned()
-        .collect();
-    prior.sort_by(|a, b| day_key(&a.date).cmp(day_key(&b.date)));
-    prior.dedup_by(|a, b| day_key(&a.date) == day_key(&b.date));
-
-    let prev_close = quote.price - quote.change;
-    trim_stale_last_close(&mut prior, |b| b.close, prev_close);
-
-    if quote.price.is_finite() && quote.price > 0.0 {
-        let open = if quote.open > 0.0 {
-            quote.open
-        } else {
-            quote.price
-        };
-        let high = if quote.high > 0.0 {
-            quote.high.max(quote.price)
-        } else {
-            open.max(quote.price)
-        };
-        let low = if quote.low > 0.0 {
-            quote.low.min(quote.price)
-        } else {
-            open.min(quote.price)
-        };
-        prior.push(KLineData {
-            date: today_date.to_string(),
-            open,
-            high,
-            low,
-            close: quote.price,
-            volume: quote.volume,
-            turnover: quote.turnover,
-        });
-    }
-
-    prior
-}
-
-impl LiveSignal {
-    fn set_backtest(&mut self, p: &StockStrategyProfile) {
-        self.sample_low = p.trade_count < 4;
-        self.backtest_trade_count = p.trade_count;
-        self.backtest_win_rate = p.win_rate;
-        self.backtest_profit_factor = p.profit_factor;
-        self.backtest_avg_return_pct = p.expectancy_pct;
-    }
-}
 impl RadarStatus {
-    fn display(
-        self,
-    ) -> (
-        SignalKind,
-        StockStage,
-        AttentionTier,
-        &'static str,
-        &'static str,
-    ) {
+    fn display(self) -> (SignalKind, AttentionTier, &'static str, &'static str) {
         use AttentionTier::*;
         use RadarStatus::*;
         use SignalKind::*;
-        use StockStage::*;
         match self {
-            StopLossHit => (
-                StopLoss,
-                WaitPullback,
-                PositionAlert,
-                "触及止损",
-                "已跌至止损价，按计划止损",
-            ),
-            NearStopLoss => (
-                StopLoss,
-                WaitPullback,
-                PositionAlert,
-                "临近防线",
-                "距防线不超过2%，留意破位",
-            ),
+            StopLossHit => (StopLoss, PositionAlert, "触及止损", "已跌至止损价，按计划止损"),
+            NearStopLoss => (StopLoss, PositionAlert, "临近防线", "距防线不超过2%，留意破位"),
             IntradayFadeTrim => (
                 Sell,
-                WaitPullback,
                 PositionAlert,
                 "冲高减仓",
                 "冲高回落，连续5分钟跌破分时均价，考虑减仓",
             ),
-            TrailingTakeProfit => (
-                Sell,
-                WaitPullback,
-                PositionAlert,
-                "止盈提醒",
-                "已触发止盈条件，注意锁定利润",
-            ),
-            HoldingSafe => (
-                Hold,
-                WaitPullback,
-                Quiet,
-                "继续持有",
-                "尚未触及止损或止盈条件",
-            ),
-            BuyBreakout => (
-                Buy,
-                PullbackReady,
-                BuyTriggered,
-                "平台突破",
-                "放量突破近15日收盘高点",
-            ),
-            BuyPullbackMa20 => (
-                Buy,
-                PullbackReady,
-                BuyTriggered,
-                "回踩企稳",
-                "缩量回踩MA20后放量收阳",
-            ),
+            TrailingTakeProfit => (Sell, PositionAlert, "止盈提醒", "已触发止盈条件，注意锁定利润"),
+            HoldingSafe => (Hold, Quiet, "继续持有", "尚未触及止损或止盈条件"),
+            BuyBreakout => (Buy, BuyTriggered, "平台突破", "放量突破近15日收盘高点"),
+            BuyPullbackMa20 => (Buy, BuyTriggered, "回踩企稳", "缩量回踩MA20后放量收阳"),
             BuyDeepRebound => (
                 Buy,
-                WaitBWave,
                 BuyTriggered,
                 "深调反包",
                 "深调后放量反弹，股价回到昨日高点附近",
             ),
-            EarlyWatch => (
-                WatchBuy,
-                PullbackReady,
-                BuyApproaching,
-                "早盘观察",
-                "开盘波动大，等到09:40再确认",
-            ),
-            AfternoonCaution => (
-                WatchBuy,
-                PullbackReady,
-                BuyApproaching,
-                "午后慎追",
-                "午后拉升，等到14:15再确认",
-            ),
-            NearMa20 => (
-                WatchBuy,
-                PullbackReady,
-                BuyApproaching,
-                "临近MA20",
-                "接近MA20支撑，等待放量企稳",
-            ),
-            NearBreakout => (
-                WatchBuy,
-                PullbackReady,
-                BuyApproaching,
-                "临近突破",
-                "接近平台上沿，等待放量突破",
-            ),
-            DeepWatch => (
-                WatchBuy,
-                WaitBWave,
-                BuyApproaching,
-                "深调观察",
-                "深调至MA60附近，等待反包",
-            ),
-            WeakExcluded => (
-                Neutral,
-                TrendBroken,
-                Quiet,
-                "弱势不做",
-                "MA60未上行或股价已跌破防线",
-            ),
-            DefenseBlocked => (
-                Neutral,
-                WaitPullback,
-                Quiet,
-                "逆风防守",
-                "大盘走弱，暂停开仓",
-            ),
-            Overheated => (
-                Neutral,
-                WaitPullback,
-                Quiet,
-                "过热不追",
-                "近60日涨幅超过50%，等待回调",
-            ),
-            WatchQuiet => (Neutral, WaitPullback, Quiet, "观望", "暂未出现合适买点"),
+            EarlyWatch => (WatchBuy, BuyApproaching, "早盘观察", "开盘波动大，等到09:40再确认"),
+            AfternoonCaution => (WatchBuy, BuyApproaching, "午后慎追", "午后拉升，等到14:15再确认"),
+            NearMa20 => (WatchBuy, BuyApproaching, "临近MA20", "接近MA20支撑，等待放量企稳"),
+            NearBreakout => (WatchBuy, BuyApproaching, "临近突破", "接近平台上沿，等待放量突破"),
+            DeepWatch => (WatchBuy, BuyApproaching, "深调观察", "深调至MA60附近，等待反包"),
+            WeakExcluded => (Neutral, Quiet, "弱势不做", "MA60未上行或股价已跌破防线"),
+            DefenseBlocked => (Neutral, Quiet, "逆风防守", "大盘走弱，暂停开仓"),
+            Overheated => (Neutral, Quiet, "过热不追", "近60日涨幅超过50%，等待回调"),
+            WatchQuiet => (Neutral, Quiet, "观望", "暂未出现合适买点"),
         }
     }
 }
@@ -921,7 +652,7 @@ fn watch(
     if c >= f.ma20 * 0.995 && f.ret60 > 50.0 {
         return gate(Overheated);
     }
-    let trading = ctx.phase != RadarPhase::Closed;
+    let trading = ctx.is_trading;
     let snap = ctx.intraday.as_ref().filter(|s| trading && s.bar_count > 0);
     let hhmm = ctx
         .intraday
@@ -989,27 +720,22 @@ fn watch(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn evaluate_live_signal_from_base_inner(
+pub fn evaluate_live_signal(
     code: &str,
     market: &str,
     name: &str,
     prepared: &PreparedLiveHistory,
     quote: &Quote,
-    best_strategy: StrategyId,
-    confidence: ConfidenceLevel,
-    win_rate: f64,
-    shrunk_win_rate: f64,
-    oos_win_rate: f64,
-    is_etf: bool,
-    _active_open_trade: Option<&ActiveOpenTradeSnapshot>,
+    profile: Option<&StockStrategyProfile>,
     position: Option<&StockPosition>,
     ctx: &IntradayContext,
     now_ts: i64,
 ) -> LiveSignal {
     let tail = prepared.select_tail(Some(quote.price - quote.change));
     let valid = quote.price.is_finite() && quote.price > 0.0;
+    let is_etf = is_cn_etf(code, market);
     let f = &tail.facts;
-    let trading = ctx.phase != RadarPhase::Closed;
+    let trading = ctx.is_trading;
     let daily = prepared
         .today_bar
         .as_ref()
@@ -1061,42 +787,6 @@ fn evaluate_live_signal_from_base_inner(
         turnover: quote.turnover,
     };
     let ma = |k: usize| tail.nearby_ma_sums[k].map(|sum| (sum + c) / NEARBY_MA_PERIODS[k] as f64);
-    let atr_pct = tail
-        .atr_sum
-        .filter(|_| valid)
-        .map(|sum| (sum + true_range(high, low, tail.prev_bar_close)) / 14.0 / c * 100.0);
-    let pullback_days = if high >= tail.peak25 {
-        0
-    } else {
-        tail.peak_age
-    };
-    let depth = if valid {
-        (1.0 - c / high.max(tail.peak25)) * 100.0
-    } else {
-        0.0
-    };
-    let (_, strength_ctx) = tail.strength_tail.eval_live(
-        code,
-        quote,
-        ma(2),
-        atr_pct,
-        eff_vr,
-        above_vwap,
-        ctx.benchmark_live_pct,
-        if is_etf {
-            None
-        } else {
-            ctx.industry_name.as_deref()
-        },
-        if is_etf { None } else { ctx.industry_live_pct },
-        if is_etf { None } else { ctx.industry_d5 },
-        if is_etf { None } else { ctx.industry_d20 },
-        ctx.phase,
-        ctx.allow_sector_lag,
-        ctx.market_up,
-        ctx.market_down,
-        ctx.previous_strength_tag,
-    );
     let regime = adjust_regime_intraday(
         ctx.composite_regime
             .or(ctx.benchmark_regime)
@@ -1139,7 +829,7 @@ fn evaluate_live_signal_from_base_inner(
             ctx,
         )
     };
-    let (kind, stage, attention_tier, badge, fallback_reason) = d.status.display();
+    let (kind, attention_tier, badge, fallback_reason) = d.status.display();
     let level = d.level.map(|l| round4(l.0));
     let stop_rounded = d.stop.map(round4);
     let pnl_pct = position
@@ -1167,7 +857,6 @@ fn evaluate_live_signal_from_base_inner(
         market: market.into(),
         name: name.into(),
         kind,
-        stage,
         attention_tier,
         radar_status: d.status,
         setup: d.setup,
@@ -1178,30 +867,13 @@ fn evaluate_live_signal_from_base_inner(
             .filter(|_| valid)
             .map(|v| round2((v / c - 1.0) * 100.0)),
         resonance_tag: d.tag.map(Into::into),
-        sample_low: true,
-        backtest_trade_count: 0,
-        backtest_win_rate: win_rate,
-        backtest_profit_factor: 0.0,
-        backtest_avg_return_pct: 0.0,
-        strategy: best_strategy,
-        strategy_name: best_strategy.display_name().into(),
-        confidence,
-        win_rate,
-        shrunk_win_rate,
-        oos_win_rate,
-        is_etf,
+        backtest_trade_count: profile.map_or(0, |p| p.trade_count),
+        win_rate: profile.map_or(0.0, |p| p.win_rate),
         score: kind.sort_rank(),
         current_price: round4(c),
-        reference_price: level,
         stop_loss_price: stop_rounded,
-        target_price: position
-            .and_then(|p| p.take_profit_pct.map(|v| round4(p.cost_price * (1.0 + v / 100.0)))),
         volume_ratio: eff_vr.map(round2),
-        vwap_diff_pct: eff_vwap
-            .filter(|&v| v > 0.0 && valid)
-            .map(|v| round2((c / v - 1.0) * 100.0)),
         market_regime: regime,
-        position_pnl_pct: pnl_pct,
         has_position: position.is_some(),
         reason: dynamic_reason,
         badge_text: if valid {
@@ -1209,172 +881,11 @@ fn evaluate_live_signal_from_base_inner(
         } else {
             "等待报价".into()
         },
-        strength_context: valid.then_some(strength_ctx),
-        factors: vec![],
-        intraday_tag: d.tag.map(Into::into),
-        pullback_days,
-        pullback_depth_pct: round2(depth),
         n_stop_price: position
             .and_then(|p| p.auto_stop_price)
             .or(d.stop)
             .map(round4),
         updated_at: now_ts,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn evaluate_live_signal_from_base(
-    code: &str,
-    market: &str,
-    name: &str,
-    prepared: &PreparedLiveHistory,
-    quote: &Quote,
-    best_strategy: StrategyId,
-    confidence: ConfidenceLevel,
-    win_rate: f64,
-    oos_win_rate: f64,
-    active_open_trade: Option<&ActiveOpenTradeSnapshot>,
-    position: Option<&StockPosition>,
-    ctx: &IntradayContext,
-    now_ts: i64,
-) -> LiveSignal {
-    let is_etf = prepared.is_etf || is_cn_etf(code, market);
-    evaluate_live_signal_from_base_inner(
-        code,
-        market,
-        name,
-        prepared,
-        quote,
-        best_strategy,
-        confidence,
-        win_rate,
-        win_rate,
-        oos_win_rate,
-        is_etf,
-        active_open_trade,
-        position,
-        ctx,
-        now_ts,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn evaluate_live_signal_raw_with_context(
-    code: &str,
-    market: &str,
-    name: &str,
-    historical_bars: &[KLineData],
-    bench_bars: Option<&[KLineData]>,
-    industry_bars: Option<&[KLineData]>,
-    is_etf: bool,
-    quote: &Quote,
-    best_strategy: StrategyId,
-    confidence: ConfidenceLevel,
-    win_rate: f64,
-    shrunk_win_rate: f64,
-    oos_win_rate: f64,
-    _active_open_trade: Option<&ActiveOpenTradeSnapshot>,
-    position: Option<&StockPosition>,
-    ctx: &IntradayContext,
-    now_ts: i64,
-) -> LiveSignal {
-    let prepared = PreparedLiveHistory::from_historical_with_context(
-        historical_bars,
-        bench_bars,
-        industry_bars,
-        is_etf,
-        &ctx.today_date,
-    );
-    evaluate_live_signal_from_base_inner(
-        code,
-        market,
-        name,
-        &prepared,
-        quote,
-        best_strategy,
-        confidence,
-        win_rate,
-        shrunk_win_rate,
-        oos_win_rate,
-        is_etf,
-        _active_open_trade,
-        position,
-        ctx,
-        now_ts,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn evaluate_live_signal_raw(
-    code: &str,
-    market: &str,
-    name: &str,
-    historical_bars: &[KLineData],
-    quote: &Quote,
-    best_strategy: StrategyId,
-    confidence: ConfidenceLevel,
-    win_rate: f64,
-    oos_win_rate: f64,
-    active_open_trade: Option<&ActiveOpenTradeSnapshot>,
-    position: Option<&StockPosition>,
-    ctx: &IntradayContext,
-    now_ts: i64,
-) -> LiveSignal {
-    let is_etf = is_cn_etf(code, market);
-    evaluate_live_signal_raw_with_context(
-        code,
-        market,
-        name,
-        historical_bars,
-        None,
-        None,
-        is_etf,
-        quote,
-        best_strategy,
-        confidence,
-        win_rate,
-        win_rate,
-        oos_win_rate,
-        active_open_trade,
-        position,
-        ctx,
-        now_ts,
-    )
-}
-
-#[inline]
-fn profile_signal_params<'a>(
-    code: &str,
-    market: &str,
-    profile: Option<&'a StockStrategyProfile>,
-) -> (
-    StrategyId,
-    ConfidenceLevel,
-    f64,
-    f64,
-    f64,
-    bool,
-    Option<&'a ActiveOpenTradeSnapshot>,
-) {
-    match profile {
-        Some(p) => (
-            StrategyId::TrendPullback,
-            p.confidence,
-            p.win_rate,
-            p.shrunk_win_rate,
-            p.oos_win_rate,
-            p.is_etf || is_cn_etf(code, market),
-            p.best_eval().and_then(|e| e.active_open_trade.as_ref()),
-        ),
-        None => (
-            StrategyId::TrendPullback,
-            ConfidenceLevel::Low,
-            0.0,
-            0.0,
-            0.0,
-            is_cn_etf(code, market),
-            None,
-        ),
     }
 }
 
@@ -1393,76 +904,9 @@ pub fn evaluate_symbol_signal_from_base(
     now_ts: i64,
     immediate: bool,
 ) -> LiveSignal {
-    let (best_strategy, confidence, win_rate, shrunk_win_rate, oos_win_rate, is_etf, active_open) =
-        profile_signal_params(code, market, profile);
-    let mut raw = evaluate_live_signal_from_base_inner(
-        code,
-        market,
-        name,
-        prepared,
-        quote,
-        best_strategy,
-        confidence,
-        win_rate,
-        shrunk_win_rate,
-        oos_win_rate,
-        is_etf,
-        active_open,
-        position,
-        ctx,
-        now_ts,
+    let raw = evaluate_live_signal(
+        code, market, name, prepared, quote, profile, position, ctx, now_ts,
     );
-
-    if let Some(p) = profile {
-        raw.set_backtest(p)
-    }
-    if immediate {
-        debouncer.apply_immediate(key, raw)
-    } else {
-        debouncer.update(key, raw)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn evaluate_symbol_signal_debounced(
-    debouncer: &mut SignalDebouncer,
-    key: &str,
-    code: &str,
-    market: &str,
-    name: &str,
-    bars: &[KLineData],
-    quote: &Quote,
-    profile: Option<&StockStrategyProfile>,
-    position: Option<&StockPosition>,
-    ctx: &IntradayContext,
-    now_ts: i64,
-    immediate: bool,
-) -> LiveSignal {
-    let (best_strategy, confidence, win_rate, shrunk_win_rate, oos_win_rate, is_etf, active_open) =
-        profile_signal_params(code, market, profile);
-    let mut raw = evaluate_live_signal_raw_with_context(
-        code,
-        market,
-        name,
-        bars,
-        None,
-        None,
-        is_etf,
-        quote,
-        best_strategy,
-        confidence,
-        win_rate,
-        shrunk_win_rate,
-        oos_win_rate,
-        active_open,
-        position,
-        ctx,
-        now_ts,
-    );
-
-    if let Some(p) = profile {
-        raw.set_backtest(p)
-    }
     if immediate {
         debouncer.apply_immediate(key, raw)
     } else {
@@ -1559,22 +1003,12 @@ impl SignalDebouncer {
         } else {
             let mut held = entry.confirmed.clone();
             held.current_price = raw.current_price;
-            held.position_pnl_pct = raw.position_pnl_pct;
             held.volume_ratio = raw.volume_ratio;
-            held.vwap_diff_pct = raw.vwap_diff_pct;
-            held.strength_context = raw.strength_context;
             held.invalidation_pct = held
                 .invalidation_price
                 .filter(|_| raw.current_price > 0.0)
                 .map(|p| round2((p / raw.current_price - 1.0) * 100.0));
-            held.sample_low = raw.sample_low;
             held.backtest_trade_count = raw.backtest_trade_count;
-            held.backtest_win_rate = raw.backtest_win_rate;
-            held.backtest_profit_factor = raw.backtest_profit_factor;
-            held.backtest_avg_return_pct = raw.backtest_avg_return_pct;
-            held.intraday_tag = raw.intraday_tag;
-            held.pullback_days = raw.pullback_days;
-            held.pullback_depth_pct = raw.pullback_depth_pct;
             held.n_stop_price = raw.n_stop_price;
             held.updated_at = raw.updated_at;
             entry.confirmed = held.clone();
@@ -1590,7 +1024,10 @@ impl SignalDebouncer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::templates::setup_bars;
     use chrono::{Datelike, Duration, NaiveDate, Weekday};
+    use RadarSetup::*;
+    use RadarStatus::*;
 
     fn make_uptrend_pullback_bars(count: usize, end_inclusive: NaiveDate) -> Vec<KLineData> {
         let mut dates = Vec::with_capacity(count);
@@ -1609,7 +1046,6 @@ mod tests {
             .enumerate()
             .map(|(i, date)| {
                 let (ret, vol) = if i >= count - 7 {
-                    // 7-day pullback (~-8% from peak) into golden zone
                     (-0.012, 75_000u64)
                 } else {
                     (0.008, 120_000u64)
@@ -1636,46 +1072,26 @@ mod tests {
         LiveSignal {
             attention_tier: Default::default(),
             radar_status: Default::default(),
-            setup: Default::default(),
-            key_level_price: Default::default(),
-            key_level_label: Default::default(),
-            invalidation_price: Default::default(),
-            invalidation_pct: Default::default(),
-            resonance_tag: Default::default(),
-            sample_low: Default::default(),
-            backtest_trade_count: Default::default(),
-            backtest_win_rate: Default::default(),
-            backtest_profit_factor: Default::default(),
-            backtest_avg_return_pct: Default::default(),
+            setup: None,
+            key_level_price: None,
+            key_level_label: None,
+            invalidation_price: None,
+            invalidation_pct: None,
+            resonance_tag: None,
+            backtest_trade_count: 0,
             code: "sh600519".to_string(),
             market: "CN".to_string(),
             name: "贵州茅台".to_string(),
             kind,
-            strategy: StrategyId::TrendPullback,
-            strategy_name: StrategyId::TrendPullback.display_name().to_string(),
-            confidence: ConfidenceLevel::High,
             win_rate: 68.0,
-            shrunk_win_rate: 61.0,
-            oos_win_rate: 60.0,
-            is_etf: false,
             score: 85,
             current_price: price,
-            reference_price: Some(1500.0),
             stop_loss_price: Some(1450.0),
-            target_price: Some(1600.0),
             volume_ratio: Some(0.9),
-            vwap_diff_pct: Some(0.2),
             market_regime: MarketRegime::Bullish,
-            position_pnl_pct: None,
             has_position: false,
             reason: "test".to_string(),
             badge_text: "平台突破".to_string(),
-            strength_context: None,
-            factors: vec![],
-            stage: StockStage::PullbackReady,
-            intraday_tag: None,
-            pullback_days: 7,
-            pullback_depth_pct: 8.0,
             n_stop_price: Some(1450.0),
             updated_at: ts,
         }
@@ -1746,7 +1162,7 @@ mod tests {
     }
 
     #[test]
-    fn prepared_live_history_matches_raw_signal() {
+    fn freeze_entry_low_and_tracking_date_guard() {
         let fri = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
         let bars = make_uptrend_pullback_bars(130, fri);
         let last_c = bars.last().unwrap().close;
@@ -1771,44 +1187,7 @@ mod tests {
             volume_ratio: Some(1.05),
             ..IntradayContext::default()
         };
-        let raw = evaluate_live_signal_raw(
-            "sh600519",
-            "CN",
-            "测试股",
-            &bars,
-            &q,
-            StrategyId::TrendPullback,
-            ConfidenceLevel::High,
-            65.0,
-            60.0,
-            None,
-            None,
-            &ctx,
-            100,
-        );
         let prep = PreparedLiveHistory::from_historical(&bars, "2026-12-21");
-        let fast = evaluate_live_signal_from_base(
-            "sh600519",
-            "CN",
-            "测试股",
-            &prep,
-            &q,
-            StrategyId::TrendPullback,
-            ConfidenceLevel::High,
-            65.0,
-            60.0,
-            None,
-            None,
-            &ctx,
-            100,
-        );
-        assert_eq!(raw.kind, fast.kind);
-        assert_eq!(raw.stage, fast.stage);
-        assert_eq!(raw.badge_text, fast.badge_text);
-        assert_eq!(raw.pullback_days, fast.pullback_days);
-        assert_eq!(raw.pullback_depth_pct, fast.pullback_depth_pct);
-        assert_eq!(raw.n_stop_price, fast.n_stop_price);
-        assert_eq!(raw.reason, fast.reason);
 
         let mut position = StockPosition::validated_new(
             "sh600519".into(),
@@ -1825,48 +1204,23 @@ mod tests {
         .unwrap();
         position.freeze_entry_low(&prep);
         assert!(position.auto_stop_price.is_some());
-        let held = evaluate_live_signal_raw(
-            "sh600519",
-            "CN",
-            "测试股",
-            &bars,
-            &q,
-            StrategyId::TrendPullback,
-            ConfidenceLevel::High,
-            65.0,
-            60.0,
-            None,
-            Some(&position),
-            &ctx,
-            100,
-        );
-        let cached = evaluate_live_signal_from_base(
+        let cached = evaluate_live_signal(
             "sh600519",
             "CN",
             "测试股",
             &prep,
             &q,
-            StrategyId::TrendPullback,
-            ConfidenceLevel::High,
-            65.0,
-            60.0,
             None,
             Some(&position),
             &ctx,
             100,
         );
-        assert_eq!(held.kind, cached.kind);
-        assert_eq!(held.reason, cached.reason);
-        assert_eq!(held.n_stop_price, position.auto_stop_price.map(round4));
-        assert_eq!(held.stop_loss_price, cached.stop_loss_price);
-        assert_eq!(held.target_price, cached.target_price);
+        assert_eq!(cached.n_stop_price, position.auto_stop_price.map(round4));
         assert!(position
             .with_tracking(Some("2026-12-22".into()), None, false)
             .is_err());
     }
-    use super::super::templates::setup_bars;
-    use RadarSetup::*;
-    use RadarStatus::*;
+
     fn sample(setup: RadarSetup) -> (Vec<KLineData>, Quote, IntradayContext) {
         let mut bars = setup_bars(setup);
         let b = bars.pop().unwrap();
@@ -1888,7 +1242,7 @@ mod tests {
         };
         let ctx = IntradayContext {
             today_date: b.date,
-            phase: RadarPhase::Intraday,
+            is_trading: true,
             beijing_hhmm: Some(1000),
             volume_ratio: Some(2.0),
             intraday: Some(IntradayPatternSnapshot {
@@ -1901,28 +1255,17 @@ mod tests {
         };
         (bars, quote, ctx)
     }
+
     fn live(
         bars: &[KLineData],
         q: &Quote,
         ctx: &IntradayContext,
         pos: Option<&StockPosition>,
     ) -> LiveSignal {
-        evaluate_live_signal_raw(
-            &q.code,
-            &q.market,
-            &q.name,
-            bars,
-            q,
-            StrategyId::TrendPullback,
-            ConfidenceLevel::Low,
-            0.0,
-            0.0,
-            None,
-            pos,
-            ctx,
-            10,
-        )
+        let prep = PreparedLiveHistory::from_historical(bars, &ctx.today_date);
+        evaluate_live_signal(&q.code, &q.market, &q.name, &prep, q, None, pos, ctx, 10)
     }
+
     #[test]
     fn radar_triggers_and_session_boundaries() {
         for (setup, status) in [
@@ -1955,11 +1298,12 @@ mod tests {
             }
             ctx.intraday.as_mut().unwrap().above_vwap_streak_mins = 4;
             assert_ne!(live(&bars, &q, &ctx, None).kind, SignalKind::Buy);
-            ctx.phase = RadarPhase::Closed;
+            ctx.is_trading = false;
             ctx.volume_ratio = None;
             assert_eq!(live(&bars, &q, &ctx, None).radar_status, status);
         }
     }
+
     #[test]
     fn chase_cap_and_closed_daily_fallback() {
         let (mut bars, mut q, mut ctx) = sample(BreakoutA2);
@@ -1974,7 +1318,7 @@ mod tests {
         q.change = q.price - pc;
         q.high = q.price;
         assert_ne!(live(&bars, &q, &ctx, None).kind, SignalKind::Buy);
-        ctx.phase = RadarPhase::Closed;
+        ctx.is_trading = false;
         ctx.volume_ratio = None;
         bars.push(KLineData {
             date: ctx.today_date.clone(),
@@ -2015,6 +1359,7 @@ mod tests {
         ctx.volume_ratio = Some(1.0);
         assert_eq!(live(&bars, &q, &ctx, None).radar_status, DeepWatch);
     }
+
     #[test]
     fn weak_index_raises_volume_threshold_without_freezing() {
         let (bars, q, mut ctx) = sample(PullbackMa20A1);
@@ -2039,6 +1384,7 @@ mod tests {
             Some("板块共振")
         );
     }
+
     #[test]
     fn holding_priority_manual_stops_and_peak_tracking() {
         let (mut bars, mut q, mut ctx) = sample(BreakoutA2);
@@ -2098,9 +1444,11 @@ mod tests {
         assert_eq!(near.key_level_label.as_deref(), Some("MA60防线"));
         assert_eq!(near.invalidation_price, Some(85.0));
     }
+
     #[test]
     fn profile_summary_and_legacy_wire_defaults() {
         let (bars, q, ctx) = sample(BreakoutA2);
+        let prep = PreparedLiveHistory::from_historical(&bars, &ctx.today_date);
         let mut p = super::super::evaluate_stock_profile(
             &q.code,
             &q.market,
@@ -2110,17 +1458,15 @@ mod tests {
             String::new(),
         );
         p.win_rate = 55.0;
-        p.profit_factor = 1.7;
-        p.expectancy_pct = 2.0;
         for n in [3, 4] {
             p.trade_count = n;
-            let s = evaluate_symbol_signal_debounced(
+            let s = evaluate_symbol_signal_from_base(
                 &mut SignalDebouncer::default(),
                 "a",
                 &q.code,
                 &q.market,
                 &q.name,
-                &bars,
+                &prep,
                 &q,
                 Some(&p),
                 None,
@@ -2128,16 +1474,7 @@ mod tests {
                 100,
                 true,
             );
-            assert_eq!(
-                (
-                    s.sample_low,
-                    s.backtest_trade_count,
-                    s.backtest_win_rate,
-                    s.backtest_profit_factor,
-                    s.backtest_avg_return_pct
-                ),
-                (n < 4, n, 55.0, 1.7, 2.0)
-            );
+            assert_eq!((s.backtest_trade_count, s.win_rate), (n, 55.0));
             let mut wire = serde_json::to_value(s).unwrap();
             assert_eq!(wire["setup"], "breakout_a2");
             for k in [

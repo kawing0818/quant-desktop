@@ -1,4 +1,4 @@
-//! Concise V8 strategy smoke benchmark (backtest + O(1) live signal evaluation).
+//! Concise V9 strategy smoke benchmark (backtest + O(1) live signal evaluation).
 //! Run: `cargo run --release -p quant-core --example bench_core`
 
 use std::collections::HashMap;
@@ -6,7 +6,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use chrono::{Datelike, Duration, NaiveDate, Weekday};
-use quant_core::domain::{KLineData, Quote, RadarPhase};
+use quant_core::domain::{KLineData, Quote};
 use quant_core::strategy::{
     evaluate_stock_profile_with_context, evaluate_symbol_signal_from_base, BenchmarkRegimeStore,
     IntradayContext, PreparedLiveHistory, SignalDebouncer, StockEvalContext,
@@ -79,8 +79,7 @@ fn main() {
     let mut profiles = Vec::with_capacity(N_SYMBOLS);
     let mut histories = Vec::with_capacity(N_SYMBOLS);
     for (code, bars) in &stocks {
-        let mut eval_ctx = StockEvalContext::new(&bench_regimes);
-        eval_ctx.bench_bars = Some(&bench_bars);
+        let eval_ctx = StockEvalContext::new(&bench_regimes);
         let p = evaluate_stock_profile_with_context(
             code,
             "CN",
@@ -89,13 +88,7 @@ fn main() {
             &eval_ctx,
             format!("{today}T15:00:00"),
         );
-        let lh = PreparedLiveHistory::from_historical_with_context(
-            bars,
-            Some(&bench_bars),
-            None,
-            false,
-            &today,
-        );
+        let lh = PreparedLiveHistory::from_historical(bars, &today);
         profiles.push(p);
         histories.push(lh);
     }
@@ -104,8 +97,8 @@ fn main() {
     let mut debouncer = SignalDebouncer::new(3, 30);
     let ctx = IntradayContext {
         today_date: today.clone(),
+        is_trading: true,
         beijing_hhmm: Some(1430),
-        phase: RadarPhase::Late,
         benchmark_regime: bench_store.latest_for("sh600001"),
         composite_regime: bench_store.latest_composite(),
         ..IntradayContext::default()
@@ -161,7 +154,7 @@ fn main() {
     black_box((hits, latest.len()));
 
     println!(
-        "V8 smoke bench ({N_SYMBOLS} symbols x {N_BARS} bars): backtest={backtest_ms:.1}ms ({:.2}ms/sym), live={:.2}ms/tick ({N_TICKS} ticks)",
+        "V9 smoke bench ({N_SYMBOLS} symbols x {N_BARS} bars): backtest={backtest_ms:.1}ms ({:.2}ms/sym), live={:.2}ms/tick ({N_TICKS} ticks)",
         backtest_ms / N_SYMBOLS as f64,
         live_ms / N_TICKS as f64,
     );

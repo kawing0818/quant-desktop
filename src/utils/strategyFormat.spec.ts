@@ -35,25 +35,13 @@ function sampleSignal(overrides: Partial<LiveSignal> = {}): LiveSignal {
     market: 'CN',
     name: '贵州茅台',
     kind: 'buy',
-    strategy: 'trend_pullback',
-    strategy_name: '趋势分时回调',
-    confidence: 'high',
     win_rate: 68.4,
-    oos_win_rate: 62.5,
     score: 50,
     current_price: 1520.0,
-    reference_price: 1510.0,
     stop_loss_price: 1460.0,
     n_stop_price: 1460.0,
-    target_price: 1620.0,
     volume_ratio: 1.65,
-    vwap_diff_pct: 0.3,
     market_regime: 'bullish',
-    stage: 'pullback_ready',
-    pullback_days: 7,
-    pullback_depth_pct: 11.2,
-    intraday_tag: '大盘共振',
-    position_pnl_pct: null,
     has_position: false,
     reason: '放量(1.7x)过15日高点1510.00 · 分时站稳均价 · 大盘共振',
     badge_text: '平台突破',
@@ -68,21 +56,17 @@ function sampleProfile(overrides: Partial<StockStrategyProfile> = {}): StockStra
     market: 'CN',
     name: '贵州茅台',
     benchmark_code: 'sh000001',
-    best_strategy: 'trend_pullback',
-    best_strategy_name: '趋势分时回调',
     confidence: 'high',
     win_rate: 65,
-    oos_win_rate: 60,
     profit_factor: 2.1,
     expectancy_pct: 2.4,
     total_return_pct: 18.2,
     max_drawdown_pct: 8.5,
     trade_count: 8,
-    oos_trade_count: 3,
     avg_holding_days: 9.5,
     bar_count: 750,
     last_bar_date: '2026-12-22',
-    all_strategies: [],
+    trades: [],
     updated_at: '2026-12-22T14:00:00',
     ...overrides,
   };
@@ -172,7 +156,7 @@ describe('summarizeGroupSignals / alert modes / signal priority', () => {
       ['CN:sh600519', sampleSignal({ code: 'sh600519', kind: 'buy' })],
       ['CN:sz300750', sampleSignal({ code: 'sz300750', kind: 'watch_buy' })],
       ['CN:sz002594', sampleSignal({ code: 'sz002594', kind: 'stop_loss' })],
-      ['CN:sh510300', sampleSignal({ code: 'sh510300', kind: 'buy', is_etf: true })],
+      ['CN:sh510300', sampleSignal({ code: 'sh510300', kind: 'buy' })],
       ['CN:sz161725', sampleSignal({ code: 'sz161725', kind: 'stop_loss' })],
       ['CN:sh000001', sampleSignal({ code: 'sh000001', kind: 'stop_loss' })],
     ]);
@@ -323,16 +307,16 @@ describe('重点盯盘与个股历史', () => {
       expect(unifiedSignalSortScore(sig)).toBe(previous);
     }
 
-    // Legacy fallback ordering when attention_tier / radar_status are absent
+    // Fallback ordering when attention_tier / radar_status are absent
     expect(unifiedSignalSortScore(sampleSignal({ kind: 'stop_loss' }))).toBeGreaterThan(
       unifiedSignalSortScore(sampleSignal({ kind: 'buy' })),
     );
     expect(unifiedSignalSortScore(sampleSignal({ kind: 'buy' }))).toBeGreaterThan(
-      unifiedSignalSortScore(sampleSignal({ kind: 'neutral', stage: 'pullback_ready' })),
+      unifiedSignalSortScore(sampleSignal({ kind: 'neutral' })),
     );
   });
 
-  it('形态与退出原因文案与 V8 引擎对齐', () => {
+  it('形态与退出原因文案与引擎对齐', () => {
     expect(radarSetupLabel('breakout_a2')).toBe('平台突破');
     expect(radarSetupLabel('pullback_ma20_a1')).toBe('回踩MA20');
     expect(radarSetupLabel('deep_rebound_b1')).toBe('深调反包');
@@ -346,7 +330,6 @@ describe('重点盯盘与个股历史', () => {
     const profile = sampleProfile();
     const trades = ['2025-01-02', '2026-01-02'].map((entry_date) => ({
       entry_date,
-      strategy: profile.best_strategy,
       setup: 'breakout_a2' as const,
       regime: 'bearish' as const,
       entry_price: 1.234,
@@ -357,21 +340,8 @@ describe('重点盯盘与个股历史', () => {
       exit_reason: 'stop_loss' as const,
       entry_reason: '',
       exit_note: '止损',
-      is_oos: false,
     }));
-    profile.all_strategies = [
-      {
-        ...profile,
-        strategy: profile.best_strategy,
-        strategy_name: profile.best_strategy_name,
-        win_count: 5,
-        avg_win_pct: 4,
-        avg_loss_pct: -2,
-        oos_expectancy_pct: 1,
-        oos_total_return_pct: 2,
-        trades,
-      },
-    ];
+    profile.trades = trades;
     const data = formatBacktestPanelData(profile, 3);
     expect(data.rows[0]).toMatchObject({
       entryDate: '2026-01-02',

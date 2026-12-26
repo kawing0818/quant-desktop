@@ -1,56 +1,33 @@
-use super::indicators::IndicatorSeries;
-use super::regime::{day_key, MarketRegime};
-use crate::domain::KLineData;
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-use super::templates::{
-    daily_entry, is_limit_down_locked, weekly_up, ExitReason, RadarSetup, StockStage, StrategyId,
-};
+use serde::{Deserialize, Serialize};
+
+use super::indicators::IndicatorSeries;
+use super::regime::{day_key, MarketRegime};
+use super::templates::{daily_entry, is_limit_down_locked, weekly_up, ExitReason, RadarSetup};
 use super::universe::{is_cn_etf, round_trip_cost_rate_for, STOCK_ROUND_TRIP_COST_RATE};
+use crate::domain::KLineData;
 
 /// A 股个股双边综合交易成本（0.30%，ETF 使用 `universe::ETF_ROUND_TRIP_COST_RATE = 0.15%`）。
 pub const ROUND_TRIP_COST_RATE: f64 = STOCK_ROUND_TRIP_COST_RATE;
 
-/// 最少需要的日 K 根数（含指标与相对强度预热）才能开展回测。
+/// 最少需要的日 K 根数才能开展回测。
 pub const MIN_BARS_FOR_BACKTEST: usize = 140;
 
 /// 最多评估 750 根日线，均线预热不计入交易。
 pub const EVAL_WINDOW_DAYS: usize = 750;
 
-/// 经验贝叶斯胜率收缩先验（向 45% 先验收缩，等效样本量 6 笔）。
-pub const PRIOR_WIN_RATE: f64 = 0.45;
-pub const PRIOR_STRENGTH: f64 = 6.0;
-
-/// 策略画像置信度等级（经 65%/35% Walk-Forward 样本外验证与经验贝叶斯收缩）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// 策略画像置信度等级。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfidenceLevel {
-    /// 未达置信门槛或样本外失效：不强推买点
-    Low,
-    /// 中等置信度：收缩胜率/期望收益达标，样本数适中
-    Medium,
-    /// 高置信度：全样本与样本外均表现稳健
-    High,
-}
-
-/// Legacy preference enum kept purely for backward-compatible wire deserialization.
-/// Unified strategy mode ignores preference switching and always evaluates `TrendPullback`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StrategyPreference {
+    /// 未达置信门槛或样本不足
     #[default]
-    Balanced,
-}
-
-impl<'de> Deserialize<'de> for StrategyPreference {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let _raw = Option::<String>::deserialize(deserializer)?;
-        Ok(StrategyPreference::Balanced)
-    }
+    Low,
+    /// 中等置信度
+    Medium,
+    /// 高置信度
+    High,
 }
 
 /// 单笔历史回测模拟交易记录（供主界面逐笔明细与 K 线 B/S 标注使用）。
@@ -60,7 +37,6 @@ pub struct TradeRecord {
     pub setup: Option<RadarSetup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regime: Option<MarketRegime>,
-    pub strategy: StrategyId,
     pub entry_date: String,
     pub entry_price: f64,
     pub exit_date: String,
@@ -79,118 +55,22 @@ pub struct TradeRecord {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exit_rules: Vec<String>,
     pub exit_note: String,
-    /// 该笔交易是否落在样本外（Out-of-Sample）验证区间
-    pub is_oos: bool,
 }
 
-/// 单只标的在统一策略下的 2.5 年回测与 Walk-Forward 评估结果。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StrategyEvalResult {
-    pub strategy: StrategyId,
-    pub strategy_name: String,
+/// 统一雷达策略的近 2.5 年回测汇总。
+#[derive(Debug, Clone, Default)]
+pub struct BacktestSummary {
     pub confidence: ConfidenceLevel,
     pub trade_count: usize,
-    pub win_count: usize,
     pub win_rate: f64,
-    #[serde(default)]
-    pub shrunk_win_rate: f64,
-    pub avg_win_pct: f64,
-    pub avg_loss_pct: f64,
     pub profit_factor: f64,
     pub expectancy_pct: f64,
-    #[serde(default)]
-    pub adj_expectancy_pct: f64,
     pub total_return_pct: f64,
     pub max_drawdown_pct: f64,
     pub avg_holding_days: f64,
-    #[serde(default)]
-    pub eval_days: usize,
-    pub oos_trade_count: usize,
-    pub oos_win_rate: f64,
-    pub oos_expectancy_pct: f64,
-    pub oos_total_return_pct: f64,
     pub trades: Vec<TradeRecord>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub active_open_trade: Option<ActiveOpenTradeSnapshot>,
-}
-
-/// 持久化/内存传递用的「当前未平仓模拟买点」快照。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ActiveOpenTradeSnapshot {
-    pub strategy: StrategyId,
-    pub entry_date: String,
-    pub entry_price: f64,
-    pub stop_loss: f64,
-    pub target_price: f64,
-    pub breakout_level: Option<f64>,
-    pub peak_high: f64,
-    pub entry_atr: f64,
-    pub holding_days: usize,
-    #[serde(default)]
-    pub unrealized_pnl_pct: f64,
-    #[serde(default)]
-    pub is_oos: bool,
-    #[serde(default)]
-    pub armed_ma10: bool,
-    #[serde(default)]
-    pub ma10_warn: bool,
-    #[serde(default)]
-    pub partial_tp_done: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub partial_tp_price: Option<f64>,
-}
-
-/// 旧版趋势摘要结构体（保留以兼容历史缓存反序列化，V8 画像不再写入）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TrendContextSummary {
-    pub in_uptrend: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trend_start_date: Option<String>,
-    pub trend_days: usize,
-    pub trend_return_pct: f64,
-    pub weekly_bullish: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub validated_ma: Option<String>,
-    pub ma_above_pct: u8,
-    pub ma_bounce_count: usize,
-    pub trend_regime_trade_count: usize,
-    pub trend_regime_return_pct: f64,
-    // ── Legacy stage fields (retained for serde compatibility) ──
-    #[serde(default)]
-    pub stage: StockStage,
-    #[serde(default)]
-    pub daily_bullish: bool,
-    #[serde(default)]
-    pub pullback_days: u16,
-    #[serde(default)]
-    pub pullback_depth_pct: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub support_ma_period: Option<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub support_ma_price: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub n_stop_price: Option<f64>,
-    #[serde(default)]
-    pub b_wave_ready: bool,
-    #[serde(default)]
-    pub stage_note: String,
-}
-
-#[inline]
-pub fn shrink_win_rate(win_count: usize, trade_count: usize) -> f64 {
-    if trade_count == 0 {
-        return 0.0;
-    }
-    ((win_count as f64 + PRIOR_STRENGTH * PRIOR_WIN_RATE) / (trade_count as f64 + PRIOR_STRENGTH))
-        * 100.0
-}
-
-#[inline]
-pub fn adjust_expectancy(expectancy_pct: f64, trade_count: usize) -> f64 {
-    if trade_count == 0 {
-        return 0.0;
-    }
-    expectancy_pct * (trade_count as f64 / (trade_count as f64 + 5.0))
+    #[cfg(test)]
+    pub open_entry: Option<(String, f64)>,
 }
 
 pub(crate) fn compute_regime_slice(
@@ -207,46 +87,35 @@ pub(crate) fn compute_regime_slice(
         .collect()
 }
 
-/// 针对单只标的运行严格 T+1 + 65%/35% Walk-Forward 统一策略回测。
+/// 针对单只标的运行严格 T+1 统一雷达策略回测。
 pub fn backtest_strategy(
-    code: &str,
-    bars: &[KLineData],
-    ind: &IndicatorSeries,
-    regime_by_day: &HashMap<String, MarketRegime>,
-    strategy: StrategyId,
-) -> StrategyEvalResult {
-    if bars.len() < MIN_BARS_FOR_BACKTEST {
-        return empty_eval(strategy, 0);
-    }
-    let regimes = compute_regime_slice(bars, regime_by_day);
-
-    backtest_strategy_with_context(code, "CN", bars, ind, &regimes, strategy)
-}
-
-pub(crate) fn backtest_strategy_with_context(
     code: &str,
     market: &str,
     bars: &[KLineData],
     ind: &IndicatorSeries,
     regimes: &[MarketRegime],
-    strategy: StrategyId,
-) -> StrategyEvalResult {
+) -> BacktestSummary {
     let n = bars.len();
     if n < MIN_BARS_FOR_BACKTEST {
-        return empty_eval(strategy, 0);
+        return BacktestSummary::default();
     }
 
     let eval_start = n.saturating_sub(EVAL_WINDOW_DAYS).max(65);
-    let eval_len = n.saturating_sub(eval_start);
-
-    let oos_start = eval_start + (eval_len * 65) / 100;
     let is_etf = is_cn_etf(code, market);
     let cost_rate = round_trip_cost_rate_for(code, market);
+    let px = |p: f64| {
+        if is_etf {
+            format!("{p:.3}")
+        } else {
+            format!("{p:.2}")
+        }
+    };
 
     let weekly = weekly_up(bars);
     let mut next_entry = HashMap::new();
-    let mut trades = vec![];
-    let mut active = None;
+    let mut trades = Vec::new();
+    #[cfg(test)]
+    let mut open_entry = None;
     let mut i = eval_start;
     while i < n {
         let regime = regimes[i];
@@ -266,13 +135,6 @@ pub(crate) fn backtest_strategy_with_context(
         let initial_stop = entry.stop_loss;
         let mut stop = initial_stop;
         let mut breakeven_armed = false;
-        let px = |p: f64| {
-            if is_etf {
-                format!("{p:.3}")
-            } else {
-                format!("{p:.2}")
-            }
-        };
         // The high before a close-fill was never available to the holder.
         let mut peak = price;
         let mut exit = None;
@@ -342,7 +204,6 @@ pub(crate) fn backtest_strategy_with_context(
             exit = Some((j, decision));
             break;
         }
-        let is_oos = i >= oos_start;
         let entry_date = day_key(&bars[i].date).to_string();
         if let Some((j, (fill, exit_reason, note, trigger))) = exit {
             let peak_return_pct = round2((peak / price - 1.0) * 100.0);
@@ -360,7 +221,6 @@ pub(crate) fn backtest_strategy_with_context(
                 cost_rate * 100.0
             ));
             trades.push(TradeRecord {
-                strategy,
                 setup: Some(setup),
                 regime: Some(regime),
                 entry_date,
@@ -376,148 +236,35 @@ pub(crate) fn backtest_strategy_with_context(
                 exit_reason,
                 entry_reason: entry.reason,
                 exit_note: note.into(),
-                is_oos,
             });
             i = j + 1;
         } else {
-            active = Some(ActiveOpenTradeSnapshot {
-                strategy,
-                entry_date,
-                entry_price: price,
-                stop_loss: stop,
-                target_price: entry.target_price,
-                breakout_level: (setup == RadarSetup::BreakoutA2).then_some(entry.reference_price),
-                peak_high: peak,
-                entry_atr: ind.atr14[i].unwrap_or_default(),
-                holding_days: n - 1 - i,
-                unrealized_pnl_pct: round2((bars[n - 1].close / price - 1.0 - cost_rate) * 100.0),
-                is_oos,
-                armed_ma10: bullish && peak >= price * 1.08,
-                ma10_warn: false,
-                partial_tp_done: false,
-                partial_tp_price: None,
-            });
+            #[cfg(test)]
+            {
+                open_entry = Some((entry_date, stop));
+            }
             break;
         }
     }
-    summarize_trades(strategy, trades, active, eval_len)
-}
 
-struct TradeStats {
-    trade_count: usize,
-    win_count: usize,
-    win_rate: f64,
-    shrunk_win_rate: f64,
-    avg_win_pct: f64,
-    avg_loss_pct: f64,
-    profit_factor: f64,
-    expectancy_pct: f64,
-    adj_expectancy_pct: f64,
-    total_return_pct: f64,
-    max_dd: f64,
-    avg_holding_days: f64,
-    oos_count: usize,
-    oos_win_rate: f64,
-    oos_expectancy_pct: f64,
-    oos_total_return_pct: f64,
-}
-
-#[inline]
-fn pct_ratio(part: usize, total: usize) -> f64 {
-    if total > 0 {
-        (part as f64 / total as f64) * 100.0
-    } else {
-        0.0
+    #[allow(unused_mut)]
+    let mut summary = summarize_trades(trades);
+    #[cfg(test)]
+    {
+        summary.open_entry = open_entry;
     }
+    summary
 }
 
-impl TradeStats {
-    #[allow(clippy::too_many_arguments)]
-    fn from_totals(
-        trade_count: usize,
-        win_count: usize,
-        sum_win: f64,
-        sum_loss: f64,
-        sum_ret: f64,
-        sum_days: usize,
-        equity: f64,
-        max_dd: f64,
-        oos_count: usize,
-        oos_wins: usize,
-        oos_sum_ret: f64,
-        oos_eq: f64,
-    ) -> Self {
-        let loss_count = trade_count.saturating_sub(win_count);
-        let expectancy_pct = if trade_count > 0 {
-            sum_ret / trade_count as f64
-        } else {
-            0.0
-        };
-        Self {
-            trade_count,
-            win_count,
-            win_rate: pct_ratio(win_count, trade_count),
-            shrunk_win_rate: shrink_win_rate(win_count, trade_count),
-            avg_win_pct: if win_count > 0 {
-                sum_win / win_count as f64
-            } else {
-                0.0
-            },
-            avg_loss_pct: if loss_count > 0 {
-                sum_loss / loss_count as f64
-            } else {
-                0.0
-            },
-            profit_factor: calc_profit_factor(sum_win, sum_loss),
-            expectancy_pct,
-            adj_expectancy_pct: adjust_expectancy(expectancy_pct, trade_count),
-            total_return_pct: (equity - 1.0) * 100.0,
-            max_dd,
-            avg_holding_days: if trade_count > 0 {
-                sum_days as f64 / trade_count as f64
-            } else {
-                0.0
-            },
-            oos_count,
-            oos_win_rate: pct_ratio(oos_wins, oos_count),
-            oos_expectancy_pct: if oos_count > 0 {
-                oos_sum_ret / oos_count as f64
-            } else {
-                0.0
-            },
-            oos_total_return_pct: (oos_eq - 1.0) * 100.0,
-        }
-    }
-}
-
-#[inline]
-fn calc_profit_factor(sum_win: f64, sum_loss: f64) -> f64 {
-    if sum_loss > 1e-6 {
-        (sum_win / sum_loss).min(99.9)
-    } else if sum_win > 0.0 {
-        9.99
-    } else {
-        0.0
-    }
-}
-
-fn summarize_trades(
-    strategy: StrategyId,
-    trades: Vec<TradeRecord>,
-    active_open_trade: Option<ActiveOpenTradeSnapshot>,
-    eval_days: usize,
-) -> StrategyEvalResult {
-    if trades.is_empty() {
-        let mut res = empty_eval(strategy, eval_days);
-        res.active_open_trade = active_open_trade;
-        return res;
+fn summarize_trades(trades: Vec<TradeRecord>) -> BacktestSummary {
+    let trade_count = trades.len();
+    if trade_count == 0 {
+        return BacktestSummary::default();
     }
 
-    let (mut win_count, mut sum_days, mut oos_count, mut oos_wins) =
-        (0usize, 0usize, 0usize, 0usize);
+    let (mut win_count, mut sum_days) = (0usize, 0usize);
     let (mut sum_win, mut sum_loss, mut sum_ret, mut equity, mut peak_eq, mut max_dd) =
         (0.0f64, 0.0f64, 0.0f64, 1.0f64, 1.0f64, 0.0f64);
-    let (mut oos_sum_ret, mut oos_eq) = (0.0f64, 1.0f64);
 
     for t in &trades {
         sum_ret += t.return_pct;
@@ -531,56 +278,29 @@ fn summarize_trades(
         equity *= 1.0 + t.return_pct / 100.0;
         peak_eq = peak_eq.max(equity);
         max_dd = max_dd.max(((peak_eq - equity) / peak_eq) * 100.0);
-        if t.is_oos {
-            oos_count += 1;
-            oos_sum_ret += t.return_pct;
-            oos_eq *= 1.0 + t.return_pct / 100.0;
-            if t.return_pct > 0.0 {
-                oos_wins += 1;
-            }
-        }
     }
 
-    let stats = TradeStats::from_totals(
-        trades.len(),
-        win_count,
-        sum_win,
-        sum_loss,
-        sum_ret,
-        sum_days,
-        equity,
-        max_dd,
-        oos_count,
-        oos_wins,
-        oos_sum_ret,
-        oos_eq,
-    );
+    let win_rate = (win_count as f64 / trade_count as f64) * 100.0;
+    let profit_factor = if sum_loss > 1e-6 {
+        (sum_win / sum_loss).min(99.9)
+    } else if sum_win > 0.0 {
+        9.99
+    } else {
+        0.0
+    };
 
-    let confidence = classify_confidence(stats.trade_count, stats.profit_factor, stats.win_rate);
-
-    StrategyEvalResult {
-        strategy,
-        strategy_name: strategy.display_name().to_string(),
-        confidence,
-        trade_count: stats.trade_count,
-        win_count: stats.win_count,
-        win_rate: round2(stats.win_rate),
-        shrunk_win_rate: round2(stats.shrunk_win_rate),
-        avg_win_pct: round2(stats.avg_win_pct),
-        avg_loss_pct: round2(stats.avg_loss_pct),
-        profit_factor: round2(stats.profit_factor),
-        expectancy_pct: round2(stats.expectancy_pct),
-        adj_expectancy_pct: round2(stats.adj_expectancy_pct),
-        total_return_pct: round2(stats.total_return_pct),
-        max_drawdown_pct: round2(stats.max_dd),
-        avg_holding_days: round2(stats.avg_holding_days),
-        eval_days,
-        oos_trade_count: stats.oos_count,
-        oos_win_rate: round2(stats.oos_win_rate),
-        oos_expectancy_pct: round2(stats.oos_expectancy_pct),
-        oos_total_return_pct: round2(stats.oos_total_return_pct),
+    BacktestSummary {
+        confidence: classify_confidence(trade_count, profit_factor, win_rate),
+        trade_count,
+        win_rate: round2(win_rate),
+        profit_factor: round2(profit_factor),
+        expectancy_pct: round2(sum_ret / trade_count as f64),
+        total_return_pct: round2((equity - 1.0) * 100.0),
+        max_drawdown_pct: round2(max_dd),
+        avg_holding_days: round2(sum_days as f64 / trade_count as f64),
         trades,
-        active_open_trade,
+        #[cfg(test)]
+        open_entry: None,
     }
 }
 
@@ -593,41 +313,6 @@ fn classify_confidence(count: usize, pf: f64, win: f64) -> ConfidenceLevel {
         ConfidenceLevel::Medium
     } else {
         ConfidenceLevel::Low
-    }
-}
-
-pub fn select_best_strategy_for(_evals: &[StrategyEvalResult], _pref: StrategyPreference) -> usize {
-    0
-}
-
-pub fn select_best_strategy(_evals: &[StrategyEvalResult]) -> usize {
-    0
-}
-
-fn empty_eval(strategy: StrategyId, eval_days: usize) -> StrategyEvalResult {
-    StrategyEvalResult {
-        strategy,
-        strategy_name: strategy.display_name().to_string(),
-        confidence: ConfidenceLevel::Low,
-        trade_count: 0,
-        win_count: 0,
-        win_rate: 0.0,
-        shrunk_win_rate: 0.0,
-        avg_win_pct: 0.0,
-        avg_loss_pct: 0.0,
-        profit_factor: 0.0,
-        expectancy_pct: 0.0,
-        adj_expectancy_pct: 0.0,
-        total_return_pct: 0.0,
-        max_drawdown_pct: 0.0,
-        avg_holding_days: 0.0,
-        eval_days,
-        oos_trade_count: 0,
-        oos_win_rate: 0.0,
-        oos_expectancy_pct: 0.0,
-        oos_total_return_pct: 0.0,
-        trades: vec![],
-        active_open_trade: None,
     }
 }
 
@@ -652,8 +337,10 @@ pub fn round4(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::strategy::regime::compute_benchmark_regimes;
+    use crate::strategy::regime::compute_benchmark_regimes_with_latest;
+    use crate::strategy::templates::setup_bars;
     use crate::strategy::universe::ETF_ROUND_TRIP_COST_RATE;
+    use RadarSetup::*;
 
     fn make_trending_pullback_series(count: usize) -> (Vec<KLineData>, Vec<KLineData>) {
         let mut stock = Vec::with_capacity(count);
@@ -705,24 +392,36 @@ mod tests {
         (stock, bench)
     }
 
+    fn replay(bars: &[KLineData], regime: MarketRegime) -> BacktestSummary {
+        let regimes = vec![regime; bars.len()];
+        backtest_strategy("sh600519", "CN", bars, &IndicatorSeries::compute(bars), &regimes)
+    }
+
+    fn append(bars: &mut Vec<KLineData>, o: f64, h: f64, l: f64, c: f64) {
+        let day = chrono::NaiveDate::parse_from_str(&bars.last().unwrap().date, "%Y-%m-%d")
+            .unwrap()
+            .succ_opt()
+            .unwrap();
+        bars.push(KLineData {
+            date: day.to_string(),
+            open: o,
+            high: h,
+            low: l,
+            close: c,
+            volume: 1000,
+            turnover: 0.0,
+        });
+    }
+
     #[test]
     fn enforces_t_plus_1_and_applies_stock_vs_etf_costs() {
         let (stock, bench) = make_trending_pullback_series(850);
         let ind = IndicatorSeries::compute(&stock);
-        let regimes = compute_benchmark_regimes(&bench);
+        let (regime_map, _) = compute_benchmark_regimes_with_latest(&bench);
+        let regimes = compute_regime_slice(&stock, &regime_map);
 
-        let stock_res = backtest_strategy(
-            "sh600519",
-            &stock,
-            &ind,
-            &regimes,
-            StrategyId::TrendPullback,
-        );
-        assert_eq!(stock_res.eval_days, EVAL_WINDOW_DAYS);
-        assert!(
-            !stock_res.trades.is_empty(),
-            "周期性趋势回踩序列应能触发统一策略交易"
-        );
+        let stock_res = backtest_strategy("sh600519", "CN", &stock, &ind, &regimes);
+        assert!(!stock_res.trades.is_empty(), "周期性趋势回踩序列应能触发统一策略交易");
         for t in &stock_res.trades {
             assert!(t.holding_days >= 1, "严格满足 A 股 T+1 持仓至少 1 日");
             let gross_pct = ((t.exit_price - t.entry_price) / t.entry_price) * 100.0;
@@ -732,13 +431,7 @@ mod tests {
             );
         }
 
-        let etf_res = backtest_strategy(
-            "sh510300",
-            &stock,
-            &ind,
-            &regimes,
-            StrategyId::TrendPullback,
-        );
+        let etf_res = backtest_strategy("sh510300", "CN", &stock, &ind, &regimes);
         assert!(!etf_res.trades.is_empty(), "ETF 回测应能触发统一策略交易");
         for t in &etf_res.trades {
             let gross_pct = ((t.exit_price - t.entry_price) / t.entry_price) * 100.0;
@@ -750,27 +443,12 @@ mod tests {
     }
 
     #[test]
-    fn empirical_bayes_shrinks_small_sample_win_rate() {
-        let shrunk = shrink_win_rate(3, 3);
-        assert!(shrunk < 64.0 && shrunk > 63.0, "got {}", shrunk);
-        assert_eq!(shrink_win_rate(0, 0), 0.0);
-
-        let adj = adjust_expectancy(10.0, 3);
-        assert!((adj - 3.75).abs() < 1e-9);
-    }
-
-    #[test]
     fn insufficient_bars_returns_low_confidence() {
         let (stock, bench) = make_trending_pullback_series(130);
         let ind = IndicatorSeries::compute(&stock);
-        let regimes = compute_benchmark_regimes(&bench);
-        let res = backtest_strategy(
-            "sh600519",
-            &stock,
-            &ind,
-            &regimes,
-            StrategyId::TrendPullback,
-        );
+        let (regime_map, _) = compute_benchmark_regimes_with_latest(&bench);
+        let regimes = compute_regime_slice(&stock, &regime_map);
+        let res = backtest_strategy("sh600519", "CN", &stock, &ind, &regimes);
         assert_eq!(res.confidence, ConfidenceLevel::Low);
         assert_eq!(res.trade_count, 0);
     }
@@ -789,46 +467,17 @@ mod tests {
         }
     }
 
-    use super::super::templates::setup_bars;
-    use RadarSetup::*;
-    fn replay(bars: &[KLineData], regime: MarketRegime) -> StrategyEvalResult {
-        let map = bars.iter().map(|b| (b.date.clone(), regime)).collect();
-        backtest_strategy(
-            "sh600519",
-            bars,
-            &IndicatorSeries::compute(bars),
-            &map,
-            StrategyId::TrendPullback,
-        )
-    }
-    fn append(bars: &mut Vec<KLineData>, o: f64, h: f64, l: f64, c: f64) {
-        let day = chrono::NaiveDate::parse_from_str(&bars.last().unwrap().date, "%Y-%m-%d")
-            .unwrap()
-            .succ_opt()
-            .unwrap();
-        bars.push(KLineData {
-            date: day.to_string(),
-            open: o,
-            high: h,
-            low: l,
-            close: c,
-            volume: 1000,
-            turnover: 0.0,
-        });
-    }
     #[test]
     fn three_entries_and_hard_blocks() {
         for setup in [BreakoutA2, PullbackMa20A1, DeepReboundB1] {
             let mut b = setup_bars(setup);
             let r = replay(&b, MarketRegime::Neutral);
             assert_eq!(
-                r.active_open_trade.as_ref().map(|t| t.entry_date.as_str()),
+                r.open_entry.as_ref().map(|(d, _)| d.as_str()),
                 Some(b[180].date.as_str()),
                 "{setup:?}"
             );
-            assert!(replay(&b, MarketRegime::Bearish)
-                .active_open_trade
-                .is_none());
+            assert!(replay(&b, MarketRegime::Bearish).open_entry.is_none());
             append(&mut b, 90.0, 94.0, 88.0, 92.0);
             let t = replay(&b, MarketRegime::Neutral).trades.pop().unwrap();
             assert_eq!(
@@ -851,9 +500,7 @@ mod tests {
         for (setup, base) in [(BreakoutA2, 65.0), (PullbackMa20A1, 75.0)] {
             let mut b = setup_bars(setup);
             b[120].close = base;
-            assert!(replay(&b, MarketRegime::Neutral)
-                .active_open_trade
-                .is_none());
+            assert!(replay(&b, MarketRegime::Neutral).open_entry.is_none());
         }
         let mut b = setup_bars(PullbackMa20A1);
         for bar in &mut b[176..180] {
@@ -864,18 +511,14 @@ mod tests {
         b[180].high = 105.6;
         b[180].open = 104.0;
         b[180].low = 103.5;
-        assert!(replay(&b, MarketRegime::Neutral)
-            .active_open_trade
-            .is_none());
+        assert!(replay(&b, MarketRegime::Neutral).open_entry.is_none());
     }
+
     #[test]
     fn t_plus_one_locked_board_and_stops() {
         let mut b = setup_bars(BreakoutA2);
         b[180].low = 85.0;
-        let stop = replay(&b, MarketRegime::Neutral)
-            .active_open_trade
-            .unwrap()
-            .stop_loss;
+        let stop = replay(&b, MarketRegime::Neutral).open_entry.unwrap().1;
         let mut locked = b.clone();
         append(&mut locked, 90.9, 90.9, 90.9, 90.9);
         append(&mut locked, 89.0, 93.0, 88.0, 90.0);
@@ -888,13 +531,13 @@ mod tests {
         b[180].high = 108.0;
         assert!(replay(&b, MarketRegime::Neutral).trades.is_empty());
     }
+
     #[test]
     fn future_bars_do_not_rewrite_fills_or_weekly_trend() {
         let mut bars = setup_bars(DeepReboundB1);
         append(&mut bars, 90.0, 94.0, 88.0, 92.0);
         let prefix = weekly_up(&bars);
         let first = replay(&bars, MarketRegime::Neutral).trades.remove(0);
-        assert!(first.is_oos);
         append(&mut bars, 92.0, 150.0, 10.0, 130.0);
         assert_eq!(prefix, weekly_up(&bars)[..prefix.len()]);
         let next = replay(&bars, MarketRegime::Neutral).trades.remove(0);
@@ -915,11 +558,11 @@ mod tests {
             "exit_rules",
             "initial_stop_price",
             "peak_return_pct",
+            "setup",
+            "regime",
         ] {
             legacy.as_object_mut().unwrap().remove(key);
         }
-        legacy.as_object_mut().unwrap().remove("setup");
-        legacy.as_object_mut().unwrap().remove("regime");
         let decoded: TradeRecord = serde_json::from_value(legacy).unwrap();
         assert!(decoded.entry_rules.is_empty() && decoded.exit_rules.is_empty());
         assert_eq!(

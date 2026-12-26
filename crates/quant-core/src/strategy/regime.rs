@@ -43,18 +43,6 @@ pub fn compute_benchmark_regimes_with_latest(
     (map, latest)
 }
 
-/// 根据基准指数历史日 K，逐日计算大盘环境状态映射（`YYYY-MM-DD` → `MarketRegime`）。
-///
-/// 严格只读 `0..=i`，无未来函数。
-pub fn compute_benchmark_regimes(bench_bars: &[KLineData]) -> HashMap<String, MarketRegime> {
-    compute_benchmark_regimes_with_latest(bench_bars).0
-}
-
-/// 计算基准指数最新一期的日线环境状态（可用于组合总览卡片）。
-pub fn latest_benchmark_regime(bench_bars: &[KLineData]) -> MarketRegime {
-    compute_benchmark_regimes_with_latest(bench_bars).1
-}
-
 pub fn compute_composite_market_regimes(
     sh_bars: &[KLineData],
     zz1000_bars: &[KLineData],
@@ -283,12 +271,18 @@ mod tests {
         let up_bars: Vec<KLineData> = (0..70)
             .map(|i| mk_bar(i, 3000.0 + i as f64 * 8.0))
             .collect();
-        assert_eq!(latest_benchmark_regime(&up_bars), MarketRegime::Bullish);
+        assert_eq!(
+            compute_benchmark_regimes_with_latest(&up_bars).1,
+            MarketRegime::Bullish
+        );
 
         let down_bars: Vec<KLineData> = (0..70)
             .map(|i| mk_bar(i, 3600.0 - i as f64 * 10.0))
             .collect();
-        assert_eq!(latest_benchmark_regime(&down_bars), MarketRegime::Bearish);
+        assert_eq!(
+            compute_benchmark_regimes_with_latest(&down_bars).1,
+            MarketRegime::Bearish
+        );
     }
 
     #[test]
@@ -308,7 +302,6 @@ mod tests {
         let (map, latest) = compute_benchmark_regimes_with_latest(&up_bars);
         assert_eq!(map.len(), up_bars.len());
         assert_eq!(latest, MarketRegime::Bullish);
-        assert_eq!(latest, latest_benchmark_regime(&up_bars));
 
         let mut store = BenchmarkRegimeStore::new();
         assert!(!store.has_index("sh000001"));

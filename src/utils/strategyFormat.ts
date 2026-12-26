@@ -10,20 +10,15 @@ import type {
   RadarSetup,
   RadarStatus,
   SignalKind,
-  StockStage,
   StockStrategyProfile,
   StrategyTradeRecord,
-  StrengthTag,
 } from '@/types';
 import type { TickerSignalAlertMode } from './prefs';
 import { cnCategory, formatIndexCode } from './format';
 
 /** 提取统一策略的历史模拟逐笔交易记录（供日 K 标注与个股回测共用）。 */
 export function bestStrategyTrades(profile: StockStrategyProfile | null | undefined): StrategyTradeRecord[] {
-  if (!profile) return [];
-  const best = profile.all_strategies.find((s) => s.strategy === profile.best_strategy)
-    ?? profile.all_strategies[0];
-  return best?.trades ?? [];
+  return profile?.trades ?? [];
 }
 
 type Signal = LiveSignal | null | undefined;
@@ -197,8 +192,6 @@ export function exitReasonLabel(reason: ExitReason): string {
       return '达标止盈';
     case 'trailing_stop':
       return '移动止盈';
-    case 'volume_stall':
-      return '放量滞涨';
     case 'time_stop':
       return '到期离场';
   }
@@ -254,34 +247,6 @@ export function isStrategyEligible(code: string, market: string): boolean {
   return cat === 'GP-A' || cat === 'ETF';
 }
 
-function strengthTagPriority(tag: StrengthTag | null | undefined): number {
-  switch (tag) {
-    case 'counter_strong':
-      return 4;
-    case 'sector_lead':
-      return 3;
-    case 'sector_lag':
-      return 2;
-    case 'sustained_weak':
-      return 1;
-    default:
-      return 0;
-  }
-}
-
-function stageSortRank(stage: StockStage | null | undefined): number {
-  switch (stage) {
-    case 'pullback_ready':
-      return 4;
-    case 'wait_b_wave':
-      return 3;
-    case 'wait_pullback':
-      return 2;
-    default:
-      return 1;
-  }
-}
-
 export interface MarketThermometerDisplay {
   label: string;
   guidance: string;
@@ -302,14 +267,9 @@ export function formatMarketThermometer(
   }
 }
 
-/** 新版按盯盘层级排序，旧数据沿用阶段与强弱排位。 */
+/** 按盯盘层级与形态优先级排序。 */
 export function unifiedSignalSortScore(signal: LiveSignal | null | undefined): number {
-  if (!signal) return 0;
-  if (signal.attention_tier || signal.radar_status) return focusSortScore(signal);
-  const base = signalSortRank(signal.kind) * 10_000;
-  const stage = signal.kind === 'neutral' ? stageSortRank(signal.stage) * 1_000 : 0;
-  const setup = signal.stage === 'pullback_ready' && !signal.has_position ? signal.score * 5 : 0;
-  return base + stage + setup + strengthTagPriority(signal.strength_context?.tag);
+  return signal ? focusSortScore(signal) : 0;
 }
 
 /** 是否支持录入持仓成本与展示图表成本线（仅排除指数）。 */

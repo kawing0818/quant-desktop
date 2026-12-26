@@ -1727,7 +1727,7 @@ export function useChart(options: {
       () => [
         Boolean(unref(options.showSignals)),
         (unref(options.strategyTrades) ?? [])
-          .map((t) => `${t.strategy}:${t.entry_date}:${t.exit_date}:${t.return_pct}`)
+          .map((t) => `${t.setup ?? ''}:${t.entry_date}:${t.exit_date}:${t.return_pct}`)
           .join('|'),
         unref(options.liveSignal)?.kind ?? '',
         unref(options.liveSignal)?.stop_loss_price ?? null,

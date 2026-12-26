@@ -75,11 +75,10 @@ pub fn build_router(state: AppState, static_dir: &Path) -> Router {
         .route("/api/watchlist/add", post(market_api::watchlist_add))
         .route("/api/watchlist/group", put(market_api::watchlist_group_member))
         .route("/api/watchlist/item", delete(market_api::watchlist_remove))
-        // A-share & ETF Strategy Backtest, Live Signals, Preference & Positions
+        // A-share & ETF Strategy Backtest, Live Signals & Positions
         .route("/api/strategy/overview", get(strategy_api::strategy_overview))
         .route("/api/strategy/refresh", post(strategy_api::strategy_refresh))
         .route("/api/strategy/detail", get(strategy_api::strategy_detail))
-        .route("/api/strategy/preference", put(strategy_api::set_preference))
         .route(
             "/api/strategy/position",
             put(strategy_api::upsert_position).delete(strategy_api::delete_position),
@@ -794,51 +793,6 @@ mod tests {
             assert!(json["profile"].is_null());
             assert!(json["signal"].is_null());
         }
-    }
-
-    #[tokio::test]
-    async fn strategy_preference_endpoint_returns_benign_balanced_noop() {
-        let (app, _) = test_app(true);
-
-        let reg_res = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/auth/register")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        serde_json::json!({"username": "eve", "password": "password123"})
-                            .to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let token = read_json(reg_res).await["access_token"]
-            .as_str()
-            .unwrap()
-            .to_string();
-
-        let r1 = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::PUT)
-                    .uri("/api/strategy/preference")
-                    .header("authorization", format!("Bearer {}", token))
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        serde_json::json!({"preference": "win_rate"}).to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r1.status(), StatusCode::OK);
-        let j1 = read_json(r1).await;
-        assert_eq!(j1["preference"], "balanced");
-        assert_eq!(j1["overview"]["preference"], "balanced");
     }
 
     #[tokio::test]

@@ -92,8 +92,6 @@ pub mod keys {
     pub const CHART_COMPARE_MARKET_MODE: &str = "chart_compare_market_mode";
     /// 分时图是否叠加指数对照曲线（默认 "0"）。
     pub const CHART_OVERLAY_MARKET: &str = "chart_overlay_market";
-    /// 行情条是否显示波段强弱雷达提示（现用于中性态下是否显示客观强弱异动，默认 "1"）。
-    pub const TICKER_STRENGTH_RADAR: &str = "ticker_strength_radar";
     /// 老板键(全局快捷键,按下即隐藏主窗口)。空串表示不设 —— 见 `crate::hotkey`。
     pub const BOSS_KEY: &str = "boss_key";
 
@@ -517,10 +515,9 @@ impl Database {
         (keys::MINUTE_SHOW_NEARBY_MA, "0"),
         // 分时图「今昨成交比」副图默认显示近 5 日均量曲线，保持既有行为；关闭后右轴仅按今/昨量缩放。
         (keys::MINUTE_SHOW_COMPARE_AVG5, "1"),
-        // 波段强弱雷达与大盘对照默认配置
+        // 大盘对照默认配置
         (keys::CHART_COMPARE_MARKET_MODE, "leading"),
         (keys::CHART_OVERLAY_MARKET, "0"),
-        (keys::TICKER_STRENGTH_RADAR, "1"),
         // 通用。默认不占用任何全局热键:注册一个用户没要的组合键会去抢别的软件
         // 已经在用的键,而失败的提示用户根本看不到(设置页没开)。空串 = 不注册。
         (keys::BOSS_KEY, ""),
@@ -1533,10 +1530,6 @@ impl Database {
         profile: &quant_core::strategy::StockStrategyProfile,
     ) -> SqliteResult<()> {
         let payload = serde_json::to_string(profile).unwrap_or_default();
-        let best_strategy = serde_json::to_string(&profile.best_strategy)
-            .unwrap_or_else(|_| "\"trend_pullback\"".to_string())
-            .trim_matches('"')
-            .to_string();
         let confidence = serde_json::to_string(&profile.confidence)
             .unwrap_or_else(|_| "\"low\"".to_string())
             .trim_matches('"')
@@ -1550,10 +1543,10 @@ impl Database {
             params![
                 profile.code,
                 profile.market,
-                best_strategy,
+                "trend_pullback",
                 confidence,
                 profile.win_rate,
-                profile.oos_win_rate,
+                0.0f64,
                 profile.profit_factor,
                 profile.expectancy_pct,
                 profile.max_drawdown_pct,
@@ -2475,7 +2468,6 @@ mod tests {
                 "minute_show_compare_avg5",
                 "chart_compare_market_mode",
                 "chart_overlay_market",
-                "ticker_strength_radar",
                 "boss_key",
             ]
         );
@@ -2548,7 +2540,6 @@ mod tests {
             keys::MINUTE_SHOW_NEARBY_MA,
             keys::MINUTE_SHOW_COMPARE_AVG5,
             keys::CHART_OVERLAY_MARKET,
-            keys::TICKER_STRENGTH_RADAR,
         ] {
             let v = Database::DEFAULT_SETTINGS
                 .iter()
@@ -2730,10 +2721,7 @@ mod tests {
         assert_eq!(all_profiles.len(), 1);
         let loaded_profile = &all_profiles[0];
         assert_eq!(loaded_profile.code, "sh600519");
-        assert_eq!(
-            loaded_profile.all_strategies.len(),
-            quant_core::strategy::StrategyId::ALL.len()
-        );
+        assert_eq!(loaded_profile.trades.len(), loaded_profile.trade_count);
         assert_eq!(
             loaded_profile.engine_version,
             quant_core::strategy::STRATEGY_ENGINE_VERSION

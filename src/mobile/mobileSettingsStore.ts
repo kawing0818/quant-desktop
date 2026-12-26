@@ -17,12 +17,10 @@ interface MobileChartSettingsState {
   minuteShowCompareAvg5: boolean;
   chartCompareMarketMode: MarketCompareMode;
   chartOverlayMarket: boolean;
-  tickerStrengthRadar: boolean;
   setMinuteShowNearbyMa: (enabled: boolean) => Promise<void>;
   setMinuteShowCompareAvg5: (enabled: boolean) => Promise<void>;
   setChartCompareMarketMode: (mode: MarketCompareMode) => Promise<void>;
   setChartOverlayMarket: (enabled: boolean) => Promise<void>;
-  setTickerStrengthRadar: (enabled: boolean) => Promise<void>;
 }
 
 const state: MobileChartSettingsState = reactive({
@@ -33,7 +31,6 @@ const state: MobileChartSettingsState = reactive({
   minuteShowCompareAvg5: true,
   chartCompareMarketMode: 'leading',
   chartOverlayMarket: false,
-  tickerStrengthRadar: true,
   async setMinuteShowNearbyMa(enabled: boolean) {
     state.minuteShowNearbyMa = enabled;
     localNearbyMaOverride = enabled;
@@ -50,23 +47,17 @@ const state: MobileChartSettingsState = reactive({
     state.chartOverlayMarket = enabled;
     localOverlayMarketOverride = enabled;
   },
-  async setTickerStrengthRadar(enabled: boolean) {
-    state.tickerStrengthRadar = enabled;
-    localStrengthRadarOverride = enabled;
-  },
 });
 
 let lastSyncedNearbyMa: boolean | undefined;
 let lastSyncedCompareAvg5: boolean | undefined;
 let lastSyncedMarketMode: MarketCompareMode | undefined;
 let lastSyncedOverlayMarket: boolean | undefined;
-let lastSyncedStrengthRadar: boolean | undefined;
 
 let localNearbyMaOverride: boolean | null = null;
 let localCompareAvg5Override: boolean | null = null;
 let localMarketModeOverride: MarketCompareMode | null = null;
 let localOverlayMarketOverride: boolean | null = null;
-let localStrengthRadarOverride: boolean | null = null;
 
 /**
  * Syncs theme, color scheme, and chart toggle preferences from `MobileApp` into the
@@ -80,7 +71,6 @@ export function syncMobileChartSettings(next: {
   minuteShowCompareAvg5?: boolean;
   chartCompareMarketMode?: MarketCompareMode;
   chartOverlayMarket?: boolean;
-  tickerStrengthRadar?: boolean;
 }): void {
   state.theme = next.theme;
   state.colorScheme = next.colorScheme;
@@ -115,14 +105,6 @@ export function syncMobileChartSettings(next: {
       localOverlayMarketOverride = null;
     }
     state.chartOverlayMarket = localOverlayMarketOverride ?? next.chartOverlayMarket;
-  }
-
-  if (next.tickerStrengthRadar !== undefined) {
-    if (lastSyncedStrengthRadar !== next.tickerStrengthRadar) {
-      lastSyncedStrengthRadar = next.tickerStrengthRadar;
-      localStrengthRadarOverride = null;
-    }
-    state.tickerStrengthRadar = localStrengthRadarOverride ?? next.tickerStrengthRadar;
   }
 }
 

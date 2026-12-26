@@ -196,16 +196,6 @@ pub struct SymbolTurnoverDelta {
 
 // ── Market Benchmark Curve ──
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RadarPhase {
-    Early,
-    Intraday,
-    Late,
-    #[default]
-    Closed,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BenchmarkIntradayCurve {
     pub id: String,

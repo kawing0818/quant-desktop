@@ -58,7 +58,6 @@ export interface MobileTickerSettings {
   minute_show_compare_avg5?: boolean;
   chart_compare_market_mode?: MarketCompareMode;
   chart_overlay_market?: boolean;
-  ticker_strength_radar?: boolean;
 }
 
 export interface MobileOverview {

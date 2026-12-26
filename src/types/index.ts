@@ -252,46 +252,11 @@ export interface UpdateInfo {
   download_size: number | null;
 }
 
-// ── V8 雷达策略与实时买卖点 ──
-
-export type StrategyId = 'trend_pullback';
-
-export type StockStage = 'pullback_ready' | 'wait_pullback' | 'wait_b_wave' | 'trend_broken';
+// ── V9 雷达策略与实时买卖点 ──
 
 export type ConfidenceLevel = 'high' | 'medium' | 'low';
 
 export type MarketRegime = 'bullish' | 'neutral' | 'bearish';
-
-export type StrengthTag = 'counter_strong' | 'sector_lead' | 'sector_lag' | 'sustained_weak';
-
-export interface StrengthContext {
-  tag: StrengthTag | null;
-  label: string;
-  short_tag: string;
-  tone: 'up' | 'down' | 'weak' | '';
-  metric_text: string;
-  industry_name: string | null;
-  alpha_d1: number | null;
-  rs5: number | null;
-  rs20: number | null;
-  rs20_pct: number | null;
-  phase: RadarPhase;
-  note: string;
-}
-
-export interface StrengthEventStat {
-  tag: StrengthTag;
-  label: string;
-  count: number;
-  win_rate_5d: number;
-  avg_return_5d: number;
-}
-
-export interface FactorScore {
-  label: string;
-  score: number;
-  max_score: number;
-}
 
 export type SignalKind = 'buy' | 'watch_buy' | 'sell' | 'stop_loss' | 'hold' | 'neutral';
 
@@ -299,7 +264,6 @@ export type ExitReason =
   | 'stop_loss'
   | 'take_profit'
   | 'trailing_stop'
-  | 'volume_stall'
   | 'time_stop';
 
 export type AttentionTier =
@@ -342,7 +306,6 @@ export interface StrategyTradeRecord {
   exit_rules?: string[];
   setup?: RadarSetup;
   regime?: MarketRegime;
-  strategy: StrategyId;
   entry_date: string;
   entry_price: number;
   exit_date: string;
@@ -352,72 +315,6 @@ export interface StrategyTradeRecord {
   exit_reason: ExitReason;
   entry_reason: string;
   exit_note: string;
-  is_oos: boolean;
-}
-
-export interface ActiveOpenTradeSnapshot {
-  strategy: StrategyId;
-  entry_date: string;
-  entry_price: number;
-  stop_loss: number;
-  target_price: number;
-  breakout_level: number | null;
-  peak_high: number;
-  entry_atr: number;
-  holding_days: number;
-  unrealized_pnl_pct?: number;
-  is_oos?: boolean;
-  armed_ma10?: boolean;
-  ma10_warn?: boolean;
-  partial_tp_done?: boolean;
-  partial_tp_price?: number | null;
-}
-
-export interface TrendContextSummary {
-  in_uptrend: boolean;
-  trend_start_date?: string | null;
-  trend_days: number;
-  trend_return_pct: number;
-  weekly_bullish: boolean;
-  validated_ma?: string | null;
-  ma_above_pct: number;
-  ma_bounce_count: number;
-  trend_regime_trade_count: number;
-  trend_regime_return_pct: number;
-  stage?: StockStage;
-  daily_bullish?: boolean;
-  pullback_days?: number;
-  pullback_depth_pct?: number;
-  support_ma_period?: number | null;
-  support_ma_price?: number | null;
-  n_stop_price?: number | null;
-  b_wave_ready?: boolean;
-  stage_note?: string;
-}
-
-export interface StrategyEvalResult {
-  strategy: StrategyId;
-  strategy_name: string;
-  confidence: ConfidenceLevel;
-  trade_count: number;
-  win_count: number;
-  win_rate: number;
-  shrunk_win_rate?: number;
-  avg_win_pct: number;
-  avg_loss_pct: number;
-  profit_factor: number;
-  expectancy_pct: number;
-  adj_expectancy_pct?: number;
-  total_return_pct: number;
-  max_drawdown_pct: number;
-  avg_holding_days: number;
-  eval_days?: number;
-  oos_trade_count: number;
-  oos_win_rate: number;
-  oos_expectancy_pct: number;
-  oos_total_return_pct: number;
-  trades: StrategyTradeRecord[];
-  active_open_trade?: ActiveOpenTradeSnapshot | null;
 }
 
 export interface StockStrategyProfile {
@@ -425,29 +322,20 @@ export interface StockStrategyProfile {
   market: string;
   name: string;
   benchmark_code: string;
-  best_strategy: StrategyId;
-  best_strategy_name: string;
   confidence: ConfidenceLevel;
   win_rate: number;
-  shrunk_win_rate?: number;
-  oos_win_rate: number;
   profit_factor: number;
   expectancy_pct: number;
   total_return_pct: number;
   max_drawdown_pct: number;
   trade_count: number;
-  oos_trade_count: number;
   avg_holding_days: number;
-  eval_days?: number;
   bar_count: number;
   last_bar_date: string;
   updated_at: string;
   engine_version?: number;
-  is_etf?: boolean;
   industry_name?: string | null;
-  strength_stats?: StrengthEventStat[];
-  trend_summary?: TrendContextSummary | null;
-  all_strategies: StrategyEvalResult[];
+  trades: StrategyTradeRecord[];
 }
 
 export interface StrategyOverviewResponse {
@@ -460,7 +348,6 @@ export interface StrategyOverviewResponse {
   analyzing: boolean;
   progress_done: number;
   progress_total: number;
-  preference?: string;
 }
 
 export interface StockPosition {
@@ -486,40 +373,20 @@ export interface LiveSignal {
   invalidation_price?: number;
   invalidation_pct?: number;
   resonance_tag?: string;
-  sample_low?: boolean;
   backtest_trade_count?: number;
-  backtest_win_rate?: number;
-  backtest_profit_factor?: number;
-  backtest_avg_return_pct?: number;
   code: string;
   market: string;
   name: string;
   kind: SignalKind;
-  strategy: StrategyId;
-  strategy_name: string;
-  confidence: ConfidenceLevel;
   win_rate: number;
-  shrunk_win_rate?: number;
-  oos_win_rate: number;
-  is_etf?: boolean;
   score: number;
   current_price: number;
-  reference_price?: number | null;
   stop_loss_price?: number | null;
-  target_price?: number | null;
   volume_ratio?: number | null;
-  vwap_diff_pct?: number | null;
   market_regime: MarketRegime;
-  position_pnl_pct?: number | null;
   has_position: boolean;
   reason: string;
   badge_text: string;
-  strength_context?: StrengthContext | null;
-  factors?: FactorScore[];
-  stage?: StockStage;
-  intraday_tag?: string | null;
-  pullback_days?: number;
-  pullback_depth_pct?: number;
   n_stop_price?: number | null;
   updated_at: number;
 }
@@ -537,11 +404,9 @@ export interface SignalAlertEvent {
   triggered_at: number;
 }
 
-// ── 强弱上下文与大盘分时节奏对照 ──
+// ── 大盘分时节奏对照 ──
 
 export type MarketCompareMode = 'leading' | 'weighted';
-
-export type RadarPhase = 'early' | 'intraday' | 'late' | 'closed';
 
 export interface BenchmarkIntradayCurve {
   id: string;

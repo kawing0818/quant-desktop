@@ -105,7 +105,6 @@ const DEFAULT_SETTINGS: MobileTickerSettings = {
   minute_show_compare_avg5: true,
   chart_compare_market_mode: 'leading',
   chart_overlay_market: false,
-  ticker_strength_radar: true,
 };
 
 const SORT_CHIP_LABELS: Record<TickerSortMode, string> = {
@@ -422,9 +421,8 @@ watch(
     () => settings.value.minute_show_compare_avg5,
     () => settings.value.chart_compare_market_mode,
     () => settings.value.chart_overlay_market,
-    () => settings.value.ticker_strength_radar,
   ],
-  ([theme, scheme, nearbyMa, compareAvg5, marketMode, overlayMarket, strengthRadar]) => {
+  ([theme, scheme, nearbyMa, compareAvg5, marketMode, overlayMarket]) => {
     syncMobileChartSettings({
       theme,
       colorScheme: scheme,
@@ -432,7 +430,6 @@ watch(
       minuteShowCompareAvg5: compareAvg5,
       chartCompareMarketMode: marketMode,
       chartOverlayMarket: overlayMarket,
-      tickerStrengthRadar: strengthRadar,
     });
     if (typeof document === 'undefined') return;
     document.documentElement.setAttribute('data-theme', theme);

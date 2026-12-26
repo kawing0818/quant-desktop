@@ -9,7 +9,6 @@ use serde_json::Value;
 use tokio::sync::Semaphore;
 
 use crate::domain::{sym_key, AppError, BenchmarkIntradayCurve, KLineData};
-use crate::strategy::universe::benchmark_index_for;
 use super::headers::{self, EASTMONEY_REFERER};
 use super::hist_minute;
 use super::leading::IndexLeadingClient;
@@ -43,21 +42,14 @@ const ULIST_CACHE_MAX: usize = 512;
 struct UlistQuote {
     secid: String,
     d1: Option<f64>,
-    d5: Option<f64>,
-    d20: Option<f64>,
 }
 
-/// Live benchmark & primary industry snapshot for the unified live signal pipeline.
+/// Live primary industry snapshot used by the live signal engine for sector resonance.
 #[derive(Debug, Clone)]
-pub struct LiveStrengthQuote {
-    pub benchmark_code: String,
-    pub benchmark_d1: Option<f64>,
-    pub used_leading: bool,
-    pub industry_code: Option<String>,
-    pub industry_name: Option<String>,
+pub struct LiveIndustryQuote {
+    pub industry_code: String,
+    pub industry_name: String,
     pub industry_d1: Option<f64>,
-    pub industry_d5: Option<f64>,
-    pub industry_d20: Option<f64>,
 }
 
 /// Convert a CN symbol into `(canonical_code, eastmoney_secid)`.
@@ -70,23 +62,9 @@ pub fn to_eastmoney_secid(code: &str, market: &str) -> Option<(String, String)> 
     Some((canonical, secid))
 }
 
-/// Map a canonical CN symbol to its aligned benchmark `(canonical_index, eastmoney_secid, short_label)`.
-pub fn benchmark_for_radar(canonical_code: &str) -> (&'static str, &'static str, &'static str) {
-    match benchmark_index_for(canonical_code) {
-        "sz399006" => ("sz399006", "0.399006", "创业板"),
-        "sh000688" => ("sh000688", "1.000688", "科创50"),
-        "bj899050" => ("bj899050", "0.899050", "北证50"),
-        _ => ("sh000001", "1.000001", "上证"),
-    }
-}
-
 fn validate_bk_code(id: &str) -> bool {
     id.strip_prefix("BK")
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
-}
-
-fn clean_pct(v: Option<f64>) -> Option<f64> {
-    v.filter(|f| f.is_finite())
 }
 
 fn intraday_ttl(session: MarketSession) -> Duration {
@@ -181,8 +159,6 @@ fn parse_ulist_quotes(body: &Value) -> Vec<UlistQuote> {
             Some(UlistQuote {
                 secid: format!("{mkt}.{code}"),
                 d1: parse_opt_f64(item.get("f3")),
-                d5: parse_opt_f64(item.get("f109")),
-                d20: parse_opt_f64(item.get("f110")),
             })
         })
         .collect()
@@ -229,23 +205,6 @@ fn parse_eastmoney_daily_klines(body: &Value) -> Vec<KLineData> {
         });
     }
     out
-}
-
-fn resolve_market_d1(
-    market_mode: &str,
-    leading_d1: Option<f64>,
-    weighted_d1: Option<f64>,
-) -> (Option<f64>, bool) {
-    if market_mode == "weighted" {
-        return (clean_pct(weighted_d1), false);
-    }
-    if let Some(l) = clean_pct(leading_d1) {
-        (Some(l), true)
-    } else if let Some(w) = clean_pct(weighted_d1) {
-        (Some(w), false)
-    } else {
-        (None, false)
-    }
 }
 
 /// Lean cached Eastmoney client for industry lookups/klines and market benchmark intraday curves.
@@ -313,7 +272,7 @@ impl StockBoardClient {
         for chunk in missing.chunks(ULIST_CHUNK_SIZE) {
             let csv = chunk.join(",");
             let url = format!(
-                "{EASTMONEY_ULIST_BASE}?fltt=2&invt=2&secids={csv}&fields=f12,f13,f14,f3,f109,f110"
+                "{EASTMONEY_ULIST_BASE}?fltt=2&invt=2&secids={csv}&fields=f12,f13,f14,f3"
             );
             match headers::http_get_json::<Value>(
                 &url,
@@ -524,137 +483,41 @@ impl StockBoardClient {
         out
     }
 
-    /// Lightweight live benchmark & primary industry quote fetcher for the live signal engine.
-    pub async fn fetch_live_strength_quotes(
+    /// Lightweight live primary-industry quote fetcher (`90.{bk}` daily change %) for sector resonance.
+    pub async fn fetch_live_industry_quotes(
         &self,
         items: &[(String, String)],
         known_industries: &HashMap<String, (String, String)>,
-        leading_client: &IndexLeadingClient,
-        market_mode: &str,
     ) -> (
-        HashMap<String, LiveStrengthQuote>,
+        HashMap<String, LiveIndustryQuote>,
         Vec<(String, String, String, String)>,
     ) {
-        struct Entry {
-            key: String,
-            bench_code: &'static str,
-            industry: Option<(String, String)>,
-        }
-
         let (resolved_ind, newly_discovered) = self
             .resolve_primary_industries(items, known_industries)
             .await;
 
-        let mut entries: Vec<Entry> = Vec::with_capacity(items.len());
         let mut secid_set: HashSet<String> = HashSet::new();
-        let mut needed_benchmarks: Vec<(&'static str, &'static str)> = Vec::new();
-        let mut seen_benches: HashSet<&'static str> = HashSet::new();
-
-        for (code, market) in items {
-            let Some((canonical, _)) = to_eastmoney_secid(code, market) else {
-                continue;
-            };
-            let cat = cn_category(&canonical);
-            if cat == "ZS" {
-                continue;
+        for (bk, _) in resolved_ind.values() {
+            if validate_bk_code(bk) {
+                secid_set.insert(format!("90.{bk}"));
             }
-            let (bench_code, bench_secid, _) = benchmark_for_radar(&canonical);
-            if seen_benches.insert(bench_code) {
-                needed_benchmarks.push((bench_code, bench_secid));
-                secid_set.insert(bench_secid.to_string());
-            }
-            let key = sym_key(market, code);
-            let industry = if cat == "GP-A" {
-                resolved_ind.get(&key).cloned()
-            } else {
-                None
-            };
-            if let Some((ref bk, _)) = industry {
-                if validate_bk_code(bk) {
-                    secid_set.insert(format!("90.{bk}"));
-                }
-            }
-            entries.push(Entry {
-                key,
-                bench_code,
-                industry,
-            });
         }
-
-        if entries.is_empty() {
+        if secid_set.is_empty() {
             return (HashMap::new(), newly_discovered);
         }
 
         let secids: Vec<String> = secid_set.into_iter().collect();
-        let leading_fut = async {
-            let mut map: HashMap<&'static str, super::leading::LeadingCurve> = HashMap::new();
-            if market_mode == "weighted" {
-                return map;
-            }
-            let mut handles = Vec::with_capacity(needed_benchmarks.len());
-            for &(bench_code, _) in &needed_benchmarks {
-                handles.push(async move {
-                    let res = leading_client.fetch_leading(bench_code, "CN").await;
-                    (bench_code, res.ok().flatten())
-                });
-            }
-            for (bench_code, opt) in futures_join_all(handles).await {
-                if let Some(curve) = opt {
-                    map.insert(bench_code, curve);
-                }
-            }
-            map
-        };
+        let quotes = self.fetch_ulist_batched(&secids).await;
 
-        let (quotes, leading_curves) =
-            tokio::join!(self.fetch_ulist_batched(&secids), leading_fut);
-
-        let mut bench_live: HashMap<&'static str, (Option<f64>, bool)> =
-            HashMap::with_capacity(needed_benchmarks.len());
-        for &(bench_code, bench_secid) in &needed_benchmarks {
-            let bq = quotes.get(bench_secid);
-            let lc = leading_curves.get(bench_code);
-            let leading_d1 = lc.and_then(|c| c.latest_leading_pct());
-            let weighted_d1 = bq
-                .and_then(|q| q.d1)
-                .or_else(|| lc.and_then(|c| c.latest_weighted_pct()));
-            bench_live.insert(
-                bench_code,
-                resolve_market_d1(market_mode, leading_d1, weighted_d1),
-            );
-        }
-
-        let mut out = HashMap::with_capacity(entries.len());
-        for e in entries {
-            let (benchmark_d1, used_leading) = bench_live
-                .get(e.bench_code)
-                .copied()
-                .unwrap_or((None, false));
-            let (industry_code, industry_name, industry_d1, industry_d5, industry_d20) =
-                match e.industry {
-                    Some((bk, name)) => {
-                        let iq = quotes.get(&format!("90.{bk}"));
-                        (
-                            Some(bk),
-                            Some(name),
-                            iq.and_then(|q| q.d1),
-                            iq.and_then(|q| q.d5),
-                            iq.and_then(|q| q.d20),
-                        )
-                    }
-                    None => (None, None, None, None, None),
-                };
+        let mut out = HashMap::with_capacity(resolved_ind.len());
+        for (key, (bk, name)) in resolved_ind {
+            let industry_d1 = quotes.get(&format!("90.{bk}")).and_then(|q| q.d1);
             out.insert(
-                e.key,
-                LiveStrengthQuote {
-                    benchmark_code: e.bench_code.to_string(),
-                    benchmark_d1,
-                    used_leading,
-                    industry_code,
-                    industry_name,
+                key,
+                LiveIndustryQuote {
+                    industry_code: bk,
+                    industry_name: name,
                     industry_d1,
-                    industry_d5,
-                    industry_d20,
                 },
             );
         }
@@ -803,43 +666,12 @@ fn pct_curve_from_hist_minute(
     })
 }
 
-async fn futures_join_all<F: std::future::Future>(futs: Vec<F>) -> Vec<F::Output> {
-    let mut iter = futs.into_iter();
-    let f0 = iter.next();
-    let f1 = iter.next();
-    let f2 = iter.next();
-    let f3 = iter.next();
-    let rest: Vec<F> = iter.collect();
-
-    let mut out = Vec::new();
-    match (f0, f1, f2, f3) {
-        (Some(a), Some(b), Some(c), Some(d)) => {
-            let (ra, rb, rc, rd) = tokio::join!(a, b, c, d);
-            out.extend([ra, rb, rc, rd]);
-        }
-        (Some(a), Some(b), Some(c), None) => {
-            let (ra, rb, rc) = tokio::join!(a, b, c);
-            out.extend([ra, rb, rc]);
-        }
-        (Some(a), Some(b), None, None) => {
-            let (ra, rb) = tokio::join!(a, b);
-            out.extend([ra, rb]);
-        }
-        (Some(a), None, None, None) => out.push(a.await),
-        _ => {}
-    }
-    for f in rest {
-        out.push(f.await);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn eastmoney_secid_and_benchmark_alignment() {
+    fn eastmoney_secid_conversion() {
         assert_eq!(
             to_eastmoney_secid("600519", "CN"),
             Some(("sh600519".into(), "1.600519".into()))
@@ -852,10 +684,6 @@ mod tests {
             to_eastmoney_secid("bj920185", "CN"),
             Some(("bj920185".into(), "0.920185".into()))
         );
-        assert_eq!(benchmark_for_radar("sz300750").0, "sz399006");
-        assert_eq!(benchmark_for_radar("sh688256").0, "sh000688");
-        assert_eq!(benchmark_for_radar("bj920185").0, "bj899050");
-        assert_eq!(benchmark_for_radar("sh600519").0, "sh000001");
     }
 
     #[test]
@@ -869,13 +697,12 @@ mod tests {
         );
 
         let ulist = serde_json::json!({
-            "data": { "diff": [{ "f12": "BK1033", "f13": 90, "f3": 2.35, "f109": 5.1, "f110": "-" }] }
+            "data": { "diff": [{ "f12": "BK1033", "f13": 90, "f3": 2.35 }] }
         });
         let q = parse_ulist_quotes(&ulist);
         assert_eq!(q.len(), 1);
         assert_eq!(q[0].secid, "90.BK1033");
         assert_eq!(q[0].d1, Some(2.35));
-        assert_eq!(q[0].d20, None);
 
         let kl = serde_json::json!({
             "data": { "klines": ["2026-01-05,100.0,102.5,103.0,99.5,12345,67890.0"] }

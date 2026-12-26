@@ -1243,7 +1243,6 @@ pub fn run() {
                 market_client.clone(),
                 volume_client.clone(),
                 board_client.clone(),
-                leading_client.clone(),
             ));
             strategy_engine.restore_from_db();
 

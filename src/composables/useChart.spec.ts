@@ -138,9 +138,9 @@ describe('useChart 切股丢弃旧请求', () => {
   it('回测图常驻六条日均线，数值跟随入场日或十字线，历史不足不填零', async () => {
     invokeMock.mockResolvedValue(A_MAIN);
     const trades = ref<StrategyTradeRecord[]>([{
-      strategy: 'trend_pullback', entry_date: A_MAIN[0].date, exit_date: A_MAIN[1].date,
+      entry_date: A_MAIN[0].date, exit_date: A_MAIN[1].date,
       entry_price: 10, exit_price: 11, holding_days: 1, return_pct: 10, exit_reason: 'take_profit',
-      entry_reason: '回踩企稳', exit_note: '止盈', is_oos: false,
+      entry_reason: '回踩企稳', exit_note: '止盈',
     }]);
     const { api } = mountChart({ review: true, strategyTrades: trades });
     api.initChart('daily');
@@ -791,7 +791,6 @@ describe('K 线蜡烛涨跌色（resolveCandleColor）', () => {
 
     const strategyTrades = ref<StrategyTradeRecord[]>([
       {
-        strategy: 'trend_pullback',
         entry_date: '2026-12-07',
         entry_price: 10.2,
         exit_date: '2026-12-09',
@@ -801,7 +800,6 @@ describe('K 线蜡烛涨跌色（resolveCandleColor）', () => {
         exit_reason: 'take_profit',
         entry_reason: '回踩企稳',
         exit_note: '止盈',
-        is_oos: true,
       },
     ]);
     const liveSignal = ref<LiveSignal | null>({
@@ -809,23 +807,16 @@ describe('K 线蜡烛涨跌色（resolveCandleColor）', () => {
       market: 'cn',
       name: 'A',
       kind: 'buy',
-      strategy: 'trend_pullback',
-      strategy_name: '顺势回踩低吸',
-      confidence: 'high',
       win_rate: 68,
-      oos_win_rate: 62,
       score: 85,
       current_price: 11.1,
-      reference_price: 11.0,
       stop_loss_price: 10.3,
       key_level_price: 12.2,
       key_level_label: '突破线',
       attention_tier: 'buy_triggered',
       radar_status: 'buy_breakout',
       volume_ratio: 0.9,
-      vwap_diff_pct: 0.4,
       market_regime: 'bullish',
-      position_pnl_pct: null,
       has_position: false,
       reason: '回踩企稳',
       badge_text: '买·回踩',
@@ -980,7 +971,6 @@ describe('K 线蜡烛涨跌色（resolveCandleColor）', () => {
 
     const strategyTrades = ref<StrategyTradeRecord[]>([
       {
-        strategy: 'trend_pullback',
         entry_date: olderBars[20].date,
         entry_price: 10,
         exit_date: olderBars[24].date,
@@ -990,7 +980,6 @@ describe('K 线蜡烛涨跌色（resolveCandleColor）', () => {
         exit_reason: 'take_profit',
         entry_reason: '回踩企稳',
         exit_note: '止盈',
-        is_oos: false,
       },
     ]);
     const showSignals = ref(true);
@@ -1090,22 +1079,15 @@ describe('K 线蜡烛涨跌色（resolveCandleColor）', () => {
       code: 'sh600000',
       market: 'cn',
       name: '浦发银行',
-      strategy: 'trend_pullback',
-      strategy_name: '均线回踩',
       kind: 'hold',
-      confidence: 'high',
       score: 78,
       win_rate: 60,
-      oos_win_rate: 55,
       current_price: 11.0,
-      reference_price: 10.5,
       // 止损 10.1 与成本 10.0 仅差 1% (< 2.5%)，开启信号后止损胶囊应自动右移防重叠
       stop_loss_price: 10.1,
       key_level_price: 12.5,
       volume_ratio: 1.0,
-      vwap_diff_pct: 0.2,
       market_regime: 'bullish',
-      position_pnl_pct: 10.0,
       has_position: true,
       reason: '持股',
       badge_text: '持股',

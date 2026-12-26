@@ -232,9 +232,6 @@ export const useSettingsStore = defineStore('settings', () => {
   /** 主图是否叠加市场大盘对照曲线。默认关。 */
   const chartOverlayMarket = boolPref('chart_overlay_market', false);
 
-  /** 行情条无买卖点时在同一信号槽位提示客观强弱异动。默认开。 */
-  const tickerStrengthRadar = boolPref('ticker_strength_radar', true);
-
   /** 老板键；空串表示未设置（见 utils/prefs 的 parseAccelerator）。 */
   const bossKey = computed(() => parseAccelerator(settings.value['boss_key']));
 
@@ -377,7 +374,6 @@ export const useSettingsStore = defineStore('settings', () => {
   const setMinuteShowCompareAvg5 = boolSetter('minute_show_compare_avg5');
   const setChartCompareMarketMode = strSetter<MarketCompareMode>('chart_compare_market_mode');
   const setChartOverlayMarket = boolSetter('chart_overlay_market');
-  const setTickerStrengthRadar = boolSetter('ticker_strength_radar');
 
   /**
    * 老板键。走 IPC 命令而不是 `setSetting` —— 改热键要真的去操作系统注册，
@@ -519,7 +515,7 @@ export const useSettingsStore = defineStore('settings', () => {
     tickerNearbyMaMode, tickerNearbyMaThreshold, tickerSignalMode, tickerSignalAlertMode,
     tickerSortMode, tickerGroupMode, tickerWidthMode,
     colorScheme, minuteShowNearbyMa, minuteShowCompareAvg5, bossKey,
-    chartCompareMarketMode, chartOverlayMarket, tickerStrengthRadar,
+    chartCompareMarketMode, chartOverlayMarket,
     // 动作
     fetchSettings, setSetting, switchDatasource, setThemeMode, toggleAutoLaunch,
     applyColorScheme, applyRemoteSetting,
@@ -530,6 +526,6 @@ export const useSettingsStore = defineStore('settings', () => {
     setTickerNearbyMaMode, setTickerNearbyMaThreshold, setTickerSignalMode,
     setTickerSortMode, setTickerGroupMode, setTickerWidthMode,
     setColorScheme, setMinuteShowNearbyMa, setMinuteShowCompareAvg5, setBossKey,
-    setChartCompareMarketMode, setChartOverlayMarket, setTickerStrengthRadar,
+    setChartCompareMarketMode, setChartOverlayMarket,
   };
 });

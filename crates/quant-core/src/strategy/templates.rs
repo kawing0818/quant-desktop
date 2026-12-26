@@ -1,55 +1,7 @@
-use super::indicators::IndicatorSeries;
 use super::regime::MarketRegime;
+use super::universe::limit_rate_for;
 use crate::domain::KLineData;
-use serde::{Deserialize, Deserializer, Serialize};
-
-use super::universe::{is_cn_etf, limit_rate_for};
-
-/// Unified strategy engine identifier.
-///
-/// Legacy cached JSON values (`"ma_trend_swing"`, `"volume_breakout"`, `"oversold_rebound"`,
-/// or unknown strings) deserialize gracefully into `StrategyId::TrendPullback` so existing
-/// SQLite caches and cloud snapshots never fail to load.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StrategyId {
-    /// 沿用统一策略标识，具体买点由 RadarSetup 区分。
-    #[default]
-    TrendPullback,
-}
-
-impl<'de> Deserialize<'de> for StrategyId {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let _raw = Option::<String>::deserialize(deserializer)?;
-        Ok(StrategyId::TrendPullback)
-    }
-}
-
-impl StrategyId {
-    pub const ALL: [StrategyId; 1] = [StrategyId::TrendPullback];
-
-    pub fn display_name(self) -> &'static str {
-        "趋势分时回调"
-    }
-
-    pub fn short_tag(self) -> &'static str {
-        "趋势"
-    }
-}
-
-/// Legacy stage enum retained for wire compatibility with serialized profiles and signals.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StockStage {
-    PullbackReady,
-    WaitPullback,
-    WaitBWave,
-    #[default]
-    TrendBroken,
-}
+use serde::{Deserialize, Serialize};
 
 /// Strictly causal deep-pullback low tracker used by `position_days` to freeze entry structure lows.
 #[derive(Debug, Clone, Copy, Default)]
@@ -145,25 +97,12 @@ impl DeepPullbackState {
     }
 }
 
-/// Factor score entry (kept for wire compatibility with legacy serialized payloads).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FactorScore {
-    pub label: String,
-    pub score: u8,
-    pub max_score: u8,
-}
-
 /// Strategy entry evaluation result.
 #[derive(Debug, Clone)]
-pub struct EntryEvaluation {
-    pub triggered: bool,
-    pub score: u8,
+pub(crate) struct EntryEvaluation {
     pub stop_loss: f64,
-    pub target_price: f64,
-    pub reference_price: f64,
     pub reason: String,
     pub entry_rules: Vec<String>,
-    pub factors: Vec<FactorScore>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,7 +111,6 @@ pub enum ExitReason {
     StopLoss,
     TakeProfit,
     TrailingStop,
-    VolumeStall,
     TimeStop,
 }
 
@@ -182,7 +120,6 @@ impl ExitReason {
             ExitReason::StopLoss => "触及止损",
             ExitReason::TrailingStop => "移动止盈",
             ExitReason::TakeProfit => "达标止盈",
-            ExitReason::VolumeStall => "放量滞涨",
             ExitReason::TimeStop => "到期离场",
         }
     }
@@ -555,37 +492,11 @@ pub(crate) fn daily_entry(
     Some((
         setup,
         EntryEvaluation {
-            triggered: true,
-            score: 0,
             stop_loss,
-            target_price: b.close * 1.12,
-            reference_price: f.level(setup).0,
             reason,
             entry_rules,
-            factors: vec![],
         },
     ))
-}
-pub fn evaluate_entry(
-    _strategy: StrategyId,
-    code: &str,
-    bars: &[KLineData],
-    _ind: &IndicatorSeries,
-    i: usize,
-    regime: MarketRegime,
-    override_vol_ratio: Option<f64>,
-) -> Option<EntryEvaluation> {
-    let weekly = *weekly_up(bars.get(..=i)?).last()?;
-    daily_entry(
-        code,
-        bars,
-        i,
-        regime,
-        is_cn_etf(code, "CN"),
-        weekly,
-        override_vol_ratio,
-    )
-    .map(|(_, e)| e)
 }
 
 #[cfg(test)]
@@ -633,40 +544,22 @@ mod tests {
         bars[179].close = 100.0;
         bars[180].close = 102.5;
         bars[180].high = 102.6;
-        let ind = IndicatorSeries::compute(&bars);
+        let weekly = *weekly_up(&bars).last().unwrap();
         let eval = |code: &str, vr| {
-            evaluate_entry(
-                StrategyId::TrendPullback,
+            daily_entry(
                 code,
                 &bars,
-                &ind,
                 180,
                 MarketRegime::Neutral,
+                super::super::universe::is_cn_etf(code, "CN"),
+                weekly,
                 Some(vr),
             )
+            .map(|(_, e)| e)
         };
         assert!(eval("sh600519", 1.399).is_none());
         assert!(eval("sh600519", 1.4).is_some());
         assert_eq!(eval("sh510300", 1.4).unwrap().stop_loss, 102.5 * 0.95);
-    }
-
-    #[test]
-    fn strategy_id_deserializes_legacy_variants_gracefully() {
-        for raw in [
-            "\"trend_pullback\"",
-            "\"ma_trend_swing\"",
-            "\"volume_breakout\"",
-            "\"oversold_rebound\"",
-            "\"unknown_future\"",
-        ] {
-            let parsed: StrategyId = serde_json::from_str(raw).expect("must deserialize");
-            assert_eq!(parsed, StrategyId::TrendPullback);
-        }
-        assert_eq!(
-            serde_json::to_string(&StrategyId::TrendPullback).unwrap(),
-            "\"trend_pullback\""
-        );
-        assert_eq!(StrategyId::TrendPullback.display_name(), "趋势分时回调");
     }
 
     #[test]

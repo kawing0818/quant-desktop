@@ -13,9 +13,7 @@ use quant_core::datasource::hist_minute::{
     is_trade_date_closed, should_archive_hist_minute, should_prefer_refetched_hist_minute,
 };
 use quant_core::datasource::market::clamp_top_n;
-use quant_core::datasource::market_clock::{
-    beijing_now, beijing_today_dash, current_radar_timing, MarketSession,
-};
+use quant_core::datasource::market_clock::{beijing_now, beijing_today_dash, MarketSession};
 use quant_core::datasource::{cn_category, DEFAULT_INDEX_CODES, INDEX_POOL_NAMES};
 use quant_core::domain::{
     sym_key, BenchmarkIntradayCurve, HistoricalMinuteData, IndexQuote, KLineData, MarketOverview,
@@ -30,9 +28,8 @@ use serde::{Deserialize, Serialize};
 use crate::auth::{json_error, AuthUser};
 use crate::state::AppState;
 use crate::strategy_api::{
-    collect_intraday_snapshots, load_user_sync_payload, normalize_strategy_preference,
-    refresh_signal_minutes, strategy_volume_ratios,
-    parse_strategy_preference,
+    collect_intraday_snapshots, load_user_sync_payload, refresh_signal_minutes,
+    strategy_volume_ratios,
 };
 
 // ── Mobile Ticker Feed Types (matches src/mobile/types.ts) ──
@@ -84,8 +81,6 @@ pub struct MobileTickerSettings {
     pub minute_show_compare_avg5: bool,
     pub chart_compare_market_mode: String,
     pub chart_overlay_market: bool,
-    pub ticker_strength_radar: bool,
-    pub strategy_preference: String,
 }
 
 pub type MobileOverview = MarketSummary;
@@ -260,11 +255,6 @@ fn parse_user_feed_prefs(payload: &SyncPayload) -> ParsedUserFeedPrefs {
     }
     .to_string();
     let chart_overlay_market = get_str("chart_overlay_market") == Some("1");
-    let ticker_strength_radar = get_str("ticker_strength_radar") != Some("0");
-    let strategy_preference = get_str("strategy_preference")
-        .map(normalize_strategy_preference)
-        .unwrap_or("balanced")
-        .to_string();
 
     let ticker_nearby_ma_mode = match get_str("ticker_nearby_ma_mode") {
         Some("nearby") => "nearby",
@@ -370,8 +360,6 @@ fn parse_user_feed_prefs(payload: &SyncPayload) -> ParsedUserFeedPrefs {
             minute_show_compare_avg5,
             chart_compare_market_mode,
             chart_overlay_market,
-            ticker_strength_radar,
-            strategy_preference,
         },
         ticker_show_indices,
         index_codes,
@@ -955,15 +943,10 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
             .iter()
             .map(|(code, market, _)| (code.clone(), market.clone()))
             .collect();
-        let live_strength_quotes = state
+        let live_industry_quotes = state
             .strategy_engine
-            .get_fresh_live_strength_quotes(
-                &state,
-                &strategy_pairs,
-                &prefs.settings.chart_compare_market_mode,
-            )
+            .get_fresh_live_industry_quotes(&state, &strategy_pairs)
             .await;
-        let user_pref = parse_strategy_preference(&prefs.settings.strategy_preference);
 
         state
             .strategy_engine
@@ -978,9 +961,8 @@ pub async fn ticker_feed(State(state): State<AppState>, user: AuthUser) -> Respo
             market_down,
             &volume_ratios,
             &intraday_map,
-            user_pref,
-            &live_strength_quotes,
-            current_radar_timing(),
+            &live_industry_quotes,
+            session.is_session_open(),
             false,
         );
 

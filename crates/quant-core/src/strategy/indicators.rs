@@ -8,7 +8,6 @@ use super::regime::day_key;
 pub struct IndicatorSeries {
     pub ma5: Vec<Option<f64>>,
     pub ma10: Vec<Option<f64>>,
-    pub atr14: Vec<Option<f64>>,
 }
 
 impl IndicatorSeries {
@@ -17,7 +16,6 @@ impl IndicatorSeries {
         Self {
             ma5: sma(&closes, 5),
             ma10: sma(&closes, 10),
-            atr14: atr(bars, 14),
         }
     }
 }
@@ -47,59 +45,6 @@ pub fn sma(values: &[f64], period: usize) -> Vec<Option<f64>> {
         }
     }
     out
-}
-
-#[inline]
-pub(crate) fn true_range(high: f64, low: f64, prev_close: f64) -> f64 {
-    let hl = (high - low).abs();
-    let hc = (high - prev_close).abs();
-    let lc = (low - prev_close).abs();
-    hl.max(hc).max(lc)
-}
-
-pub fn atr(bars: &[KLineData], period: usize) -> Vec<Option<f64>> {
-    let n = bars.len();
-    let mut out = vec![None; n];
-    if period == 0 || n <= period {
-        return out;
-    }
-    let mut first_sum = 0.0;
-    for i in 1..=period {
-        first_sum += true_range(bars[i].high, bars[i].low, bars[i - 1].close);
-    }
-    let mut cur = first_sum / period as f64;
-    out[period] = Some(cur);
-    for i in (period + 1)..n {
-        let tr = true_range(bars[i].high, bars[i].low, bars[i - 1].close);
-        cur = (cur * (period as f64 - 1.0) + tr) / period as f64;
-        out[i] = Some(cur);
-    }
-    out
-}
-
-/// Returns `(prev_atr, partial_tr_sum)` for advancing Wilder ATR by one live bar.
-pub(crate) fn atr_tail_state(bars: &[KLineData], period: usize) -> (Option<f64>, Option<f64>) {
-    let m = bars.len();
-    if period == 0 || m < period {
-        return (None, None);
-    }
-    if m == period {
-        let mut s = 0.0;
-        for i in 1..period {
-            s += true_range(bars[i].high, bars[i].low, bars[i - 1].close);
-        }
-        return (None, Some(s));
-    }
-    let mut first_sum = 0.0;
-    for i in 1..=period {
-        first_sum += true_range(bars[i].high, bars[i].low, bars[i - 1].close);
-    }
-    let mut cur = first_sum / period as f64;
-    for i in (period + 1)..m {
-        let tr = true_range(bars[i].high, bars[i].low, bars[i - 1].close);
-        cur = (cur * (period as f64 - 1.0) + tr) / period as f64;
-    }
-    (Some(cur), None)
 }
 
 /// Strictly causal per-bar pullback metrics:
@@ -213,6 +158,5 @@ mod tests {
         };
         assert!(eq(full_ind.ma5[cut], trunc_ind.ma5[cut]));
         assert!(eq(full_ind.ma10[cut], trunc_ind.ma10[cut]));
-        assert!(eq(full_ind.atr14[cut], trunc_ind.atr14[cut]));
     }
 }
